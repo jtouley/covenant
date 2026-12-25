@@ -12,6 +12,7 @@ From QuantFlux's sql_guard.py, itself ported from health-data-registry's.
 """
 
 import json
+import math
 from collections.abc import Callable, Iterator, Mapping
 from functools import cache
 from typing import Any
@@ -96,7 +97,10 @@ def _function_refusal(node: dict[str, Any], allowed: frozenset[str]) -> str | No
     # DuckDB itself writes a few built-ins, such as trim, as main.trim.
     elsewhere = node.get("catalog") or node.get("schema") not in ("", "main")
     if elsewhere or name not in allowed:
-        return f"{name} is not on the list of allowed functions"
+        return (
+            f"{name} is not on the list of allowed functions; add one that only computes under "
+            "sql_functions in covenant.yaml"
+        )
     return None
 
 
@@ -161,7 +165,7 @@ class _Sandbox:
     def query(self, sql: str) -> None:
         self.check(sql)
         row = self.run(sql)
-        if row is None or len(row) != 1 or row[0] is None:
+        if row is None or len(row) != 1 or row[0] is None or not math.isfinite(row[0]):
             raise ContractSqlRefused(
                 "it returns no number for a table with no rows, which would hold every build "
                 "without them"

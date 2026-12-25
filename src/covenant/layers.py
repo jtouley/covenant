@@ -5,7 +5,9 @@
     layers   (silver, gold)   the `layers:` of covenant.yaml, in the order they are listed
 
 A generated model is checked through its contract. Hand-written dbt models are checked too, by
-the ref(), source() and lake calls in their files, so SQL in a mart cannot go round the layers.
+the ref(), source() and lake calls in their files, so SQL in a mart cannot go round the layers. A
+table named by its schema, or a ref() of something other than a name, hides from dbt what a model
+reads, so it is refused.
 A model of a layer in `contracted_layers` (the served ones by default) has a contract: nothing is
 served whose shape and quality no contract promises. A model that must break the rule for now is
 named under `layer_exceptions`, with the reason.
@@ -17,9 +19,14 @@ from pathlib import Path
 from covenant.contracts import Table, Tables
 from covenant.project import Project
 
-_COMMENT = re.compile(r"\{#.*?#\}|/\*.*?\*/|--[^\n]*", re.DOTALL)
-_REF = re.compile(r"\bref\(\s*(?:['\"][^'\"]+['\"]\s*,\s*)?['\"]([^'\"]+)['\"]")
-_SOURCE = re.compile(r"\bsource\(\s*['\"]")
+_TEXT = r"'(?:[^']|'')*'|\"[^\"\n]*\""
+_COMMENT = r"\{#.*?#\}|/\*.*?\*/|--[^\n]*"
+# A dash in a text starts no comment, and a quote in a comment no text: the first of them decides.
+_COMMENTS = re.compile(f"({_TEXT})|{_COMMENT}", re.DOTALL)
+_REF = re.compile(r"\bref\(\s*(?:['\"][^'\"]+['\"]\s*,\s*)?['\"]([^'\"]+)['\"]\s*[,)]")
+_SOURCE = re.compile(r"\bsource\(")
+_REF_CALL = re.compile(r"\bref\(")
+_BY_SCHEMA = re.compile(r'\b(?:from|join)\s+"?(\w+)"?\s*\.\s*"?(\w+)', re.IGNORECASE)
 
 
 def reads(table: Table) -> list[str]:
@@ -111,13 +118,30 @@ class Medallion:
             visit(name, ())
         return found
 
+    def _hidden(self, where: str, text: str) -> list[str]:
+        """Tables read by their schema, which dbt then does not know the model is built from."""
+        config = self.project.config
+        ours = {"raw", config.raw.schema_, *(layer.schema_ for layer in config.layers.values())}
+        return [
+            f"{where} reads {schema}.{table} by its schema: dbt then builds the two in any order. "
+            "Read it with ref()"
+            for schema, table in dict.fromkeys(_BY_SCHEMA.findall(text))
+            if schema.lower() in ours
+        ]
+
     def _file_problems(self, name: str, path: Path, layer: str | None) -> list[str]:
         where = self.project.relative(path)
         config = self.project.config
         if layer is None:
             return [f"{where} is in no layer's folder"]
-        text = _COMMENT.sub("", path.read_text(encoding="utf-8"))
-        found = [self._later(name, layer, read) for read in dict.fromkeys(_REF.findall(text))]
+        text = _COMMENTS.sub(lambda m: m[1] or " ", path.read_text(encoding="utf-8"))
+        named = _REF.findall(text)
+        found = [self._later(name, layer, read) for read in dict.fromkeys(named)]
+        found += self._hidden(where, text)
+        if len(named) != len(_REF_CALL.findall(text)):
+            found.append(
+                f"{where}: write the model's name inside ref(), so that a check can read it"
+            )
         macro = config.raw.macro
         lake = _SOURCE.search(text) or (macro and re.search(rf"\b{macro}\(", text))
         if lake and layer != "raw" and not config.layers[layer].reads_lake:

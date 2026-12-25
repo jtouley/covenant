@@ -18,8 +18,9 @@ check's outcome is told from its measured value.
 
 Beside the contract's own rules, some checks are generated. Every raw table read from the lake
 gets has_rows, rows_raw_to_staging, columns_have_values and values_are_read (staging.py). A
-column with an `enum` (or an array whose items have one) gets a check that it holds only the
-listed values, and one with a `pattern` a check that its values match it.
+column with an `enum` gets a check that it holds only the listed values, and each limit of its
+logicalTypeOptions, each part of a list or an object that promises something (promises.py), and
+each foreign key of the table a check of its own.
 
 {object} in a query is the model; {property} its column; {<name>} a reference of covenant.yaml;
 and another table of the project may be read by its bare name after FROM or JOIN.
@@ -29,6 +30,7 @@ rules over other tables are wine-registry's.
 """
 
 import json
+import math
 import operator
 import re
 from collections.abc import Callable, Mapping
@@ -40,7 +42,7 @@ from pydantic import BaseModel, ConfigDict
 
 from covenant.contracts import OPERATORS, Column, ContractError, Rule, Severity, Table, Tables
 from covenant.sqltext import literal, quote
-from covenant.staging import problem_select, raw_relation
+from covenant.staging import problem_select, raw_relation, typed
 
 TABLE = "{object}"
 Status = Literal["pass", "warn", "fail", "error", "not_evaluated", "skipped", "not_run"]
@@ -95,7 +97,7 @@ class Check:
 
     def judged(self, value: float | None) -> Status:
         """The outcome of one measured value, as the odcs_check macro decides it."""
-        if value is None:
+        if value is None or not math.isfinite(value):
             return "not_evaluated" if self.judges_values else "error"
         if len(self.threshold) == 2:
             low, high = self.threshold
@@ -107,10 +109,11 @@ class Check:
     def broken_sql(self) -> str:
         """The check's name and value where it is broken, as the odcs_check macro asks one."""
         missing = "Not evaluated: no row has a value" if self.judges_values else "no number"
+        stop = f"error({literal(f'{missing} ({self.name})')})"
         return (
             f"select {literal(self.name)} as rule, cast(value as double) as value\n"
-            f"from ({self.query}) as measured(value)\n"
-            f"where case when value is null then error({literal(f'{missing} ({self.name})')}) "
+            f"from (select ({self.query})) as measured(value)\n"
+            f"where case when value is null or not isfinite(value) then {stop} "
             f"else not ({self.condition}) end"
         )
 
@@ -139,12 +142,14 @@ def relations(tables: Tables) -> dict[str, str]:
 
 
 def _invalid(args: dict[str, Any], col: str, values: tuple[Any, ...]) -> str:
+    bad = []
     if "pattern" in args:
-        bad = f"NOT regexp_full_match(CAST({col} AS VARCHAR), {literal(args['pattern'])})"
-    else:
+        bad.append(f"NOT regexp_full_match(CAST({col} AS VARCHAR), {literal(args['pattern'])})")
+    if "validValues" in args or not args:
         valid = ", ".join(map(literal, args.get("validValues") or values))
-        bad = f"{col} NOT IN ({valid})"
-    count = f"count(*) FILTER (WHERE {col} IS NOT NULL AND {bad})"
+        bad.append(f"{col} NOT IN ({valid})")
+    broken = bad[0] if len(bad) == 1 else f"({' OR '.join(bad)})"
+    count = f"count(*) FILTER (WHERE {col} IS NOT NULL AND {broken})"
     if not args:  # the enum's own list: an empty column is not its question
         return count
     return f"CASE WHEN count(*) = 0 OR count({col}) > 0 THEN {count} END"
@@ -335,43 +340,45 @@ def _load_checks(table: Table) -> list[Check]:
     return found
 
 
+def _count_where(broken: str) -> str:
+    return f"select count(*) FILTER (WHERE {broken}) from {TABLE}"
+
+
 def _column_checks(table: Table, column: Column) -> list[Check]:
     """The checks a column's own declarations ask for."""
-    col = quote(column.name)
+    found = []
+
+    def ask(name: str, query: str, said: str, severity: Severity = "error") -> None:
+        kept = _none(table, name, query, "conformity", said, column=column.name, severity=severity)
+        found.append(kept)
+
     severity = table.project.config.enum_severity
-    said = f"Every {column.name} is one the contract lists; another is new, to review."
-    listed: list[str] = []  # the count of each value the contract does not list
+    said = "one the contract lists; another is new, to review."
     own = [r for r in column.rules if r.metric == "invalidValues"]
     if column.enum and all("pattern" in r.arguments for r in own):
-        listed.append(_invalid({}, col, tuple(e.value for e in column.enum)))
-    if column.item_enum:
-        allowed = ", ".join(map(literal, column.item_enum))
-        listed.append(f"count(*) FILTER (WHERE NOT list_has_all([{allowed}], {col}))")
-    found = [
-        _none(
-            table,
-            f"enum_{column.name}",
-            f"select {count} from {TABLE}",
-            "conformity",
-            said,
-            column=column.name,
-            severity=severity,
-        )
-        for count in listed
-    ]
-    if pattern := column.options.get("pattern"):
-        count = f"count(*) FILTER (WHERE NOT regexp_matches({col}, {literal(pattern)}))"
-        found.append(
-            _none(
-                table,
-                f"pattern_{column.name}",
-                f"select {count} from {TABLE}",
-                "conformity",
-                f"Every {column.name} matches {pattern}.",
-                column=column.name,
-            )
-        )
+        count = _invalid({}, quote(column.name), tuple(e.value for e in column.enum))
+        query = f"select {count} from {TABLE}"
+        ask(f"enum_{column.name}", query, f"Every {column.name} is {said}", severity)
+    for limit in column.limits:
+        if limit.option in _asked_as_bounds(column):
+            continue
+        name = f"{re.sub('([A-Z])', r'_\1', limit.option).lower()}_{column.name}"
+        ask(name, _count_where(limit.broken), f"Every {column.name} {limit.said}.")
+    for part in column.parts:
+        name = "__".join(re.findall(r"\w+", part.path))
+        if part.listed:
+            query = _count_where(part.broken(part.listed))
+            ask(f"enum_{name}", query, f"Every {part.path} is {said}", severity)
+        if part.limits:
+            query = _count_where(part.broken(" OR ".join(f"({x.broken})" for x in part.limits)))
+            promised = " and ".join(limit.said for limit in part.limits)
+            ask(f"inside_{name}", query, f"Every {part.path} {promised}.")
     return found
+
+
+def _asked_as_bounds(column: Column) -> tuple[str, ...]:
+    """The limits of a number that one check, or one of dbt's tests, asks together."""
+    return ("minimum", "maximum") if column.logical in ("integer", "number") else ()
 
 
 def _promises(table: Table, tables: Tables) -> list[Check]:
@@ -393,50 +400,90 @@ def _promises(table: Table, tables: Tables) -> list[Check]:
         if column.unique and list(table.key) != [column]:
             query = f"select count({col}) - count(distinct {col}) from {TABLE}"
             ask(f"unique_{name}", query, f"No two rows share a {name}.", name)
-        low, high = (column.options.get(k) for k in ("minimum", "maximum"))
-        outside = [
-            f"{col} {sign} {float(at)!r}"
-            for sign, at in (("<", low), (">", high))
-            if at is not None
-        ]
-        if column.logical in ("integer", "number") and outside:
-            query = f"select count(*) from {TABLE} where {' or '.join(outside)}"
-            bounds = (("at least", low), ("at most", high))
-            said = " and ".join(f"{word} {at}" for word, at in bounds if at is not None)
-            ask(f"between_{name}", query, f"Every {name} is {said}.", name)
-        found += _references(table, column, tables)
+        if bounds := [x for x in column.limits if x.option in _asked_as_bounds(column)]:
+            query = f"select count(*) from {TABLE} where {' or '.join(x.broken for x in bounds)}"
+            said = " and ".join(limit.said for limit in bounds).replace("and is", "and")
+            ask(f"between_{name}", query, f"Every {name} {said}.", name)
+        for to in column.parents:
+            found += _reference(table, ((name, to),), tables)
     return found
 
 
-def _references(table: Table, column: Column, tables: Tables) -> list[Check]:
-    found = []
-    for to in column.parents:
-        parent, _, named = to.partition(".")
-        other = tables[parent]
-        if other.folder is None:
-            continue
-        query = (
-            f"select count(*) from {TABLE} as child where child.{quote(column.name)} is not null "
-            f"and not exists (select 1 from {{{parent}}} as parent "
-            f"where parent.{quote(named)} = child.{quote(column.name)})"
-        )
-        said = f"Every {column.name} is a {named} of {parent}."
-        check = _none(
-            table, f"{column.name}_in_{parent}", query, "consistency", said, column=column.name
-        )
-        found.append(replace(check, reads={f"{{{parent}}}": other.model_name}))
-    return found
+def _reference(table: Table, pairs: tuple[tuple[str, str], ...], tables: Tables) -> list[Check]:
+    """That each row's foreign key is a row of its parent, unless a part of it is missing."""
+    parent = pairs[0][1].partition(".")[0]
+    if parent not in tables:
+        raise ContractError(f"{table.id} names an unknown contract {parent}")
+    if tables[parent].folder is None:
+        return []
+    named = [(own, to.partition(".")[2]) for own, to in pairs]
+    for _, column in named:
+        tables[parent].column(column)
+    given = " and ".join(f"child.{quote(own)} is not null" for own, _ in named)
+    same = " and ".join(f"parent.{quote(to)} = child.{quote(own)}" for own, to in named)
+    query = (
+        f"select count(*) from {TABLE} as child where {given} "
+        f"and not exists (select 1 from {{{parent}}} as parent where {same})"
+    )
+    own, to = (", ".join(side) for side in zip(*named, strict=True))
+    check = _none(
+        table,
+        f"{'_'.join(name for name, _ in named)}_in_{parent}",
+        query,
+        "consistency",
+        f"Every {own} is a {to} of {parent}.",
+        column=own if len(named) == 1 else None,
+    )
+    return [replace(check, reads={f"{{{parent}}}": tables[parent].model_name})]
+
+
+def _latest_check(table: Table, tables: Tables) -> list[Check]:
+    """That the order of a `latest` row decides. The rows of a file that carries types are read
+    by the project's own macro, which no check can name, so those are not asked."""
+    reads, kept = {}, ""
+    if table.custom("latestBy") and table.reads_text:
+        key, order = [c.name for c in table.key], [f"{quote(table.custom('latestBy'))} desc"]
+        typed_columns = ", ".join(f"{typed(c)} as {quote(c.name)}" for c in table.columns)
+        rows, held = f"(select {typed_columns} from {raw_relation(table)})", table
+    elif latest := table.custom("latest"):
+        held = next(t for t in tables.values() if table.source in (t.model_name, t.id))
+        key, rows = latest["key"], f"{{{held.id}}}"
+        ordered = [str(item).partition(" ") for item in latest["order"]]
+        order = [f"{quote(name)} {how}".strip() for name, _, how in ordered]
+        reads = {rows: held.model_name}
+        kept = f" where {table.custom('filter')}" if table.custom("filter") else ""
+    else:
+        return []
+    every = ", ".join(quote(c.name) for c in held.columns)
+    by = ", ".join(map(quote, key))
+    first = (
+        f"select {by}, hash({every}) as held from {rows} as src{kept} "
+        f"qualify rank() over (partition by {by} order by {', '.join(order)}) = 1"
+    )
+    tied = f"select 1 from ({first}) group by {by} having count(distinct held) > 1"
+    check = _none(
+        table,
+        "latest_is_one_row",
+        f"select count(*) from ({tied})",
+        "consistency",
+        f"No two rows of one {', '.join(key)} are equally late by {', '.join(order)} and differ. "
+        "Order by one more column where they are.",
+    )
+    return [replace(check, reads=reads)]
 
 
 def checks(table: Table, tables: Tables, promises: bool | None = None) -> list[Check]:
     """The generated checks and the contract's own rules, names unique. The promises of the
     columns are among them unless dbt's own tests ask for them (tests_per: rule)."""
     found = _load_checks(table) if table.reads_text else []
+    found += _latest_check(table, tables)
     if table.project.config.tests_per == "table" if promises is None else promises:
         found += _promises(table, tables)
     found += own_checks(table, tables)
     for column in table.columns:
         found += _column_checks(table, column)
+    for pairs in table.foreign_keys:
+        found += _reference(table, pairs, tables)
     names = [check.name for check in found]
     if len(set(names)) != len(names):
         raise ContractError(f"{table.id}: a rule takes a generated check's name")
@@ -550,10 +597,20 @@ def results(
     return out
 
 
+def _is_private(table: Table) -> bool:
+    """Whether the catalog says the publisher's text is not for everyone's eyes."""
+    from covenant.lake.sources import load_catalog
+
+    source = load_catalog(table.project).get(str(table.custom("catalogSource")))
+    return source is not None and source.access == "private"
+
+
 def unreadable(warehouse: Path, table: Table) -> list[str]:
-    """Per column, how many values staging could not read, why, and a few of them."""
+    """Per column, how many values staging could not read, why, and a few of them. A private
+    source's values are only counted: what this says is printed, and kept in a CI log."""
     import duckdb
 
+    private = _is_private(table)
     listing = problem_select(table, tolerated=False)
     with duckdb.connect(str(warehouse), read_only=True) as connection:
         rows = connection.execute(
@@ -563,9 +620,10 @@ def unreadable(warehouse: Path, table: Table) -> list[str]:
             f"from ({listing}) group by all order by all"
         ).fetchall()
     return [
-        f"{column}: {count:,} value(s), such as "
+        f"{column}: {count:,} value(s)"
         # The publisher's text is data: quoted, escaped and cut short.
-        f"{', '.join(repr(v[:40]) for v in examples)}, first in {period} ({reason})"
+        + ("" if private else f", such as {', '.join(repr(v[:40]) for v in examples)}")
+        + f", first in {period} ({reason})"
         for column, reason, count, examples, period in rows
     ]
 
@@ -580,23 +638,31 @@ def _broken_promises(tables: Tables, warehouse: Path) -> list[str]:
         for check in checks(table, tables, promises=True):
             value = values.get(check.test_name)
             if check.name not in told and value:
-                broken = f"{value:g} {'breaks' if value == 1 else 'break'} this."
-                lines.append(f"{table.id}.{check.name}: {check.description} {broken}")
+                lines.append(f"{table.id}.{check.name}: {_broken(check, value)}")
     return lines
+
+
+def _broken(check: Check, value: float) -> str:
+    """What was promised, in the contract's words, and what was found instead."""
+    if check.operator == "mustBe" and check.threshold == (0.0,):
+        return f"{check.description} {value:,g} {'breaks' if value == 1 else 'break'} this."
+    return f"{check.description} Measured {value:,g}; needs {check.condition}."
 
 
 def failures(quality: list[QualityResult], tables: Tables, warehouse: Path) -> list[str]:
     """The rules that held a build, one line each. release.judge names every node."""
     lines = _broken_promises(tables, warehouse)
+    asked = {(table.id, c.name): c for table in built(tables) for c in checks(table, tables)}
     for r in quality:
         if r.status not in HELD:
             continue
+        check = asked[r.contract, r.rule]
         said = {
-            "fail": f"{r.value:g}, needs {r.condition}" if r.value is not None else "broken",
+            "fail": check.description if r.value is None else _broken(check, r.value),
             "error": "could not run or returned no number, so nothing was judged",
             "not_evaluated": f"no row has a value in {r.column}, so nothing was judged",
         }[r.status]
         if r.rule == "values_are_read" and r.status == "fail":
             said = "; ".join(unreadable(warehouse, tables[r.contract]))
-        lines.append(f"{r.contract}.{r.rule} ({r.dimension}): {said}")
+        lines.append(f"{r.contract}.{r.rule}: {said}")
     return lines

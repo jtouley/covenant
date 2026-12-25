@@ -1,0 +1,234 @@
+"""What the generated models do with rows made by hand, in DuckDB and without dbt."""
+
+import re
+
+import duckdb
+import pytest
+import yaml
+from conftest import columns, custom
+
+from covenant.contracts import ContractError
+from covenant.generate import Resolver, model_sql, raw_sql
+from covenant.quality import TABLE, checks
+
+
+def run(sql: str, rows: dict[str, str]) -> list[tuple]:
+    """The model's rows, with each model it reads made of `rows`."""
+    con = duckdb.connect()
+    for name, values in rows.items():
+        con.execute(f"create table {name} as from (values {values}")
+    return con.execute(re.sub(r"\{\{ \w+\('(\w+)'\) \}\}", r"\1", sql)).fetchall()
+
+
+def built(shop, name: str) -> str:
+    tables = shop.tables
+    return model_sql(tables[name], Resolver(tables))
+
+
+def int_model(shop, name: str, customs: list, fields: list[str]) -> None:
+    """A model over int_orders. A field is `name TYPE [property=value ...]`."""
+
+    def column(text: str) -> dict:
+        called, kind, *more = text.split()
+        logical = {"DATE": "date", "INTEGER": "integer"}.get(kind, "string")
+        given = [dict(zip(("property", "value"), m.split("=", 1), strict=True)) for m in more]
+        return {"name": called, "physicalType": kind, "logicalType": logical, "description": "d",
+                "customProperties": given}  # fmt: skip
+
+    document = {
+        "apiVersion": "v3.2.0", "kind": "DataContract", "id": name, "version": "1.0.0",
+        "status": "active",
+        "customProperties": [{"property": k, "value": v} for k, v in customs],
+        "schema": [{"name": name, "physicalType": "table", "description": "d",
+                    "properties": [column(f) for f in fields]}],
+    }  # fmt: skip
+    shop.write(f"contracts/models/{name}.odcs.yaml", yaml.safe_dump(document))
+
+
+def keyed(*names: str):
+    """A change that makes these columns a contract's whole primary key."""
+
+    def change(d):
+        for column in columns(d).values():
+            column.pop("primaryKey", None)
+            column.pop("primaryKeyPosition", None)
+        for place, name in enumerate(names, 1):
+            columns(d)[name].update(primaryKey=True, primaryKeyPosition=place, required=True)
+
+    return change
+
+
+ORDERS = "contracts/orders.odcs.yaml"
+INT = [("layer", "intermediate"), ("source", "int_orders")]
+
+
+@pytest.mark.parametrize(
+    ("word", "found"),
+    [
+        ("after", [("before", 10), ("same day", 20), ("too late", None)]),
+        ("on_or_after", [("before", 10), ("same day", 10)]),
+    ],
+)
+def test_an_asof_join_takes_the_first_row_after_or_on_the_day(shop, word, found) -> None:
+    shop.edit(ORDERS, keyed("status", "ordered_on"))
+    asof = {"model": "stg_orders", "equal": ["status"], word: "ordered_on", "key": "ordered_on"}
+    int_model(
+        shop,
+        "int_next",
+        [*INT, ("asofJoin", asof)],
+        ["order_id VARCHAR", "next INTEGER from=stg_orders.amount"],
+    )
+    rows = {
+        "int_orders": "('before', 'a', date '2026-01-01'), ('same day', 'a', date '2026-01-05'), "
+        "('too late', 'a', date '2026-01-09')) t(order_id, status, ordered_on)",
+        "stg_orders": "('a', date '2026-01-05', 10), ('a', date '2026-01-08', 20), "
+        "('b', date '2026-01-02', 99)) t(status, ordered_on, amount)",
+    }
+    assert sorted(run(built(shop, "int_next"), rows)) == found
+
+
+@pytest.mark.parametrize(
+    ("change", "said"),
+    [
+        (keyed("status", "updated_at", "ordered_on"), r"\(missing: updated_at\)"),
+        (
+            lambda d: (
+                keyed("status", "ordered_on")(d),
+                columns(d)["ordered_on"].update(physicalType="TIMESTAMP", logicalType="timestamp"),
+            ),
+            r"compares int_orders.ordered_on, a DATE, with orders.ordered_on, a TIMESTAMP",
+        ),
+    ],
+)
+def test_an_asof_join_that_could_take_the_wrong_row_is_refused(shop, change, said) -> None:
+    shop.edit(ORDERS, change)
+    asof = {"model": "stg_orders", "equal": ["status"], "after": "ordered_on", "key": "ordered_on"}
+    fields = ["order_id VARCHAR", "next INTEGER from=stg_orders.amount"]
+    int_model(shop, "int_next", [*INT, ("asofJoin", asof)], fields)
+    with pytest.raises(ContractError, match=said):
+        built(shop, "int_next")
+
+
+def test_two_foreign_keys_to_one_model_are_told_apart_by_via(shop) -> None:
+    def points_twice(d):
+        for name in ("order_id", "status"):
+            columns(d)[name]["relationships"] = [{"to": "orders.order_id"}]
+
+    shop.edit(ORDERS, keyed("order_id"))
+    shop.edit("contracts/models/int_orders.odcs.yaml", points_twice)
+    taken = "INTEGER from=stg_orders.amount"
+    int_model(shop, "int_two", INT, ["order_id VARCHAR", f"own {taken}"])
+    with pytest.raises(ContractError, match=r"order_id, status of int_orders all reach orders"):
+        built(shop, "int_two")
+    int_model(shop, "int_two", INT, ["order_id VARCHAR", f"own {taken} via=amount"])
+    with pytest.raises(ContractError, match="via amount is no foreign key of int_orders"):
+        built(shop, "int_two")
+    fields = ["order_id VARCHAR", f"own {taken} via=order_id", f"other {taken} via=status"]
+    int_model(shop, "int_two", INT, fields)
+    rows = {
+        "int_orders": "('a', 'b')) t(order_id, status)",
+        "stg_orders": "('a', 1), ('b', 2)) t(order_id, amount)",
+    }
+    assert run(built(shop, "int_two"), rows) == [("a", 1, 2)]
+
+
+def test_a_small_group_is_left_out_of_a_derived_output(shop) -> None:
+    def derived(d):
+        reviewed = {"reason": "sums only", "reviewed": "2026-01-01", "minimumRows": 10}
+        custom(d, "derivedOutput", reviewed)
+
+    shop.edit("contracts/models/fct_daily_sales.odcs.yaml", derived)
+    day = "date '2026-01-0{}', 'placed', 1)"
+    values = ", ".join(["(" + day.format(1)] * 9 + ["(" + day.format(2)] * 10)
+    rows = {"int_orders": f"{values}) t(ordered_on, status, amount)"}
+    found = run(built(shop, "fct_daily_sales"), rows)
+    assert [(str(day), orders) for day, orders, _ in found] == [("2026-01-02", 10)]
+
+
+TIED = """('k', timestamp '2026-01-02', '{}', 1), ('k', timestamp '2026-01-02', '{}', 1),
+('k', timestamp '2026-01-01', 'old', 1)) t(order_id, updated_at, status, amount)"""
+
+
+def test_rows_that_are_equally_late_are_named_and_decided_alike(shop) -> None:
+    tables = shop.tables
+    sql = built(shop, "int_orders").replace('src."ordered_on"', "NULL")
+    first, second = (run(sql, {"stg_orders": TIED.format(*two)}) for two in ("ab", "ba"))
+    assert first == second and first[0][2] == "a"
+    asked = {c.name: c for c in checks(tables["int_orders"], tables)}["latest_is_one_row"]
+
+    def value(rows: str) -> int:
+        con = duckdb.connect()
+        con.execute(f"create table t as select *, null as ordered_on from (values {rows}")
+        return con.execute(asked.sql({TABLE: "t", "stg_orders": "t"})).fetchone()[0]
+
+    assert value(TIED.format("a", "b")) == 1
+    assert value(TIED.format("a", "a")) == 0, "one row sent twice is one row"
+
+
+def test_the_latest_row_of_a_source_that_may_lack_its_key_is_refused(shop) -> None:
+    shop.edit(ORDERS, lambda d: columns(d)["order_id"].pop("required"))
+    with pytest.raises(ContractError, match="latest would take all rows of orders without order_"):
+        built(shop, "int_orders")
+
+
+def typed_orders(shop, kind: str, logical: str) -> str:
+    """The raw model of a file that carries types, whose amount the contract gives this one."""
+
+    def config(d):
+        d["raw"] = {"dir": "base", "read": "typed", "macro": "lake"}
+        d.pop("catalog")
+        d.pop("products")
+
+    def contract(d):
+        keep = [columns(d)["order_id"], columns(d)["amount"]]
+        keep[1].update(physicalType=kind, logicalType=logical, logicalTypeOptions={})
+        d["schema"][0]["properties"] = keep
+        custom(d, "latestBy", "amount")
+        keyed("order_id")(d)
+
+    shop.edit("covenant.yaml", config).edit(ORDERS, contract)
+    return raw_sql(shop.tables["orders"])
+
+
+@pytest.mark.parametrize(
+    ("kind", "logical", "good", "bad"),
+    [
+        ("INTEGER", "integer", "2.0", "1.6"),
+        ("DATE", "date", "timestamp '2026-01-01'", "timestamp '2026-01-01 10:00'"),
+    ],
+)
+def test_a_typed_file_holds_what_its_contract_says_or_stops(shop, kind, logical, good, bad) -> None:
+    sql = typed_orders(shop, kind, logical)
+    assert len(run(sql, {"orders": f"('a', {good}), ('b', null)) t(order_id, amount)"})) == 2
+    with pytest.raises(duckdb.Error, match=f"amount: the file holds a value that is no {kind}"):
+        run(sql, {"orders": f"('a', {bad})) t(order_id, amount)"})
+
+
+def test_the_latest_typed_row_is_decided_by_its_value_and_not_its_text(shop) -> None:
+    sql = typed_orders(shop, "INTEGER", "integer")
+    rows = {"orders": "('a', '9'), ('a', '10')) t(order_id, amount)"}
+    assert run(sql, rows) == [("a", 10)]
+
+
+@pytest.mark.parametrize(
+    ("name", "value"), [("sourceField", "x"), ("missingCodes", ["-"]), ("mayBeAbsent", True)]
+)
+def test_what_reads_a_publishers_text_is_refused_of_a_typed_file(shop, name, value) -> None:
+    typed_orders(shop, "INTEGER", "integer")
+    shop.edit(ORDERS, lambda d: custom(columns(d)["amount"], name, value))
+    shop.edit(ORDERS, lambda d: columns(d)["amount"].pop("required"))
+    with pytest.raises(ContractError, match=f"amount: {name} reads a publisher's text"):
+        _ = shop.tables
+
+
+def test_a_name_sql_keeps_for_itself_is_quoted_for_dbt(shop) -> None:
+    def rename(d):
+        for old, new in (("amount", "order"), ("status", "2nd status")):
+            columns(d)[old].update(name=new, customProperties=[
+                {"property": "sourceField", "value": old}])  # fmt: skip
+
+    shop.edit("contracts/models/int_orders.odcs.yaml", rename)
+    (shop.root / "contracts/models/fct_daily_sales.odcs.yaml").unlink()
+    text = shop.generate()["models/intermediate/int_orders.yml"]
+    quoted = {c["name"] for c in yaml.safe_load(text)["models"][0]["columns"] if c.get("quote")}
+    assert quoted == {"order", "2nd status"}

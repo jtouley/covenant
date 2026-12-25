@@ -2,6 +2,7 @@
 
 import json
 import re
+from pathlib import Path
 
 import pytest
 from conftest import columns, custom
@@ -15,10 +16,21 @@ def raw(change):
     return lambda d: change(d["schema"][0], d)
 
 
+def keyless(d):
+    for column in columns(d).values():
+        column.pop("primaryKey", None)
+        column.pop("primaryKeyPosition", None)
+
+
+def ruled(d, **rule):
+    rule = {"name": "asked", "type": "library", "mustBe": 0, "description": "d", **rule}
+    d["schema"][0]["quality"] = [{"dimension": "accuracy", "severity": "error", **rule}]
+
+
 BROKEN_RAW = [
     (lambda d: columns(d)["amount"].update(physicalType="MONEY"), "'MONEY' is not a DuckDB type"),
     (lambda d: columns(d)["status"].update(logicalType="date"), "does not match physicalType"),
-    (lambda d: columns(d)["amount"].pop("description"), "amount: no description"),
+    (lambda d: columns(d)["amount"].pop("description"), "no description: amount"),
     (lambda d: columns(d)["updated_at"].update(primaryKeyPosition=3), "must run 1, 2"),
     (lambda d: d["customProperties"].pop(), "names its catalogSource and member"),
     (lambda d: custom(d, "catalogSorce", "x"), "unknown customProperties catalogSorce"),
@@ -33,6 +45,34 @@ BROKEN_RAW = [
         "an enum label is empty",
     ),
     (lambda d: d.pop("version"), "does not conform to odcs-json-schema"),
+    (lambda d: columns(d)["status"].update(logicalTypeOptions={"format": "x"}), "status: format"),
+    (lambda d: columns(d)["amount"].update(physicalType="DECIMAL"), "a bare DECIMAL to three"),
+    (lambda d: columns(d)["amount"].update(physicalType="numeric"), "a bare numeric to three"),
+    (lambda d: d["schema"][0].update(physicalType="tabel"), "physicalType tabel is neither table"),
+    (lambda d: custom(columns(d)["status"], "via", "x"), "via goes with from"),
+    (lambda d: custom(columns(d)["status"], "missingCodes", "-"), "status: missingCodes"),
+    (lambda d: custom(columns(d)["status"], "missingCodes", [True]), "status: missingCodes"),
+    (lambda d: custom(columns(d)["status"], "booleanValues", {"true": ["Y"]}), "booleanValues"),
+    (lambda d: (custom(d, "latestBy", "updated_at"), keyless(d)), "latestBy keeps one row per"),
+    (
+        lambda d: (custom(d, "latestBy", "updated_at"), columns(d)["order_id"].pop("required")),
+        "latestBy would take all rows without order_id for one",
+    ),
+    (
+        lambda d: columns(d)["order_id"].update(relationships=[{"to": ["a.b", "a.c"]}]),
+        "a foreign key of several columns is declared on the table",
+    ),
+    (
+        lambda d: d["schema"][0].update(
+            relationships=[{"from": ["orders.order_id", "orders.status"], "to": ["a.b", "c.d"]}]
+        ),
+        "a foreign key goes from columns of orders to as many",
+    ),
+    (lambda d: ruled(d, metric="rowCount", unit="kg"), "a unit is rows or percent"),
+    (
+        lambda d: ruled(d, metric="rowCount", arguments={"validValues": ["a"]}),
+        "rowCount reads no validValues",
+    ),
     (
         lambda d: d["schema"][0].update(quality=[{"metric": "rowCount", "mustBe": 0}]),
         "give a snake_case name or id",
@@ -53,7 +93,20 @@ BROKEN_MODEL = [
     (lambda d: d["customProperties"][0].update(value="gold"), "covenant.yaml has no layer gold"),
     (lambda d: d["customProperties"][3].update(value=["nope"]), "grain names unknown columns"),
     (lambda d: custom(d, "latest", {"key": ["a"]}), "latest gives a key and an order"),
+    (
+        lambda d: custom(d, "latest", {"key": "ordered_on", "order": ["ordered_on"]}),
+        "each a list of columns",
+    ),
+    (lambda d: custom(columns(d)["ordered_on"], "from", "int_orders"), "from names model.column"),
+    (lambda d: custom(columns(d)["ordered_on"], "via", "ordered_on"), "via goes with from"),
+    (lambda d: custom(columns(d)["ordered_on"], "missingCodes", ["-"]), "missingCodes"),
     (lambda d: custom(d, "derivedOutput", {"reason": "x"}), "derivedOutput gives a reason"),
+    (
+        lambda d: custom(
+            d, "derivedOutput", {"reason": "x", "reviewed": "2026-01-01", "minimumRows": 9}
+        ),
+        "derivedOutput gives a reason",
+    ),
     (
         lambda d: (
             custom(
@@ -71,6 +124,43 @@ def test_a_mistake_in_a_model_contract_is_refused(shop, change, said) -> None:
     shop.edit("contracts/models/fct_daily_sales.odcs.yaml", change)
     with pytest.raises(ContractError, match=re.escape(said)):
         _ = shop.tables
+
+
+def test_the_whole_contract_in_the_docs_is_one(shop) -> None:
+    text = (Path(__file__).parents[1] / "docs/contracts.md").read_text()
+    (example,) = [b for b in re.findall(r"```yaml\n(.*?)```", text, re.DOTALL) if "id: visits" in b]
+    shop.write("contracts/visits.odcs.yaml", example)
+    assert shop.tables["visits"].column("seen_on").custom("dateFormat") == "%d/%m/%Y"
+
+
+def test_a_table_is_one_however_it_is_spelt_and_check_says_what_is_none(
+    shop, capsys, monkeypatch
+) -> None:
+    def spelt(d):
+        d["schema"][0]["physicalType"] = "TABLE"
+        d["schema"].append({"name": "exports", "physicalType": "file"})
+
+    shop.edit("contracts/orders.odcs.yaml", spelt).sync()
+    assert "orders" in shop.tables and "exports" not in shop.tables
+    monkeypatch.chdir(shop.root)
+    assert main(["check"]) == 0
+    assert "exports (file)" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("name", ["contracts/more.odcs.yml", "contracts/a/b/more.odcs.yaml"])
+def test_a_contract_no_pattern_takes_in_is_named(shop, name) -> None:
+    shop.write(name, (shop.root / "contracts/orders.odcs.yaml").read_text())
+    with pytest.raises(ContractError, match=f"{name}: no pattern under contracts: takes this"):
+        _ = shop.tables
+
+
+def test_two_contracts_share_no_id_and_no_table(shop) -> None:
+    text = (shop.root / "contracts/orders.odcs.yaml").read_text()
+    shop.write("contracts/again.odcs.yaml", text)
+    with pytest.raises(ContractError) as refused:
+        _ = shop.tables
+    assert "orders.odcs.yaml: contracts/again.odcs.yaml has the id orders too" in str(refused.value)
+    assert "the table is in two contracts" in str(refused.value)
 
 
 def test_every_fault_is_named_at_once(shop) -> None:

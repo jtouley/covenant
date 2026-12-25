@@ -83,7 +83,7 @@ def _generate(args: argparse.Namespace) -> int:
 
 def _check(args: argparse.Namespace) -> int:
     from covenant import environment, skills_sync
-    from covenant.contracts import load_tables
+    from covenant.contracts import left_out, load_tables
     from covenant.generate import generate, sync
     from covenant.lake.reading import never_read
     from covenant.lake.remote import configured
@@ -92,8 +92,8 @@ def _check(args: argparse.Namespace) -> int:
 
     project = _project(args)
     tables = load_tables(project)
-    products = load_products(project, tables)
     drift = sync(project, tables, generate(project, tables), write=False)
+    products = load_products(project, tables)
     problems = [f"{name} is out of date; run covenant generate" for name in drift]
     problems += environment.problems(project.root)
     if project.config.catalog:
@@ -113,6 +113,8 @@ def _check(args: argparse.Namespace) -> int:
     if (project.root / skills_sync.TARGET / "SOURCE.md").is_file():
         stale = skills_sync.sync(project, write=False)
         problems += [f"{name} is out of date; run covenant skills --write" for name in stale]
+    if none := left_out(project):
+        print(f"Not checked, since these are no tables: {', '.join(none)}")
     _say([f"FAIL {line}" for line in problems])
     if not problems:
         print(f"{len(tables)} tables and {len(products)} products hold")

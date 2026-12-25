@@ -9,7 +9,7 @@ from datetime import UTC, datetime
 
 import duckdb
 import pytest
-from conftest import Shop
+from conftest import Shop, columns, custom
 
 from covenant.build import release, run
 from covenant.build.run import BuildFailed, BuildHeld
@@ -88,6 +88,37 @@ def test_a_source_in_parquet_is_built(shop) -> None:
     run.build(shop.project)
     (rows,) = ask(shop, "select count(*), count(amount) from staging.stg_orders")
     assert rows == (73, 73)
+
+
+@pytest.mark.parametrize("tests_per", ["rule", "table"])
+def test_a_reserved_name_builds_and_a_limit_holds_whichever_way_it_is_asked(
+    shop, tests_per
+) -> None:
+    def renamed(d):
+        amount = columns(d)["amount"]
+        amount.update(name="order", logicalTypeOptions={"minimum": 0, "exclusiveMaximum": 400})
+        custom(amount, "sourceField", "amount")
+
+    for name in ("models/int_orders", "models/fct_daily_sales"):
+        (shop.root / f"contracts/{name}.odcs.yaml").unlink()
+    (shop.root / "products/sales.odps.yaml").unlink()
+    shop.edit("contracts/orders.odcs.yaml", renamed)
+    shop.edit("covenant.yaml", lambda d: d.update(tests_per=tests_per)).sync()
+    land(shop, shop.sample)
+    run.build(shop.project)
+    assert ask(shop, 'select count("order") from staging.stg_orders') == [(73,)]
+    land(shop, HEADER + row("Z1", amount="400.00"), "2026-02")
+    with pytest.raises(BuildFailed, match="Every order is below 400. 1 breaks this."):
+        run.build(shop.project)
+
+
+def test_two_rows_equally_late_that_differ_hold_the_build(built) -> None:
+    built.edit("contracts/models/int_orders.odcs.yaml", lambda d: d["customProperties"].pop())
+    by_day = {"key": ["order_id"], "order": ["ordered_on desc"]}
+    built.edit("contracts/models/int_orders.odcs.yaml", lambda d: custom(d, "latest", by_day))
+    built.sync()
+    with pytest.raises(BuildFailed, match="No two rows of one order_id are equally late.*33 break"):
+        run.build(built.project)
 
 
 def test_every_rule_ran_and_the_manifest_holds_its_result(built) -> None:
@@ -177,7 +208,7 @@ def test_one_dbt_test_for_a_table_still_names_each_broken_rule(built) -> None:
         run.build(built.project)
     said = str(failed.value)
     for rule in ("unique_key", "not_null_order_id", "between_amount", "values_are_read"):
-        assert f"orders.{rule} " in said
+        assert f"orders.{rule}: " in said
     assert "orders.unique_updated_at" not in said and "orders.not_null_amount" not in said
     assert served(built) == manifest.build_id != before
 

@@ -1,0 +1,192 @@
+"""What a contract's fields promise of its values, asked of values made by hand."""
+
+import json
+
+import duckdb
+import pytest
+
+from covenant.promises import Part, limits, parts
+
+
+def broken_by(doc: dict, kind: str, value) -> list[str]:
+    """The options a value of this type breaks."""
+    con = duckdb.connect()
+    con.execute(f"create table t as select cast($v as {kind}) as c", {"v": value})
+    return [
+        limit.option
+        for limit in limits(doc, "c", kind)
+        if con.execute(f"select {limit.broken} from t").fetchone()[0]
+    ]
+
+
+@pytest.mark.parametrize(
+    ("logical", "kind", "options", "kept", "breaks"),
+    [
+        ("number", "DOUBLE", {"minimum": 0}, 0, -0.1),
+        ("integer", "INTEGER", {"maximum": 5}, 5, 6),
+        ("number", "DECIMAL(9, 2)", {"exclusiveMinimum": 0}, "0.01", 0),
+        ("number", "DOUBLE", {"exclusiveMaximum": 1}, 0.99, 1),
+        ("number", "DOUBLE", {"multipleOf": 0.1}, 0.3, 0.25),
+        ("integer", "BIGINT", {"multipleOf": 5}, -15, 7),
+        ("string", "VARCHAR", {"minLength": 2}, "ab", "a"),
+        ("string", "VARCHAR", {"maxLength": 2}, "é!", "abc"),
+        ("string", "VARCHAR", {"pattern": "^[a-z]+$"}, "ab", "aB"),
+        ("date", "DATE", {"maximum": "2026-01-31"}, "2026-01-31", "2026-02-01"),
+        ("timestamp", "TIMESTAMP", {"exclusiveMinimum": "2026-01-01"}, "2026-01-02", "2026-01-01"),
+        (
+            "timestamp",
+            "TIMESTAMPTZ",
+            {"minimum": "2026-01-01T02:00+02:00"},
+            "2026-01-01 00:00Z",
+            "2025-12-31 23:59Z",
+        ),
+        ("time", "TIME", {"minimum": "09:30:00"}, "09:30:00", "09:29:59"),
+        ("array", "VARCHAR[]", {"minItems": 1}, ["a"], []),
+        ("array", "JSON", {"maxItems": 1}, "[1]", "[1, 2]"),
+        ("array", "INTEGER[]", {"uniqueItems": True}, [1, 2, None, None], [1, 1]),
+        ("array", "JSON", {"uniqueItems": True}, '["a", "b"]', '["a", "a"]'),
+        ("vector", "FLOAT[]", {"dimensions": 2}, [1, 2], [1, 2, 3]),
+        ("object", "JSON", {"required": ["a"]}, '{"a": 0}', '{"a": null}'),
+        ("object", "STRUCT(b INTEGER)", {"required": ["b"]}, {"b": 2}, {"b": None}),
+        ("object", "JSON", {"minProperties": 2}, '{"a": 1, "b": 1}', '{"a": 1}'),
+        ("object", "MAP(VARCHAR, INTEGER)", {"maxProperties": 1}, {"a": 1}, {"a": 1, "b": 2}),
+    ],
+)
+def test_each_limit_of_the_standard_is_asked_of_a_value(
+    logical, kind, options, kept, breaks
+) -> None:
+    doc = {"logicalType": logical, "logicalTypeOptions": options}
+    assert broken_by(doc, kind, kept) == []
+    assert broken_by(doc, kind, breaks) == list(options)
+    assert broken_by(doc, kind, None) == [], "a missing value is for `required` to judge"
+
+
+def test_what_only_describes_a_value_asks_nothing() -> None:
+    zoned = {"logicalType": "timestamp", "logicalTypeOptions": {"timezone": True}}
+    sized = {"logicalType": "vector", "logicalTypeOptions": {"dimensions": 3}}
+    assert limits(zoned, "c", "TIMESTAMP WITH TIME ZONE") == ()
+    assert limits(sized, "c", "FLOAT[3]") == (), "the type holds it already"
+
+
+@pytest.mark.parametrize(
+    ("logical", "kind", "options", "said"),
+    [
+        ("string", "VARCHAR", {"format": "email"}, "format of a string.*write a pattern"),
+        ("string", "VARCHAR", {"maxLenght": 3}, "maxLenght of a string is not checked"),
+        ("date", "DATE", {"maximum": "tomorrow"}, "tomorrow"),
+        ("number", "DOUBLE", {"minimum": "low"}, "low"),
+        ("object", "STRUCT(a INTEGER)", {"minProperties": 1}, "counted on a JSON or a MAP"),
+    ],
+)
+def test_a_limit_nothing_would_check_is_refused(logical, kind, options, said) -> None:
+    with pytest.raises(ValueError, match=said):
+        limits({"logicalType": logical, "logicalTypeOptions": options}, "c", kind)
+
+
+LABELS = {
+    "name": "reading",
+    "logicalType": "object",
+    "properties": [
+        {
+            "name": "labels",
+            "logicalType": "array",
+            "required": True,
+            "items": {
+                "logicalType": "object",
+                "properties": [
+                    {
+                        "name": "year",
+                        "logicalType": "integer",
+                        "logicalTypeOptions": {"minimum": 1800},
+                    },
+                    {
+                        "name": "colour",
+                        "logicalType": "string",
+                        "required": True,
+                        "enum": [{"value": "red"}, {"value": "white"}],
+                    },
+                ],
+            },
+        }
+    ],
+}
+READING = "STRUCT(labels STRUCT(year INTEGER, colour VARCHAR)[])"
+
+
+def broken_parts(doc: dict, kind: str, sent: str | None) -> set[str]:
+    con = duckdb.connect()
+    con.execute(f"create table t as select cast(cast($v as JSON) as {kind}) as c", {"v": sent})
+
+    def asked(part: Part) -> list[tuple[str, str]]:
+        found = [(limit.option, limit.broken) for limit in part.limits]
+        return found + ([("enum", part.listed)] if part.listed else [])
+
+    return {
+        f"{part.path} {option}"
+        for part in parts(doc, "c", kind)
+        for option, condition in asked(part)
+        if con.execute(f"select {part.broken(condition)} from t").fetchone()[0]
+    }
+
+
+@pytest.mark.parametrize("kind", ["JSON", READING])
+@pytest.mark.parametrize(
+    ("sent", "broken"),
+    [
+        ({"labels": [{"year": 1900, "colour": "red"}, {"year": None, "colour": "white"}]}, set()),
+        ({"labels": []}, set()),
+        (None, set()),
+        ({"labels": None}, {"reading.labels required"}),
+        (
+            {"labels": [{"year": 1900, "colour": "red"}, {"year": 17, "colour": None}]},
+            {"reading.labels[].year minimum", "reading.labels[].colour required"},
+        ),
+        ({"labels": [{"year": 1900, "colour": "blue"}]}, {"reading.labels[].colour enum"}),
+    ],
+)
+def test_the_fields_inside_a_column_keep_their_promises(kind, sent, broken) -> None:
+    assert broken_parts(LABELS, kind, None if sent is None else json.dumps(sent)) == broken
+
+
+def test_a_number_inside_json_has_to_be_one() -> None:
+    sent = json.dumps({"labels": [{"year": "old", "colour": "red"}]})
+    assert broken_parts(LABELS, "JSON", sent) == {"reading.labels[].year type"}
+
+
+def test_a_part_the_type_does_not_have_is_refused() -> None:
+    items = {"name": "c", "logicalType": "array", "items": {"logicalType": "string"}}
+    with pytest.raises(ValueError, match=r"c\[\]: STRUCT\(a INTEGER\) has no such part"):
+        list(parts(items, "c", "STRUCT(a INTEGER)"))
+
+
+def test_the_values_and_keys_of_a_map_are_asked_too() -> None:
+    doc = {
+        "name": "prices",
+        "logicalType": "map",
+        "map": {
+            "key": {"logicalType": "string", "logicalTypeOptions": {"maxLength": 3}},
+            "value": {"logicalType": "number", "logicalTypeOptions": {"minimum": 0}},
+        },
+    }
+    for kind in ("JSON", "MAP(VARCHAR, DOUBLE)"):
+        assert broken_parts(doc, kind, '{"USD": 1}') == set()
+        found = broken_parts(doc, kind, '{"euro": -1}')
+        assert found == {"prices{key} maxLength", "prices{value} minimum"}
+
+
+@pytest.mark.parametrize(
+    ("field", "kind", "said"),
+    [
+        ({"name": "b"}, "STRUCT(a INTEGER)", r"c\.b: STRUCT\(a INTEGER\) has no such part"),
+        ({"name": "a", "unique": True}, "JSON", r"c\.a: unique is checked on a column"),
+        (
+            {"name": "a", "logicalType": "string", "logicalTypeOptions": {"format": "uuid"}},
+            "JSON",
+            r"c\.a: format of a string",
+        ),
+        ({"name": "a"}, "VARCHAR", "a VARCHAR has no parts to describe"),
+    ],
+)
+def test_a_promise_inside_a_column_that_nothing_would_check_is_refused(field, kind, said) -> None:
+    with pytest.raises(ValueError, match=said):
+        list(parts({"name": "c", "logicalType": "object", "properties": [field]}, "c", kind))

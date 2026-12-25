@@ -71,7 +71,7 @@ def test_a_contract_without_a_source_is_enforced_on_hand_written_sql(shop) -> No
 
 def test_a_stray_file_among_generated_models_is_refused(shop) -> None:
     shop.write("transform/models/marts/notes.md", "hello")
-    with pytest.raises(ContractError, match="hand-written file among generated models"):
+    with pytest.raises(ContractError, match="notes.md is written by hand"):
         shop.sync()
 
 
@@ -82,8 +82,13 @@ def test_typed_files_are_read_by_the_projects_macro_latest_row_per_key(shop) -> 
         d.pop("catalog")
         d.pop("products")
 
+    def by_its_own_names(d):
+        custom(d, "latestBy", "updated_at")
+        for column in columns(d).values():
+            column.pop("customProperties", None)
+
     shop.edit("covenant.yaml", typed)
-    shop.edit("contracts/orders.odcs.yaml", lambda d: custom(d, "latestBy", "updated_at"))
+    shop.edit("contracts/orders.odcs.yaml", by_its_own_names)
     shop.edit(
         "contracts/models/int_orders.odcs.yaml",
         lambda d: d["customProperties"][1].update(value="base_orders"),
@@ -96,39 +101,15 @@ def test_typed_files_are_read_by_the_projects_macro_latest_row_per_key(shop) -> 
     assert not any("pinned_files" in name for name in files)
 
 
-def test_joins_follow_foreign_keys_and_asof_dates(shop) -> None:
-    from covenant.generate import Resolver, model_sql
-
-    shop.write(
-        "contracts/models/int_order_days.odcs.yaml",
-        """
-apiVersion: v3.2.0
-kind: DataContract
-id: int_order_days
-version: 1.0.0
-status: active
-customProperties:
-- {property: layer, value: intermediate}
-- {property: source, value: int_orders}
-- property: asofJoin
-  value: {model: stg_orders, equal: [status], on_or_after: ordered_on, key: ordered_on}
-schema:
-- name: int_order_days
-  physicalType: table
-  description: d
-  properties:
-  - {name: order_id, physicalType: VARCHAR, logicalType: string, required: true, description: d}
-  - name: next_order
-    physicalType: VARCHAR
-    logicalType: string
-    description: d
-    customProperties: [{property: from, value: stg_orders.order_id}]
-""",
-    )
-    tables = shop.tables
-    sql = model_sql(tables["int_order_days"], Resolver(tables))
-    assert 'asof join (select "status" AS "__key1", "ordered_on" AS "__key2"' in sql
-    assert 'src."status" = j1."__key1" and src."ordered_on" <= j1."__key2"' in sql
+def test_a_file_no_contract_made_is_refused_wherever_it_lies(shop) -> None:
+    shop.write("transform/models/calendar/days.csv", "day\n2026-01-01\n")
+    with pytest.raises(ContractError, match="calendar/days.csv is written by hand"):
+        shop.sync()
+    calendar = {"calendar": {"model": "days", "schema": "calendar", "columns": {"day": "DATE"}}}
+    shop.edit("covenant.yaml", lambda d: d.update(references=calendar)).sync()
+    shop.write("transform/models/calendar/more.csv", "day\n2026-01-01\n")
+    with pytest.raises(ContractError, match="calendar/more.csv is written by hand"):
+        shop.sync()
 
 
 VIEWS = """
@@ -154,10 +135,17 @@ def test_a_configured_view_renames_fills_and_keeps_the_latest(shop) -> None:
     files = with_views(shop).generate()
     sql = files["models/staging/generated/stg_open_orders.sql"]
     assert '"order_id" AS "id"' in sql and 'coalesce("status", \'placed\') AS "status"' in sql
-    assert 'partition by "order_id" order by "updated_at" desc nulls last) = 1' in sql
+    assert 'partition by "order_id" order by "updated_at" desc nulls last\n' in sql
     entry = model(files, "models/staging/generated/_views.yml")
     assert entry["columns"][0]["data_tests"] == ["unique", "not_null"]
     assert {"accepted_values"} == set(entry["columns"][2]["data_tests"][1])
+
+
+def test_a_view_of_the_latest_rows_names_the_key_it_may_lack(shop) -> None:
+    shop.edit("contracts/orders.odcs.yaml", lambda d: columns(d)["order_id"].pop("required"))
+    shop.edit("contracts/models/int_orders.odcs.yaml", lambda d: d["customProperties"].pop())
+    with pytest.raises(ContractError, match="list it under not_null"):
+        with_views(shop).generate()
 
 
 @pytest.mark.parametrize(

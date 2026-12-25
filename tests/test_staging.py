@@ -23,6 +23,33 @@ READS = [
     ("DATE", "date", {}, "2026-02-30", None),
     ("INTEGER", "integer", {"missingCodes": ["-99"]}, "-99", None),
     ("JSON", "object", {}, '{"a": 1}', '{"a": 1}'),
+    ("DOUBLE", None, {}, "nan", None),
+    ("DOUBLE", None, {}, "1_000", None),
+    ("FLOAT", "number", {}, "1e39", None),
+    ("FLOAT", "number", {}, "1.5", 1.5),
+    # A year has four digits where its layout says %Y, and no word is a date.
+    ("DATE", "date", {}, "26-01-02", None),
+    ("DATE", "date", {}, "epoch", None),
+    ("DATE", "date", {"dateFormat": "%d/%m/%Y"}, "02/01/26", None),
+    ("DATE", "date", {"dateFormat": "%d/%m/%y"}, "02/01/26", dt.date(2026, 1, 2)),
+    ("TIMESTAMP", "timestamp", {}, "2026-01-02 10:00", dt.datetime(2026, 1, 2, 10)),
+    ("TIMESTAMP", "timestamp", {}, "2026-01-02T10:00:00Z", dt.datetime(2026, 1, 2, 10)),
+    ("TIMESTAMP", "timestamp", {}, "2026-01-02T10:00:00+02:00", None),
+    ("TIMESTAMP", "timestamp", {}, "2026-01-02 10:00 PM", None),
+    ("TIMESTAMP", "timestamp", {}, "infinity", None),
+    ("TIME", "time", {}, "10:00:00", dt.time(10)),
+    ("TIME", "time", {}, "10:00:00+02", None),
+    # Every part of a list or an object is read as a value of its own would be.
+    ("INTEGER[]", "array", {}, "[1, 2.0, null]", [1, 2, None]),
+    ("INTEGER[]", "array", {}, "[1, 1.5]", None),
+    ("INTEGER[]", "array", {}, '[1, "n/a"]', None),
+    ("INTEGER[2]", "array", {}, "[1, 2, 3]", None),
+    ("STRUCT(w INTEGER, d DATE[])", "object", {}, '{"w": 3}', {"w": 3, "d": None}),
+    ("STRUCT(w INTEGER, d DATE[])", "object", {}, '{"d": ["26-01-02"]}', None),
+    ("STRUCT(w INTEGER, d DATE[])", "object", {}, '{"w": 3, "h": 7}', None),
+    ("STRUCT(w INTEGER, d DATE[])", "object", {}, "[1]", None),
+    ("MAP(VARCHAR, BOOLEAN)", "object", {}, '{"a": true}', {"a": True}),
+    ("MAP(VARCHAR, BOOLEAN)", "object", {}, '{"a": "yes"}', None),
 ]
 
 
@@ -32,6 +59,8 @@ def test_text_is_read_as_its_type_or_left_empty(shop, type_, logical, says, text
         amount = columns(d)["amount"]
         amount.update(physicalType=type_, logicalType=logical, required=False)
         amount.pop("logicalTypeOptions")
+        if logical is None:
+            amount.pop("logicalType")
         for key, value in says.items():
             custom(amount, key, value)
 

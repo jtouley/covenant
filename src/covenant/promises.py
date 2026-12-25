@@ -1,0 +1,240 @@
+"""What a contract's own fields promise of a column's values, as SQL that is true where one breaks.
+
+A column's logicalTypeOptions limit its values, and `required`, `enum` and the same options under
+`properties`, `items` and `map` limit the parts of a list or an object. Each becomes a condition
+here, and quality.py makes the checks. What this module does not understand is a ValueError that
+names it, so a contract never promises what no build looks at.
+"""
+
+import datetime as dt
+from collections.abc import Iterator, Mapping
+from dataclasses import dataclass
+from typing import Any
+
+import duckdb
+from duckdb.sqltypes import DuckDBPyType
+
+from covenant.column_types import is_nested
+from covenant.sqltext import literal, quote
+
+Doc = Mapping[str, Any]
+
+# Options that describe the values and ask nothing of them.
+DESCRIBES = frozenset(
+    "timezone defaultTimezone elementType distanceMetric embeddingModel embeddingModelVersion "
+    "normalized".split()
+)
+_BOUNDS = {
+    "minimum": ("<", "at least"),
+    "maximum": (">", "at most"),
+    "exclusiveMinimum": ("<=", "above"),
+    "exclusiveMaximum": (">=", "below"),
+}
+# Of a list, a text or an object: how its size is counted, and what is counted.
+_SIZES = {
+    "minLength": ("<", "at least", "characters"),
+    "maxLength": (">", "at most", "characters"),
+    "minItems": ("<", "at least", "items"),
+    "maxItems": (">", "at most", "items"),
+    "dimensions": ("<>", "exactly", "numbers"),
+    "minProperties": ("<", "at least", "fields"),
+    "maxProperties": (">", "at most", "fields"),
+}
+_NUMBERS, _TIMES = ("integer", "number"), ("date", "timestamp", "time")
+_HOLDS = {
+    **dict.fromkeys(_NUMBERS, {*_BOUNDS, "multipleOf"}),
+    **dict.fromkeys(_TIMES, set(_BOUNDS)),
+    "string": {"minLength", "maxLength", "pattern"},
+    "array": {"minItems", "maxItems", "uniqueItems"},
+    "vector": {"dimensions"},
+    "object": {"minProperties", "maxProperties", "required"},
+}
+_ORDER = [*_BOUNDS, *_SIZES, "multipleOf", "pattern", "uniqueItems", "required"]
+# Of a part of a list or an object, what no check is made of.
+_TOLD = ("properties", "items", "map")
+_TOP_ONLY = ("unique", "primaryKey", "relationships", "quality")
+
+
+@dataclass(frozen=True)
+class Limit:
+    option: str
+    broken: str
+    said: str  # completes "Every <column>"
+
+
+@dataclass(frozen=True)
+class Part:
+    """A field or the items inside a column, and what its contract promises of them."""
+
+    path: str
+    values: str  # SQL: a list of every value it has in one row
+    listed: str | None  # the condition of a value its enum does not list
+    limits: tuple[Limit, ...]
+    customs: tuple[str, ...]
+
+    def broken(self, condition: str) -> str:
+        return f"len(list_filter({self.values}, lambda part: {condition})) > 0"
+
+
+def logical_type(doc: Doc, kind: str) -> str:
+    """The contract's logicalType, or the one its DuckDB type has."""
+    if doc.get("logicalType"):
+        return str(doc["logicalType"])
+    known = {"DOUBLE": "number", "FLOAT": "number", "BOOLEAN": "boolean", "DATE": "date"}
+    if kind in known:
+        return known[kind]
+    if kind.endswith("]"):
+        return "array"
+    starts = {"DECIMAL": "number", "TIMESTAMP": "timestamp", "TIME": "time"}
+    starts |= {"STRUCT": "object", "MAP": "object", "JSON": "object"}
+    found = next((logical for start, logical in starts.items() if kind.startswith(start)), None)
+    return found or ("integer" if kind.endswith(("INT", "INTEGER")) else "string")
+
+
+# ------------------------------------------------------------------ one value's limits
+
+
+def _at(given: Any, logical: str, kind: str) -> str:
+    """A bound as SQL of the column's own type."""
+    if logical in _NUMBERS:
+        return repr(float(given))
+    read: Any = {"date": dt.date, "timestamp": dt.datetime, "time": dt.time}[logical]
+    read.fromisoformat(str(given))
+    return f"CAST({literal(str(given))} AS {logical.upper() if kind == 'JSON' else kind})"
+
+
+def _size(option: str, value: str, kind: str) -> str:
+    if option.endswith("Length"):
+        return f"length({value})"
+    if option.endswith("Properties"):
+        if kind != "JSON" and not kind.startswith("MAP"):
+            raise ValueError(f"{option} is counted on a JSON or a MAP column")
+        return f"len(json_keys({value}))" if kind == "JSON" else f"cardinality({value})"
+    return f"json_array_length({value})" if kind == "JSON" else f"len({value})"
+
+
+def _limit(option: str, given: Any, logical: str, value: str, kind: str) -> Limit:
+    if option in _BOUNDS:
+        sign, said = _BOUNDS[option]
+        return Limit(option, f"{value} {sign} {_at(given, logical, kind)}", f"is {said} {given}")
+    if option in _SIZES:
+        sign, said, counted = _SIZES[option]
+        broken = f"{_size(option, value, kind)} {sign} {int(given)}"
+        return Limit(option, broken, f"has {said} {int(given)} {counted}")
+    if option == "multipleOf":
+        share = f"{value} / {float(given)!r}"
+        return Limit(option, f"abs({share} - round({share})) > 1e-9", f"is a multiple of {given}")
+    if option == "pattern":
+        return Limit(option, f"NOT regexp_matches({value}, {literal(given)})", f"matches {given}")
+    if option == "uniqueItems":
+        items = f"json_extract({value}, '$[*]')" if kind == "JSON" else value
+        broken = f"len(list_filter({items}, lambda i: i IS NOT NULL)) <> list_unique({items})"
+        return Limit(option, broken if given else "false", "holds no item twice")
+    lacking = " OR ".join(f"{_field(value, name, kind)} IS NULL" for name in given)
+    return Limit(option, f"{value} IS NOT NULL AND ({lacking})", f"has {', '.join(given)}")
+
+
+def limits(doc: Doc, value: str, kind: str) -> tuple[Limit, ...]:
+    """The condition of each option of a column or a part. A missing value breaks none."""
+    logical = logical_type(doc, kind)
+    options = {k: v for k, v in (doc.get("logicalTypeOptions") or {}).items() if k not in DESCRIBES}
+    if kind.endswith(f"[{options.get('dimensions')}]"):
+        del options["dimensions"]  # the type itself holds it
+    if unknown := sorted(set(options) - _HOLDS.get(logical, set())):
+        hint = ": write a pattern, or a rule" if unknown == ["format"] else ""
+        raise ValueError(f"{', '.join(unknown)} of a {logical} is not checked here{hint}")
+    try:
+        return tuple(
+            _limit(option, options[option], logical, value, kind)
+            for option in sorted(options, key=_ORDER.index)
+        )
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"logicalTypeOptions: {exc}") from None
+
+
+# ----------------------------------------------------------------- the parts of a column
+
+
+# One step down: what it adds to the path, its document, the SQL that takes it from `part`, whether
+# that gives many values, and their type.
+_Step = tuple[str, Doc, str, bool, str]
+
+
+def _field(value: str, name: str, kind: str) -> str:
+    if kind != "JSON":
+        return f"{value}.{quote(name)}"
+    return f"NULLIF(json_extract({value}, {literal(f'$.{quote(name)}')}), 'null')"
+
+
+def _inside(doc: Doc, path: str, values: str, kind: str) -> Iterator[tuple[str, Doc, str, str]]:
+    """Each part one level down: its path, its document, its values and its type."""
+    held = f"list_filter({values}, lambda part: part IS NOT NULL)"
+    if not any(doc.get(told) for told in _TOLD):
+        return
+    if kind != "JSON" and not is_nested(kind):
+        raise ValueError(f"{path}: a {kind} has no parts to describe")
+    down = _in_json(doc) if kind == "JSON" else _in_type(doc, path, kind)
+    for step, part, took, many, of in down:
+        found = f"list_transform({held}, lambda part: {took})"
+        yield f"{path}{step}", part, f"flatten({found})" if many else found, of
+
+
+def _in_json(doc: Doc) -> Iterator[_Step]:
+    for field in doc.get("properties") or []:
+        yield f".{field['name']}", field, _field("part", field["name"], "JSON"), False, "JSON"
+    if items := doc.get("items"):
+        yield "[]", items, "json_extract(part, '$[*]')", True, "JSON"
+    sides = doc.get("map") or {}
+    if key := sides.get("key"):
+        yield "{key}", key, "json_keys(part)", True, "VARCHAR"
+    if value := sides.get("value"):
+        yield "{value}", value, "json_extract(part, '$.*')", True, "JSON"
+
+
+def _in_type(doc: Doc, path: str, kind: str) -> Iterator[_Step]:
+    children = dict(duckdb.type(kind).children)
+    of = {name: str(part) for name, part in children.items() if isinstance(part, DuckDBPyType)}
+    fields = [(str(f["name"]), f) for f in doc.get("properties") or []]
+    steps = [(name, f".{name}", part, _field("part", name, kind)) for name, part in fields]
+    if items := doc.get("items"):
+        steps.append(("child", "[]", items, "part"))
+    for side, part in (doc.get("map") or {}).items():
+        steps.append((side, f"{{{side}}}", part, f"map_{side}s(part)"))
+    for name, step, part, took in steps:
+        if name not in of:
+            raise ValueError(f"{path}{step}: {kind} has no such part")
+        yield step, part, took, not step.startswith("."), of[name]
+
+
+def _part(path: str, doc: Doc, values: str, kind: str) -> Part:
+    if asked := [name for name in _TOP_ONLY if doc.get(name)]:
+        raise ValueError(f"{path}: {', '.join(asked)} is checked on a column, not inside one")
+    value, logical, promised = "part", logical_type(doc, kind), list[Limit]()
+    if kind == "JSON" and not any(doc.get(told) for told in _TOLD):
+        # A value inside JSON has only the type its contract gives it.
+        value, logical = "json_extract_string(part, '$')", logical_type(doc, "VARCHAR")
+        if logical in (*_NUMBERS, *_TIMES):
+            read = "DOUBLE" if logical in _NUMBERS else logical.upper()
+            value = f"TRY_CAST({value} AS {read})"
+            broken = f"part IS NOT NULL AND {value} IS NULL"
+            promised.append(Limit("type", broken, f"is a {logical}"))
+    try:
+        found = limits({**doc, "logicalType": logical}, value, kind)
+    except ValueError as exc:
+        raise ValueError(f"{path}: {exc}") from None
+    if doc.get("required"):
+        found = (Limit("required", "part IS NULL", "is there"), *found)
+    listed = ", ".join(literal(e["value"]) for e in doc.get("enum") or [])
+    outside = f"part IS NOT NULL AND {value} NOT IN ({listed})" if listed else None
+    customs = tuple(str(c["property"]) for c in doc.get("customProperties") or [])
+    return Part(path, values, outside, (*promised, *found) if found else (), customs)
+
+
+def parts(doc: Doc, column: str, kind: str) -> Iterator[Part]:
+    """Every field and item inside a column that its contract describes, at any depth."""
+    pending = [(str(doc["name"]), doc, f"[{column}]", kind)]
+    while pending:
+        path, inner, values, of = pending.pop(0)
+        for found in _inside(inner, path, values, of):
+            yield _part(*found)
+            pending.append(found)

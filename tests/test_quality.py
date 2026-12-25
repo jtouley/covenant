@@ -3,9 +3,9 @@
 import duckdb
 import pytest
 import yaml
-from conftest import Shop, columns
+from conftest import Shop, columns, custom
 
-from covenant.quality import TABLE, checks, dbt_tests, relation, relations
+from covenant.quality import TABLE, checks, dbt_tests, relation, relations, unreadable
 
 
 @pytest.fixture
@@ -43,7 +43,8 @@ def test_a_tables_promises_are_checked_as_dbts_own_tests_would(linked) -> None:
     assert value("not_null_order_id") == 1
     assert value("unique_status") == 1  # two placed; a null is no repeat
     assert value("order_id_in_orders") == 2  # both A3 rows; a null points nowhere
-    assert [asked["unique_key"].judged(v) for v in (0, 1, None)] == ["pass", "fail", "error"]
+    judged = [asked["unique_key"].judged(v) for v in (0, 1, None, float("nan"))]
+    assert judged == ["pass", "fail", "error", "error"]
 
 
 def test_one_test_per_table_holds_the_same_rules_as_one_per_rule(linked) -> None:
@@ -64,3 +65,129 @@ def test_one_test_per_table_holds_the_same_rules_as_one_per_rule(linked) -> None
     )
     linked.edit("covenant.yaml", lambda d: d.update(tests_per="rule"))
     assert len(written()) == len(bundled) > len(together)
+
+
+def measured(shop: Shop, name: str, rows: str) -> dict[str, float | str]:
+    """Each check of a table on rows made by hand: its number, or the error it stops with."""
+    tables = shop.tables
+    con = duckdb.connect()
+    con.execute(f"create table held as from (values {rows}")
+    found: dict[str, float | str] = {}
+    for check in checks(tables[name], tables):
+        try:
+            row = con.execute(check.sql({TABLE: "held", "stg_orders": "held"})).fetchone()
+            found[check.name] = row[0] if row else "no row"
+        except duckdb.Error as exc:
+            found[check.name] = str(exc)
+    return found
+
+
+INT = "contracts/models/int_orders.odcs.yaml"
+
+
+def test_every_limit_and_every_field_inside_becomes_a_check(shop) -> None:
+    def limited(d):
+        found = columns(d)
+        found["status"]["logicalTypeOptions"] = {"maxLength": 6, "pattern": "^[a-z]+$"}
+        found["ordered_on"]["logicalTypeOptions"] = {"maximum": "2026-12-31"}
+        field = {
+            "name": "city",
+            "logicalType": "string",
+            "required": True,
+            "enum": [{"value": "Lyon"}],
+        }
+        found["amount"].update(name="sent_to", physicalType="JSON", logicalType="object",
+                               logicalTypeOptions={}, properties=[field])  # fmt: skip
+        d["customProperties"] = d["customProperties"][:2]
+
+    shop.edit(INT, limited)
+    rows = """('a', date '2026-01-01', 'placed', json '{"city": "Lyon"}'),
+    ('b', date '2027-01-01', 'Shipped', json '{}'),
+    ('c', date '2026-01-01', 'sent', json '{"city": "Oslo"}')
+    ) t(order_id, ordered_on, status, sent_to)"""
+    found = measured(shop, "int_orders", rows)
+    assert found["max_length_status"] == found["pattern_status"] == 1
+    assert found["maximum_ordered_on"] == 1
+    assert found["inside_sent_to__city"] == found["enum_sent_to__city"] == 1
+
+
+def test_a_key_of_several_columns_is_looked_up_whole(shop) -> None:
+    pair = {
+        "from": ["int_orders.order_id", "int_orders.status"],
+        "to": ["orders.order_id", "orders.status"],
+    }
+    shop.edit(INT, lambda d: d["schema"][0].update(relationships=[pair]))
+    tables = shop.tables
+    asked = {c.name: c for c in checks(tables["int_orders"], tables)}["order_id_status_in_orders"]
+    con = duckdb.connect()
+    con.execute("create table parent as from (values ('a', 'x'), ('b', 'y')) t(order_id, status)")
+    rows = "('a', 'x'), ('a', 'y'), ('c', null)) t(order_id, status)"
+    con.execute(f"create table child as from (values {rows}")
+    sql = asked.sql({TABLE: "child", "stg_orders": "parent"})
+    assert con.execute(sql).fetchone() == (1,), (
+        "('a', 'y') is no order; a part missing points nowhere"
+    )
+
+
+def ruled(shop: Shop, **rule) -> dict[str, float | str]:
+    rule = {"name": "asked", "description": "d", "dimension": "accuracy", "severity": "error",
+            "mustBe": 0, **rule}  # fmt: skip
+    shop.edit(INT, lambda d: columns(d)["status"].update(quality=[rule]))
+    rows = "('a', 'placed'), ('b', 'PLACED'), ('c', 'lost')) t(order_id, status)"
+    return measured(shop, "int_orders", rows)
+
+
+def test_valid_values_and_a_pattern_are_both_held(shop) -> None:
+    both = {"validValues": ["placed", "PLACED"], "pattern": "[a-z]+"}
+    assert ruled(shop, metric="invalidValues", arguments=both)["asked"] == 2
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "select amount from (select 1 as amount from {object}) where false",
+        "select cast('nan' as double) from {object} limit 1",
+        "select sum(1) from {object} where false",
+    ],
+)
+def test_a_rule_that_measures_nothing_is_never_a_pass(shop, query) -> None:
+    rule = {"name": "asked", "type": "sql", "description": "d", "dimension": "accuracy",
+            "severity": "error", "mustBe": 0, "query": query}  # fmt: skip
+    shop.edit(INT, lambda d: d["schema"][0].update(quality=[rule]))
+    tables = shop.tables
+    (check,) = [c for c in checks(tables["int_orders"], tables) if c.name == "asked"]
+    con = duckdb.connect()
+    con.execute("create table t as select 'a' as order_id")
+    with pytest.raises(duckdb.Error, match="no number"):
+        con.execute(check.broken_sql().replace("{object}", "t"))
+
+
+def test_a_private_sources_values_are_counted_and_not_shown(shop, tmp_path) -> None:
+    warehouse = tmp_path / "w.duckdb"
+    with duckdb.connect(str(warehouse)) as con:
+        con.execute("create schema raw")
+        fields = "order_id, updated_at, ordered_on, status, amount"
+        con.execute(
+            "create table raw.orders as "
+            "select *, '2026-01' as _period, 'x' as _raw_sha256 from (values "
+            f"('a', '2026-01-01 10:00', '2026-01-01', 'placed', 'secret')) t({fields})"
+        )
+    (shown,) = unreadable(warehouse, shop.tables["orders"])
+    assert "amount: 1 value(s), such as 'secret', first in 2026-01" in shown
+    shop.edit("catalog/shop-orders.yaml", lambda d: d.update(access="private"))
+    (counted,) = unreadable(warehouse, shop.tables["orders"])
+    assert "amount: 1 value(s), first in 2026-01" in counted and "secret" not in counted
+
+
+def test_a_tolerated_value_is_only_warned_of(shop) -> None:
+    def tolerant(d):
+        columns(d)["amount"].pop("required")
+        custom(columns(d)["amount"], "tolerateUnreadable", "the shop writes n/a by hand")
+
+    shop.edit("contracts/orders.odcs.yaml", tolerant)
+    tables = shop.tables
+    found = {c.name: c for c in checks(tables["orders"], tables)}
+    assert found["values_are_read"].severity == "error"
+    assert found["values_are_read_tolerated"].severity == "warning"
+    assert "amount" in found["values_are_read_tolerated"].query
+    assert "amount" not in found["values_are_read"].query

@@ -10,6 +10,10 @@ From QuantFlux's staging.py, itself ported from health-data-registry's.
 """
 
 import re
+from collections.abc import Mapping, Sequence
+
+import duckdb
+from duckdb.sqltypes import DuckDBPyType
 
 from covenant.contracts import Column, Table
 from covenant.sqltext import literal, quote
@@ -20,7 +24,18 @@ from covenant.sqltext import literal, quote
 _NUMBER = "[-+]?([0-9]{1,30}([.][0-9]*)?|[.][0-9]+)([eE][-+]?[0-9]{1,2})?"
 _WHOLE = "[-+]?[0-9]{1,30}([.]0*)?"
 _ISO_DATE = "%Y-%m-%d"
-_INTEGERS = re.compile(r"U?(TINY|SMALL|BIG|HUGE)INT|U?INTEGER")
+# Dates and times likewise. DuckDB's casts read 'epoch', '26-01-02' as the year 26, and 10:00 out
+# of '10:00 PM'. A type without a zone also drops the one it is sent, and with it the moment: only
+# UTC, which changes nothing, is let through.
+_DAY, _CLOCK = "[0-9]{4}[-/][0-9]{1,2}[-/][0-9]{1,2}", "[0-9]{1,2}:[0-9]{2}(:[0-9]{2}([.][0-9]*)?)?"
+_MOMENT = f"{_DAY}([T ]{_CLOCK}( ?(Z|UTC|[-+]00(:?00)?))?)?"
+_WRITTEN = (
+    (re.compile(r"U?(TINY|SMALL|BIG|HUGE)INT|U?INTEGER"), _WHOLE),
+    (re.compile(r"FLOAT|DOUBLE|DECIMAL.*"), _NUMBER),
+    (re.compile(r"TIMESTAMP(_S|_MS|_NS)?"), _MOMENT),
+    (re.compile(r"TIMESTAMP WITH TIME ZONE"), "[0-9]{4}[-/].*"),
+    (re.compile(r"TIME(_NS)?"), _CLOCK),
+)
 # Text these types always read, asked first: a cast to a wide DECIMAL is far slower.
 _PLAIN = {
     "BIGINT": "[0-9]{1,18}",
@@ -35,8 +50,9 @@ _EXPECTED = {
     "integer": "a whole number",
     "number": "a number",
     "date": "a date",
-    "boolean": "a known flag",
+    "boolean": "a flag that booleanValues lists",
     "timestamp": "a date and time",
+    "time": "a time of day",
 }
 
 
@@ -51,33 +67,85 @@ def _text(column: Column) -> str:
 def typed(column: Column) -> str:
     """The typed read of one publisher field, empty where the text does not fit."""
     raw, kind = _text(column), column.kind
-    if kind == "VARCHAR":
-        return raw
     if kind == "BOOLEAN":
-        values = column.custom("booleanValues") or {"true": ["true"], "false": ["false"]}
-        true, false = (
-            ", ".join(literal(str(v)) for v in values[flag]) for flag in ("true", "false")
-        )
-        return f"CASE WHEN {raw} IN ({true}) THEN true WHEN {raw} IN ({false}) THEN false END"
+        return _flag(raw, column.flags)
     if kind == "DATE":
-        layout = literal(column.custom("dateFormat") or _ISO_DATE)
-        return f"CAST(try_strptime({raw}, {layout}) AS DATE)"
+        return _date(raw, column.custom("dateFormat") or _ISO_DATE)
     if column.nested:
         # Lists and objects arrive as JSON text.
         value = f"TRY_CAST({raw} AS JSON)"
-        return value if kind == "JSON" else f"TRY_CAST({value} AS {column.type})"
-    value = raw
-    whole = bool(_INTEGERS.fullmatch(kind))
-    if whole or column.logical in ("integer", "number"):
-        value = f"CASE WHEN regexp_full_match({raw}, {literal(_WHOLE if whole else _NUMBER)})"
-        value += f" THEN {raw} END"
-    read = f"TRY_CAST({value} AS {column.type})"
+        if kind == "JSON":
+            return value
+        return f"CASE WHEN {_fits(value, duckdb.type(kind))} THEN TRY_CAST({value} AS {kind}) END"
+    read = _scalar(raw, kind, column.type)
     if kind != _WIDE:
         return read
     return (
         f"CASE WHEN regexp_full_match({raw}, {literal(_FITS_NARROW)}) "
         f"THEN CAST(TRY_CAST({raw} AS {_NARROW}) AS {column.type}) ELSE {read} END"
     )
+
+
+def _flag(raw: str, flags: Mapping[str, Sequence[object]]) -> str:
+    true, false = (", ".join(literal(str(v)) for v in flags[flag]) for flag in ("true", "false"))
+    return f"CASE WHEN {raw} IN ({true}) THEN true WHEN {raw} IN ({false}) THEN false END"
+
+
+def _date(raw: str, layout: str) -> str:
+    # strptime reads 26 as a year of %Y, and 'epoch' and 'infinity' by any layout.
+    day = f"CAST(try_strptime({raw}, {literal(layout)}) AS DATE)"
+    return f"CASE WHEN year({day}) BETWEEN 1000 AND 9999 AND {raw} NOT ILIKE 'epoch' THEN {day} END"
+
+
+def _scalar(raw: str, kind: str, spelled: str = "") -> str:
+    """Text as a type DuckDB casts to, where it is written as such a value is."""
+    if kind == "VARCHAR":
+        return raw
+    written = next((pattern for types, pattern in _WRITTEN if types.fullmatch(kind)), None)
+    if written:
+        raw = f"CASE WHEN regexp_full_match({raw}, {literal(written)}) THEN {raw} END"
+    read = f"TRY_CAST({raw} AS {spelled or kind})"
+    # 1e39 is a number, and infinity as a FLOAT.
+    return f"CASE WHEN isfinite({read}) THEN {read} END" if kind == "FLOAT" else read
+
+
+_SHAPE = {"list": "ARRAY", "array": "ARRAY", "map": "OBJECT", "struct": "OBJECT"}
+
+
+def _fits(value: str, kind: DuckDBPyType, depth: int = 1) -> str:
+    """Whether a JSON value is one of the type in every part. DuckDB's cast empties an item it
+    cannot read, rounds 1.5 to 2 and drops a field the type does not have."""
+    if kind.id not in _SHAPE:
+        return _is(value, kind)
+    named = dict(kind.children)
+    of = {name: part for name, part in named.items() if isinstance(part, DuckDBPyType)}
+    said = [f"json_type({value}) = '{_SHAPE[kind.id]}'"]
+    if kind.id == "struct":
+        said.append(f"list_has_all([{', '.join(map(literal, of))}], json_keys({value}))")
+        fields = {name: f"json_extract({value}, {literal(f'$.{quote(name)}')})" for name in of}
+        said += [f"({_absent(at)} OR {_fits(at, of[name], depth)})" for name, at in fields.items()]
+    else:
+        path, part = ("$.*", of["value"]) if kind.id == "map" else ("$[*]", of["child"])
+        one = f"v{depth}"
+        wrong = f"NOT ({_absent(one)} OR {_fits(one, part, depth + 1)})"
+        parts = f"json_extract({value}, '{path}')"
+        said.append(f"len(list_filter({parts}, lambda {one}: {wrong})) = 0")
+    if kind.id == "array":
+        said.append(f"json_array_length({value}) = {named['size']}")
+    return f"({' AND '.join(said)})"
+
+
+def _absent(value: str) -> str:
+    return f"coalesce(json_type({value}), 'NULL') = 'NULL'"
+
+
+def _is(value: str, kind: DuckDBPyType) -> str:
+    """Whether a JSON value that is no list or object can be read as the type."""
+    if kind.id == "boolean":
+        return f"json_type({value}) = 'BOOLEAN'"
+    text = f"json_extract_string({value}, '$')"
+    read = _date(text, _ISO_DATE) if kind.id == "date" else _scalar(text, str(kind))
+    return f"({read}) IS NOT NULL"
 
 
 def _problem(column: Column) -> tuple[str, str] | None:
@@ -88,7 +156,8 @@ def _problem(column: Column) -> tuple[str, str] | None:
         empty = f"CASE WHEN regexp_full_match({raw}, {plain}) THEN false ELSE {empty} END"
     if column.required:
         return (
-            "a value is always expected here, and the publisher sent none that can be read",
+            f"a value is always expected here, and the publisher sent none that is "
+            f"{_expected(column)}",
             empty,
         )
     if column.kind == "VARCHAR":
@@ -101,6 +170,14 @@ def _problem(column: Column) -> tuple[str, str] | None:
 
 
 def _expected(column: Column) -> str:
+    if column.nested and column.kind != "JSON":
+        return f"JSON whose every part fits {column.type}"
+    if column.kind.startswith("TIMESTAMP") and "ZONE" not in column.kind:
+        return "a date and time without a zone; a TIMESTAMPTZ column reads one"
+    if column.kind == "DATE":
+        return (
+            f"a date written {column.custom('dateFormat') or '%Y-%m-%d, or as its dateFormat says'}"
+        )
     return _EXPECTED.get(column.logical, f"a {column.type}")
 
 

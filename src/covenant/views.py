@@ -29,7 +29,7 @@ from typing import Any
 
 from covenant.contracts import ORDER, Column, ContractError, Table, Tables
 from covenant.project import NAME, Project, read_yaml
-from covenant.sqltext import literal, quote
+from covenant.sqltext import latest_row, literal, quote
 
 _MODEL_KEYS = {
     *("table", "description", "columns", "drop", "not_null", "match_vars", "latest"),
@@ -75,7 +75,7 @@ def _columns(spec: dict[str, Any], table: Table) -> list[dict[str, Any]]:
     return out
 
 
-def _order(order: list[str], table: Table) -> str:
+def _order(order: list[str], table: Table) -> list[str]:
     parts = []
     for item in order:
         match = ORDER.fullmatch(item)
@@ -83,30 +83,37 @@ def _order(order: list[str], table: Table) -> str:
             raise ContractError(f"order {item!r} is not '<column> [asc|desc] [nulls first|last]'")
         table.column(match[1])
         parts.append(quote(match[1]) + item[len(match[1]) :])
-    return ", ".join(parts)
+    return parts
 
 
 def _check(spec: dict[str, Any], table: Table) -> None:
     if unknown := set(spec) - _MODEL_KEYS:
         raise ContractError(f"unknown keys {sorted(unknown)}")
-    latest = spec.get("latest")
-    if latest is not None and not (
-        isinstance(latest, dict)
-        and set(latest) == {"key", "order"}
-        and latest["key"]
-        and latest["order"]
-    ):
-        raise ContractError("latest takes exactly a key and an order")
-    if spec.get("retracted") and not latest:
+    if spec.get("retracted") and not spec.get("latest"):
         raise ContractError("retracted needs latest: the latest record decides")
     if spec.get("materialized") and not spec.get("materialized_why"):
         raise ContractError("materialized needs materialized_why")
     named = [*(spec.get("not_null") or []), *(spec.get("match_vars") or {})]
     named += [spec["retracted"]] if spec.get("retracted") else []
-    for name in [*named, *(latest or {}).get("key", [])]:
+    for name in named:
         table.column(name)
+    _check_latest(spec, table)
     if not str(spec.get("description") or "").strip():
         raise ContractError("a view has a description")
+
+
+def _check_latest(spec: dict[str, Any], table: Table) -> None:
+    latest = spec.get("latest")
+    if latest is None:
+        return
+    if not isinstance(latest, dict) or set(latest) != {"key", "order"} or not all(latest.values()):
+        raise ContractError("latest takes exactly a key and an order")
+    for name in latest["key"]:
+        if not table.column(name).required and name not in (spec.get("not_null") or []):
+            raise ContractError(
+                f"latest would take all rows without {name} for one, and keep one: list it under "
+                "not_null"
+            )
 
 
 def view_sql(spec: dict[str, Any], table: Table, columns: list[dict[str, Any]], head: str) -> str:
@@ -130,9 +137,9 @@ def view_sql(spec: dict[str, Any], table: Table, columns: list[dict[str, Any]], 
     if where:
         lines.append("where " + "\n  and ".join(where))
     if latest := spec.get("latest"):
-        over = f"partition by {', '.join(map(quote, latest['key']))} "
-        over += f"order by {_order(latest['order'], table)}"
-        kept = f"qualify row_number() over ({over}) = 1"
+        named = {*latest["key"], *(item.partition(" ")[0] for item in latest["order"])}
+        rest = [quote(c.name) for c in table.columns if c.name not in named]
+        kept = latest_row(map(quote, latest["key"]), _order(latest["order"], table), rest)
         if spec.get("retracted"):
             kept += f" and not coalesce({quote(spec['retracted'])}, false)"
         lines.append(kept)

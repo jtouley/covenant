@@ -3,7 +3,6 @@
 import subprocess
 
 import pytest
-from pydantic import ValidationError
 
 from covenant import lint
 from covenant.lint import boundary
@@ -90,7 +89,7 @@ def test_a_workaround_names_its_issue_its_reason_and_what_it_does(shared, missin
     entry = {"issue": 7, "reason": "no contract rule for primes", "kinds": ["rules"]}
     del entry[missing]
     shared.edit("covenant.yaml", lambda d: d.update(workarounds={"a.py": entry}))
-    with pytest.raises(ValidationError, match=missing):
+    with pytest.raises(ValueError, match=rf"^covenant.yaml: workarounds.a.py.{missing}: Field"):
         _ = shared.project
 
 

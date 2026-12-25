@@ -75,6 +75,7 @@ rules:
       - "**customProperties[asofJoin].**"
       - "**customProperties[derivedOutput].**"
       - "schema[*].properties[*].customProperties[from].**"
+      - "schema[*].properties[*].customProperties[via].**"
       - "schema[*].properties[*].customProperties[expression].**"
   - class: terms
     paths:

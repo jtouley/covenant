@@ -6,6 +6,7 @@ contracts, never a branch in the library. Unknown keys are refused, so a typo is
 
 import json
 import os
+import re
 from importlib import import_module, metadata
 from importlib.resources import files
 from pathlib import Path
@@ -13,14 +14,51 @@ from typing import Annotated, Any, Literal, get_args
 from urllib.parse import unquote, urlsplit
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationError, model_validator
 
-# libyaml's safe loader where PyYAML has it, as its wheels do: the same rules, much faster.
-_LOADER: Any = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
 CONFIG_FILE = "covenant.yaml"
 NAME = r"^[a-z][a-z0-9_]*$"
 Materialized = Literal["view", "table"]
 Share = Annotated[float, Field(gt=0, lt=1)]
+# A folder under models/: names with one slash between them, so none is written in two ways and
+# none leads out of the dbt project.
+
+
+def _folder(text: str) -> str:
+    if not re.fullmatch(r"\w[\w.-]*(/\w[\w.-]*)*", text):
+        raise ValueError(f"{text!r} is no folder below models/, such as staging or base/generated")
+    return text
+
+
+Folder = Annotated[str, AfterValidator(_folder)]
+
+
+# libyaml's safe loader where PyYAML has it, as its wheels do: the same rules, much faster.
+class _Loader(getattr(yaml, "CSafeLoader", yaml.SafeLoader)):  # type: ignore[misc]
+    """YAML as people write it: a key given twice is refused, where PyYAML keeps the last one, and
+    only true and false are flags, as in YAML 1.2, so `off`, `no` and a code `NO` are words."""
+
+    def construct_mapping(self, node: yaml.MappingNode, deep: bool = False) -> dict[Any, Any]:
+        seen: set[tuple[str, str]] = set()
+        for key, _ in node.value:
+            if isinstance(key, yaml.ScalarNode) and key.tag != "tag:yaml.org,2002:merge":
+                if (key.tag, key.value) in seen:
+                    raise yaml.MarkedYAMLError(
+                        problem=f"{key.value} is given twice", problem_mark=key.start_mark
+                    )
+                seen.add((key.tag, key.value))
+        made: dict[Any, Any] = super().construct_mapping(node, deep)
+        return made
+
+
+_BOOL = "tag:yaml.org,2002:bool"
+_Loader.yaml_implicit_resolvers = {
+    first: [(tag, pattern) for tag, pattern in resolvers if tag != _BOOL]
+    for first, resolvers in _Loader.yaml_implicit_resolvers.items()
+}
+_Loader.add_implicit_resolver(
+    _BOOL, re.compile("(true|True|TRUE|false|False|FALSE)$"), list("tTfF")
+)
 
 
 class Strict(BaseModel):
@@ -31,7 +69,7 @@ class RawLayer(Strict):
     """How the models over raw tables (one per raw contract table) are written."""
 
     # null: contract only. The tables are declared and checked, and the project loads them itself.
-    dir: str | None = "staging"
+    dir: Folder | None = "staging"
     schema_: str | None = Field(default="staging", alias="schema")
     prefix: str = "stg_"
     # text: every field arrives as the publisher's text and is typed here, with TRY_CAST.
@@ -55,7 +93,7 @@ class RawLayer(Strict):
 class ModelLayer(Strict):
     """A layer of model contracts. `dir: null` is contract only: dbt builds nothing for it."""
 
-    dir: str | None
+    dir: Folder | None
     schema_: str | None = Field(default=None, alias="schema")
     prefix: str = ""
     materialized: Materialized | None = None
@@ -162,7 +200,7 @@ class Config(Strict):
     catalog: str | None = None
     # A file of configured views (views.py), and the folder of models/ they are written to.
     views: str | None = None
-    views_dir: str = "staging/generated"
+    views_dir: Folder = "staging/generated"
     # The layer the views belong to; unset, the raw one.
     views_layer: str | None = None
     lake: str = "lake"
@@ -240,8 +278,11 @@ class Project:
         path = config or base / CONFIG_FILE
         if not path.is_file():
             raise ValueError(f"no {CONFIG_FILE} in {base}: run this from the project's root")
-        document = read_yaml(path)
-        project = cls(base, Config.model_validate(document))
+        try:
+            settings = Config.model_validate(read_yaml(path))
+        except ValidationError as exc:
+            raise ValueError(f"{path.name}: {_said(exc)}") from None
+        project = cls(base, settings)
         project.config_path = path
         return project
 
@@ -307,9 +348,29 @@ class Project:
             return path.name
 
 
-def read_yaml(path: Path) -> Any:
+def _said(exc: ValidationError) -> str:
+    """What pydantic found, one fault a line, without its links."""
+    return "\n".join(
+        f"{'.'.join(map(str, fault['loc'])) or 'the file'}: "
+        f"{fault['msg'].removeprefix('Value error, ')}"
+        for fault in exc.errors(include_url=False)
+    )
+
+
+def parse_yaml(text: str, name: object) -> Any:
+    """The one reader of YAML. Every fault is a ValueError that names the file and the line."""
     try:
-        return yaml.load(path.read_text(encoding="utf-8"), Loader=_LOADER)  # noqa: S506 - a safe one
+        return yaml.load(text, Loader=_Loader)  # noqa: S506 - a safe one
     except yaml.MarkedYAMLError as exc:
         at = f", line {exc.problem_mark.line + 1}" if exc.problem_mark else ""
-        raise ValueError(f"{path} is not valid YAML{at}: {exc.problem}") from None
+        raise ValueError(f"{name} is not valid YAML{at}: {exc.problem}") from None
+    except yaml.YAMLError as exc:  # a character YAML does not allow
+        raise ValueError(f"{name} is not valid YAML: {str(exc).splitlines()[0]}") from None
+
+
+def read_yaml(path: Path) -> Any:
+    try:
+        text = path.read_text(encoding="utf-8")
+    except UnicodeDecodeError as exc:
+        raise ValueError(f"{path} is not UTF-8 text: {exc.reason} at byte {exc.start}") from None
+    return parse_yaml(text, path)

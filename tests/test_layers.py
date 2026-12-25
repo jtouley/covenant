@@ -5,6 +5,7 @@ import pytest
 from covenant.contracts import ContractError
 
 INT = "contracts/models/int_orders.odcs.yaml"
+INT_X = "intermediate/int_x"
 
 
 def allow(d):
@@ -14,10 +15,14 @@ def allow(d):
 @pytest.mark.parametrize(
     ("file", "sql", "said"),
     [
-        ("intermediate/int_x", "select * from {{ ref('fct_daily_sales') }}", "the later layer"),
-        ("intermediate/int_x", "select * from {{ source('raw', 'orders') }}", "reads the lake"),
+        (INT_X, "select * from {{ ref('fct_daily_sales') }}", "the later layer"),
+        (INT_X, "select * from {{ source('raw', 'orders') }}", "reads the lake"),
         ("marts/fct_x", "select * from {{ ref('int_orders') }}", "is in marts and has no contract"),
         ("elsewhere/x", "select 1", "is in no layer's folder"),
+        (INT_X, "select * from marts.fct_daily_sales", "reads marts.fct_daily_sales by its"),
+        (INT_X, 'select 1 from a join "raw"."orders" b', "reads raw.orders by its"),
+        (INT_X, "select '--', * from {{ ref('fct_daily_sales') }}", "the later layer"),
+        (INT_X, "select 1 from {{ ref(which) }}", "the model's name inside ref"),
     ],
 )  # fmt: skip
 def test_hand_written_sql_cannot_go_round_the_layers(shop, file, sql, said) -> None:
@@ -27,7 +32,12 @@ def test_hand_written_sql_cannot_go_round_the_layers(shop, file, sql, said) -> N
 
 
 def test_what_the_layers_allow_passes_and_comments_do_not_count(shop) -> None:
-    sql = "-- not {{ ref('fct_daily_sales') }}\nselect * from {{ ref('stg_orders') }}"
+    sql = """
+    -- not {{ ref('fct_daily_sales') }}, nor marts.fct_daily_sales: it isn't read
+    {# from raw.orders #}
+    select extract(year from src.updated_at) as "from" from {{ ref('stg_orders', v=1) }} as src
+    where src.status is distinct from src.order_id
+    """
     shop.edit("covenant.yaml", allow).write("transform/models/intermediate/int_x.sql", sql)
     shop.generate()
 
