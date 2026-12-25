@@ -13,15 +13,17 @@ from typing import Any
 
 import httpx2
 import pytest
+from huggingface_hub.hf_api import RepoFile, RepoFolder
 
 from covenant.cli import main
 from covenant.lake import huggingface, remote
 from covenant.lake.huggingface import HuggingFace
-from covenant.lake.remote import NotPrivate, RemoteError, pull, push
+from covenant.lake.remote import AnotherLedger, NotPrivate, RemoteError, pull, push
 from covenant.project import Dataset, Remote
 
 ORDERS = Dataset(sources=["shop-orders"])
 RECORDS = Dataset(files=["eval/**/*", "builds/serving_log.jsonl"])
+LEDGER = Dataset(fixed=["ledger/**/*.json"])
 REPO = "owner/shop-lake-orders"
 
 
@@ -52,6 +54,15 @@ class Api:
 
     def list_repo_files(self, repo: str, repo_type: str, revision: str) -> list[str]:
         return sorted(self.states[repo, revision])
+
+    def list_repo_tree(self, repo: str, repo_type: str, revision: str, recursive: bool) -> Any:
+        assert recursive is True
+        yield RepoFolder(path="ledger", oid="0" * 40)
+        for name, body in self.states[repo, revision].items():
+            sha = hashlib.sha256(body).hexdigest()
+            lfs = {"oid": sha, "size": len(body), "pointerSize": 1} if len(body) > 99 else None
+            git = hashlib.sha1(b"blob %d\0" % len(body) + body, usedforsecurity=False).hexdigest()
+            yield RepoFile(path=name, size=len(body), oid="1" * 40 if lfs else git, lfs=lfs)
 
     def create_commit(
         self, repo: str, operations: list[Any], parent_commit: str, **more: Any
@@ -285,6 +296,51 @@ def test_all_files_are_sent_however_many_commits_that_takes(
     assert push(store, tmp_path / "lake", REPO, ORDERS) == len(api.repos[REPO]) == 15
 
 
+def test_a_day_of_a_ledger_goes_whole_or_not_at_all(tmp_path, api, store, monkeypatch) -> None:
+    monkeypatch.setattr(remote, "PER_COMMIT", 1)
+    names = [f"ledger/one/{name}.json" for name in ("intent", "order", "proposal")]
+    for name in names:
+        _write(tmp_path / name, "{}")
+    assert push(store, tmp_path, REPO, LEDGER) == 3
+    assert api.commits == [names]
+    assert push(store, tmp_path, REPO, LEDGER) == 0 and len(api.commits) == 1
+
+
+@pytest.mark.parametrize("other", ["missing", "changed"])
+@pytest.mark.parametrize("size", [1, 200])  # kept in Git, and outside it
+def test_two_ledgers_never_become_one(tmp_path, api, store, other, size) -> None:
+    here, there, fresh = (tmp_path / name for name in ("here", "there", "fresh"))
+    _write(here / "ledger/one/1.json", "a" * size)
+    push(store, here, REPO, LEDGER)
+    held = dict(api.repos[REPO])
+    if other == "changed":
+        _write(there / "ledger/one/1.json", "b" * size)
+    _write(there / "ledger/one/2.json", "c")
+    with pytest.raises(AnotherLedger, match=r"holds 1 file\(s\) under fixed: that this lake lacks"):
+        push(store, there, REPO, LEDGER)
+    assert api.repos[REPO] == held
+    assert pull(store, fresh, REPO, LEDGER) == 1
+    _write(fresh / "ledger/one/2.json", "c")
+    assert push(store, fresh, REPO, LEDGER) == 1
+
+
+def test_a_ledger_another_machine_went_on_with_meanwhile_is_left_alone(
+    tmp_path, api, store, monkeypatch
+) -> None:
+    _write(tmp_path / "ledger/one/1.json", "{}")
+    listed = api.list_repo_tree
+
+    def meanwhile(*args: Any, **more: Any) -> Any:
+        found = list(listed(*args, **more))
+        api.commits.append(["somebody else's"])
+        return found
+
+    monkeypatch.setattr(api, "list_repo_tree", meanwhile)
+    with pytest.raises(RemoteError, match="412"):
+        push(store, tmp_path, REPO, LEDGER)
+    assert api.repos[REPO] == {}
+
+
 def test_an_accepted_load_stays_accepted_whoever_pushes_last(tmp_path, api, store) -> None:
     one, two = tmp_path / "one", tmp_path / "two"
     raw = _raw(one, "few")
@@ -415,10 +471,11 @@ def test_a_file_that_does_not_belong_is_not_pulled(tmp_path, api, store, name) -
     ],
 )
 def test_files_of_a_source_go_by_its_terms_and_not_by_a_pattern(shop, pattern, said) -> None:
-    held = {"store": "huggingface", "datasets": {"all": {"files": ["eval/**/*", pattern]}}}
-    shop.edit("covenant.yaml", lambda d: d.update(remote=held))
-    with pytest.raises(ValueError, match=said):
-        remote.configured(shop.project)
+    for kind in ("files", "fixed"):
+        held = {"store": "huggingface", "datasets": {"all": {kind: ["eval/**/*", pattern]}}}
+        shop.edit("covenant.yaml", lambda d, held=held: d.update(remote=held))
+        with pytest.raises(ValueError, match=said):
+            remote.configured(shop.project)
 
 
 def test_a_source_whose_terms_bar_a_copy_is_not_sent(shop) -> None:
@@ -439,8 +496,9 @@ def test_the_config_names_each_source_once() -> None:
     twice = {"a": {"sources": ["shop-orders"]}, "b": {"sources": ["shop-orders"]}}
     with pytest.raises(ValueError, match="one dataset only"):
         Remote.model_validate({"store": "huggingface", "datasets": twice})
-    with pytest.raises(ValueError, match="one of the two"):
-        Dataset()
+    for both in ({}, {"sources": ["a"], "files": ["b"]}, {"sources": ["a"], "fixed": ["b"]}):
+        with pytest.raises(ValueError, match="one of the two"):
+            Dataset(**both)
 
 
 def test_push_and_pull_are_commands_that_read_the_config(shop, api, monkeypatch, capsys) -> None:
@@ -455,6 +513,9 @@ def test_push_and_pull_are_commands_that_read_the_config(shop, api, monkeypatch,
     keep(["shop-orders", "gone"])
     assert run("check") == 1 and "no source gone" in capsys.readouterr().err
     keep(["shop-orders"])
+    # Nobody has pushed yet.
+    assert run("pull") == 1 and "covenant push makes the dataset" in capsys.readouterr().err
+    assert run("pull", "--if-there") == 0 and "not there yet" in capsys.readouterr().out
     lake = shop.project.lake()
     _load(lake, "shop-orders", "one")
     _load(lake, "elsewhere", "two")

@@ -331,7 +331,8 @@ def _remote(args: argparse.Namespace) -> int:
     from covenant.lake.remote import run
 
     project = _project(args)
-    for line in run(project, project.lake(), args.command, args.datasets):
+    if_there = args.command == "pull" and args.if_there
+    for line in run(project, project.lake(), args.command, args.datasets, if_there=if_there):
         print(line)
     return 0
 
@@ -420,6 +421,9 @@ def parser() -> argparse.ArgumentParser:
     ):
         c = add(name, _remote, text)
         c.add_argument("datasets", nargs="*", help="only these (default: all)")
+    c.add_argument(
+        "--if-there", action="store_true", help="a dataset nobody has made yet is no fault"
+    )
     c = add("lint", _lint, "Run the code gates every repository passes (default: all)")
     c.add_argument("gates", nargs="*", help="only these, such as complexity or types")
     c.add_argument(

@@ -159,10 +159,12 @@ class Dataset(Strict):
 
     sources: list[str] = []
     files: list[str] = []
+    # Files that are written once and never changed or lost, such as a ledger's.
+    fixed: list[str] = []
 
     @model_validator(mode="after")
     def one_kind(self) -> "Dataset":
-        if bool(self.sources) == bool(self.files):
+        if bool(self.sources) == bool(self.files or self.fixed):
             raise ValueError("a dataset holds sources or files, one of the two")
         return self
 

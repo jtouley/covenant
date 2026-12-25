@@ -13,6 +13,7 @@ from covenant.lake.remote import RemoteError
 try:
     import httpx2
     from huggingface_hub import CommitOperationAdd, HfApi
+    from huggingface_hub.hf_api import RepoFile
 except ImportError as exc:
     raise RemoteError("install the extra first: odcs-covenant[huggingface]") from exc
 
@@ -59,6 +60,15 @@ class HuggingFace:
     def files(self, dataset: str, state: str) -> set[str]:
         with _said(dataset):
             return set(self.api.list_repo_files(dataset, repo_type=KIND, revision=state))
+
+    def ids(self, dataset: str, state: str) -> dict[str, str]:
+        with _said(dataset):
+            tree = self.api.list_repo_tree(dataset, repo_type=KIND, revision=state, recursive=True)
+            return {
+                item.path: item.lfs.sha256 if item.lfs else item.blob_id
+                for item in tree
+                if isinstance(item, RepoFile)
+            }
 
     def commit(self, dataset: str, files: Mapping[str, Path], message: str, after: str) -> str:
         operations = [CommitOperationAdd(name, str(path)) for name, path in files.items()]

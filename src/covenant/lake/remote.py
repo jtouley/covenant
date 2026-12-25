@@ -16,6 +16,8 @@ dataset there holds what: some sources, or some files.
   is found by the store and nothing of either is lost.
 - A log keeps every line of both sides, by the time each was written. A pull does that to this
   lake's logs of files set aside, so a load one machine set aside is read by none.
+- Files under `fixed:` are a ledger: a push is refused when one there is missing here or is another
+  one, since two machines wrote two of them, and all that is new goes in one commit.
 - The record of a load changes once more, when a refused load is accepted. The further one stands.
 - Anything else a pull finds here stays as it is.
 
@@ -52,8 +54,16 @@ class RemoteError(ValueError):
     """The store could not be reached, or refused the request."""
 
 
+class Missing(RemoteError):
+    """The store has no such dataset, or does not show it to this key."""
+
+
 class NotPrivate(ValueError):
     """The dataset could not be shown to be private, so nothing was sent or read."""
+
+
+class AnotherLedger(ValueError):
+    """The dataset's files that never change are not this lake's, so nothing was sent."""
 
 
 class Store(Protocol):
@@ -70,6 +80,10 @@ class Store(Protocol):
         """Whether the store says the dataset is private, and its state."""
 
     def files(self, dataset: str, state: str) -> set[str]: ...
+
+    def ids(self, dataset: str, state: str) -> Mapping[str, str]:
+        """The ID Git gives each file, or the SHA-256 of one that is kept outside Git. Asked only
+        of a dataset that lists files under `fixed:`."""
 
     def commit(self, dataset: str, files: Mapping[str, Path], message: str, after: str) -> str:
         """Add the files in one step and give the new state. Refused if the state is not `after`."""
@@ -133,8 +147,13 @@ def kept(lake: Path, dataset: Dataset) -> tuple[set[str], set[str]]:
     manifests = _under(lake, (f"manifests/{s}/*.json" for s in dataset.sources))
     growing = [f"landing/{s}/*.json" for s in dataset.sources]
     growing += [f"rejected/{s}.jsonl" for s in dataset.sources]
-    fixed = _raw_named(lake, dataset.sources) | manifests
+    fixed = _raw_named(lake, dataset.sources) | manifests | _under(lake, dataset.fixed)
     return fixed, _under(lake, [*growing, *dataset.files])
+
+
+def _listed(name: str, patterns: Iterable[str]) -> bool:
+    # fnmatch's * also crosses folders, as ** does for Path.glob.
+    return any(fnmatch(name, pattern.replace("**/", "")) for pattern in patterns)
 
 
 def _belongs(name: str, dataset: Dataset) -> bool:
@@ -142,10 +161,8 @@ def _belongs(name: str, dataset: Dataset) -> bool:
     if Path(name).is_absolute() or ".." in Path(name).parts:
         return False
     folder, _, rest = name.partition("/")
-    if dataset.files:
-        # fnmatch's * also crosses folders, as ** does for Path.glob.
-        listed = any(fnmatch(name, p.replace("**/", "")) for p in dataset.files)
-        return listed and folder not in OF_SOURCES
+    if dataset.files or dataset.fixed:
+        return _listed(name, [*dataset.files, *dataset.fixed]) and folder not in OF_SOURCES
     if folder == "raw":
         return len(rest) == 64 and rest.isalnum()
     owned = rest.removesuffix(".jsonl") if folder == "rejected" else rest.split("/")[0]
@@ -220,6 +237,27 @@ def _changed(lake: Path, file: str, there: set[str], fetch: Callable[[str], Path
     return lake / file
 
 
+def _is_the_file(path: Path, given: str) -> bool:
+    if not path.is_file():
+        return False
+    body = path.read_bytes()
+    in_git = hashlib.sha1(b"blob %d\0" % len(body) + body, usedforsecurity=False)
+    return given in (in_git.hexdigest(), hashlib.sha256(body).hexdigest())
+
+
+def _refuse_another_ledger(store: Store, lake: Path, name: str, state: str, held: Dataset) -> None:
+    if not held.fixed:
+        return
+    there = {file: given for file, given in store.ids(name, state).items() if _belongs(file, held)}
+    ledger = [file for file in there if _listed(file, held.fixed)]
+    if other := [file for file in ledger if not _is_the_file(lake / file, there[file])]:
+        raise AnotherLedger(
+            f"{name} holds {len(other)} file(s) under fixed: that this lake lacks or has with "
+            "other bytes, so another machine went on without it; nothing was sent. Pull into a "
+            "new lake and go on from there"
+        )
+
+
 def push(store: Store, lake: Path, name: str, dataset: Dataset) -> int:
     """Send what the dataset lacks; how many files were sent. A missing dataset is made even when
     this lake has nothing for it yet, so that a pull finds one."""
@@ -228,6 +266,7 @@ def push(store: Store, lake: Path, name: str, dataset: Dataset) -> int:
         store.create_private(name)
     state = private_state(store, name)
     there = store.files(name, state)
+    _refuse_another_ledger(store, lake, name, state, dataset)
     raw = sorted(file.removeprefix("raw/") for file in fixed - there if file.startswith("raw/"))
     if bad := [why for sha in raw if (why := raw_problem(lake, sha))]:
         raise ValueError(
@@ -241,7 +280,8 @@ def push(store: Store, lake: Path, name: str, dataset: Dataset) -> int:
             if path := _changed(lake, file, there, fetch):
                 sending[file] = path
         sent = 0
-        for batch in _batches(sending):
+        # A push that breaks off never leaves a part of a ledger's day.
+        for batch in [sorted(sending)] if dataset.fixed and sending else _batches(sending):
             _still_private(store, name, sent, "the push")
             files = {file: sending[file] for file in batch}
             state = store.commit(name, files, f"Lake: {len(batch)} files", state)
@@ -255,7 +295,7 @@ def pull(store: Store, lake: Path, name: str, dataset: Dataset) -> int:
     """Add what this lake lacks of the dataset's files, and of the lines of its logs of files set
     aside; how many files changed."""
     if not store.exists(name):
-        raise RemoteError(
+        raise Missing(
             f"{name} is not there, or your key may not read it; nothing was fetched. "
             "covenant push makes the dataset"
         )
@@ -326,9 +366,10 @@ def configured(project: Project) -> Remote:
     if unknown := listed - catalog.keys():
         raise ValueError(f"remote: the catalog has no source {', '.join(sorted(unknown))}")
     for name, held in config.datasets.items():
-        if reached := [pattern for pattern in held.files if _reaches_sources(pattern)]:
+        listed_files = [*held.files, *held.fixed]
+        if reached := [pattern for pattern in listed_files if _reaches_sources(pattern)]:
             raise ValueError(
-                f"remote: {name} lists {', '.join(reached)} under files:, which reaches the files "
+                f"remote: {name} lists {', '.join(reached)} as files, which reaches the files "
                 f"of sources ({', '.join(f'{folder}/' for folder in OF_SOURCES)}). List those "
                 "sources under sources:, so that each one's terms are asked first"
             )
@@ -339,7 +380,7 @@ def configured(project: Project) -> Remote:
 def _reaches_sources(pattern: str) -> bool:
     path = PurePosixPath(pattern)
     if path.is_absolute() or ".." in path.parts or not path.parts:
-        raise ValueError(f"remote: {pattern!r} under files: is not a path inside the lake")
+        raise ValueError(f"remote: {pattern!r} is not a path inside the lake")
     first, more = path.parts[0], len(path.parts) > 1
     return first == "**" or (more and any(fnmatch(folder, first) for folder in OF_SOURCES))
 
@@ -351,8 +392,11 @@ def left_out(lake: Path, config: Remote) -> list[str]:
     return sorted(found - listed)
 
 
-def run(project: Project, lake: Path, action: str, names: Iterable[str] = ()) -> Iterator[str]:
-    """Push or pull the named datasets, all by default; a line for each as it is done."""
+def run(
+    project: Project, lake: Path, action: str, names: Iterable[str] = (), *, if_there: bool = False
+) -> Iterator[str]:
+    """Push or pull the named datasets, all by default; a line for each as it is done. With
+    `if_there`, a dataset nobody has made yet is said to be so, and is no fault."""
     config = configured(project)
     chosen = list(names) or list(config.datasets)
     if unknown := set(chosen) - config.datasets.keys():
@@ -361,7 +405,13 @@ def run(project: Project, lake: Path, action: str, names: Iterable[str] = ()) ->
     owner = config.owner or store.owner()
     move = {"push": push, "pull": pull}[action]
     for name in chosen:
-        done = move(store, lake, f"{owner}/{name}", config.datasets[name])
-        yield f"{name}: {action} {done} file(s)"
+        try:
+            done = move(store, lake, f"{owner}/{name}", config.datasets[name])
+        except Missing:
+            if not if_there:
+                raise
+            yield f"{name}: not there yet, or your key may not read it"
+        else:
+            yield f"{name}: {action} {done} file(s)"
     if action == "push" and (left := left_out(lake, config)):
         yield f"Not kept, as no dataset under remote: lists them: {', '.join(left)}"
