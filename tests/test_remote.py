@@ -6,6 +6,7 @@ From QuantFlux's test_backup.py, with a push from another machine in between fro
 import hashlib
 import json
 import sys
+import traceback
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -162,6 +163,60 @@ def test_a_dataset_not_said_to_be_private_gets_and_gives_nothing(
     assert api.commits == [] and not (lake / "raw" / ("0" * 64)).exists()
 
 
+@pytest.mark.parametrize("move", [push, pull])
+def test_a_dataset_made_public_meanwhile_gets_and_gives_no_more(
+    tmp_path, api, store, monkeypatch, move
+) -> None:
+    monkeypatch.setattr(remote, "PER_COMMIT", 1)
+    full, lake = tmp_path / "full", tmp_path / "lake"
+    for body in ("one", "two"):
+        _load(full, "shop-orders", body)
+    raw = [name for name in remote.kept(full, ORDERS)[0] if name.startswith("raw/")]
+    if move is pull:
+        push(store, full, REPO, ORDERS)
+        lake.mkdir()
+    before, state, asked = len(api.commits), store.state, []
+
+    def made_public(name):
+        asked.append(name)
+        return (len(asked) <= 2, state(name)[1])
+
+    monkeypatch.setattr(store, "state", made_public)
+    with pytest.raises(NotPrivate, match=r"private any more; the pu.* stopped after 1 file"):
+        move(store, full if move is push else lake, REPO, ORDERS)
+    if move is push:
+        (sent,) = api.commits[before:]
+        assert sent[0] in raw
+    else:
+        assert len(list((lake / "raw").iterdir())) == 1 and not (lake / "manifests").exists()
+
+
+def test_a_push_says_when_the_dataset_was_public_at_its_end(
+    tmp_path, api, store, monkeypatch
+) -> None:
+    lake = tmp_path / "lake"
+    _write(lake / "rejected" / "shop-orders.jsonl", "a\n")
+    commit = store.commit
+
+    def then_public(*given):
+        api.private = False
+        return commit(*given)
+
+    monkeypatch.setattr(store, "commit", then_public)
+    with pytest.raises(NotPrivate, match="stopped after 1 file"):
+        push(store, lake, REPO, ORDERS)
+
+
+def test_a_key_with_a_stray_character_is_not_printed(api, store, monkeypatch) -> None:
+    def refused(**_: object) -> None:
+        raise httpx2.LocalProtocolError("Illegal header value b'Bearer hf_madeUp\\n'")
+
+    monkeypatch.setattr(api, "whoami", refused)
+    with pytest.raises(RemoteError, match="stray space or line end in HF_TOKEN") as caught:
+        store.owner()
+    assert "hf_madeUp" not in "".join(traceback.format_exception(caught.value))
+
+
 def test_a_store_that_answers_private_in_words_is_not_believed(store, monkeypatch) -> None:
     monkeypatch.setattr(store, "state", lambda name: ("false", "0"))
     with pytest.raises(NotPrivate):
@@ -302,6 +357,7 @@ def test_a_pull_reads_the_state_it_asked_about(tmp_path, api, store, monkeypatch
     def then_another_push(dataset, state):
         found = files(dataset, state)
         api.repos[REPO][name] = b"new"
+        api.commits.append([name])
         return found
 
     monkeypatch.setattr(store, "files", then_another_push)

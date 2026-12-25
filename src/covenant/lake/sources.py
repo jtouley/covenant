@@ -40,11 +40,14 @@ Get = Callable[[str], RawFetch]
 class Request(Strict):
     """What every request of a source carries besides its URL.
 
-    `secret` holds query parameters added to the request only, never recorded.
+    `secret` holds query parameters added to the request only, never recorded. `keys` are header
+    values that are a key, so that one is known where a publisher repeats it in a link; a header
+    whose own name says so (Authorization, X-Api-Key) need not be listed.
     """
 
     headers: dict[str, str] = {}
     secret: dict[str, str] = {}
+    keys: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

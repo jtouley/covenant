@@ -57,8 +57,12 @@ def request(context: Context) -> Request:
         return {key: context.env[env] for key, env in names.items()}
 
     config = context.config
-    headers = context.headers() | config.headers | filled(config.headers_env)
-    return Request(headers=headers, secret=filled(config.query_env))
+    keys = filled(config.headers_env)
+    return Request(
+        headers=context.headers() | config.headers | keys,
+        secret=filled(config.query_env),
+        keys=tuple(keys.values()),
+    )
 
 
 def bounds(kind: str, day: date) -> tuple[date, date]:

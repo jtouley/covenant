@@ -60,6 +60,7 @@ def load(
         json.dumps(scope, sort_keys=True),
         fingerprint(source.model_dump(mode="json")),
         keep=lambda got: write_raw(lake, got),
+        request=request,
         time_limit_s=crawling.time_limit_s,
         resume_within_s=crawling.resume_within_s,
         started=started,

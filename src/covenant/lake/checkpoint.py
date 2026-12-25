@@ -36,6 +36,7 @@ from pathlib import Path
 from typing import Any
 
 from covenant.lake.fetch import redact_url, requested_url
+from covenant.lake.sources import Request
 from covenant.lake.store import RawFetch, atomic_write
 
 Getter = Callable[[str], RawFetch]
@@ -59,6 +60,7 @@ class Crawl:
     scope: str
     config: str  # a fingerprint of the source's declarations
     keep: Callable[[RawFetch], None]  # save one response's bytes under raw/
+    request: Request = Request()  # whose keys name no unit
     time_limit_s: float | None = None
     resume_within_s: float | None = None
     clock: Callable[[], float] = time.monotonic
@@ -130,8 +132,8 @@ class Crawl:
         def saving(url: str) -> RawFetch:
             # A key never names a unit or an error. Two requests that differ in nothing else are
             # still two units.
-            url = requested_url(url)
-            shown = redact_url(url)
+            url = requested_url(url, self.request)
+            shown = redact_url(url, self.request)
             unit = shown if shown == url else f"{shown} {fingerprint(url)}"
             if (held := self.saved(unit)) is not None:
                 return held

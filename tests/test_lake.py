@@ -4,6 +4,7 @@ import gzip
 import hashlib
 import io
 import json
+import logging
 import zipfile
 import zlib
 from dataclasses import replace
@@ -1015,23 +1016,61 @@ def test_the_count_of_a_whole_load_is_checked_wherever_it_stands(
         ingest.load(ctx, {"period": "snapshot"}, client(pages))
 
 
-def test_a_key_is_sent_and_never_recorded(shop, no_pause, capsys) -> None:
+def holds_no_key(lake, printed, echo: bytes = b"") -> None:
+    """KEY is in no file of the lake but the answer that repeats it, and was not printed."""
+    kept = lake / "raw" / hashlib.sha256(echo).hexdigest()
+    for path in lake.rglob("*"):
+        if path.is_file() and path != kept:
+            assert KEY.encode() not in path.read_bytes(), path
+    assert KEY not in printed.out + printed.err
+
+
+@pytest.fixture
+def told_all(caplog):
+    """Every log line a project that sets logging to INFO gets."""
+    caplog.set_level(logging.INFO)
+    return caplog
+
+
+@pytest.mark.parametrize("name", ["api_key", "appid", "UserID"])
+def test_a_key_is_sent_and_never_recorded(shop, no_pause, capsys, told_all, name) -> None:
     """Neither ours, from the environment, nor the publisher's echo of it in a next link."""
-    api(shop, next={"link": "next"}, query_env={"api_key": "SHOP_KEY"})
+    api(shop, next={"link": "next"}, query_env={name: "SHOP_KEY"})
     with pytest.raises(ValueError, match="needs SHOP_KEY in the environment"):
         ingest.load(given(shop), {"period": "snapshot"}, client({}))
     seen: list[httpx.Request] = []
-    first = page([1], next=f"{URL}?p=2&api_key={KEY}")
-    answers = {f"{URL}?api_key={KEY}": first, f"{URL}?p=2&api_key={KEY}": page([2])}
+    # The echo comes under a name of the publisher's too.
+    first = page([1], next=f"{URL}?p=2&{name}={KEY}&registrationkey={KEY}")
+    answers = {f"{URL}?{name}={KEY}": first, f"{URL}?p=2&{name}={KEY}": page([2])}
     ctx = given(shop, SHOP_KEY=KEY)
     ingest.load(ctx, {"period": "snapshot"}, client(answers, seen))
-    assert all(r.url.params["api_key"] == KEY for r in seen) and len(seen) == 2
-    kept = ctx.lake / "raw" / hashlib.sha256(first).hexdigest()
-    for path in ctx.lake.rglob("*"):
-        if path.is_file() and path != kept:
-            assert KEY.encode() not in path.read_bytes(), path
-    printed = capsys.readouterr()
-    assert KEY not in printed.out + printed.err
+    assert all(r.url.params[name] == KEY for r in seen) and len(seen) == 2
+    holds_no_key(ctx.lake, capsys.readouterr(), first)
+    assert KEY not in told_all.text
+
+
+@pytest.mark.parametrize(("header", "sent"), [("X-Client", KEY), ("Authorization", f"Token {KEY}")])
+@pytest.mark.parametrize(
+    ("link", "said"),
+    [
+        ("?p=2&user_key={}", "answered 500"),
+        ("/{}/2", "repeats the key"),
+        ("?q=a%20{}", "already read"),
+    ],
+)
+def test_a_header_key_a_link_repeats_is_not_recorded(
+    shop, no_pause, capsys, header, sent, link, said
+) -> None:
+    api(shop, next={"link": "next"}, headers_env={header: "SHOP_KEY"})
+    first = page([1], next=f"{URL}{link.format(KEY)}")
+    ctx, seen = given(shop, SHOP_KEY=sent), list[httpx.Request]()
+    answers = {URL: first, f"{URL}?p=2": 500}
+    with pytest.raises((FetchRefused, ingest.Refused)) as refused:
+        ingest.load(ctx, {"period": "snapshot"}, client(answers, seen))
+    assert said in str(refused.value)
+    assert all(r.headers[header] == sent and KEY not in str(r.url) for r in seen)
+    print(refused.value, *status.lines(shop.project, date(2026, 2, 1)))
+    holds_no_key(ctx.lake, capsys.readouterr(), first)
 
 
 def test_an_index_page_lists_the_files(shop, no_pause) -> None:

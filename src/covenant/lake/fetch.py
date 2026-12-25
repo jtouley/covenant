@@ -8,21 +8,25 @@ long as the publisher asks within MAX_RETRY_AFTER, and tries again a few times. 
 the load, and until it is over no run asks that host again (crawl_state/quiet/<host>).
 
 A credential in a URL never leaves this module: a URL is requested as `requested_url(url)` and
-recorded as `redact_url(url)`, and an adapter's own key is added to the request only. Errors name
-the host and path, never a query string.
+recorded as `redact_url(url)`, and an adapter's own key is added to the request only. A key of ours
+is known by its value too, under whatever name a publisher repeats it. Errors name the host and
+path, never a query string, and httpx, which logs whole URLs, is told to log warnings only.
 
 From QuantFlux's fetch.py; redact_url and SECRET_PARAMS are health-data-registry's.
 """
 
 import fcntl
 import hashlib
+import logging
+import re
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from email.utils import parsedate_to_datetime
+from functools import partial
 from pathlib import Path
 from typing import Final
-from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, unquote, urlencode, urlsplit, urlunsplit
 
 import httpx
 
@@ -47,6 +51,14 @@ SECRET_PARAMS: Final = OUR_KEYS | {
     "key", "token", "signature", "sig", "credential", "sessiontoken", "securitytoken"
 }  # fmt: skip
 SECRET_PREFIXES: Final = ("xamz", "xgoog", "xms", "awsaccesskey")
+# A header with such a name carries a key.
+KEY_HEADER: Final = re.compile("key|token|secret|auth|password|credential|cookie", re.IGNORECASE)
+# A shorter key is known only where it is all of a value: it may be a part of any word.
+LONG_KEY: Final = 8
+
+# At INFO they log every URL as it is sent, with the key in its query.
+for _logger in ("httpx", "httpcore"):
+    logging.getLogger(_logger).setLevel(logging.WARNING)
 
 
 class FetchRefused(ValueError):
@@ -104,26 +116,47 @@ def _folded(name: str) -> str:
     return name.lower().lstrip("$").replace("-", "").replace("_", "")
 
 
-def _ours(name: str) -> bool:
-    return _folded(name) in OUR_KEYS
+def _keys(request: Request) -> Iterator[str]:
+    """The value of each key a request carries: `Bearer abc` is one, and so is `abc`."""
+    named = [value for name, value in request.headers.items() if KEY_HEADER.search(name)]
+    for value in (*request.secret.values(), *request.keys, *named):
+        yield from {value, value.split()[-1]} if value.split() else ()
 
 
-def _secret(name: str) -> bool:
-    return _folded(name) in SECRET_PARAMS or _folded(name).startswith(SECRET_PREFIXES)
+def _holds_key(text: str, request: Request) -> bool:
+    return any(key == text or (len(key) >= LONG_KEY and key in text) for key in _keys(request))
 
 
-def requested_url(url: str) -> str:
-    """`url` as it is sent: without a key of ours, which goes only where the catalog says."""
-    return _without(url, _ours)
+def _ours(request: Request, name: str, value: str) -> bool:
+    named = _folded(name) in OUR_KEYS | {_folded(own) for own in request.secret}
+    return named or _holds_key(value, request) or _holds_key(name, request)
 
 
-def redact_url(url: str) -> str:
-    """`url` without credential-like query parameters, user name, password or
-    fragment. Anything that is not a URL is returned as it is."""
-    return _without(url, _secret)
+def _secret(request: Request, name: str, value: str) -> bool:
+    looks = _folded(name) in SECRET_PARAMS or _folded(name).startswith(SECRET_PREFIXES)
+    return looks or _ours(request, name, value)
 
 
-def _without(url: str, dropped: Callable[[str], bool]) -> str:
+def requested_url(url: str, request: Request = Request()) -> str:  # noqa: B008 - it is frozen
+    """`url` as it is sent: without a key of ours, which goes only where the catalog says. One that
+    stands in the path is refused, since no address is left without it."""
+    asked = _without(url, partial(_ours, request))
+    path = unquote(urlsplit(asked).path)
+    if any(_holds_key(text, request) for text in (path, *path.split("/"))):
+        raise FetchRefused(
+            f"{urlsplit(asked).hostname} repeats the key in the path of a link, which would be "
+            "recorded, so it was not asked for"
+        )
+    return asked
+
+
+def redact_url(url: str, request: Request = Request()) -> str:  # noqa: B008 - it is frozen
+    """`url` without credential-like query parameters, the keys of `request`, user name, password
+    or fragment. Anything that is not a URL is returned as it is."""
+    return _without(url, partial(_secret, request))
+
+
+def _without(url: str, dropped: Callable[[str, str], bool]) -> str:
     try:
         parts = urlsplit(url)
         netloc = parts.hostname or ""
@@ -136,7 +169,7 @@ def _without(url: str, dropped: Callable[[str], bool]) -> str:
     if "@" not in parts.netloc and not parts.fragment and not parts.query:
         return url
     pairs = parse_qsl(parts.query, keep_blank_values=True)
-    kept = [(k, v) for k, v in pairs if not dropped(k)]
+    kept = [(k, v) for k, v in pairs if not dropped(k, v)]
     query = parts.query if len(kept) == len(pairs) else urlencode(kept)
     host = netloc if "@" in parts.netloc else parts.netloc
     return urlunsplit((parts.scheme, host, parts.path, query, ""))
@@ -164,7 +197,7 @@ def get(root: Path, source: Source, url: str, client: httpx.Client, request: Req
         or "@" in parts.netloc
     ):
         raise FetchRefused(f"Refusing a URL off the catalog host {source.host}")
-    url = requested_url(url)
+    url = requested_url(url, request)
     root.mkdir(parents=True, exist_ok=True)
     note = root / "crawl_state" / "quiet" / source.host
     with (root / f".{_site(source.host)}.lock").open("a") as lock:
@@ -175,7 +208,7 @@ def get(root: Path, source: Source, url: str, client: httpx.Client, request: Req
             try:
                 raw, changed = _send(source, url, client, request, started)
                 digest = hashlib.sha256(raw).hexdigest()
-                return RawFetch(redact_url(url), raw, digest, datetime.now(UTC), changed)
+                return RawFetch(redact_url(url, request), raw, digest, datetime.now(UTC), changed)
             except _Busy as busy:
                 status, wait = busy.status, busy.wait
             except httpx.HTTPError as exc:

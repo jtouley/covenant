@@ -4,8 +4,9 @@ A lost disk would take what no publisher sends again: files as they were on the 
 record of which build was served when. `remote:` in covenant.yaml says which store, and which
 dataset there holds what: some sources, or some files.
 
-- Every read and write first asks the store whether the dataset is private. A public one is
-  refused, and a missing one is created private.
+- Every read and every commit first asks the store whether the dataset is private, and a push asks
+  once more when it is done. A public one is refused, and a missing one is created private. What a
+  person makes public while a commit is under way is public until the next question.
 - Raw bytes go first, then the logs of files set aside, then the manifests that name either. So
   whatever stops a push or a pull, no manifest is there without its bytes, or without the decision
   that sets it aside. Raw files and manifests never change, so only missing ones are sent.
@@ -88,6 +89,17 @@ def private_state(store: Store, dataset: str) -> str:
     if private is not True:
         raise NotPrivate(f"{dataset} is not private; nothing was sent or read")
     return state
+
+
+def _still_private(store: Store, dataset: str, moved: int, what: str) -> None:
+    """Asked again as the work goes on, since a dataset may be made public meanwhile."""
+    try:
+        private_state(store, dataset)
+    except NotPrivate:
+        raise NotPrivate(
+            f"{dataset} is not private any more; {what} stopped after {moved} file(s). Make it "
+            "private again, and take what it holds as seen"
+        ) from None
 
 
 # --------------------------------------------------------- what a dataset holds
@@ -228,9 +240,14 @@ def push(store: Store, lake: Path, name: str, dataset: Dataset) -> int:
         for file in sorted(growing & there):
             if path := _changed(lake, file, there, fetch):
                 sending[file] = path
+        sent = 0
         for batch in _batches(sending):
+            _still_private(store, name, sent, "the push")
             files = {file: sending[file] for file in batch}
             state = store.commit(name, files, f"Lake: {len(batch)} files", state)
+            sent += len(batch)
+        if sent:
+            _still_private(store, name, sent, "the push")
     return len(sending)
 
 
@@ -262,8 +279,11 @@ def pull(store: Store, lake: Path, name: str, dataset: Dataset) -> int:
 
         # The decisions come first: one about a file that is not here yet does no harm.
         grown = [log for log in sorted(logs) if _grow(lake / log, fetch(log).read_bytes())]
+        got = 0
         for batch in _batches(new):
+            _still_private(store, name, got, "the pull")
             list(pool.map(take, batch))
+            got += len(batch)
         refused = [f for f in sorted(ours - logs - new) if _may_go_on(lake, f)]
         further = [f for f in refused if _progress(fetch(f)) > _progress(lake / f)]
         list(pool.map(take, further))

@@ -21,9 +21,15 @@ KIND = "dataset"
 
 @contextmanager
 def _said(dataset: str) -> Iterator[None]:
-    """A refusal in one line: Hugging Face's own runs over several."""
+    """A refusal in one line: Hugging Face's own runs over several. An error in what was to be sent
+    is told by its kind, as its words hold the header it is in, and with it the key."""
     try:
         yield
+    except httpx2.LocalProtocolError as exc:
+        raise RemoteError(
+            f"Hugging Face, {dataset}: nothing could be sent ({type(exc).__name__}). Look for a "
+            "stray space or line end in HF_TOKEN"
+        ) from None
     except (httpx2.HTTPError, OSError) as exc:
         said = next(iter(str(exc).splitlines()), "") or type(exc).__name__
         raise RemoteError(f"Hugging Face, {dataset}: {said}") from exc
