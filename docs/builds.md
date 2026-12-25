@@ -26,7 +26,8 @@ print(duckdb.connect(f'lake/builds/{served}/warehouse.duckdb', read_only=True).s
 - **Every move is logged.** `covenant rollback BUILD --reason` serves an earlier build. The one it replaced does not come
   back by itself, nor does another whose served tables hold the same.
 
-One build runs at a time for a lake. Old builds are kept until you delete them.
+One build runs at a time for a lake. Old builds are kept until you delete them. `covenant status` says when a new build
+would not give the one in use. With `--check` it exits 1 on a problem or a late source, for a scheduled job.
 
 ## Settings
 

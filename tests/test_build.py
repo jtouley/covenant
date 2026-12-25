@@ -6,7 +6,7 @@ import re
 import shutil
 import subprocess
 import sys
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 
 import duckdb
 import pytest
@@ -18,6 +18,7 @@ from covenant.cli import main
 from covenant.lake import ingest, store
 from covenant.lake.sources import context, load_catalog
 from covenant.project import Project
+from covenant.status import build_problems, lines
 
 
 def land(shop: Shop, content: bytes, period: str = "2026-01"):
@@ -253,6 +254,7 @@ def test_a_manifest_cut_short_is_a_run_that_never_finished_unless_it_is_served(
 def test_a_lost_latest_is_put_back_before_anything_is_served(built) -> None:
     lake, first = built.project.lake(), served(built)
     (lake / "builds" / release.LATEST).unlink()
+    assert build_problems(built.tables, lake)[0].endswith("--reason 'LATEST was lost'")
     with pytest.raises(BuildFailed, match=f"covenant rollback {first} --reason"):
         run.build(built.project)
     run.rollback(lake, first, "LATEST was lost")
@@ -299,6 +301,46 @@ def test_the_gate_judges_a_run_of_the_files_and_contracts_as_they_are(built, cap
     built.sync()
     code, said = gate()
     assert code == 1 and "dbt ran on other files than these are now" in said
+
+
+def test_status_names_what_the_served_build_holds_and_a_new_one_would_not(built) -> None:
+    lake = built.project.lake()
+    (entry,) = store.newest_per_period(lake, "shop-orders")
+
+    def problems() -> list[str]:
+        return build_problems(built.tables, lake)
+
+    assert problems() == []
+    store.decide(lake, "shop-orders", entry.dataset_version, "reject", "another shop's")
+    aside = "LATEST still holds shop-orders 2026-01, set aside since: another shop's; build again"
+    assert problems() == [aside]
+    store.decide(lake, "shop-orders", entry.dataset_version, "restore", "it was ours")
+    built.write("transform/macros/late.sql", "{# late #}")
+    other = "LATEST was built from other files; build again (1: transform/macros/late.sql)"
+    assert problems() == [other]
+    built.edit("contracts/orders.odcs.yaml", lambda d: d.update(name="Orders, said better"))
+    (contracts,) = problems()
+    assert contracts.endswith("(1: contracts/orders.odcs.yaml was edited)")
+    assert any("PROBLEM" in line for line in lines(built.project, date(2026, 2, 3)))
+    assert main(["--root", str(built.root), "status"]) == 0
+    assert main(["--root", str(built.root), "status", "--check"]) == 1
+
+
+def test_a_failed_build_is_reported_while_a_new_one_would_read_the_same(built) -> None:
+    lake = built.project.lake()
+    manifest, _ = run.latest_build(lake)
+    failed = {"build_id": "build-x", "failed_at": "2099-01-01T00:00:00+00:00", "why": ["amount"]}
+    path = lake / "builds/build-x/failure.json"
+    path.parent.mkdir()
+    said = "the last build, build-x, failed: amount"
+    inputs = {"shop-orders": [{"period": "2026-01", "dataset_version": "set-aside"}]}
+    for pinned, expected in (
+        ({}, [said]),  # an older failure, which says nothing of what it read
+        ({"pinned": manifest.pinned}, [said]),
+        ({"pinned": manifest.pinned | {"inputs": inputs}}, []),
+    ):
+        path.write_text(json.dumps(failed | pinned))
+        assert build_problems(built.tables, lake) == expected
 
 
 def row(order, day="2026-02-03", status="placed", amount="5.00"):

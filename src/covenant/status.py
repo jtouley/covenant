@@ -5,12 +5,15 @@ have nothing new. A source with no accepted load is not in use, so it is never l
 """
 
 import json
+from collections.abc import Mapping
+from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
+from covenant.build import manifest as build_manifest
 from covenant.build import release
-from covenant.build.run import latest_build
+from covenant.build.run import BuildManifest, latest_build
 from covenant.contracts import Tables, load_tables, raw_sources, stale
 from covenant.lake import store
 from covenant.lake.landing import landings
@@ -37,39 +40,101 @@ def load_problems(lake: Path, source: Source) -> list[str]:
     ]
 
 
-def _failed_since(lake: Path, passed: str) -> list[str]:
-    """The newest failed build, unless one has passed or been served since."""
+@dataclass(frozen=True)
+class _Now:
+    """What a build made now would read. Its commit is left out, which changes the id of a build
+    and none of its tables, and so is the environment, which is this shell's and not the build's."""
+
+    inputs: dict[str, dict[str, str]]  # source -> period -> version
+    contracts: dict[str, dict[str, str]]
+    files: dict[str, str]
+
+    @classmethod
+    def of(cls, tables: Tables, lake: Path) -> "_Now":
+        project = next(iter(tables.values())).project
+        inputs = {
+            source: {e.period: e.dataset_version for e in store.newest_per_period(lake, source)}
+            for source in raw_sources(tables)
+        }
+        files = build_manifest.project_files(project)
+        return cls(inputs, build_manifest.contract_files(project), files)
+
+    def is_what(self, pinned: Mapping[str, Any]) -> bool:
+        """Whether a build that pinned this read the same, as far as its pin says."""
+        read = {
+            source: {e["period"]: e["dataset_version"] for e in loads}
+            for source, loads in pinned["inputs"].items()
+        }
+        files = pinned.get("files", self.files)
+        return self == _Now(read, pinned.get("contracts", self.contracts), files)
+
+
+def _failed_since(lake: Path, passed: str) -> dict[str, Any] | None:
+    """The record of the newest failed build, unless one has been served since."""
     failures = [json.loads(p.read_text()) for p in (lake / "builds").glob("*/failure.json")]
     newest = max(failures, key=lambda doc: doc["failed_at"], default=None)
     if newest is None or datetime.fromisoformat(newest["failed_at"]) <= datetime.fromisoformat(
         passed
     ):
-        return []
-    why = "; ".join(newest.get("why", ["see its failure.json"]))
-    return [f"the last build, {newest['build_id']}, failed: {why}"]
+        return None
+    return dict(newest)
+
+
+def _other_project(tables: Tables, manifest: BuildManifest, now: _Now) -> list[str]:
+    """The contracts, or else the other project files, that changed since a build."""
+    old, pinned = stale(manifest.contracts, tables.values()), manifest.pinned or {}
+    if not old:
+        # A build from before covenant pinned a contract by its id, not by its file.
+        then = pinned.get("contracts") or {}
+        edited = [n for n, held in now.contracts.items() if then.get(n, held) != held]
+        old = [f"{name} was edited" for name in edited]
+    if old:
+        return [f"LATEST was built under other contracts; build again ({len(old)}: {old[0]})"]
+    then = pinned.get("files") or now.files
+    files = [n for n in sorted(then.keys() | now.files.keys()) if then.get(n) != now.files.get(n)]
+    if files:
+        return [f"LATEST was built from other files; build again ({len(files)}: {files[0]})"]
+    return []
+
+
+def _other_inputs(lake: Path, manifest: BuildManifest, now: _Now) -> list[str]:
+    """The publishers' files a build lacks, and those it holds that the lake does not give."""
+    problems = []
+    for source, versions in now.inputs.items():
+        held = {e.period: e.dataset_version for e in manifest.inputs.get(source, [])}
+        # A version begins with the time it was fetched, so the later one is the greater.
+        newer = [period for period, version in versions.items() if version > held.get(period, "")]
+        if newer:
+            problems.append(f"LATEST lacks {len(newer)} newer file(s) of {source}; build again")
+        aside = store.rejected(lake, source)
+        for period, version in held.items():
+            if version in aside:
+                why = f"set aside since: {aside[version]}"
+            elif versions.get(period, "") < version:
+                why = "which is not in the lake any more"
+            else:
+                continue
+            problems.append(f"LATEST still holds {source} {period}, {why}; build again")
+    return problems
 
 
 def build_problems(tables: Tables, lake: Path) -> list[str]:
     """Why the served build is not the one the lake and the contracts would now give."""
-    problems = []
     log = release.serving_log(lake / "builds")
+    found = latest_build(lake)
+    failed = _failed_since(lake, log[-1]["at"] if log else "0001-01-01T00:00Z")
+    now = _Now.of(tables, lake) if found or failed else None
+    problems = []
     if log and log[-1]["action"] == "hold":
         problems.append(f"{log[-1]['build_id']} is held: {log[-1]['reason']}")
-    problems += _failed_since(lake, log[-1]["at"] if log else "0001-01-01T00:00Z")
-    found = latest_build(lake)
-    if found is None:
-        return [*problems, "no build has passed; build one"]
-    manifest = found[0]
-    if old := stale(manifest.contracts, tables.values()):
-        problems.append(
-            f"LATEST was built under other contracts; build again ({len(old)}: {old[0]})"
-        )
-    for source in raw_sources(tables):
-        held = {entry.dataset_version for entry in manifest.inputs.get(source, [])}
-        newer = {e.dataset_version for e in store.newest_per_period(lake, source)} - held
-        if newer:
-            problems.append(f"LATEST lacks {len(newer)} newer file(s) of {source}; build again")
-    return problems
+    # Once its bad file is set aside or its contract mended, a build would no longer fail so.
+    if failed and now and ("pinned" not in failed or now.is_what(failed["pinned"])):
+        why = "; ".join(failed.get("why", ["see its failure.json"]))
+        problems.append(f"the last build, {failed['build_id']}, failed: {why}")
+    if not found or not now:
+        return [*problems, release.lost(lake / "builds") or "no build has passed; build one"]
+    manifest, _ = found
+    return problems + _other_project(tables, manifest, now) + _other_inputs(lake, manifest, now)
 
 
 def _barred_line(lake: Path, source: Source, why: str) -> str:

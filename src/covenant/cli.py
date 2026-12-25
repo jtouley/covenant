@@ -335,8 +335,9 @@ def _status(args: argparse.Namespace) -> int:
     from covenant.adapters.periods import today
     from covenant.status import lines
 
-    print("\n".join(lines(_project(args), today())))
-    return 0
+    found = lines(_project(args), today())
+    print("\n".join(found))
+    return int(args.check and any("  PROBLEM " in line or ", LATE (" in line for line in found))
 
 
 def parser() -> argparse.ArgumentParser:
@@ -426,7 +427,8 @@ def parser() -> argparse.ArgumentParser:
         action="store_true",
         help="first add new findings to the baselines of these gates",
     )
-    add("status", _status, "What the lake holds, what is missing, and what is served")
+    c = add("status", _status, "What the lake holds, what is missing, and what is served")
+    c.add_argument("--check", action="store_true", help="exit 1 if a line says PROBLEM or LATE")
     return top
 
 
