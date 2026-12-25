@@ -1,0 +1,116 @@
+# Releases the version in pyproject.toml, unless its tag is there already. ci.yml runs this at the end of every run on
+# main, once all of it has passed, so nobody tags or starts anything: a change that raises the version is released.
+#
+#   wanted   the version has no tag yet
+#   build    its part of CHANGELOG.md, the sdist and the wheel
+#   publish  signed SLSA provenance, then the tag and the GitHub release, which appear together or not at all
+#   failed   opens an issue, or adds to the open one. The next run on main tries again, a day later at most
+name: Release
+on:
+  workflow_call:
+
+permissions: {}
+
+# One at a time, so that two runs cannot release one version.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  wanted:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # -I: nothing in the checkout is imported.
+      - id: version
+        run: |
+          tag="v$(python3 -I -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')"
+          if ! [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then echo "::error::$tag is no version such as v1.2.3"; exit 1; fi
+          there="$(git ls-remote "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "refs/tags/$tag")"
+          if [ -n "$there" ]; then echo "$tag is released already"; exit 0; fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: wanted
+    if: needs.wanted.outputs.tag != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.5"
+          python-version: "3.13"
+          enable-cache: false # nothing another run left behind reaches a release
+      - env:
+          TAG: ${{ needs.wanted.outputs.tag }}
+        run: |
+          mkdir release
+          awk -v tag="$TAG" '$1 == "##" { on = ($2 == tag); next } on' CHANGELOG.md > release/notes.md
+          if ! grep -q '[^[:space:]]' release/notes.md; then echo "::error::CHANGELOG.md says nothing under ## $TAG"; exit 1; fi
+          uv build --out-dir release/dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: release/
+          if-no-files-found: error
+          retention-days: 7
+
+  # Apart from the build, so that nothing a package runs while it is built can sign or write.
+  publish:
+    needs: [wanted, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write # the tag and the release
+      id-token: write # signs as this workflow, with no stored key
+      attestations: write # keeps the provenance
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: release
+      - id: attest
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: |
+            release/dist/*.whl
+            release/dist/*.tar.gz
+      - env:
+          TAG: ${{ needs.wanted.outputs.tag }}
+          PROVENANCE: ${{ steps.attest.outputs.bundle-path }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          cp "$PROVENANCE" "release/dist/odcs-covenant-${TAG#v}.sigstore.json"
+          gh release create "$TAG" release/dist/*.whl release/dist/*.tar.gz release/dist/*.sigstore.json \
+            --target "$GITHUB_SHA" --title "$TAG" --notes-file release/notes.md
+
+  failed:
+    needs: [wanted, build, publish]
+    if: failure()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write # the one open issue about it
+    steps:
+      - env:
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          title="Release failed"
+          body="$GITHUB_SHA was not released: $RUN. The next run on main tries again. Close this once the release is out."
+          open="$(gh api "repos/$GITHUB_REPOSITORY/issues?state=open&creator=github-actions%5Bbot%5D&per_page=100" --jq "map(select(.title == \"$title\")) | .[0].number // empty")"
+          if [ -n "$open" ]; then gh api "repos/$GITHUB_REPOSITORY/issues/$open/comments" -f body="$body" --silent
+          else gh api "repos/$GITHUB_REPOSITORY/issues" -f title="$title" -f body="$body" --silent; fi

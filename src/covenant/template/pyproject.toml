@@ -9,9 +9,9 @@ dependencies = ["odcs-covenant"]
 [dependency-groups]
 dev = ["odcs-covenant[dev]"]
 
-# uv.lock records the exact commit; `uv lock --upgrade-package odcs-covenant` takes a newer one.
+# Dependabot raises this with each release of covenant. By hand: change it, then `uv lock`.
 [tool.uv.sources]
-odcs-covenant = { git = "https://github.com/jtouley/covenant" }
+odcs-covenant = { git = "https://github.com/jtouley/covenant", tag = "__TAG__" }
 
 [tool.uv]
 package = false

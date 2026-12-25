@@ -77,10 +77,11 @@ def _template(name: str) -> dict[str, str]:
     from covenant import environment
 
     found = {}
+    pin, actions = environment.pinned()
     for path in sorted(p for p in TEMPLATE.rglob("*") if p.is_file()):
         relative = path.relative_to(TEMPLATE).as_posix()
         text = path.read_text(encoding="utf-8").replace("__NAME__", name)
-        text = text.replace("__COVENANT__", environment.commit() or "main")
+        text = text.replace('tag = "__TAG__"', pin).replace("__COVENANT__", actions)
         found[RENAMED.get(relative, relative)] = text
     return found
 

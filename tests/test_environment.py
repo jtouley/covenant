@@ -1,15 +1,20 @@
 """Every repository runs one environment, and covenant's pyproject.toml is where it is chosen."""
 
 import json
+import re
 import shutil
+import subprocess
 import tomllib
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
+import covenant
 from covenant import environment
 from covenant.cli import main
 from covenant.project import Project
+from covenant.scaffold import _template
 
 ROOT = Path(__file__).parents[1]
 
@@ -34,6 +39,62 @@ def test_a_new_project_is_in_the_shared_environment(shop) -> None:
         assert theirs["tool"]["uv"][key] == ours["tool"]["uv"][key]
     action = (ROOT / ".github/actions/setup/action.yml").read_text()
     assert f'python-version: "{environment.python()}"' in action
+
+
+def test_every_text_that_names_a_release_names_this_one() -> None:
+    tag = f"v{covenant.__version__}"
+    named = {
+        "README.md": r"jtouley/covenant@(v[0-9.]+)",
+        "docs/repositories.md": r'tag = "(v[^"]+)"',
+        "CHANGELOG.md": r"(?s)\A# Changelog\n.*?\n## (\S+)\n",
+    }
+    for file, pattern in named.items():
+        assert re.findall(pattern, (ROOT / file).read_text()) == [tag], file
+
+
+def _git(*args: str) -> str:
+    return subprocess.run(
+        ["git", "-C", str(ROOT), *args], capture_output=True, text=True, check=True
+    ).stdout
+
+
+def test_what_ships_changes_only_with_its_version() -> None:
+    """Else CI releases nothing (.github/workflows/release.yml), and no repository gets it."""
+    tag = f"v{covenant.__version__}"
+    if not (ROOT / ".git").exists() or not _git("tag", "--list", tag):
+        pytest.skip("this version is not released yet, or its tag was not fetched")
+    changed = _git("diff", "--name-only", tag, "--", "src", ".github/actions").split()
+    now, then = (ROOT / "pyproject.toml").read_text(), _git("show", f"{tag}:pyproject.toml")
+    if tomllib.loads(now)["project"] != tomllib.loads(then)["project"]:
+        changed.append("[project] in pyproject.toml")
+    assert not changed, f"raise the version, as {tag} is released without: {', '.join(changed)}"
+
+
+SHA = "0123456789abcdef0123456789abcdef01234567"
+
+
+@pytest.mark.parametrize(
+    ("asked", "pin", "actions"),
+    [
+        ("{tag}", 'tag = "{tag}"', f"{SHA} # {{tag}}"),
+        ("main", f'rev = "{SHA}"', SHA),
+        (None, 'tag = "{tag}"', "main"),
+    ],
+    ids=["a release", "another commit", "a wheel"],
+)
+def test_a_new_project_names_the_covenant_that_made_it(monkeypatch, asked, pin, actions) -> None:
+    tag = f"v{covenant.__version__}"
+    source = {"commit_id": SHA, "requested_revision": (asked or "").format(tag=tag)}
+    record = json.dumps({"vcs_info": source} if asked else {"url": "file:///a.whl"})
+    installed = SimpleNamespace(version=covenant.__version__, read_text=lambda name: record)
+    monkeypatch.setattr(environment.metadata, "distribution", lambda name: installed)
+    made = _template("shop")
+    source = tomllib.loads(made["pyproject.toml"])["tool"]["uv"]["sources"]["odcs-covenant"]
+    key, _, value = pin.format(tag=tag).partition(" = ")
+    assert source == {"git": "https://github.com/jtouley/covenant", key: value.strip('"')}
+    flow = made[".github/workflows/covenant.yml"]
+    used = re.findall(r"uses: jtouley/covenant/\S+?@(.*)", flow)
+    assert set(used) == {actions.format(tag=tag)} and len(used) == 3
 
 
 def test_what_builds_a_package_is_held_at_one_version_too() -> None:

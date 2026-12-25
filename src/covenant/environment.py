@@ -38,11 +38,18 @@ def installed(name: str) -> str | None:
         return None  # a tool of the dev group, in an install without it
 
 
-def commit() -> str | None:
-    """The covenant commit this one was installed from, as uv records it for a git source."""
+def pinned() -> tuple[str, str]:
+    """How a new project names the covenant that makes it: the pin of its Git source in
+    pyproject.toml, and what the workflows use covenant's actions at. A release is named by its tag,
+    beside the commit in a workflow, since Dependabot reads the tag in both places."""
     record = metadata.distribution(DISTRIBUTION).read_text("direct_url.json")
-    found = json.loads(record or "{}").get("vcs_info", {}).get("commit_id")
-    return str(found) if found else None
+    source = json.loads(record or "{}").get("vcs_info", {})
+    commit, tag = source.get("commit_id"), f"v{metadata.version(DISTRIBUTION)}"
+    if not commit:
+        return f'tag = "{tag}"', "main"  # from a wheel, which does not know its commit
+    if source.get("requested_revision") == tag:
+        return f'tag = "{tag}"', f"{commit} # {tag}"
+    return f'rev = "{commit}"', str(commit)
 
 
 def problems(root: Path) -> list[str]:

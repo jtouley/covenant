@@ -26,5 +26,6 @@ To add a source: a catalog file, a contract for it, then `uv run covenant genera
 `uv run covenant ingest`. Before a pull request: `uv run covenant lint`. `uv run pre-commit install` runs it on
 every commit; the copy-paste check needs Node 18 or later.
 
-Move to a newer covenant with `uv lock --upgrade-package odcs-covenant`, and change the commit of its two actions in
-`.github/workflows/covenant.yml` to match.
+Dependabot opens a pull request for each release of covenant, whose
+[CHANGELOG](https://github.com/jtouley/covenant/blob/main/CHANGELOG.md) says what it asks of you. After one that changes
+generated files, run `uv run covenant generate`.

@@ -15,8 +15,7 @@ covenant's `pyproject.toml` is the one place the versions are chosen, and every 
   actionlint, shellcheck and zizmor.
 
 A project lists none of these itself. `covenant check` fails if one of its engines differs, naming both versions and the
-fix. The package is `odcs-covenant`, installed from Git; it is not on PyPI. `uv lock --upgrade-package odcs-covenant` moves
-a project to the newest; change the commit of covenant's actions in `.github/workflows/` to match. An existing project adds:
+fix. The package is `odcs-covenant`, installed from Git; it is not on PyPI. An existing project adds:
 
 ```toml
 dependencies = ["odcs-covenant"]
@@ -26,11 +25,35 @@ exclude-dependencies = ["dbt-core-experimental-parser"]
 build-constraint-dependencies = [...]  # copy the list from covenant's pyproject.toml
 
 [tool.uv.sources]
-odcs-covenant = { git = "https://github.com/jtouley/covenant" }
+odcs-covenant = { git = "https://github.com/jtouley/covenant", tag = "v0.1.0" }
 ```
 
 The last list holds what builds covenant and actionlint-py, which come without a wheel. `uv.lock` doesn't hold it, and uv
 reads both lists from the root project only.
+
+## Releases
+
+A repository names a [release](https://github.com/jtouley/covenant/releases) by its tag, and `uv.lock` holds the commit. It
+never follows `main`: the same commit of a repository would build something else the next day, and one bad change here would
+reach every repository at once, with its scheduled jobs.
+
+| Version | What it may do | What you do |
+| --- | --- | --- |
+| patch, 0.1.**1** | mend something; a contract that passed still passes, and generated files stay the same | merge it |
+| minor, 0.**2**.0 | add something; until 1.0 also refuse a contract that passed, or write generated files anew | read [the changelog](../CHANGELOG.md), then `covenant generate` |
+| major, **1**.0.0 | from 1.0 on, what a minor may do until then | the same |
+
+A fix for a hole in security comes as a patch, even where it refuses something that passed.
+
+Nobody makes a release. A change here that ships raises the version, or its tests fail, and CI releases that version once every
+check has passed on `main`.
+
+Dependabot raises the tag in `pyproject.toml` and `uv.lock`, and the commit of covenant's actions in `.github/workflows/`
+where the tag stands beside it: `@<commit> # v0.1.0`. The [template](../src/covenant/template/dependabot.yml) has it look every
+week, and lets covenant's releases skip the week that others wait.
+
+Each release has the built package and signed provenance, which says what run built it from which commit:
+`gh attestation verify FILE --repo jtouley/covenant`.
 
 ## The same checks
 

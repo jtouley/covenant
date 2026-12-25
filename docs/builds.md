@@ -119,6 +119,8 @@ remote:
 
 - A public dataset is refused, both ways. A missing one is made private by the first push; a pull of it is refused, or with
   `--if-there` passed over.
+- Nothing in covenant or its settings can make a dataset public. Its owner still can, at the store, where no file of a
+  repository has a say. So covenant asks the store each time.
 - Every raw file is hashed before it goes and after it comes. A damaged one is refused by name.
 - Files set aside on one machine are set aside on all: the logs of two machines are put together by the time of each line.
   A push does the same for any `.jsonl` there, such as the serving log; this lake's own serving log stays as it is.

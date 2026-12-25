@@ -12,7 +12,7 @@ You write down what each table holds, once, in a data contract: its columns, typ
 the [dbt](https://docs.getdbt.com/) project that turns them into tables, runs every rule, and decides whether the new
 warehouse replaces the old one.
 
-**Pre-alpha.** There is no release yet; `uv.lock` records the commit you got.
+**Pre-alpha.** Until 1.0 a minor version may ask you to change something; the [changelog](CHANGELOG.md) says what.
 
 ## A bad file
 
@@ -42,7 +42,7 @@ You need [uv](https://docs.astral.sh/uv/) 0.11.32 or later and Git, on Linux or 
 
 ```sh
 mkdir my_project && cd my_project && git init
-uvx --from git+https://github.com/jtouley/covenant covenant init my_project
+uvx --from git+https://github.com/jtouley/covenant@v0.1.0 covenant init my_project
 uv sync
 uv run covenant ingest shop-orders 2026-01 --file sample/2026-01.csv
 uv run covenant build

@@ -42,6 +42,17 @@ The README is the front door: under 600 words, one idea, one real refusal, a sta
 A change to generation also needs `covenant generate --check` in QuantFlux and wine-registry, and for the two that have not
 moved `uv run python compat/check.py --checkouts DIR`. A difference is a change to every one of them: explain it or undo it.
 
+## A release
+
+CI releases; nobody tags. A change to what ships (`src/`, the `[project]` part of `pyproject.toml`, `.github/actions/`) raises
+the version in the same commit, and a test fails without it. [docs/repositories.md](docs/repositories.md#releases) says which
+number. With it go `uv lock`, a part for the version at the top of `CHANGELOG.md`, and the tag in the README and
+docs/repositories.md, which another test compares.
+
+Once "CI result" passes on `main`, the same run builds, signs, tags and releases that version. CI also runs every day, so a run
+that GitHub had no machine for is made up for. A tag is never moved: mend a
+release with the next one.
+
 ## How a change lands
 
 The owner lets changes go straight to `main` until coffee-data-tracker, health-data-registry, QuantFlux and wine-registry all

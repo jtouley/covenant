@@ -3,6 +3,9 @@ on:
   push:
     branches: [main]
   pull_request:
+  # Releases what a run on main left unreleased, as when GitHub had no macOS machine to spare.
+  schedule:
+    - cron: "41 5 * * *"
 
 permissions:
   contents: read
@@ -37,6 +40,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0 # with the tags: a test compares what ships with the last release
       - uses: ./.github/actions/setup
       # The floor is judged below, on the two parts together.
       - env:
@@ -117,3 +121,14 @@ jobs:
         run: |
           uv run --no-sync coverage combine coverage-data/coverage-library.db coverage-data/coverage-builds.db
           uv run --no-sync coverage report --show-missing --skip-covered
+
+  # A version that has no tag yet is released once everything above has passed on main.
+  release:
+    needs: result
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: write # the tag and the release
+      id-token: write # signs it
+      attestations: write # keeps its provenance
+      issues: write # says when it failed
+    uses: ./.github/workflows/release.yml
