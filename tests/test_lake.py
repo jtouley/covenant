@@ -503,6 +503,15 @@ def test_when_the_publisher_changed_a_file_is_kept_with_it(shop, no_pause, heade
     assert told == [(want,)]
 
 
+def test_a_load_is_typed_without_fetching_code(shop, tmp_path_factory, monkeypatch) -> None:
+    ctx, home = given(shop), tmp_path_factory.mktemp("home")
+    entry = ingest.load(ctx, SCOPE, client({PATH: shop.sample}))
+    monkeypatch.setenv("HOME", str(home))  # where DuckDB would keep an extension it downloads
+    with typed(ctx, entry) as con:
+        assert con.execute("select current_setting('TimeZone')").fetchall() == [("UTC",)]
+    assert not list(home.iterdir())
+
+
 def test_terms_that_bar_a_copy_stop_every_way_in(shop, no_pause, tmp_path, capsys) -> None:
     ctx = given(shop)
     ingest.load(ctx, SCOPE, client({PATH: shop.sample}))

@@ -26,6 +26,7 @@ layers:
   intermediate: {dir: intermediate}
   marts: {dir: marts}
   public: {dir: public}
+build: {served_layers: [marts, public]}
 views_layer: staging
 # Its marts are described in dbt's own YAML and in contracts/public-catalog.odcs.yaml so far.
 contracted_layers: []

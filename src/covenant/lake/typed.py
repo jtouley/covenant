@@ -40,9 +40,11 @@ def typed(context: Context, entry: Load) -> Iterator[duckdb.DuckDBPyConnection]:
         raise ValueError(f"no raw contract reads {context.source.id}")
     with (
         tempfile.TemporaryDirectory(prefix="covenant-typed-") as folder,
-        # As a build has it: text that names no time zone is read as UTC on every machine.
-        duckdb.connect(config={"TimeZone": "UTC"}) as con,
+        duckdb.connect() as con,
     ):
+        # As a build has it: text that names no time zone is read as UTC on every machine. Given to
+        # connect(), it would have DuckDB download the extension that is already in it.
+        con.execute("SET TimeZone = 'UTC'")
         con.execute("create schema raw")
         for table in context.tables:
             _load(con, context, table, entry, Path(folder))

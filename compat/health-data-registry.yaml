@@ -10,6 +10,7 @@ layers:
   marts: {dir: null, schema: marts}
   reference: {dir: null, schema: reference}
   flag: {dir: null, schema: flags}
+build: {served_layers: [marts]}
 custom_properties:
   [askedAs, attribution, calendar, candidateKey, caseDefinitionYearsUnrecorded, caseDefinitions,
    caseStatusByCondition, citation, codeList, conformedDimensions, countsDeaths,
