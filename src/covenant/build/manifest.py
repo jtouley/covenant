@@ -305,6 +305,18 @@ def dbt_read(target: Path) -> tuple[dict[str, str | None], set[str]]:
             f"dbt's record of the files it read, {DBT_PARSED} in {target}, could not be read; run "
             "dbt again"
         ) from None
+    try:
+        return _parsed_files(parsed)
+    except (AttributeError, KeyError, TypeError) as exc:
+        raise BuildManifestError(
+            f"dbt's record of the files it read, {DBT_PARSED} in {target}, is not laid out as this "
+            f"covenant knows it ({type(exc).__name__}: {exc}), so nothing says what this build "
+            f"read. dbt-core here is {engines()['dbt-core']}: go back to the version in uv.lock "
+            "that last built, and open an issue at covenant"
+        ) from None
+
+
+def _parsed_files(parsed: Any) -> tuple[dict[str, str | None], set[str]]:
     name = parsed["metadata"]["project_name"]
     read = [f for f in parsed["files"].values() if f["project_name"] not in DBT_OWN]
     home = next((f["path"]["project_root"] for f in read if f["project_name"] == name), "")

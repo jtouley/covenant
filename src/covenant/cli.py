@@ -271,8 +271,14 @@ def _diff(args: argparse.Namespace) -> int:
 
 def _rollback(args: argparse.Namespace) -> int:
     from covenant.build.run import rollback
+    from covenant.contracts import load_tables
 
-    rollback(_project(args).lake(), args.build_id, args.reason)
+    project = _project(args)
+    try:
+        tables = load_tables(project)
+    except ValueError:
+        tables = None  # a contract that cannot be read is no reason to stay on a bad build
+    rollback(project.lake(), args.build_id, args.reason, tables)
     print(f"LATEST now names {args.build_id}")
     return 0
 

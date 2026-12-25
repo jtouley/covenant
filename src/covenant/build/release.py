@@ -20,7 +20,9 @@ with no rows or a part of them (--empty, --sample): its tests judged nothing.
 A build that fails a test never becomes LATEST.
 
 builds/LATEST moves only through `serve`, which first appends who, what, when,
-from, to and why to builds/serving_log.jsonl. That file is only ever appended to.
+from, to and why to builds/serving_log.jsonl. That file is only ever appended to, and what the
+owner decided is read from it alone, so it holds after a build's folder is deleted and on another
+machine: a rollback writes down the digest of every table it left.
 
 From QuantFlux's release.py: the gate is health-data-registry's release_gate.py; the serving
 log, rollback and build diff are coffee-data-tracker's quality.py.
@@ -28,7 +30,7 @@ log, rollback and build diff are coffee-data-tracker's quality.py.
 
 import json
 import re
-from collections.abc import Callable, Collection, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -40,7 +42,8 @@ from covenant.lake.store import atomic_write
 
 LATEST = "LATEST"
 SERVING_LOG = "serving_log.jsonl"
-ACTIONS = ("serve", "rollback", "accept_shrink", "hold")
+ACTIONS = ("serve", "rollback", "accept_shrink", "hold", "repeat")
+OWNERS_CHOICE = ("rollback", "accept_shrink")
 BUILT_TYPES = ("model", "seed", "snapshot")
 TEST_TYPES = ("test", "unit_test")
 # dbt's flags that build the models without their rows, and what the tests then judged.
@@ -330,10 +333,10 @@ def lost(builds: Path) -> str | None:
     last: str | None = log[-1]["to"] if log else None
     if not last or not (builds / last / "manifest.json").is_file():
         return None
-    return (
-        f"{builds / LATEST} is missing, and the serving log says it named {last}. Put it back "
-        f"first: covenant rollback {last} --reason 'LATEST was lost'"
-    )
+    said = f"{builds / LATEST} is missing, and the serving log says it named {last}"
+    if not (builds / last / "warehouse.duckdb").is_file():
+        return f"{said}, whose warehouse is gone. Move {builds / last} elsewhere and build again"
+    return f"{said}. Put it back first: covenant rollback {last} --reason 'LATEST was lost'"
 
 
 def _entry(builds: Path, build_id: str, action: str, reason: str, to: str | None) -> dict[str, Any]:
@@ -352,19 +355,49 @@ def _entry(builds: Path, build_id: str, action: str, reason: str, to: str | None
     }
 
 
-def serve(builds: Path, build_id: str, *, action: str = "serve", reason: str) -> None:
+def serve(
+    builds: Path,
+    build_id: str,
+    *,
+    action: str = "serve",
+    reason: str,
+    tables: Mapping[str, Mapping[str, str]] | None = None,
+) -> None:
     """Point builds/LATEST at a build. The one place LATEST moves; the move is
     logged first, so no move is ever unrecorded. The caller has checked that the
-    build passed."""
+    build passed. `tables` is the digest of each table by build, for a rollback."""
     if not (builds / build_id / "manifest.json").is_file():
         raise ValueError(f"no build {build_id} that passed its tests")
-    append_record(builds / SERVING_LOG, _entry(builds, build_id, action, reason, build_id))
+    entry = _entry(builds, build_id, action, reason, build_id)
+    append_record(builds / SERVING_LOG, entry | ({"tables": tables} if tables else {}))
     atomic_write(builds / LATEST, build_id + "\n")
 
 
-def hold(builds: Path, build_id: str, reason: str) -> None:
-    """Record that a build passed its tests but LATEST stayed where it was."""
-    append_record(builds / SERVING_LOG, _entry(builds, build_id, "hold", reason, latest_id(builds)))
+def hold(builds: Path, build_id: str, reason: str, *, differs: Collection[str] = ()) -> None:
+    """Record that a build passed its tests but LATEST stayed where it was. `differs` names what
+    came out otherwise when it was built again from the same inputs."""
+    entry = _entry(builds, build_id, "hold", reason, latest_id(builds))
+    more = {"differs": sorted(differs)} if differs else {}
+    append_record(builds / SERVING_LOG, entry | more)
+
+
+def differed(builds: Path, build_id: str) -> str | None:
+    """How this build came out otherwise when it was built again, unless it has come out the same
+    since, or the owner served it as it was."""
+    for entry in reversed(serving_log(builds)):
+        if entry["build_id"] == build_id and entry.get("differs"):
+            return str(entry["reason"])
+        if entry["build_id"] == build_id and entry["action"] in (*OWNERS_CHOICE, "repeat"):
+            return None
+    return None
+
+
+def repeated(builds: Path, build_id: str) -> None:
+    """Record that a build that once came out otherwise now came out the same."""
+    if differed(builds, build_id):
+        reason = "built again from the same inputs, every table is the same"
+        entry = _entry(builds, build_id, "repeat", reason, latest_id(builds))
+        append_record(builds / SERVING_LOG, entry)
 
 
 def replaced_by(builds: Path, build_id: str) -> str | None:
@@ -375,22 +408,66 @@ def replaced_by(builds: Path, build_id: str) -> str | None:
     return None
 
 
-def rolled_back(
-    builds: Path, build_id: str, alike: Callable[[str], bool] = lambda other: False
-) -> str | None:
-    """Why the owner last moved LATEST off this build, or off another that is `alike`, unless a
-    later decision served it again."""
-    for entry in reversed(serving_log(builds)):
-        action, before, after = entry["action"], entry["from"], entry["to"]
-        if action == "hold":
+def _decisions(log: list[dict[str, Any]]) -> list[tuple[dict[str, Any], bool]]:
+    """Each build the owner served by name, newest first, and whether that took back the one it
+    left. It did not where the build served had been held, or was newer than the one it left:
+    `covenant rollback` serves those too."""
+    held: set[str] = set()
+    first: dict[str, int] = {}
+    found = []
+    for n, entry in enumerate(log):
+        before, after = entry["from"], entry["to"]
+        if entry["action"] in ("hold", "repeat"):
+            held.add(entry["build_id"])
             continue
-        undone = action == "rollback" and before is not None
-        if undone and before == build_id:
-            return str(entry["reason"])
-        if after == build_id or (undone and alike(after)):
+        newer = after in held if after not in first else first[after] > first.get(before, n)
+        if entry["action"] in OWNERS_CHOICE:
+            moved_off = entry["action"] == "rollback" and before not in (None, after)
+            found.append((entry, moved_off and not newer))
+        first.setdefault(after, n)
+    return found[::-1]
+
+
+def _came_back(
+    here: Mapping[str, str], left: Mapping[str, str], back: Mapping[str, str]
+) -> set[str]:
+    """The tables that hold again what they held in the build that was left, of those that a
+    rollback changed. Where nothing says what it went back to, only all of them alike tell."""
+    if back:
+        return {t for t in here.keys() & left.keys() if here[t] == left[t] != back.get(t)}
+    shared = here.keys() & left.keys()
+    return shared if all(here[t] == left[t] for t in shared) else set()
+
+
+def rolled_back(
+    builds: Path,
+    build_id: str,
+    here: Mapping[str, str],
+    held: Callable[[str, Mapping[str, str]], Mapping[str, str]],
+    set_aside: Callable[[str, str], bool] = lambda left, back: False,
+) -> str | None:
+    """Why the owner took back this build, or a table that it holds again, unless a later decision
+    served it after all. Only the owner's decisions count: another machine's log may be merged into
+    this one, with builds that it served by itself.
+
+    `here` is the digest of each table this build would serve. `held` gives the same of another
+    build, from its id and what the log keeps of it: nothing, where an older covenant wrote that.
+    `set_aside` says whether a file that came with the build that was left is out of the lake: the
+    owner has then said what was wrong with it, and its other tables may come back."""
+    settled: set[str] = set()
+    for entry, took_back in _decisions(serving_log(builds)):
+        before, after, kept = entry["from"], entry["to"], entry.get("tables") or {}
+        if after == build_id:
             return None
-        if undone and alike(before):
-            return str(entry["reason"])
+        if took_back and before == build_id:
+            return f"it was rolled back: {entry['reason']}"
+        back = held(after, kept.get(after, {}))
+        left = held(before, kept.get(before, {})) if took_back else {}
+        again = _came_back(here, left, back) - settled
+        if again and not set_aside(before, after):
+            holds = "holds" if len(again) == 1 else "hold"
+            return f"{', '.join(sorted(again))} {holds} what was rolled back: {entry['reason']}"
+        settled |= {t for t in here if here[t] == back.get(t)}
     return None
 
 
@@ -486,26 +563,34 @@ def _lost(change: Mapping[str, Any]) -> int:
     return int(change["rows"]["old"] - (change["rows"]["new"] or 0))
 
 
-def shrunk(changes: Mapping[str, Any], limit: float, served: Collection[str]) -> list[str]:
-    """Each served table where more than `limit` of the rows it had are gone, or hold other
-    values though no contract changed, in plain words. `served` names the tables served now: one
-    whose contract was removed is not a shrink, since the contract-version check judges that."""
-    contracts = changes["contracts"]
-    same_rules = not any(contracts.values())
-    out = []
+def _moved(
+    changes: Mapping[str, Any], limit: float, served: Collection[str]
+) -> Iterator[tuple[str, str | None]]:
+    """Each served table where more than `limit` of the rows it had are gone, or hold other values,
+    in plain words, with what explains it. Nothing explains a row that is gone. `served` names the
+    tables served now: one whose contract was removed is not a shrink, since the contract-version
+    check judges that."""
     for table, change in changes["tables"].items():
-        before = change["rows"]["old"]
+        before, past = change["rows"]["old"], change.get("past") or {}
         if table not in served or not before:
             continue
-        found = [("lost", _lost(change))]
-        if same_rules and "past" in change and not change["past"]["pooled"]:
-            found.append(("changed", change["past"]["changed"]))
-        out += [
-            f"{table} {what} {n:,} of {before:,} rows ({n / before:.1%})"
-            for what, n in found
-            if n > limit * before
-        ]
-    return out
+        why = "its rows are pooled" if past.get("pooled") else None
+        if by := change.get("by"):
+            why = f"{', '.join(by)} changed how it is made"
+        found = (("lost", _lost(change), None), ("changed", past.get("changed", 0), why))
+        for what, n, explained in found:
+            if n > limit * before:
+                yield f"{table} {what} {n:,} of {before:,} rows ({n / before:.1%})", explained
+
+
+def shrunk(changes: Mapping[str, Any], limit: float, served: Collection[str]) -> list[str]:
+    """What holds a build: too many earlier rows gone, or changed and nothing explains it."""
+    return [said for said, why in _moved(changes, limit, served) if why is None]
+
+
+def let_through(changes: Mapping[str, Any], limit: float, served: Collection[str]) -> list[str]:
+    """What would hold a build if nothing explained it, each with what does."""
+    return [f"{said}: {why}" for said, why in _moved(changes, limit, served) if why]
 
 
 def _counts(found: Mapping[str, Any]) -> str:
@@ -540,4 +625,6 @@ def describe(changes: Mapping[str, Any]) -> list[str]:
         if past := change.get("past"):
             gone, changed = f"{past['gone']:,} gone", f"{past['changed']:,} changed"
             lines.append(f"  of the rows it had: {gone}, {changed}")
+        if by := change.get("by"):
+            lines.append(f"  made otherwise than before: {', '.join(by)} changed")
     return lines

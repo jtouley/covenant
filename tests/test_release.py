@@ -17,7 +17,7 @@ import yaml
 from conftest import Shop, columns
 
 from covenant import files
-from covenant.build import release, rows, run
+from covenant.build import lineage, release, rows, run
 from covenant.build.manifest import output_digest, sha256_file
 from covenant.build.release import judge, serve, serving_log
 from covenant.build.run import (
@@ -35,6 +35,7 @@ BUILD = "build-" + "a" * 64
 OLD = "20261101T000000Z-000000000001"
 NEW = "20261102T000000Z-000000000002"
 NEXT = "20261103T000000Z-000000000003"
+LAST = "20261104T000000Z-000000000004"
 MART = "marts.fct_daily_sales"
 SERVED = {MART}
 
@@ -484,9 +485,8 @@ def test_another_build_with_the_tables_of_one_rolled_back_is_held_too(shop: Shop
     with pytest.raises(BuildHeld, match=f"covenant rollback {NEXT} --reason WHY"):
         promote(shop, again)
     assert release.latest_id(lake / "builds") == OLD
-    last = "20261104T000000Z-000000000004"
-    promote(shop, old_build(lake, last, 100))  # what the owner went back to
-    assert release.latest_id(lake / "builds") == last
+    promote(shop, old_build(lake, LAST, 100))  # what the owner went back to
+    assert release.latest_id(lake / "builds") == LAST
 
 
 def test_a_served_view_that_shrank_is_held(shop: Shop) -> None:
@@ -514,15 +514,18 @@ def test_two_builds_of_one_lake_never_run_together(tmp_path: Path) -> None:
 BARS = "marts.fct_daily_bars"
 
 
-def bars_table(shop: Shop) -> Table:
+def bars_table(shop: Shop, *, key: bool = True) -> Table:
     """The shop's mart with the bars' key, which is what the rows are matched by."""
 
     def change(contract: dict[str, Any]) -> None:
         day = columns(contract)["ordered_on"]
         day["name"] = "day"
         symbol = {"name": "symbol", "physicalType": "VARCHAR", "logicalType": "string"}
-        key = {"primaryKey": True, "primaryKeyPosition": 2, "description": "A share."}
-        contract["schema"][0]["properties"].append(symbol | key)
+        second = {"primaryKey": True, "primaryKeyPosition": 2, "description": "A share."}
+        contract["schema"][0]["properties"].append(symbol | second)
+        if not key:
+            day.pop("primaryKey"), symbol.pop("primaryKey", None)
+            contract["schema"][0]["properties"][-1].pop("primaryKey")
 
     document = yaml.safe_load(
         (shop.root / "contracts/models/fct_daily_sales.odcs.yaml").read_text()
@@ -551,6 +554,15 @@ def _changes(old: int, new: int) -> dict:
     }
 
 
+def _past(table: Table, old: Path, new: Path, counts: tuple[int, int]) -> tuple[int, int]:
+    """How many of the rows of `old` are gone, and how many changed."""
+    changes = _changes(*counts)
+    rows.add(changes, old, new, {BARS: table})
+    past = changes["tables"][BARS]["past"]
+    assert past["pooled"] is False
+    return past["gone"], past["changed"]
+
+
 @pytest.mark.parametrize("pass_rows", [1_000, 7])
 def test_every_kind_of_change_is_counted_once_in_however_many_passes(
     shop: Shop, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pass_rows: int
@@ -575,10 +587,7 @@ def test_every_kind_of_change_is_counted_once_in_however_many_passes(
         con.execute(f"UPDATE {BARS} SET volume = -8, close = 0 WHERE {day} 8")
         con.execute(f"UPDATE {BARS} SET close = NULL WHERE {day} 9")
         con.execute(f"UPDATE {BARS} SET close = close * (1 + 1e-15) WHERE {day} 10")
-    changes = _changes(60, 58)
-    rows.add(changes, *paths, {BARS: bars_table(shop)})
-    past = changes["tables"][BARS]["past"]
-    assert past == {"gone": 2, "changed": 5, "pooled": False}
+    assert _past(bars_table(shop), *paths, (60, 58)) == (2, 5)
 
 
 NAN, INF = float("nan"), float("inf")
@@ -602,9 +611,7 @@ def test_a_double_changed_unless_it_is_the_same_or_a_last_digit_apart(
     shop: Shop, tmp_path: Path, before: float | None, after: float | None, changed: int
 ) -> None:
     old, new = _bars(tmp_path / "old.db", {1: before}), _bars(tmp_path / "new.db", {1: after})
-    changes = _changes(1, 1)
-    rows.add(changes, old, new, {BARS: bars_table(shop)})
-    assert changes["tables"][BARS]["past"] == {"gone": 0, "changed": changed, "pooled": False}
+    assert _past(bars_table(shop), old, new, (1, 1)) == (0, changed)
 
 
 def test_past_rows_that_went_or_changed_are_not_hidden_by_new_ones(
@@ -625,6 +632,321 @@ def test_past_rows_that_went_or_changed_are_not_hidden_by_new_ones(
         f"{BARS} lost 3 of 200 rows (1.5%)",
         f"{BARS} changed 3 of 200 rows (1.5%)",
     ]
-    # A changed contract explains changed values, never missing rows.
-    changes["contracts"]["changed"] = {"fct_daily_bars": {"old": "1", "new": "2"}}
+    # An edited contract explains nothing by being edited: what it changed of the table does, and
+    # never a missing row.
+    changes["contracts"]["changed"] = {"daily_bars": {"old": "1", "new": "2"}}
+    assert len(release.shrunk(changes, 0.01, {BARS})) == 2
+    assert release.let_through(changes, 0.01, {BARS}) == []
+    changes["tables"][BARS]["by"] = ["daily_bars"]
     assert release.shrunk(changes, 0.01, {BARS}) == [f"{BARS} lost 3 of 200 rows (1.5%)"]
+    assert release.let_through(changes, 0.01, {BARS}) == [
+        f"{BARS} changed 3 of 200 rows (1.5%): daily_bars changed how it is made"
+    ]
+    # Pooled rows are meant to move: never held, and always said.
+    del changes["tables"][BARS]["by"]
+    past["pooled"] = True
+    assert release.shrunk(changes, 0.01, {BARS}) == [f"{BARS} lost 3 of 200 rows (1.5%)"]
+    assert release.let_through(changes, 0.01, {BARS}) == [
+        f"{BARS} changed 3 of 200 rows (1.5%): its rows are pooled"
+    ]
+
+
+def test_a_row_whose_key_has_an_empty_column_is_matched(shop: Shop, tmp_path: Path) -> None:
+    before: dict[int, float | None] = {day: 10.0 for day in range(20)}
+    old = _bars(tmp_path / "old.db", before)
+    new = _bars(tmp_path / "new.db", before | {4: 11.0})
+    empty = "UPDATE marts.fct_daily_bars SET symbol = NULL WHERE day < DATE '2026-01-11'"
+    gone = "DELETE FROM marts.fct_daily_bars WHERE day = DATE '2026-01-08'"
+    for path, statements in ((old, [empty]), (new, [empty, gone])):
+        with duckdb.connect(str(path)) as con:
+            for statement in statements:
+                con.execute(statement)
+    assert _past(bars_table(shop), old, new, (20, 19)) == (1, 1)
+
+
+@pytest.mark.parametrize("pass_rows", [1_000, 7])
+def test_rows_without_a_key_are_matched_by_all_they_hold(
+    shop: Shop, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pass_rows: int
+) -> None:
+    monkeypatch.setattr(rows, "PASS_ROWS", pass_rows)
+    before: dict[int, float | None] = {day: day * 0.1 - 2 for day in range(40)} | {5: NAN, 6: None}
+    after = {day: close and close * (1 + 1e-15) for day, close in before.items()}
+    after |= {7: 99.0, 8: None, 9: 2 - 0.9, 50: 1.0, 51: 1.0}  # three others, one its negative
+    old, new = _bars(tmp_path / "old.db", before), _bars(tmp_path / "new.db", after)
+    keyless = bars_table(shop, key=False)
+    assert _past(keyless, old, new, (40, 42)) == (0, 3)
+    with duckdb.connect(str(new)) as con:
+        con.execute(f"DELETE FROM {BARS} WHERE day > DATE '2026-01-31'")
+    assert _past(keyless, old, new, (40, 31)) == (9, 3)
+    # Nor does a key that names a column the old build did not have.
+    with duckdb.connect(str(old)) as con:
+        con.execute(f"ALTER TABLE {BARS} DROP symbol")
+    assert _past(bars_table(shop), old, new, (40, 31)) == (9, 3)
+
+
+@pytest.mark.parametrize(
+    ("now", "changed"),
+    [
+        ("close::DECIMAL(9, 1)", 0),
+        ("close::DECIMAL(9, 0)", 0),  # what the new type cannot hold is no other value
+        ("close::VARCHAR", 0),
+        ("close::FLOAT", 0),
+        ("(close + CASE WHEN day < DATE '2026-01-03' THEN 1 ELSE 0 END)::DECIMAL(9, 1)", 2),
+        ("DATE '2026-01-01'", 20),
+    ],
+)
+def test_a_column_of_another_type_is_compared_as_the_new_one_holds_it(
+    shop: Shop, tmp_path: Path, now: str, changed: int
+) -> None:
+    closes: dict[int, float | None] = {day: day * 0.5 for day in range(20)}
+    old, new = _bars(tmp_path / "old.db", closes), _bars(tmp_path / "new.db", closes)
+    with duckdb.connect(str(new)) as con:
+        con.execute(
+            f"CREATE OR REPLACE TABLE {BARS} AS SELECT * REPLACE ({now} AS close) FROM {BARS}"
+        )
+    assert _past(bars_table(shop), old, new, (20, 20)) == (0, changed)
+
+
+# What explains other values -----------------------------------------------------
+
+MODELS = ("stg_a", "stg_b", "fct_a")
+
+
+def ran(folder: Path, sql: dict[str, str], fields: str = "T", version: str = "1.0.0") -> Path:
+    """dbt's record of a run: fct_a reads stg_a by way of a helper no contract names, and a seed;
+    stg_b is read by nothing. `sql` is what dbt ran for each model."""
+    meta = {"columns": {"symbol": fields}, "contract_version": version}
+    nodes = {
+        f"model.shop.{name}": {
+            "name": name,
+            "resource_type": "model",
+            "raw_code": "select {{ the_same }}",
+            "compiled_code": sql.get(name, "select 1"),
+        }
+        for name in (*MODELS, "helper")
+    }
+    nodes["seed.shop.days"] = {"name": "days", "resource_type": "seed", "raw_code": ""}
+    source = {"name": "a", "resource_type": "source", "meta": meta}
+    parents = {
+        "model.shop.stg_a": ["source.shop.raw.a"],
+        "model.shop.helper": ["model.shop.stg_a"],
+        "model.shop.fct_a": ["model.shop.helper", "seed.shop.days"],
+    }
+    record = {"nodes": nodes, "sources": {"source.shop.raw.a": source}, "parent_map": parents}
+    folder.mkdir()
+    (folder / "manifest.json").write_text(json.dumps(record))
+    return folder
+
+
+@pytest.mark.parametrize(
+    ("now", "edited", "by"),
+    [
+        ({"version": "1.0.1"}, "stg_a", None),  # other words: no SQL and no field moved
+        ({"sql": {"stg_b": "select 2"}}, "stg_b", None),  # not what the mart is built from
+        ({"sql": {"stg_a": "select 2"}}, "stg_b", None),  # SQL changed, its contract did not
+        ({"sql": {"stg_a": "select 2"}}, "stg_a", ["a"]),
+        ({"fields": "Ticker"}, "stg_a", ["a"]),
+        ({"sql": {"fct_a": "select 2"}}, "fct_a", ["fct_a"]),
+        ({"sql": {"helper": "select 2"}}, "fct_a", ["fct_a"]),  # the mart's contract answers for it
+        ({"sql": {"helper": "select 2"}}, "stg_a", None),
+        ({"sql": {"stg_a": "select 2"}}, "fct_a", None),  # what is above it is not its own
+        ({"sql": {"fct_a": "-- Generated from b.yaml\nSELECT\n  1 /* one */"}}, "fct_a", None),
+        ({"sql": {"fct_a": "select 'A'"}, "then": {"fct_a": "select 'a'"}}, "fct_a", ["fct_a"]),
+    ],
+)
+def test_only_a_contract_that_changed_how_a_table_is_made_explains_it(
+    tmp_path: Path, now: dict[str, Any], edited: str, by: list[str] | None
+) -> None:
+    then = ran(tmp_path / "old", now.pop("then", {}))
+    after = ran(tmp_path / "new", **{"sql": {}, **now})
+    contracts = {"stg_a": "a", "stg_b": "b", "fct_a": "fct_a"}
+    found = lineage.explained(then, after, MODELS, {edited: contracts[edited]})
+    assert found.get("fct_a") == by
+    # Without dbt's record of both builds nothing is explained.
+    assert lineage.explained(tmp_path / "gone", after, MODELS, {edited: contracts[edited]}) == {}
+
+
+# What the log keeps -------------------------------------------------------------
+
+
+@pytest.mark.parametrize("digest", [True, False])
+def test_a_rolled_back_build_stays_out_when_its_folder_is_gone(shop: Shop, digest: bool) -> None:
+    lake = shop.project.lake()
+    promote(shop, old_build(lake, OLD, 100, digest=digest))
+    promote(shop, old_build(lake, NEW, 110, digest=digest))
+    rollback(lake, OLD, "February is in cents")
+    shutil.rmtree(lake / "builds" / NEW)
+    with pytest.raises(BuildHeld, match="rolled back: February is in cents"):
+        promote(shop, old_build(lake, NEXT, 110))
+    promote(shop, old_build(lake, LAST, 120))  # other tables
+    assert release.latest_id(lake / "builds") == LAST
+
+
+def test_a_served_view_an_older_covenant_kept_no_digest_of_stays_out_too(
+    shop: Shop, capsys: pytest.CaptureFixture[str]
+) -> None:
+    lake = shop.project.lake()
+    for build, count in ((OLD, 100), (NEW, 110)):
+        promote(shop, old_build(lake, build, count, digest=True, mart="VIEW"))
+    capsys.readouterr()
+    rollback(lake, OLD, "February is in cents", shop.tables)
+    assert capsys.readouterr().err == ""
+    (lake / "builds" / NEW / "warehouse.duckdb").unlink()
+    with pytest.raises(BuildHeld, match=f"{MART} holds what was rolled back"):
+        promote(shop, old_build(lake, NEXT, 110, digest=True, mart="VIEW"))
+    # Where nothing is left to work it out from, that is said.
+    rollback(lake, NEXT, "it was right after all", shop.tables)
+    (lake / "builds" / NEXT / "warehouse.duckdb").unlink()
+    rollback(lake, OLD, "and then not", shop.tables)
+    assert f"no digest of {MART} in {NEXT}" in capsys.readouterr().err
+    assert list(serving_log(lake / "builds")[-1]["tables"][NEXT]) == ["staging.stg_toy"]
+
+
+def logged(builds: Path, *moves: tuple[str, str | None, str, dict[str, dict[str, int]]]) -> None:
+    """A serving log: each move with its action, the builds it left and served, and what the log
+    keeps of their tables."""
+    builds.mkdir(parents=True)
+    kept = [
+        {"action": a, "build_id": to, "from": left, "to": to, "reason": f"{a} {to}"} | {"tables": t}
+        for a, left, to, t in moves
+    ]
+    (builds / "serving_log.jsonl").write_text("".join(json.dumps(e) + "\n" for e in kept))
+
+
+A, B, C = {"x": 1, "y": 1}, {"x": 2, "y": 2}, {"x": 3, "y": 2}
+SERVED_TWO = (("serve", None, "a", {}), ("serve", "a", "b", {}))
+BACK = ("rollback", "b", "a", {"a": A, "b": B})
+
+
+@pytest.mark.parametrize(
+    ("moves", "here", "said"),
+    [
+        ([BACK], {"x": 2, "y": 9}, "x holds"),  # y moved on, by a file of another source
+        ([BACK], {"x": 2, "y": 2}, "x, y hold"),
+        ([BACK], {"x": 1, "y": 9}, None),
+        ([BACK], {"x": 9, "y": 9}, None),
+        ([("rollback", "b", "a", {"a": A, "b": A | {"new": 1}})], A | {"new": 1}, "new holds"),
+        ([("rollback", "b", "a", {"a": A, "b": A | {"new": 1}})], A | {"new": 2}, None),
+        ([("rollback", "b", "a", {"b": B})], B, "x, y hold"),  # nothing says what a held
+        ([("rollback", "b", "a", {"b": B})], {"x": 2, "y": 1}, None),
+        ([("rollback", "b", "a", {})], B, None),  # an older covenant kept only the id
+        # Two steps back: what the owner stopped at stands, and what was left first does not.
+        ([("serve", "b", "c", {}), ("rollback", "c", "b", {"b": B, "c": C}), BACK], C, "y holds"),
+        (
+            [("serve", "b", "c", {}), ("rollback", "c", "b", {"b": B, "c": C}), BACK],
+            {"x": 3, "y": 1},
+            "x holds",
+        ),
+        ([("serve", "b", "c", {}), ("rollback", "c", "b", {"b": B, "c": C})], B, None),
+        # Another machine served it by itself, which decides nothing. The owner does.
+        ([BACK, ("serve", None, "b", {})], B, "x, y hold"),
+        ([BACK, ("rollback", "a", "b", {"a": A, "b": B})], B, None),
+        ([BACK, ("rollback", "a", "b", {"a": A, "b": B})], A, None),
+        # So does an approval of another build that was held for holding the same.
+        ([BACK, ("hold", "a", "c", {}), ("rollback", "a", "c", {"a": A, "c": B})], B, None),
+        ([("hold", "b", "c", {}), ("rollback", "b", "c", {"b": B, "c": C})], B, None),
+    ],
+)
+def test_a_table_that_was_rolled_back_stays_out_until_the_owner_serves_it(
+    tmp_path: Path, moves: list[Any], here: dict[str, int], said: str | None
+) -> None:
+    logged(tmp_path / "builds", *SERVED_TWO, *moves)
+
+    def why(build_id: str = "new", set_aside: bool = False) -> str | None:
+        return release.rolled_back(
+            tmp_path / "builds", build_id, here, lambda _, kept: kept, lambda *_: set_aside
+        )
+
+    found = why()
+    assert found is None if said is None else str(found).startswith(f"{said} what was rolled back")
+    assert why(set_aside=True) is None
+
+
+@pytest.mark.parametrize("again", [False, True])
+def test_a_rolled_back_build_is_named_by_its_id_whatever_the_log_keeps(
+    tmp_path: Path, again: bool
+) -> None:
+    served_since = [("serve", None, "b", {})] if again else []
+    logged(tmp_path / "builds", *SERVED_TWO, ("rollback", "b", "a", {}), *served_since)
+    found = release.rolled_back(tmp_path / "builds", "b", {}, lambda _, kept: kept)
+    assert found == "it was rolled back: rollback a"
+
+
+def test_a_build_that_cannot_be_read_is_still_left(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    for build in (OLD, NEW):
+        old_build(tmp_path, build, 3)
+        serve(tmp_path / "builds", build, reason="passed its tests")
+    (tmp_path / "builds" / NEW / "manifest.json").write_text("{")
+    rollback(tmp_path, OLD, "the new one is damaged")
+    assert release.latest_id(tmp_path / "builds") == OLD
+    assert f"The log keeps no digest of any table in {NEW}" in capsys.readouterr().err
+
+
+def test_a_build_that_did_not_repeat_waits_until_it_does_or_the_owner_names_it(shop: Shop) -> None:
+    lake = shop.project.lake()
+    builds = lake / "builds"
+    first, newer = old_build(lake, OLD, 100), old_build(lake, NEW, 100)
+    promote(shop, first)
+    release.repeated(builds, NEW)  # nothing was in doubt, so there is nothing to say
+    assert len(serving_log(builds)) == 1
+    release.hold(builds, NEW, "another result: marts.a", differs=["marts.a"])
+    for _ in range(2):  # being held again settles nothing
+        with pytest.raises(BuildHeld, match="another result: marts.a. It is held until"):
+            promote(shop, newer)
+    release.repeated(builds, NEW)
+    promote(shop, newer)
+    assert release.latest_id(builds) == NEW
+    # The build in use can be in doubt too. Named by the owner it is kept, and is no rollback.
+    release.hold(builds, NEW, "another result: marts.a", differs=["marts.a"])
+    rollback(lake, NEW, "a sample is meant to vary")
+    promote(shop, first)
+    promote(shop, newer)
+    assert release.latest_id(builds) == NEW and release.differed(builds, NEW) is None
+
+
+def test_a_build_that_did_not_repeat_is_held_with_what_it_lost(shop: Shop) -> None:
+    lake, said = shop.project.lake(), f"Next to {OLD}, {MART} lost 50 of 100 rows"
+    promote(shop, old_build(lake, OLD, 100))
+    shorter = old_build(lake, NEW, 50)
+    release.hold(lake / "builds", NEW, "another result: marts.a", differs=["marts.a"])
+    with pytest.raises(BuildHeld, match=said):
+        promote(shop, shorter)
+    assert said in serving_log(lake / "builds")[-1]["reason"]
+    # Another machine that served it by itself, in a log put together since, settles nothing.
+    entry = serving_log(lake / "builds")[-1] | {"action": "serve", "to": NEW}
+    with (lake / "builds" / "serving_log.jsonl").open("a") as log:
+        log.write(json.dumps(entry) + "\n")
+    assert release.differed(lake / "builds", NEW)
+
+
+def test_what_to_do_about_a_lost_latest_works(shop: Shop) -> None:
+    lake = shop.project.lake()
+    builds = lake / "builds"
+    promote(shop, old_build(lake, OLD, 100))
+    (builds / "LATEST").unlink()
+    assert f"covenant rollback {OLD}" in str(release.lost(builds))
+    (builds / OLD / "warehouse.duckdb").unlink()
+    assert f"Move {builds / OLD} elsewhere and build again" in str(release.lost(builds))
+    with pytest.raises(ValueError, match=f"or is gone. Move {builds / OLD} elsewhere"):
+        rollback(lake, OLD, "LATEST was lost")
+    (builds / OLD).rename(lake / "aside")
+    assert release.lost(builds) is None
+
+
+@pytest.mark.parametrize(
+    "given",
+    [
+        {"accept_shrink": "right"},
+        {"accept_id": NEW},
+        {"accept_shrink": "  ", "accept_id": NEW},
+        {"accept_shrink": "", "accept_id": NEW},
+    ],
+)
+def test_a_build_is_accepted_only_by_its_id_and_with_a_reason(
+    shop: Shop, given: dict[str, str]
+) -> None:
+    with pytest.raises(ValueError, match="by its id and with a reason"):
+        run.build(shop.project, **given)
+    assert not shop.project.lake().exists()

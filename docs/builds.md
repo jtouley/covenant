@@ -16,19 +16,58 @@ print(duckdb.connect(f'lake/builds/{served}/warehouse.duckdb', read_only=True).s
   packages, the environment variables it asks for, the code and the versions. The code includes your Git commit and any
   uncommitted change, so a commit gives a new id even when the tables come out the same. When dbt is done, its own record
   of what it read is held against the id: a file saved in between, or one the id does not cover, refuses the build.
-  `--rebuild` builds twice, a first build too, and compares every table and served view.
+  `--rebuild` builds twice, a first build too, and compares every table and served view. One that gave another result
+  stays out until `--rebuild` finds it the same, or until you name it: `covenant rollback BUILD --reason WHY`. That goes by
+  the id, so after a commit or a new file only another `--rebuild` tells.
 - **A broken rule keeps a build out.** If an `error` rule fails, or could not run, the build is refused and the one in use
   stays. `failure.json` in its folder says why. A rule of severity `warning` is only reported, and a value outside a
   column's `enum` [warns by default](contracts.md). A table whose source has no file yet is built empty, and the build says
   that its rules judged nothing: `no_data` in `quality.json`, not `pass`.
-- **No silent loss.** A build is held when over 1% of a served table's earlier rows are gone, or, if no contract changed,
-  over 1% hold other values. Rows are matched by the primary key; without one, only their number is compared. The message
-  ends in the command that serves that one build: `covenant build --accept-shrink BUILD --reason WHY`.
-- **Every move is logged.** `covenant rollback BUILD --reason` serves an earlier build. The one it replaced does not come
-  back by itself, nor does another whose served tables hold the same.
+- **No silent loss.** A build is held when over 1% of a served table's earlier rows are gone, or hold other values that no
+  contract explains. Rows are matched by the primary key; without one, by all they hold. The message ends in the command
+  that serves that one build: `covenant build --accept-shrink BUILD --reason WHY`.
+- **Every move is logged.** `covenant rollback BUILD --reason` serves an earlier build. [What it took
+  back](#after-a-rollback) does not return by itself. The log is `builds/serving_log.jsonl`.
 
-One build runs at a time for a lake. Old builds are kept until you delete them. `covenant status` says when a new build
-would not give the one in use. With `--check` it exits 1 on a problem or a late source, for a scheduled job.
+One build runs at a time for a lake. Old builds are kept until you delete them; keep the one in use. `covenant status`
+says when a new build would not give the one in use. With `--check` it exits 1 on a problem or a late source, for a
+scheduled job.
+
+## After a rollback
+
+A rollback takes back each served table that differs between the two builds. A later build that holds one of them again is
+held, whatever else is new in it, until you do one of these:
+
+- **Set the bad file aside**, with `covenant ingest SOURCE --reject VERSION --reason WHY`. The other tables that came with it
+  may then return.
+- **Mend the contract or the SQL.** The mended table is another one, so it passes. If other tables came with the bad build,
+  the next build is held once, since nothing says that those were right.
+- **Serve the build after all**, with `covenant rollback BUILD --reason WHY`. Later builds with the same tables pass too.
+
+The log keeps the digest of each table, so this holds after you delete the build, and on any machine that has the log.
+
+## When other values are let through
+
+An edited contract explains other values only in the tables built from its own, and only if the edit changed how that one is
+made: its SQL as dbt ran it, or the fields it reads of its source. Other words, a new version, another rule or a comment in
+the SQL explain nothing. If your own SQL changed and its contract did not, the build is held: edit the contract that
+promises the table, or accept the build.
+
+Tables with `derivedOutput` are never held for changed rows, since old rows move as new events join them.
+
+Whatever passes this way is named in the log:
+
+> passed its tests [let through: marts.fct_daily_sales changed 9 of 18 rows (50.0%): fct_daily_sales changed how it is made]
+
+A publisher's restated file that arrives with such an edit passes too: nothing can tell the two apart. `covenant diff` says
+how many rows changed.
+
+## On a machine without earlier builds
+
+A scheduled job that starts empty has nothing to compare with. It serves what passes its rules, and says so: `No earlier
+build is here to compare with, so lost or changed rows would not show`. Pull the serving log before you build, and at least
+tables that were [rolled back](#after-a-rollback) stay out. A rollback logged by an older covenant names only the build:
+keep that folder.
 
 ## Settings
 

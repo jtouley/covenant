@@ -15,9 +15,10 @@ failed, and LATEST stays where it was, so a reader never sees a warehouse whose 
 
 LATEST moves only through release.serve, which logs every move in builds/serving_log.jsonl. A
 build is held until the owner serves it by its id, with --accept-shrink ID --reason WHY, when more
-than build.shrink_limit of the rows a served table already had are gone, or changed with no
-contract to explain it (rows.py). A build that was rolled back is held too, and so is any other
-whose served tables hold the same: only a rollback to it serves it. One build runs at a time.
+than build.shrink_limit of the rows a served table already had are gone, or changed (rows.py) with
+no contract that explains it (lineage.py). Two more wait for `covenant rollback ID`: one that was
+rolled back, or that holds a table again as a rollback took it back, and one that --rebuild gave
+another result for, until it gives the same. One build runs at a time.
 
 From QuantFlux's build.py; its parts name the repositories they came from.
 """
@@ -33,13 +34,14 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from typing import Any
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError
 
+from covenant.build import lineage, release, rows
 from covenant.build import manifest as build_manifest
-from covenant.build import release, rows
 from covenant.build.manifest import BuildManifestError, DbtProject
 from covenant.build.manifest import sha256_file as file_sha256
 from covenant.contracts import Table, Tables, load_tables, raw_sources
@@ -184,7 +186,13 @@ class _Inputs:
 
 def _new_files(given: _Inputs, served: str | None) -> list[str]:
     """The files the served build did not read, each with the command that sets it aside."""
-    held = read_manifest(given.lake, served).inputs if served else {}
+    try:
+        held = read_manifest(given.lake, served).inputs if served else {}
+    except ValueError:
+        return [
+            f"Which files are new cannot be told: {served} is not here to compare with. A bad one "
+            "is set aside with covenant ingest SOURCE --reject VERSION --reason WHY"
+        ]
     known = {load.dataset_version for loads in held.values() for load in loads}
     new = [
         (source, load)
@@ -264,8 +272,8 @@ def _run(directory: Path, given: _Inputs) -> BuildManifest:
     failure writes failure.json and raises BuildFailed."""
     tables, pinned = given.tables, given.pinned
     build_id = build_manifest.build_id_of(pinned)
-    if directory.exists():  # what an earlier run that failed left behind
-        shutil.rmtree(directory)
+    if directory.exists():
+        shutil.rmtree(directory)  # what an earlier run that failed left
     directory.mkdir(parents=True)
     _write_json(directory / "pin.json", {"build_id": build_id, **pinned})
     status = _run_dbt(given.project, directory, given.lake, build_id)
@@ -309,6 +317,23 @@ def _run(directory: Path, given: _Inputs) -> BuildManifest:
     return manifest
 
 
+def _run_new(directory: Path, given: _Inputs) -> BuildManifest:
+    """Build these inputs in their folder. That of the build in use is never removed, as its
+    warehouse may be open or be the only copy, and never holds a run that has not passed."""
+    if release.latest_id(directory.parent) != directory.name:
+        return _run(directory, given)
+    if directory.exists():
+        raise BuildFailed(
+            f"LATEST names {directory.name}, whose folder holds no whole manifest.json, so nothing "
+            "says that it passed. Its warehouse may still be read, so the folder was left as it "
+            f"is. Move {directory} elsewhere and build again"
+        )
+    beside = directory.with_name(f"{directory.name}.rebuild")
+    manifest = _run(beside, given)
+    beside.rename(directory)
+    return manifest
+
+
 def _kept(lake: Path, build_id: str) -> BuildManifest | None:
     """The build of these inputs that already passed, once its warehouse is still the file it
     recorded; the same file holds the same tables, so they are not read. A manifest that cannot be
@@ -327,38 +352,112 @@ def _kept(lake: Path, build_id: str) -> BuildManifest | None:
         raise BuildFailed(
             f"{build_id} already passed, but its warehouse no longer gives the "
             "digest its manifest recorded, so it was changed after it was built; "
-            f"nothing was served. Delete {directory} and build again"
+            f"nothing was served. Move {directory} elsewhere and build again"
         )
     return manifest
+
+
+def _broken_again(scratch: Path) -> list[str]:
+    """The rules that a second build of the same inputs broke, as dbt or its warehouse says, if
+    that is what held it. A run that was stopped, or ran out of room, says nothing of the tables."""
+    failure = scratch / "failure.json"
+    if not failure.is_file():
+        return []
+    record = json.loads(failure.read_text())
+    return [rule["node"] for rule in record["verdict"]["rule_failures"]] or [
+        f"{rule['contract']}.{rule['rule']}"
+        for rule in record["quality"]
+        if rule["status"] == "fail"
+    ]
+
+
+def _until_it_repeats(project: Project) -> str:
+    command = project.config.build.command or "covenant build"
+    return f"It is held until {command} --rebuild gives the same tables twice. To serve it as it is"
+
+
+def _unlike(given: _Inputs, build_id: str, why: str, differs: list[str]) -> BuildFailed:
+    """Log that a build did not repeat, so that no later one serves it unasked, and say so."""
+    builds = given.lake / "builds"
+    release.hold(builds, build_id, why, differs=differs)
+    in_use = release.latest_id(builds) == build_id
+    then = "It is the build in use. To keep it" if in_use else _until_it_repeats(given.project)
+    return BuildFailed(
+        f"{why}; nothing was served. Look in {builds / f'{build_id}.rebuild'} for what changes by "
+        "itself: random(), the time, or an order left open. "
+        f"{then}: covenant rollback {build_id} --reason WHY"
+    )
 
 
 def _repeat(kept: BuildManifest, given: _Inputs) -> None:
     """Build a passed build's inputs again, beside it, and compare the digests. The kept build
     is never rewritten."""
-    scratch = given.lake / "builds" / f"{kept.build_id}.rebuild"
-    again = _run(scratch, given)
+    build_id = kept.build_id
+    scratch = given.lake / "builds" / f"{build_id}.rebuild"
+    try:
+        again = _run(scratch, given)
+    except BuildFailed as exc:
+        if broken := _broken_again(scratch):
+            why = f"the same inputs passed once and then broke {', '.join(broken)}"
+            raise _unlike(given, build_id, why, broken) from exc
+        raise
     if again.outputs != kept.outputs:
         sides = ((m.outputs or {}).get("tables") or {} for m in (kept, again))
         found = release.compare_tables(*sides)
         differ = [name for name, change in found.items() if not change["same"]]
-        raise BuildFailed(
-            f"the same inputs gave another result: {kept.build_id} was rebuilt "
-            f"in {scratch}, and {', '.join(differ)} came out otherwise; nothing was served. "
-            "Look there for what changes by itself: random(), the time, or an order left open"
-        )
+        why = f"the same inputs gave another result: {', '.join(differ)}"
+        raise _unlike(given, build_id, why, differ)
+    release.repeated(given.lake / "builds", build_id)
     (scratch / "warehouse.duckdb").chmod(0o644)
     shutil.rmtree(scratch)
 
 
-def _alike(tables: Tables, lake: Path, manifest: BuildManifest, other_id: str) -> bool:
-    """Whether another build served the same content: each table served now that both hold."""
+def _set_aside(lake: Path, left: str, back: str) -> bool:
+    """Whether a file that the build `left` read, and the one gone `back` to did not, has been
+    rejected since. Without both manifests nothing says so."""
     try:
-        there = _digests(tables, lake, read_manifest(lake, other_id))
-    except ValueError:  # deleted since, or on another machine
+        read, before = (read_manifest(lake, build_id).inputs for build_id in (left, back))
+    except ValueError:
         return False
-    here = _digests(tables, lake, manifest)
-    shared = served_tables(tables).keys() & here.keys() & there.keys()
-    return bool(shared) and all(here[n]["sha256"] == there[n]["sha256"] for n in shared)
+    known = {load.dataset_version for loads in before.values() for load in loads}
+    return any(
+        load.dataset_version in store.rejected(lake, source).keys() - known
+        for source, loads in read.items()
+        for load in loads
+    )
+
+
+def _barred(
+    project: Project, tables: Tables, lake: Path, manifest: BuildManifest
+) -> tuple[str, str]:
+    """Why only the owner serves a build, by its id, and what else can be done; empty if anyone
+    may."""
+    builds, build_id, served = lake / "builds", manifest.build_id, served_tables(tables)
+    if why := release.differed(builds, build_id):
+        return why, _until_it_repeats(project)
+    undone = release.rolled_back(
+        builds,
+        build_id,
+        {name: sha256 for name, sha256 in _held(lake, build_id, tables).items() if name in served},
+        lambda other, logged: {**logged, **_held(lake, other, tables)},
+        partial(_set_aside, lake),
+    )
+    return undone or "", (
+        "Set the bad file aside with covenant ingest SOURCE --reject VERSION --reason WHY, "
+        "or serve this build after all"
+    )
+
+
+def _since(
+    project: Project, tables: Tables, lake: Path, current: str | None, build_id: str
+) -> dict[str, Any] | None:
+    """What changed from the build in use, kept in diff.json; None if it is not here."""
+    builds = lake / "builds"
+    if current is None or not (builds / current / "manifest.json").is_file():
+        return None
+    changes = build_diff(project, tables, lake, current, build_id)
+    _write_json(builds / build_id / "diff.json", changes)
+    return changes
 
 
 def _promote(
@@ -369,23 +468,25 @@ def _promote(
     current = release.latest_id(builds)
     if current == build_id:
         return
-    undone = release.rolled_back(
-        builds, build_id, lambda other: _alike(tables, lake, manifest, other)
-    )
-    if undone:
-        why = f"its tables were rolled back: {undone}"
+    barred, instead = _barred(project, tables, lake, manifest)
+    limit, served = project.config.build.shrink_limit, served_tables(tables)
+    changes = _since(project, tables, lake, current, build_id)
+    lost = "; ".join(release.shrunk(changes, limit, served)) if changes else ""
+    if barred:
+        # The owner may serve it by its id, so what that would lose is said here or nowhere.
+        why = f"{barred}. Next to {current}, {lost}" if lost else barred
         release.hold(builds, build_id, why)
-        stays = f"LATEST stays on {current}" if current else "nothing is served"
         raise BuildHeld(
             build_id,
-            f"{stays}: {build_id} passed its tests, but {why}. Set the bad file aside with "
-            "covenant ingest SOURCE --reject VERSION --reason WHY, or serve this build after "
-            f"all: covenant rollback {build_id} --reason WHY",
+            f"{f'LATEST stays on {current}' if current else 'nothing is served'}: {build_id} "
+            f"passed its tests, but {why}. {instead}: covenant rollback {build_id} --reason WHY",
         )
     if current is None:
-        release.serve(builds, build_id, reason="the first build that passed")
+        alone = "no earlier build is here to compare with"
+        release.serve(builds, build_id, reason=f"passed its tests; {alone}")
+        print(f"N{alone[1:]}, so lost or changed rows would not show", file=sys.stderr)
         return
-    if not (builds / current / "manifest.json").is_file():
+    if changes is None:
         gone = f"LATEST names {current}, which is gone, so nothing could be compared"
         release.hold(builds, build_id, gone)
         raise BuildHeld(
@@ -393,10 +494,6 @@ def _promote(
             f"{build_id} passed its tests, but {gone}. "
             f"To serve it as it is: covenant rollback {build_id} --reason WHY",
         )
-    changes = build_diff(project, tables, lake, current, build_id)
-    _write_json(builds / build_id / "diff.json", changes)
-    limit = project.config.build.shrink_limit
-    lost = "; ".join(release.shrunk(changes, limit, served_tables(tables)))
     if lost and accept_shrink is None:
         release.hold(builds, build_id, lost)
         command = project.config.build.command or "covenant build"
@@ -406,11 +503,13 @@ def _promote(
             f"{lost}. The limit is {limit:.0%} of a table's rows. "
             f"If that is right: {command} --accept-shrink {build_id} --reason WHY",
         )
+    through = "; ".join(release.let_through(changes, limit, served))
+    more = f" [let through: {through}]" if through else ""
     if lost:
-        reason = f"{accept_shrink} [{lost}]"
+        reason = f"{accept_shrink} [{lost}]{more}"
         release.serve(builds, build_id, action="accept_shrink", reason=reason)
     else:
-        release.serve(builds, build_id, reason="passed its tests")
+        release.serve(builds, build_id, reason=f"passed its tests{more}")
 
 
 @contextmanager
@@ -440,8 +539,15 @@ def build(
     `rebuild` builds the inputs once more and checks the result is the same.
     `accept_shrink` is the owner's reason to serve a build in which a served table lost more rows
     than the shrink guard allows. `accept_id` is the build that reason was given for, as the
-    refusal named it: another build may have lost something else, so it is not made.
+    refusal named it: another build may have lost something else, so it is not made. The two go
+    together.
     """
+    if (accept_shrink, accept_id) != (None, None) and not (
+        accept_id and (accept_shrink or "").strip()
+    ):
+        raise ValueError(
+            "a build is accepted by its id and with a reason; give both accept_id and accept_shrink"
+        )
     lake, tables = lake or project.lake(), _checked(project)
     builds = lake / "builds"
     with _one_at_a_time(lake):
@@ -456,7 +562,7 @@ def build(
                     f"code as they are now give {build_id}, which may have lost something else. "
                     "Build again without accepting, to see what"
                 )
-            manifest = _kept(lake, build_id) or _run(builds / build_id, given)
+            manifest = _kept(lake, build_id) or _run_new(builds / build_id, given)
             if rebuild:
                 _repeat(manifest, given)
         except BuildManifestError as exc:
@@ -477,7 +583,7 @@ def read_manifest(lake: Path, build_id: str) -> BuildManifest:
     except ValidationError:
         raise ManifestUnreadable(
             f"{path} is not a whole manifest, as a full disk leaves one, so that build cannot be "
-            f"used. Delete {path.parent} and build again"
+            f"used. Move {path.parent} elsewhere and build again"
         ) from None
     if manifest.build_id != build_id:
         raise ValueError(f"the manifest in builds/{build_id} names another build")
@@ -502,18 +608,48 @@ def latest_build(lake: Path) -> tuple[BuildManifest, Path] | None:
     return manifest, lake / "builds" / build_id / "warehouse.duckdb"
 
 
-def rollback(lake: Path, build_id: str, reason: str) -> BuildManifest:
-    """Serve an earlier build that passed, once its warehouse is the one it
-    recorded."""
+def rollback(lake: Path, build_id: str, reason: str, tables: Tables | None = None) -> BuildManifest:
+    """Serve an earlier build that passed, once its warehouse is the one it recorded. The log keeps
+    the digests of both builds' tables, so what was left stays out when its folder is deleted. The
+    build in use can be named to keep it though it did not repeat.
+
+    `tables`, where the contracts can be read, name the served views that an older covenant kept no
+    digest of."""
     builds = lake / "builds"
     manifest = read_manifest(lake, build_id)
-    if release.latest_id(builds) == build_id:
+    if release.latest_id(builds) == build_id and not release.differed(builds, build_id):
         raise ValueError(f"{build_id} is already the build LATEST names")
-    if file_sha256(builds / build_id / "warehouse.duckdb") != manifest.warehouse_sha256:
-        raise ValueError(f"the warehouse of {build_id} differs from the one its build recorded")
+    warehouse = builds / build_id / "warehouse.duckdb"
+    if not warehouse.is_file() or file_sha256(warehouse) != manifest.warehouse_sha256:
+        raise ValueError(
+            f"the warehouse of {build_id} differs from the one its build recorded, or is gone. "
+            f"Move {warehouse.parent} elsewhere; the same inputs build it anew"
+        )
     with _one_at_a_time(lake):
-        release.serve(builds, build_id, action="rollback", reason=reason)
+        left = release.latest_id(builds)
+        held = {name: _held(lake, name, tables or {}) for name in (left, build_id) if name}
+        unknown = served_tables(tables or {}).keys() - held[left].keys() if left else set()
+        if left and (unknown or not held[left]):
+            print(
+                f"The log keeps no digest of {', '.join(sorted(unknown)) or 'any table'} in "
+                f"{left}, so another build that gives the same there would be served",
+                file=sys.stderr,
+            )
+        release.serve(builds, build_id, action="rollback", reason=reason, tables=held)
     return manifest
+
+
+def _held(lake: Path, build_id: str, tables: Tables) -> dict[str, str]:
+    """The digest of each table of a build, as far as its folder still tells: going back is never
+    refused for the state of the build that is left."""
+    found: dict[str, Any] = {}
+    try:
+        manifest = read_manifest(lake, build_id)
+        found = (manifest.outputs or {}).get("tables") or {}
+        found = _digests(tables, lake, manifest)
+    except ValueError:
+        pass  # what it recorded, or nothing
+    return {name: table["sha256"] for name, table in found.items()}
 
 
 def _digests(tables: Tables, lake: Path, manifest: BuildManifest) -> dict[str, Any]:
@@ -570,4 +706,16 @@ def build_diff(
         served_tables(tables),
         project.config.build.memory_limit,
     )
+    models = {t.model_name: t for t in built(tables)}
+    edited = changes["contracts"]["added"].keys() | changes["contracts"]["changed"].keys()
+    by = lineage.explained(
+        builds / old / "dbt",
+        builds / new / "dbt",
+        models,
+        {name: t.id for name, t in models.items() if t.id in edited},
+    )
+    for name, contracts in by.items():
+        table = f"{models[name].schema}.{name}"
+        if table in changes["tables"]:
+            changes["tables"][table]["by"] = contracts
     return changes

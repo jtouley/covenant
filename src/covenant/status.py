@@ -127,7 +127,8 @@ def build_problems(tables: Tables, lake: Path) -> list[str]:
     now = _Now.of(tables, lake) if found or failed else None
     problems = []
     if log and log[-1]["action"] == "hold":
-        problems.append(f"{log[-1]['build_id']} is held: {log[-1]['reason']}")
+        said = "is in use, though" if log[-1]["build_id"] == log[-1]["to"] else "is held:"
+        problems.append(f"{log[-1]['build_id']} {said} {log[-1]['reason']}")
     # Once its bad file is set aside or its contract mended, a build would no longer fail so.
     if failed and now and ("pinned" not in failed or now.is_what(failed["pinned"])):
         why = "; ".join(failed.get("why", ["see its failure.json"]))

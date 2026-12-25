@@ -9,6 +9,7 @@ import sys
 from datetime import UTC, date, datetime
 
 import duckdb
+import msgpack
 import pytest
 import yaml
 from conftest import Shop, columns, custom
@@ -22,11 +23,11 @@ from covenant.project import Project
 from covenant.status import build_problems, lines
 
 
-def land(shop: Shop, content: bytes, period: str = "2026-01"):
+def land(shop: Shop, content: bytes, period: str = "2026-01", source: str = "shop-orders"):
     path = shop.root / "by-hand.csv"
     path.write_bytes(content)
     project = shop.project
-    ctx = context(project, load_catalog(project)["shop-orders"], shop.tables)
+    ctx = context(project, load_catalog(project)[source], shop.tables)
     entry = ingest.load_file(ctx, period, path)
     path.unlink()
     return entry
@@ -68,7 +69,7 @@ def again(built, monkeypatch, tmp_path):
     left = tmp_path / "left"
     shutil.copytree(kept, left)
     (left / "warehouse.duckdb").chmod(0o644)
-    (kept / "manifest.json").unlink()
+    shutil.rmtree(kept)
 
     def build(change=lambda left: None, status=0):
         def dbt(project, directory, lake, build_id):
@@ -190,7 +191,7 @@ def test_the_same_inputs_are_the_same_build_and_rebuild_to_the_same_tables(built
     assert [e["action"] for e in log] == ["serve"]
 
 
-def test_a_first_build_is_built_twice_when_asked_and_its_served_views_compared(shop) -> None:
+def test_a_first_build_that_does_not_repeat_is_held_until_the_owner_serves_it(shop) -> None:
     def noisy(contract) -> None:
         contract["schema"][0].pop("quality")
         columns(contract)["sales"]["customProperties"][0]["value"] = "sum(amount * random())"
@@ -200,9 +201,16 @@ def test_a_first_build_is_built_twice_when_asked_and_its_served_views_compared(s
     shop.edit("covenant.yaml", lambda d: d.update(sql_functions=["random"]))
     shop.sync()
     land(shop, shop.sample)
-    with pytest.raises(BuildFailed, match="and marts.fct_daily_sales came out otherwise"):
+    lake = shop.project.lake()
+    with pytest.raises(BuildFailed, match="gave another result.* covenant rollback build-"):
         run.build(shop.project, rebuild=True)
+    with pytest.raises(BuildHeld, match="another result: marts.fct_daily_sales. It is held") as no:
+        run.build(shop.project)
     assert served(shop) is None
+    (said,) = [p for p in build_problems(shop.tables, lake) if " is held: " in p]
+    assert said.startswith(f"{no.value.build_id} is held: the same inputs gave another result")
+    run.rollback(lake, no.value.build_id, "a sample is meant to vary")
+    assert run.build(shop.project).build_id == served(shop) == no.value.build_id
 
 
 def test_models_that_read_one_source_are_built_together(shop) -> None:
@@ -243,6 +251,14 @@ def test_what_dbt_reads_otherwise_than_the_id_says_holds_the_build(built, monkey
     assert served(built) == before and "--reject" not in said
 
 
+def lay_out_otherwise(left) -> None:
+    """As a later dbt might: the same content under another name."""
+    path = left / "dbt/partial_parse.msgpack"
+    record = msgpack.unpackb(path.read_bytes(), strict_map_key=False)
+    record["file_index"] = record.pop("files")
+    path.write_bytes(msgpack.packb(record))
+
+
 def drop_the_mart(left) -> None:
     with duckdb.connect(str(left / "warehouse.duckdb")) as con:
         con.execute("drop table marts.fct_daily_sales")
@@ -254,8 +270,9 @@ def drop_the_mart(left) -> None:
         (lambda left: None, 1, "dbt exited with status 1"),
         (drop_the_mart, 0, "the warehouse holds no marts.fct_daily_sales, which a contract says"),
         (lambda left: (left / "dbt/partial_parse.msgpack").unlink(), 0, "could not be read"),
+        (lay_out_otherwise, 0, "is not laid out as this covenant knows it .KeyError: 'files'"),
     ],
-    ids=["dbt failed", "no served table", "no record of what dbt read"],
+    ids=["dbt failed", "no served table", "no record of what dbt read", "another layout"],
 )
 def test_a_clean_record_alone_is_no_pass(again, change, status, said) -> None:
     with pytest.raises(BuildFailed, match=said) as failed:
@@ -269,12 +286,47 @@ def test_a_manifest_cut_short_is_a_run_that_never_finished_unless_it_is_served(
 ) -> None:
     builds = built.project.lake() / "builds"
     path = builds / served(built) / "manifest.json"
+    path.parent.mkdir()
     path.write_text('{"build_id": "build-')
-    with pytest.raises(ValueError, match=f"Delete {path.parent} and build again"):
+    with pytest.raises(ValueError, match=f"Move {path.parent} elsewhere and build again"):
         again()
     (builds / release.LATEST).unlink()
     (builds / release.SERVING_LOG).unlink()
     assert again().build_id == path.parent.name == served(built)
+
+
+def test_the_folder_of_the_build_in_use_is_never_removed(built, monkeypatch) -> None:
+    folder = built.project.lake() / "builds" / served(built)
+    (folder / "manifest.json").unlink()
+    with monkeypatch.context() as patched:
+        patched.setattr(run, "_run_dbt", lambda *given: pytest.fail("nothing is to be built"))
+        with pytest.raises(BuildFailed, match=f"Move {folder} elsewhere and build again"):
+            run.build(built.project)
+    assert (folder / "warehouse.duckdb").is_file() and served(built) == folder.name
+    # What the message says to do works.
+    folder.rename(built.root / "aside")
+    assert run.build(built.project).build_id == served(built) == folder.name
+    assert run.latest_build(built.project.lake())
+
+
+def test_a_run_that_fails_never_stands_where_latest_points(built, again) -> None:
+    """Once the folder in use is moved away, as a message advises, its inputs are built anew."""
+    named = built.project.lake() / "builds" / served(built)
+
+    def rule(status):
+        def change(left):
+            path = left / "dbt/run_results.json"
+            record = json.loads(path.read_text())
+            next(r for r in record["results"] if "unique_key" in r["unique_id"])["status"] = status
+            path.write_text(json.dumps(record))
+
+        return change
+
+    with pytest.raises(BuildFailed, match=r"unique_key(.|\n)*Which files are new cannot be told"):
+        again(rule("fail"))
+    assert served(built) == named.name and not named.exists()
+    assert again(rule("pass")).build_id == named.name
+    assert [path.name for path in named.parent.glob("build-*")] == [named.name]
 
 
 def test_a_lost_latest_is_put_back_before_anything_is_served(built) -> None:
@@ -548,6 +600,183 @@ def test_a_new_file_is_served_and_a_rollback_takes_it_back(built) -> None:
         run.build(built.project)
     actions = [e["action"] for e in release.serving_log(lake / "builds")]
     assert actions == ["serve", "serve", "rollback", "hold"]
+
+
+def test_tables_that_were_rolled_back_stay_out_where_only_the_log_is_left(built, capsys) -> None:
+    """A folder cleaned up, or a job on an empty machine that pulled the log."""
+    lake, first = built.project.lake(), served(built)
+    land(built, HEADER + row("B1"), "2026-02")
+    bad = run.build(built.project).build_id
+    run.rollback(lake, first, "February looks wrong")
+    for build in (lake / "builds").glob("build-*"):
+        shutil.rmtree(build)
+    (lake / "builds" / release.LATEST).unlink()
+    # As a commit would: the same tables, under another id.
+    built.edit("covenant.yaml", lambda config: config.update(build={"shrink_limit": 0.02}))
+    with pytest.raises(BuildHeld, match="nothing is served: .*back: February looks wrong") as held:
+        run.build(built.project)
+    assert held.value.build_id != bad and served(built) is None
+    # Without the file it is another matter, and the build says what it could not see.
+    february = store.newest_per_period(lake, "shop-orders")[-1].dataset_version
+    aside = ["ingest", "shop-orders", "--reject", february, "--reason", "it is wrong"]
+    assert main(["--root", str(built.root), *aside]) == 0
+    capsys.readouterr()
+    assert run.build(built.project).build_id == served(built)
+    assert "No earlier build is here to compare with" in capsys.readouterr().err
+    last = release.serving_log(lake / "builds")[-1]
+    assert last["reason"] == "passed its tests; no earlier build is here to compare with"
+
+
+MART = "contracts/models/fct_daily_sales.odcs.yaml"
+
+
+def members_too(shop: Shop) -> None:
+    """A second source like the first, with a mart of its own."""
+
+    def copy(path: str, to: str, name: str, **custom: str) -> None:
+        contract = yaml.safe_load((shop.root / path).read_text())
+        contract["id"] = contract["schema"][0]["name"] = name
+        for key in ("physicalName", "quality"):
+            contract["schema"][0].pop(key, None)
+        for given in contract["customProperties"]:
+            given["value"] = custom.get(given["property"], given["value"])
+        shop.write(to, yaml.safe_dump(contract))
+
+    source = yaml.safe_load((shop.root / "catalog/shop-orders.yaml").read_text())
+    shop.write("catalog/members.yaml", yaml.safe_dump(source | {"id": "members"}))
+    models, orders = "contracts/models", "contracts/orders.odcs.yaml"
+    copy(orders, "contracts/members.odcs.yaml", "members", catalogSource="members")
+    of_orders = f"{models}/int_orders.odcs.yaml"
+    copy(of_orders, f"{models}/int_members.odcs.yaml", "int_members", source="stg_members")
+    copy(MART, f"{models}/fct_members.odcs.yaml", "fct_members", source="int_members")
+
+    def ports(product) -> None:
+        given = {"name": "members", "version": "1.0.0", "contractId": "members"}
+        product["inputPorts"].append(given)
+        product["outputPorts"].append(given | {"contractId": "fct_members"})
+
+    shop.edit("products/sales.odps.yaml", ports)
+    shop.sync()
+
+
+def test_a_bad_table_stays_out_when_another_source_moves_on(shop) -> None:
+    members_too(shop)
+    lake = shop.project.lake()
+    for source in ("shop-orders", "members"):
+        land(shop, shop.sample, source=source)
+    first = run.build(shop.project).build_id
+    february = land(shop, HEADER + row("B1", amount="999999.00"), "2026-02")
+    land(shop, HEADER + row("M1"), "2026-02", source="members")
+    run.build(shop.project)
+    run.rollback(lake, first, "February's orders are in cents")
+    land(shop, HEADER + row("M2", day="2026-03-03"), "2026-03", source="members")
+    # Neither build held these two tables together, and one of them is the bad one.
+    with pytest.raises(BuildHeld, match="marts.fct_daily_sales holds what was rolled back"):
+        run.build(shop.project)
+    # The members of February were rolled back as well. Naming the bad file lets them in again.
+    store.decide(lake, "shop-orders", february.dataset_version, "reject", "in cents")
+    run.build(shop.project)
+    assert ask(shop, "select max(sales) < 999999 from marts.fct_daily_sales") == [(True,)]
+    assert ask(shop, "select count(*) from marts.fct_members where ordered_on > '2026-02-01'") == [
+        (2,)
+    ]
+
+
+def restated(shop: Shop) -> bytes:
+    """The sample with another amount in half of its rows."""
+    lines = shop.sample.decode().splitlines()
+    for n in range(1, len(lines), 2):
+        order, day, status, amount, at = lines[n].split(",")
+        lines[n] = f"{order},{day},{status},{float(amount) + 1:.2f},{at}"
+    return ("\n".join(lines) + "\n").encode()
+
+
+def test_other_values_need_a_contract_that_changed_how_they_are_made(built) -> None:
+    mart, first = "contracts/models/fct_daily_sales.odcs.yaml", served(built)
+    land(built, restated(built))
+
+    def reworded(contract) -> None:
+        contract["schema"][0]["description"] = "The same, in other words."
+
+    # Even of the contracts the table is built from.
+    for contract in (mart, "contracts/orders.odcs.yaml"):
+        built.edit(contract, reworded)
+    built.sync()
+    with pytest.raises(BuildHeld, match=r"fct_daily_sales changed \d+ of 18 rows \(\d+"):
+        run.build(built.project)
+    assert served(built) == first
+
+    def doubled(contract) -> None:
+        contract["schema"][0].pop("quality")
+        columns(contract)["sales"]["customProperties"][0]["value"] = "sum(amount * 2)"
+
+    built.edit(mart, doubled)
+    built.sync()
+    run.build(built.project)
+    assert served(built) != first
+    said = "fct_daily_sales changed 18 of 18 rows (100.0%): fct_daily_sales changed how it is made"
+    lake = built.project.lake()
+    assert said in release.serving_log(lake / "builds")[-1]["reason"]
+    told = release.describe(run.build_diff(built.project, built.tables, lake))
+    assert "  made otherwise than before: fct_daily_sales changed" in told
+
+
+def test_taking_the_key_out_of_a_contract_hides_no_other_value(built) -> None:
+    first = served(built)
+    land(built, restated(built))
+
+    def without(contract) -> None:
+        for column in columns(contract).values():
+            column.pop("primaryKey", None), column.pop("primaryKeyPosition", None)
+
+    built.edit(MART, without)
+    built.sync()
+    with pytest.raises(BuildHeld, match=r"fct_daily_sales changed \d+ of 18 rows"):
+        run.build(built.project)
+    assert served(built) == first
+
+
+def test_a_rule_only_the_warehouse_breaks_the_second_time_is_not_forgotten(
+    built, monkeypatch
+) -> None:
+    dbt = run._run_dbt
+
+    def twice(project, directory, lake, build_id):
+        status = dbt(project, directory, lake, build_id)
+        with duckdb.connect(str(directory / "warehouse.duckdb")) as con:
+            con.execute("insert into staging.stg_orders from staging.stg_orders limit 1")
+        return status
+
+    monkeypatch.setattr(run, "_run_dbt", twice)
+    with pytest.raises(BuildFailed, match="then broke orders.rows_raw_to_staging"):
+        run.build(built.project, rebuild=True)
+    assert release.differed(built.project.lake() / "builds", served(built))
+
+
+def test_a_rule_broken_only_the_second_time_is_not_forgotten(built, monkeypatch) -> None:
+    dbt, runs = run._run_dbt, []
+
+    def fails_once(project, directory, lake, build_id):
+        status = dbt(project, directory, lake, build_id)
+        path = directory / "dbt/run_results.json"
+        record = json.loads(path.read_text())
+        rule = next(r for r in record["results"] if "unique_key" in r["unique_id"])
+        rule["status"] = "pass" if runs else "fail"
+        path.write_text(json.dumps(record))
+        runs.append(status)
+        return status
+
+    monkeypatch.setattr(run, "_run_dbt", fails_once)
+    with pytest.raises(
+        BuildFailed, match="passed once and then broke .*unique_key.*in use. To keep"
+    ):
+        run.build(built.project, rebuild=True)
+    lake = built.project.lake()
+    (said,) = build_problems(built.tables, lake)
+    assert f"{served(built)} is in use, though the same inputs passed once and then broke" in said
+    # The same twice settles it.
+    run.build(built.project, rebuild=True)
+    assert build_problems(built.tables, lake) == []
 
 
 OLD = "20260101T000000Z-0123456789ab"

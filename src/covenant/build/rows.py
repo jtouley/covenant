@@ -2,7 +2,9 @@
 
 New days arrive with every build, so a total hides rows that went missing or were
 given other values. Each mart's rows are matched by the key its contract declares,
-and only the rows the old build already had are counted: gone, or changed.
+and only the rows the old build already had are counted: gone, or changed. Without a
+key that both builds hold, a row is matched by all it holds: one the new build has no
+equal of has changed, or is gone where the table is that much shorter.
 
 From QuantFlux's row_changes.py, after coffee-data-tracker's release_changes model, which
 explains every past row a release changes.
@@ -46,40 +48,80 @@ def _differs(column: str) -> str:
     return f"({a} IS DISTINCT FROM {b} AND NOT coalesce({close}, false))"
 
 
+def _whole(column: str) -> str:
+    """A number that may differ in its last digits, as it is hashed: by its sign and by steps of
+    TOLERANCE on a logarithmic scale, where no round number lies on the edge of a step."""
+    c = quote(column)
+    return (
+        f"CASE WHEN isfinite({c}) THEN sign({c})::DOUBLE ELSE {c} END, "
+        f"CASE WHEN isfinite({c}) AND {c} <> 0 THEN floor(ln(abs({c})) / {TOLERANCE}) END"
+    )
+
+
 def _past(
-    connection: duckdb.DuckDBPyConnection, table: str, key: list[str], rows: int
-) -> dict[str, int] | None:
-    """The old build's rows that are gone or changed in the new one.
+    connection: duckdb.DuckDBPyConnection, table: str, key: list[str], rows: Mapping[str, int]
+) -> dict[str, int]:
+    """The old build's rows that are gone or changed in the new one. `rows` is how many each held.
 
     Only the key, the numbers that may differ in their last digits and a hash of
     everything else are joined, PASS_ROWS at a time: joining a mart of 116 million
     rows whole took 12 GB of memory, or 20 GB of disk."""
     old, new = (_columns(connection, side, table) for side in ("a_db", "b_db"))
-    if not key or not set(key) <= old.keys() & new.keys():
-        return None
-    shared = [c for c in old if c in new and c not in key and old[c] == new[c]]
-    loose = [c for c in shared if old[c] in LOOSE]
-    exact = ", ".join(quote(c) for c in shared if c not in loose) or "0"
-    keys = ", ".join(map(quote, key))
-    columns = ", ".join([keys, *map(quote, loose)])
+    both = [c for c in old if c in new]
+    # A column of another type is compared as the new type holds it.
+    was = {c: quote(c) if old[c] == new[c] else f"TRY_CAST({quote(c)} AS {new[c]})" for c in both}
     schema, name = map(quote, table.split(".", 1))
-    passes = 1 + rows // PASS_ROWS
+    a_side = ", ".join(f"{was[c]} AS {quote(c)}" for c in both) or "0 AS nothing"
+    b_side = ", ".join(map(quote, both)) or "0 AS nothing"
+    sides = (
+        f"(SELECT {a_side} FROM a_db.{schema}.{name})",
+        f"(SELECT {b_side} FROM b_db.{schema}.{name})",
+    )
+    passes = 1 + rows["old"] // PASS_ROWS
+    loose = [c for c in both if c not in key and new[c] in LOOSE]
+    if key and set(key) <= set(both):
+        sql = _by_key(sides, key, [c for c in both if c not in {*key, *loose}], loose, passes)
+        found = [connection.execute(sql, [n]).fetchall()[0] for n in range(passes)]
+        return {"gone": sum(f[0] for f in found), "changed": sum(f[1] for f in found)}
+    sql = _by_row(sides, [c for c in both if c not in loose], loose, passes)
+    unlike = sum(connection.execute(sql, [n]).fetchall()[0][0] for n in range(passes))
+    gone = max(rows["old"] - rows["new"], 0)
+    return {"gone": gone, "changed": unlike - gone}
 
-    def side(database: str) -> str:
-        return (
-            f"(SELECT {columns}, hash({exact}) AS {EXACT} "
-            f"FROM {database}.{schema}.{name} WHERE hash({keys}) % {passes} = $1)"
-        )
 
+def _by_key(
+    sides: tuple[str, str], key: list[str], exact: list[str], loose: list[str], passes: int
+) -> str:
+    """The rows gone and changed, each matched by its key."""
+    keys, columns = ", ".join(map(quote, key)), ", ".join(map(quote, [*key, *loose]))
+    rest = ", ".join(map(quote, exact)) or "0"
+    a, b = (
+        f"(SELECT {columns}, hash({rest}) AS {EXACT} FROM {side} "
+        f"WHERE hash({keys}) % {passes} = $1)"
+        for side in sides
+    )
     changed = " OR ".join([f"a.{EXACT} <> b.{EXACT}", *map(_differs, loose)])
-    matched = " AND ".join(f"a.{quote(c)} = b.{quote(c)}" for c in key)
-    sql = (
+    # An empty key column is a value like any other: `=` would call its row gone.
+    matched = " AND ".join(f"a.{quote(c)} IS NOT DISTINCT FROM b.{quote(c)}" for c in key)
+    return (
         f"SELECT count(*) FILTER (WHERE b.{EXACT} IS NULL), "
         f"count(*) FILTER (WHERE b.{EXACT} IS NOT NULL AND ({changed})) "
-        f"FROM {side('a_db')} a LEFT JOIN {side('b_db')} b ON {matched}"
+        f"FROM {a} a LEFT JOIN {b} b ON {matched}"
     )
-    found = [connection.execute(sql, [n]).fetchall()[0] for n in range(passes)]
-    return {"gone": sum(f[0] for f in found), "changed": sum(f[1] for f in found)}
+
+
+def _by_row(sides: tuple[str, str], exact: list[str], loose: list[str], passes: int) -> str:
+    """The rows that the new build has no equal of, where no key says which row is which."""
+    whole = ", ".join([*map(quote, exact), *map(_whole, loose)]) or "0"
+    a, b = (
+        f"(SELECT {EXACT}, count(*) AS n FROM (SELECT hash({whole}) AS {EXACT} FROM {side}) "
+        f"WHERE {EXACT} % {passes} = $1 GROUP BY ALL)"
+        for side in sides
+    )
+    return (
+        "SELECT coalesce(sum(greatest(a.n - coalesce(b.n, 0), 0)), 0)::BIGINT "
+        f"FROM {a} a LEFT JOIN {b} b USING ({EXACT})"
+    )
 
 
 def add(
@@ -109,9 +151,7 @@ def add(
             con.execute(f"ATTACH {literal(str(path))} AS {side} (READ_ONLY)")
         for name in differing:
             table = served[name]
-            rows = changes["tables"][name]["rows"]["old"]
-            if past := _past(con, name, [c.name for c in table.key], rows):
-                # A pooled row is meant to move as new events join it.
-                changes["tables"][name]["past"] = past | {
-                    "pooled": bool(table.custom("derivedOutput"))
-                }
+            rows = changes["tables"][name]["rows"]
+            past = _past(con, name, [c.name for c in table.key], rows)
+            # A pooled row is meant to move as new events join it.
+            changes["tables"][name]["past"] = past | {"pooled": bool(table.custom("derivedOutput"))}
