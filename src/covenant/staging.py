@@ -155,11 +155,8 @@ def _problem(column: Column) -> tuple[str, str] | None:
         plain = literal(_PLAIN[column.kind])
         empty = f"CASE WHEN regexp_full_match({raw}, {plain}) THEN false ELSE {empty} END"
     if column.required:
-        return (
-            f"a value is always expected here, and the publisher sent none that is "
-            f"{_expected(column)}",
-            empty,
-        )
+        want = "" if column.kind == "VARCHAR" else f" that is {_expected(column)}"
+        return f"a value is always expected here, and the publisher sent none{want}", empty
     if column.kind == "VARCHAR":
         return None
     said = f"the publisher sent something here that isn't {_expected(column)}"
