@@ -14,6 +14,8 @@ import json
 import os
 import re
 from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -45,6 +47,11 @@ class Accepted(RawPayload):
     `manifest`; only a Load is read by a build."""
 
     dataset_version: str = Field(pattern=VERSION_PATTERN)
+    # The name of a file somebody loaded by hand. `source_url` is then the address the file stands
+    # for and `retrieved_at` the moment it was loaded: the publisher sent nothing.
+    by_hand: str | None = Field(default=None, exclude_if=lambda name: name is None)
+    # When it was accepted, where that was not when it was fetched (ingest.reparse).
+    accepted_at: AwareDatetime | None = Field(default=None, exclude_if=lambda at: at is None)
 
 
 class Load(Accepted):
@@ -56,9 +63,11 @@ class Load(Accepted):
 
     period: str = Field(pattern=r"^[0-9A-Za-z._-]{1,64}$")
     pages: tuple[RawPayload, ...] = ()
-    # Rows over the source's tables, and bytes of each file of an archive.
+    # Rows over the source's tables, and of each by its contract's id; bytes of each file of an
+    # archive. An older manifest may lack the first two.
     records: int | None = Field(default=None, ge=0)
-    members: dict[str, int] = {}
+    rows: dict[str, int] = Field(default={}, exclude_if=lambda rows: not rows)
+    members: dict[str, int] = Field(default={}, exclude_if=lambda members: not members)
 
     @property
     def payloads(self) -> tuple[RawPayload, ...]:
@@ -167,9 +176,46 @@ def new_version(retrieved_at: datetime) -> str:
     return f"{retrieved_at.astimezone(UTC):%Y%m%d%H%M%S%f}-{uuid4().hex}"
 
 
+_MARKS: ContextVar[dict[str, Any] | None] = ContextVar("covenant_marks", default=None)
+
+
+@contextmanager
+def marked(**said: Any) -> Iterator[None]:
+    """Fields of Accepted that ingestion knows and an adapter type is not asked for: every
+    manifest saved within says them too, whichever type writes it."""
+    token = _MARKS.set(said)
+    try:
+        yield
+    finally:
+        _MARKS.reset(token)
+
+
+class SetAside(ValueError):
+    """A load is one the owner set aside, sent again."""
+
+
+def _holds(said: Mapping[str, Any]) -> tuple[Any, list[str]]:
+    """What a manifest lists, whenever that was fetched: its period and its responses' bytes."""
+    return said.get("period"), [page["raw_sha256"] for page in said.get("pages") or [said]]
+
+
+def _refuse_set_aside(root: Path, source_id: str, entry: Accepted) -> None:
+    now = _holds(entry.model_dump(mode="json"))
+    for version, why in rejected(root, source_id).items():
+        path = root / "manifests" / source_id / f"{version}.json"
+        if path.is_file() and _holds(json.loads(path.read_bytes())) == now:
+            raise SetAside(
+                f"these are the bytes set aside as {version} ({why}). If they are right, take "
+                f"that back with --restore {version}"
+            )
+
+
 def save_manifest[M: Accepted = Load](root: Path, source_id: str, entry: M) -> M:
-    """Publish an accepted load's manifest. Only this makes a load readable. A field left at its
-    default is not written, so a manifest says nothing its load does not."""
+    """Publish an accepted load's manifest. Only this makes a load readable, so what the owner set
+    aside is refused here. A field left at its default is not written, so a manifest says nothing
+    its load does not."""
+    entry = entry.model_copy(update=_MARKS.get())
+    _refuse_set_aside(root, source_id, entry)
     version = entry.dataset_version
     path = root / "manifests" / source_id / f"{version}.json"
     publish(path, entry.model_dump_json(exclude_defaults=True).encode())
@@ -252,10 +298,10 @@ def held_at[M: Accepted = Load](
     moment: datetime,
     model: type[M] = Load,  # type: ignore[assignment]  # M's own default
 ) -> M | None:
-    """The newest load fetched by a moment, leaving out what had been set aside by then: what a
-    reader at that moment would have been given."""
+    """The newest load fetched and accepted by a moment, leaving out what had been set aside by
+    then: what a reader at that moment would have been given."""
     held = manifests(root, source_id, model, newest_first=True, decided_by=moment)
-    return next((entry for entry in held if entry.retrieved_at <= moment), None)
+    return next((e for e in held if (e.accepted_at or e.retrieved_at) <= moment), None)
 
 
 def newest_per_period(root: Path, source_id: str) -> list[Load]:

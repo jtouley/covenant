@@ -135,6 +135,8 @@ class Ingest(Strict):
     crawl: Crawl = Crawl()
     # The least share of the accepted copy's rows a new load of its period may hold.
     row_drop_refuse_fraction: Share = 0.5
+    # Whether `covenant ingest --file` may take in a file the publisher did not send itself.
+    by_hand: Literal["allow", "refuse"] = "allow"
     user_agent: str = "covenant"
 
 

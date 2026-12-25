@@ -54,8 +54,12 @@ class Asked:
     items: tuple[str, ...] = ()
     start: date | None = None
     end: date | None = None
-    # The first period to look at, for a source whose loads are periods still to settle.
+    # The first period to look at, of those not yet held.
     since: date | None = None
+
+    def __post_init__(self) -> None:
+        if self.start and self.end and self.start > self.end:
+            raise ValueError(f"the first day, {self.start}, is after the last, {self.end}")
 
 
 @dataclass(frozen=True)
@@ -84,6 +88,10 @@ def _nothing_missing(_context: Context, _until: date) -> list[str]:
     return []
 
 
+def _any_period(_context: Context, _period: str) -> None:
+    return None
+
+
 @dataclass(frozen=True)
 class AdapterType:
     """One adapter type: its settings, and how a load is fetched, then accepted."""
@@ -102,6 +110,8 @@ class AdapterType:
     expected: Callable[["Source"], int | None] = lambda _source: None
     # The periods up to a day that the lake should hold and does not, where the type can tell.
     missing: Callable[[Context, date], list[str]] = _nothing_missing
+    # Refuse a name that is no period of the source, before a file is taken in under it.
+    check_period: Callable[[Context, str], None] = _any_period
     # The periods the publisher's index lists, where the type has one.
     listing: Callable[[Context, Get], list[str]] | None = None
     # What an accepted load writes. Only a Load is read by a build; another class is for a

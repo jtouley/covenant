@@ -23,9 +23,9 @@ import pyarrow
 from covenant.contracts import Table
 from covenant.generate import raw_sql
 from covenant.lake.accept import wanted
-from covenant.lake.reading import batches, schema
+from covenant.lake.reading import batches, dated, schema, undated
 from covenant.lake.sources import Context
-from covenant.lake.store import Load, held_at
+from covenant.lake.store import Load, manifests
 from covenant.project import Project, Reference, read_yaml
 from covenant.quality import TABLE, Check, checks, relation, relations
 from covenant.sqltext import literal, quote
@@ -40,7 +40,8 @@ def typed(context: Context, entry: Load) -> Iterator[duckdb.DuckDBPyConnection]:
         raise ValueError(f"no raw contract reads {context.source.id}")
     with (
         tempfile.TemporaryDirectory(prefix="covenant-typed-") as folder,
-        duckdb.connect() as con,
+        # As a build has it: text that names no time zone is read as UTC on every machine.
+        duckdb.connect(config={"TimeZone": "UTC"}) as con,
     ):
         con.execute("create schema raw")
         for table in context.tables:
@@ -113,16 +114,12 @@ def _seed_sql(ref: Reference, path: Path) -> str:
 
 
 def _last(context: Context, entry: Load) -> list[Any]:
-    """The last day or moment each table holds, for those whose key is one."""
-    dated = [
-        t for t in context.tables if len(t.key) == 1 and t.key[0].kind.startswith(("DATE", "TIME"))
-    ]
-    if not dated:
-        return []
+    """The last value of each day or moment in a table's key."""
     with typed(context, entry) as con:
         return [
-            con.execute(f"select max({quote(t.key[0].name)}) from {relation(t)}").fetchall()[0][0]
-            for t in dated
+            con.execute(f"select max({quote(column.name)}) from {relation(t)}").fetchall()[0][0]
+            for t in context.tables
+            for column in dated(t)
         ]
 
 
@@ -131,10 +128,17 @@ def judge(context: Context, entry: Load, accept_drop: bool = False) -> None:
     cache in front of it, sent an old copy, and it would take a newer reading back."""
     if broken := broken_rules(context, entry):
         raise ValueError(f"it breaks its contract: {', '.join(broken)}")
-    held = held_at(context.lake, context.source.id, entry.retrieved_at)
-    if accept_drop or held is None or held.period != entry.period:
+    if not any(dated(table) for table in context.tables):
+        raise ValueError(undated(context.source.id))
+    held = [
+        e
+        for e in manifests(context.lake, context.source.id)
+        if e.period == entry.period and e.retrieved_at < entry.retrieved_at
+    ]
+    if accept_drop or not held:
         return
-    if any(new < old for new, old in zip(_last(context, entry), _last(context, held), strict=True)):
+    new, old = _last(context, entry), _last(context, held[-1])
+    if any(ends < ended for ends, ended in zip(new, old, strict=True)):
         raise ValueError(
             f"{context.source.id} ends before the accepted copy does. If that is right, take it "
             "with --reparse and --accept-drop WHY"

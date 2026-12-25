@@ -10,10 +10,14 @@ each load the run asks for:
    manifests/<source>/, which is what builds read. One that fails keeps its bytes and its
    landing file, which names the problem, and gets no manifest: nothing can pin it.
 
+A load that fails its check does not stop the run's other loads, and the run ends as failed. One
+the publisher sent again after the owner set it aside is not taken either, and the run does not
+fail for it: the owner has decided, and a build reads the file before it.
+
 `--reparse <source> <load>` checks a landed load again from disk, with no network, for when the
 check and not the data was wrong. `--reject <version> --reason WHY` sets an accepted file aside:
-nothing reads it again, the file of its period before it takes its place, and the decision stays
-in rejected/<source>.jsonl. `--restore` takes that back.
+nothing reads it again, the file of its period before it takes its place, the same bytes are not
+taken in again, and the decision stays in rejected/<source>.jsonl. `--restore` takes that back.
 
 From QuantFlux's ingest.py; the re-read and the retry loop are health-data-registry's.
 """
@@ -77,14 +81,19 @@ def load(
         landing.save(problem=str(exc))
         crawl.complete()
         raise
-    except ValueError as exc:
-        # A failed check ends the load: what was saved is kept and named, and
-        # the next load reads the publisher afresh.
-        landing.save(problem=str(exc))
+    except Exception as exc:
+        # A failed check ends the load, and so does an answer that no check foresaw: what was
+        # saved is kept and named, and the next load reads the publisher afresh.
         crawl.complete()
-        raise Refused(f"{exc} (landed as load {landing.load}, no manifest)") from exc
+        raise _refused(landing, exc) from exc
     crawl.complete()
     return manifest
+
+
+def _refused(landing: Landing, exc: Exception) -> Refused:
+    why = str(exc) if isinstance(exc, ValueError) else f"{type(exc).__name__}: {exc}"
+    landing.save(problem=why)
+    return Refused(f"{why} (landed as load {landing.load}, no manifest)")
 
 
 def _interrupted(landing: Landing, exc: BaseException) -> None:
@@ -92,11 +101,17 @@ def _interrupted(landing: Landing, exc: BaseException) -> None:
     landing.save(problem=f"interrupted: {str(exc) or type(exc).__name__}")
 
 
-def _accept(context: Context, landing: Landing, fetches: list[RawFetch]) -> Accepted:
-    expected = landing.doc["expected"]
+def _accept(
+    context: Context,
+    landing: Landing,
+    fetches: list[RawFetch],
+    accepted_at: datetime | None = None,
+) -> Accepted:
+    expected, scope = landing.doc["expected"], landing.doc["scope"]
     if expected is not None and len(fetches) != expected:
         raise ValueError(f"expected {expected} responses, got {len(fetches)}")
-    manifest = adapter_type(context.source).accept(context, landing.doc["scope"], fetches)
+    with store.marked(by_hand=scope.get("by_hand"), accepted_at=accepted_at):
+        manifest = adapter_type(context.source).accept(context, scope, fetches)
     landing.save(problem=None, manifest=manifest.dataset_version)
     return manifest
 
@@ -104,8 +119,9 @@ def _accept(context: Context, landing: Landing, fetches: list[RawFetch]) -> Acce
 def reparse(context: Context, name: str, accept_drop: str | None = None) -> Accepted:
     """Check a landed load again from its saved bytes and accept it if it now
     passes. No network. The manifest is dated by when the bytes were fetched,
-    so an old load never becomes the newest of its period. `accept_drop` is the
-    owner's reason to take a load that lost most of its period's rows."""
+    so an old load never becomes the newest of its period, and says when it was
+    accepted. `accept_drop` is the owner's reason to take a load that lost most
+    of its period's rows."""
     refuse_barred([context.source])
     lake = context.lake
     landing = Landing.reopen(lake, context.source, name)
@@ -114,6 +130,8 @@ def reparse(context: Context, name: str, accept_drop: str | None = None) -> Acce
         raise ValueError(f"load {name} was already accepted as {doc['manifest']}")
     if not doc["fetched_all"]:
         raise ValueError(f"load {name} did not fetch everything; run the load again")
+    if "by_hand" in doc["scope"]:
+        _refuse_by_hand(context)
     verify_raw(lake, [f["sha256"] for f in doc["fetches"]])
     fetches = [
         RawFetch.recorded(f, (lake / "raw" / f["sha256"]).read_bytes()) for f in doc["fetches"]
@@ -121,7 +139,7 @@ def reparse(context: Context, name: str, accept_drop: str | None = None) -> Acce
     doc["was_refused_for"] = doc["problem"]
     if accept_drop is not None:
         doc["scope"] = {**doc["scope"], "accept_drop": accept_drop}
-    return _accept(context, landing, fetches)
+    return _accept(context, landing, fetches, accepted_at=datetime.now(UTC))
 
 
 def with_retries(
@@ -167,7 +185,11 @@ def run(context: Context, asked: Asked, client: httpx.Client) -> int:
     """Every load asked for. Returns how many were refused; prints one line a load."""
     refuse_barred([context.source])
     started, refused = time.monotonic(), 0
-    for scope in adapter_type(context.source).jobs(context, asked):
+    scopes = adapter_type(context.source).jobs(context, asked)
+    if not scopes:
+        why = "each period asked for is held, or not over yet"
+        print(f"{context.source.id}: nothing to load; {why}", file=sys.stderr)
+    for scope in scopes:
         try:
             manifest = with_retries(
                 context.ingest.crawl, partial(load, context, scope, client, started=started)
@@ -175,9 +197,10 @@ def run(context: Context, asked: Asked, client: httpx.Client) -> int:
         except (Refused, fetch.FetchRefused) as exc:
             if isinstance(exc, fetch.FetchRefused) and exc.status != 404:
                 raise  # a refused key or a busy publisher holds for the rest
-            # One bad load does not stop the others; the run still fails.
+            # One bad load does not stop the others; the run still fails, but for one the owner
+            # has already decided about.
             print(f"{context.source.id} {scope}: refused: {exc}", file=sys.stderr)
-            refused += 1
+            refused += not isinstance(exc.__cause__, store.SetAside)
             continue
         print(summary(manifest))
     return refused
@@ -192,24 +215,29 @@ def summary(manifest: Accepted) -> str:
     return json.dumps(kept, sort_keys=True)
 
 
+def _refuse_by_hand(context: Context) -> None:
+    if context.ingest.by_hand == "refuse":
+        raise ValueError("covenant.yaml lets no file in by hand (ingest.by_hand: refuse)")
+
+
 def load_file(context: Context, period: str, path: Path) -> Accepted:
     """A file already on this machine, landed and checked as a download of its period would be:
-    one fetched by hand, where the publisher has no address a program can use."""
+    one fetched by hand, where the publisher has no address a program can use. Its manifest says
+    so (Accepted.by_hand)."""
     refuse_barred([context.source])
-    source, kind = context.source, adapter_type(context.source)
+    _refuse_by_hand(context)
+    source = context.source
+    adapter_type(source).check_period(context, period)
     content = path.read_bytes()
     if len(content) > source.max_bytes:
         raise ValueError(f"{path.name} is over the source's max_bytes")
-    # The file stands for the source's endpoint; the landing file says how it came.
-    url = re.sub(r"\{\w+\}", period, source.endpoint_template)
+    # The file stands for the source's endpoint.
+    url = fetch.redact_url(re.sub(r"\{\w+\}", period, source.endpoint_template))
     got = RawFetch(url, content, hashlib.sha256(content).hexdigest(), datetime.now(UTC))
     landing = Landing(context.lake, source, {"period": period, "by_hand": path.name})
     landing.keep(got)
     landing.save(fetched_all=True)
     try:
-        manifest = kind.accept(context, landing.doc["scope"], [got])
-    except ValueError as exc:
-        landing.save(problem=str(exc))
-        raise Refused(f"{exc} (landed as load {landing.load}, no manifest)") from exc
-    landing.save(manifest=manifest.dataset_version)
-    return manifest
+        return _accept(context, landing, [got])
+    except Exception as exc:
+        raise _refused(landing, exc) from exc

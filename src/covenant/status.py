@@ -91,6 +91,8 @@ def _source_line(project: Project, tables: Tables, lake: Path, source: Source, t
         newest = max(e.retrieved_at for e in held)
         age = (datetime.now(UTC) - newest).days
         said += f", last loaded {newest:%Y-%m-%d}"
+        if by_hand := sum(e.by_hand is not None for e in held):
+            said += f", {by_hand} load(s) by hand"
         if source.refresh_days is not None and age > source.refresh_days:
             said += f", LATE ({age} days; due every {source.refresh_days})"
     missing = kind.missing(context(project, source, tables, lake), today)

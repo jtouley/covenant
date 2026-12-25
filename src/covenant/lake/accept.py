@@ -4,14 +4,17 @@
   declared format.
 - The load has rows.
 - A source that says `judged: true` keeps every error rule of its contracts (typed.py).
-- It has not lost most of the rows the accepted copy of its period holds (covenant.yaml,
+- No table of it has lost most of the rows the accepted copy of its period holds (covenant.yaml,
   ingest.row_drop_refuse_fraction). When the drop is right, the owner takes the load with
   `covenant ingest --reparse <source> <load> --accept-drop WHY`.
+- An archive does not unpack to more than UNPACKED times what the source may download.
 
 A load that fails keeps its bytes and its landing file, and no build can read it.
 """
 
 import tempfile
+from collections.abc import Mapping
+from contextlib import suppress
 from pathlib import Path
 
 import duckdb
@@ -19,9 +22,19 @@ from pydantic import HttpUrl
 
 from covenant.contracts import Table
 from covenant.lake import store
-from covenant.lake.formats import Format, Unreadable, Wanted, count, member_sizes
+from covenant.lake.formats import (
+    Format,
+    Unreadable,
+    Wanted,
+    count,
+    member_name,
+    member_sizes,
+)
+from covenant.lake.reading import source_format
 from covenant.lake.sources import Context, Scope
 from covenant.lake.store import Load, RawFetch, RawPayload
+
+UNPACKED = 20  # tables of text pack to a fifth or a tenth of their size, seldom to less
 
 
 def wanted(table: Table) -> Wanted:
@@ -32,13 +45,13 @@ def wanted(table: Table) -> Wanted:
     )
 
 
-def _rows(context: Context, fmt: Format, fetches: list[RawFetch]) -> int:
-    """Rows over every table and response, each table holding some."""
+def _rows(context: Context, fmt: Format, fetches: list[RawFetch]) -> dict[str, int]:
+    """Each table's rows over every response. Each holds some."""
     with (
         tempfile.TemporaryDirectory(prefix="covenant-check-") as folder,
         duckdb.connect() as con,
     ):
-        return sum(_table_rows(con, t, fmt, fetches, Path(folder)) for t in context.tables)
+        return {t.id: _table_rows(con, t, fmt, fetches, Path(folder)) for t in context.tables}
 
 
 def _table_rows(
@@ -62,29 +75,71 @@ def _table_rows(
     return rows
 
 
-def check_drop(context: Context, period: str, records: int) -> None:
+def _sizes(context: Context, members: Mapping[str, int]) -> dict[str, int]:
+    """The bytes of each contracted table's file in an archive, of those it holds."""
+    one_table, found = source_format(context.source).one_table, {}
+    for table in context.tables:
+        with suppress(Unreadable):
+            found[table.id] = members[member_name(members, wanted(table).member, one_table)]
+    return found
+
+
+def _refuse_too_large(context: Context, archives: list[dict[str, int]]) -> None:
+    """By the size an archive states for each file, before one is unpacked: zipfile gives no more
+    bytes than that."""
+    limit = UNPACKED * context.source.max_bytes
+    for members in archives:
+        for table, size in _sizes(context, members).items():
+            if size > limit:
+                raise ValueError(
+                    f"{table}: its file unpacks to {size:,} bytes, and {UNPACKED} times the "
+                    f"source's max_bytes is {limit:,}"
+                )
+
+
+def check_drop(
+    context: Context,
+    period: str,
+    records: int,
+    rows: Mapping[str, int] | None = None,
+    members: Mapping[str, int] | None = None,
+) -> None:
+    """Refuse a load that lost most of the accepted copy's rows, over all or in one table. A copy
+    accepted before each table's rows were kept tells the size of an archive's files instead."""
     held = {e.period: e for e in store.newest_per_period(context.lake, context.source.id)}
-    before = held[period].records if period in held else None
-    if before and records < before * context.ingest.row_drop_refuse_fraction:
-        raise ValueError(
-            f"{period} holds {records:,} rows and the accepted copy {before:,}; rows may be "
-            "missing. If the drop is right, take it with --reparse and --accept-drop WHY"
-        )
+    if period not in held:
+        return
+    copy, unit = held[period], "rows"
+    now, before = rows or {}, copy.rows
+    if not before:
+        now, before, unit = _sizes(context, members or {}), _sizes(context, copy.members), "bytes"
+    compared = [("rows", records, copy.records or 0)]
+    compared += [(f"{unit} of {name}", now[name], before.get(name, 0)) for name in now]
+    for what, here, there in compared:
+        if here < there * context.ingest.row_drop_refuse_fraction:
+            raise ValueError(
+                f"{period} holds {here:,} {what} and the accepted copy {there:,}; rows may be "
+                "missing. If the drop is right, take it with --reparse and --accept-drop WHY"
+            )
 
 
 def accept_load(context: Context, scope: Scope, data: list[RawFetch], fmt: Format) -> Load:
     """Check the responses that hold data (not an index page), then write the manifest."""
     if not context.tables:
         raise ValueError(f"no raw contract reads {context.source.id}, so nothing can check it")
-    records = _rows(context, fmt, data)
+    archives = [member_sizes(fetch.content) for fetch in data] if fmt.zip else []
+    _refuse_too_large(context, archives)
+    rows, members = _rows(context, fmt, data), archives[0] if archives else {}
+    records = sum(rows.values())
     if "accept_drop" not in scope:
-        check_drop(context, scope["period"], records)
+        check_drop(context, scope["period"], records, rows, members)
     return save_load(
         context,
         scope["period"],
         data,
         records=records,
-        members=member_sizes(data[0].content) if fmt.zip else {},
+        rows=rows,
+        members=members,
         accept_drop="accept_drop" in scope,
     )
 
@@ -95,6 +150,7 @@ def save_load(
     data: list[RawFetch],
     *,
     records: int | None = None,
+    rows: dict[str, int] | None = None,
     members: dict[str, int] | None = None,
     accept_drop: bool = False,
 ) -> Load:
@@ -121,6 +177,7 @@ def save_load(
         dataset_version=store.new_version(first.retrieved_at),
         pages=() if members else payloads,
         records=records,
+        rows=rows or {},
         members=members or {},
     )
     if context.source.judged:

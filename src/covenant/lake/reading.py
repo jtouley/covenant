@@ -11,7 +11,7 @@ from pathlib import Path
 import duckdb
 import pyarrow
 
-from covenant.contracts import Tables
+from covenant.contracts import Column, Table, Tables
 from covenant.lake.formats import Columns, Format, Wanted, read, wrong_member
 from covenant.lake.sources import Source
 from covenant.lake.store import Load, read_raw
@@ -31,11 +31,29 @@ def source_format(source: Source) -> Format:
     return settings if isinstance(settings, Format) else Format(format="json")
 
 
+def dated(table: Table) -> list[Column]:
+    """The days and moments in a table's key, which say where a copy of it ends."""
+    return [column for column in table.key if column.kind.startswith(("DATE", "TIMESTAMP"))]
+
+
+def undated(source_id: str) -> str:
+    return (
+        f"{source_id} is judged: true, and no table of it has a DATE or TIMESTAMP in its key, so "
+        "nothing can tell a copy that ends too early"
+    )
+
+
 def never_read(catalog: Mapping[str, Source], tables: Tables) -> list[str]:
-    """The raw contracts whose member their source never holds, so that every load is refused."""
+    """What the contracts and the catalog alone say no load can pass: a member its source never
+    holds, or a judged source without a day to judge by."""
     found = []
+    read = {t.id: catalog.get(t.custom("catalogSource") or "") for t in tables.values()}
+    judged = {s.id for t in tables.values() if t.reads_text and (s := read[t.id]) and s.judged}
+    for name in sorted(judged):
+        if not any(dated(t) for t in tables.values() if (s := read[t.id]) and s.id == name):
+            found.append(undated(name))
     for table in tables.values():
-        source = catalog.get(table.custom("catalogSource") or "") if table.reads_text else None
+        source = read[table.id] if table.reads_text else None
         wrong = source and wrong_member(source_format(source), table.custom("member") or "")
         if wrong:
             found.append(f"{table.id}: {wrong}")

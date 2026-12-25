@@ -4,6 +4,8 @@ import hashlib
 import io
 import json
 import zipfile
+import zlib
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 
@@ -12,15 +14,15 @@ import httpx
 import pytest
 from conftest import client, columns, custom
 
-from covenant import status
+from covenant import cli, status
 from covenant.adapters import periods
-from covenant.lake import fetch, ingest, sources, store
+from covenant.lake import fetch, formats, ingest, sources, store
 from covenant.lake.accept import wanted
 from covenant.lake.checkpoint import Crawl, TimeUp
 from covenant.lake.fetch import FetchRefused, redact_url
 from covenant.lake.formats import Format
 from covenant.lake.landing import landings
-from covenant.lake.reading import batches
+from covenant.lake.reading import batches, never_read
 from covenant.lake.sources import Asked, Request, context, load_catalog
 from covenant.lake.store import RawFetch, write_raw
 from covenant.lake.typed import typed
@@ -32,8 +34,6 @@ SCOPE = {"period": "2026-01"}
 
 
 def given(shop, source="shop-orders", **env):
-    from dataclasses import replace
-
     project = shop.project
     made = context(project, load_catalog(project)[source], shop.tables)
     return replace(made, env=env)
@@ -239,6 +239,41 @@ def test_a_load_that_fails_its_check_is_kept_and_never_listed(shop, no_pause, ch
         ingest.reparse(ctx, name)
 
 
+def test_a_value_that_starts_with_a_hash_is_no_remark(shop, no_pause) -> None:
+    ctx, sent = given(shop), shop.sample.replace(b"\nA", b"\n#")
+    assert ingest.load(ctx, SCOPE, client({PATH: sent})).records == 73
+    with pytest.raises(ingest.Refused, match="does not read as csv"):
+        ingest.load(ctx, SCOPE, client({PATH: sent + b"#5,2026-0"}))
+
+
+def test_bytes_that_changed_on_disk_are_never_taken(shop, no_pause) -> None:
+    """Neither by a check from disk, nor for the same file fetched again."""
+    ctx, bad = given(shop), shop.sample.replace(b"amount", b"total", 1)
+    with pytest.raises(ingest.Refused):
+        ingest.load(ctx, SCOPE, client({PATH: bad}))
+    ((name, _),) = landings(ctx.lake, "shop-orders")
+    (ctx.lake / "raw" / hashlib.sha256(bad).hexdigest()).write_bytes(shop.sample)
+    with pytest.raises(store.RawObjectCorrupt, match="holds other bytes"):
+        ingest.reparse(ctx, name)
+    with pytest.raises(ingest.Refused, match="holds other bytes"):
+        ingest.load(ctx, SCOPE, client({PATH: bad}))
+    assert store.newest_per_period(ctx.lake, "shop-orders") == []
+
+
+def test_only_a_whole_load_of_the_source_is_checked_again(shop, no_pause) -> None:
+    ctx = given(api(shop, next={"link": "next"}))
+    with pytest.raises(FetchRefused):
+        ingest.load(
+            ctx, {"period": "snapshot"}, client({URL: page([1], next="?p=2"), f"{URL}?p=2": 503})
+        )
+    ((name, landed),) = landings(ctx.lake, "shop-orders")
+    with pytest.raises(ValueError, match="did not fetch everything"):
+        ingest.reparse(ctx, name)
+    (ctx.lake / "landing/other.json").write_text(json.dumps({**landed, "fetched_all": True}))
+    with pytest.raises(ValueError, match="no landed load named"):
+        ingest.reparse(ctx, "../other")
+
+
 def test_a_check_that_was_wrong_is_put_right_without_the_network(shop, no_pause) -> None:
     renamed = shop.sample.replace(b"amount", b"total", 1)
     with pytest.raises(ingest.Refused):
@@ -266,6 +301,61 @@ def test_a_load_that_lost_most_of_its_rows_waits_for_the_owner(shop, no_pause) -
 
 
 @pytest.fixture
+def archive(shop):
+    """A month's archive of two tables: `archive(orders, customers)`, by their numbers of rows."""
+
+    def customers(d) -> None:
+        d.update(id="customers")
+        del d["description"]
+        d["customProperties"][1]["value"] = "customers.csv"
+        (table,) = d["schema"]
+        table.update(name="customers", properties=table["properties"][:1])
+        table.pop("quality", None)
+
+    as_format(shop, member="orders.csv", zip=True)
+    shop.write(
+        "contracts/customers.odcs.yaml", (shop.root / "contracts/orders.odcs.yaml").read_text()
+    )
+    shop.edit("contracts/customers.odcs.yaml", customers)
+    head, first = shop.sample.splitlines()[:2]
+    columns = {"orders.csv": (head, first), "customers.csv": (b"order_id", b"A")}
+
+    def sent(*rows: int) -> bytes:
+        return zipped(
+            {
+                name: b"\n".join([top, *[row] * n])
+                for (name, (top, row)), n in zip(columns.items(), rows, strict=True)
+            }
+        )
+
+    return given(shop), sent
+
+
+@pytest.mark.parametrize("older", [False, True])
+def test_one_table_that_lost_most_of_its_rows_stops_the_load(archive, no_pause, older) -> None:
+    ctx, sent = archive
+    entry = ingest.load(ctx, SCOPE, client({PATH: sent(100, 100)}))
+    assert (entry.records, entry.rows) == (200, {"customers": 100, "orders": 100})
+    said = "1 rows of customers and the accepted copy 100"
+    if older:  # its manifest tells no rows, only how large each file of the archive was
+        (path,) = (ctx.lake / "manifests/shop-orders").glob("*.json")
+        doc = json.loads(path.read_text())
+        path.write_text(json.dumps({k: v for k, v in doc.items() if k not in ("rows", "records")}))
+        said = "10 bytes of customers and the accepted copy 208"
+    with pytest.raises(ingest.Refused, match=said):
+        ingest.load(ctx, SCOPE, client({PATH: sent(100, 1)}))
+    assert ingest.load(ctx, SCOPE, client({PATH: sent(90, 90)})).records == 180
+
+
+def test_an_archive_that_unpacks_too_large_is_refused_first(shop, no_pause, monkeypatch) -> None:
+    ctx = given(as_format(shop, member="orders.csv", zip=True))
+    ctx = replace(ctx, source=ctx.source.model_copy(update={"max_bytes": 1000}))
+    monkeypatch.setattr(formats, "_unpack", lambda *_: pytest.fail("it was unpacked"))
+    with pytest.raises(ingest.Refused, match="unpacks to 20,001 bytes.*is 20,000"):
+        ingest.load(ctx, SCOPE, client({PATH: zipped({"orders.csv": b"0" * 20_001})}))
+
+
+@pytest.fixture
 def twice(shop, no_pause):
     """A month loaded and loaded again."""
     ctx = given(shop)
@@ -281,6 +371,26 @@ def test_a_rejected_file_gives_way_to_the_one_before_it(twice) -> None:
     assert store.newest_per_period(ctx.lake, "shop-orders") == [first]
     store.decide(ctx.lake, "shop-orders", second.dataset_version, "restore", "it was real")
     assert store.newest_per_period(ctx.lake, "shop-orders") == [second]
+
+
+def test_what_was_set_aside_is_not_taken_in_again(twice, tmp_path, capsys) -> None:
+    """A nightly run says so and does not fail: the owner has decided, and builds go on with the
+    file before. Somebody who brings the file by hand is refused."""
+    ctx, first, second = twice
+    store.decide(ctx.lake, "shop-orders", second.dataset_version, "reject", "a test file")
+    sent, march = store.read_raw(ctx.lake, second.raw_sha256), "/exports/orders-2026-03.csv"
+    assert ingest.run(ctx, Asked(("2026-01",)), client({PATH: sent})) == 0
+    said = capsys.readouterr().err
+    assert "a test file" in said and f"--restore {second.dataset_version}" in said
+    assert store.newest_per_period(ctx.lake, "shop-orders") == [first]
+    file = tmp_path / "again.csv"
+    file.write_bytes(sent)
+    with pytest.raises(ingest.Refused, match="set aside as"):
+        ingest.load_file(ctx, "2026-01", file)
+    # The same bytes may be right for another month, and here once they are restored.
+    assert ingest.load(ctx, {"period": "2026-03"}, client({march: sent})).records == 73
+    store.decide(ctx.lake, "shop-orders", second.dataset_version, "restore", "it was real")
+    assert ingest.load(ctx, SCOPE, client({PATH: sent})).records == 73
 
 
 def test_a_past_moment_is_answered_with_what_was_held_then(twice) -> None:
@@ -343,6 +453,7 @@ def test_terms_that_bar_a_copy_stop_every_way_in(shop, no_pause, tmp_path, capsy
         lambda: ingest.load(ctx, SCOPE, client({PATH: shop.sample}, seen)),
         lambda: ingest.reparse(ctx, name),
         lambda: ingest.load_file(ctx, "2026-01", file),
+        lambda: ingest.listed(ctx, client({"/exports": b""}, seen)),
     ):
         with pytest.raises((ValueError, FetchRefused), match="do not allow a stored copy"):
             way_in()
@@ -419,6 +530,66 @@ def test_a_judged_load_keeps_its_contract_or_is_refused(index, no_pause) -> None
     assert store.newest_per_period(ctx.lake, "shop-orders") == [older]
 
 
+@pytest.mark.parametrize("period", ["snapshot", "month"])
+def test_a_judged_copy_that_ends_too_early_is_refused(index, no_pause, period) -> None:
+    """Whatever else is in the key, and whichever period was loaded in between."""
+
+    def contract(d) -> None:
+        table = d["schema"][0]
+        series = {"name": "series", "physicalType": "VARCHAR", "logicalType": "string"}
+        series |= {"required": True, "primaryKey": True, "primaryKeyPosition": 2}
+        table["properties"].append(series | {"description": "Which index."})
+        table["quality"] = []
+
+    index.edit("contracts/orders.odcs.yaml", contract)
+
+    def catalog(d) -> None:
+        d["endpoint_template"] = "https://example.com/index-{period}.csv"
+        d["source"] = {"format": "csv", "period": period, "since": "2026-01-01"}
+
+    index.edit("catalog/shop-orders.yaml", catalog)
+    ctx, name = given(index), "snapshot" if period == "snapshot" else "2026-01"
+
+    def load(name, month, last):
+        rows = [f"2026-{month}-{day:02},1,{s}" for day in range(1, last + 1) for s in "ab"]
+        body = "\n".join(["day,value,series", *rows]).encode()
+        return ingest.load(ctx, {"period": name}, client({f"/index-{name}.csv": body}))
+
+    load(name, "01", 10)
+    if period == "month":
+        load("2026-02", "02", 10)
+    with pytest.raises(ingest.Refused, match="ends before the accepted copy does"):
+        load(name, "01", 8)
+    assert load(name, "01", 10).records == 20  # January is not held to where February ends
+
+
+def test_a_judged_source_without_a_day_to_judge_by_is_refused(index, no_pause) -> None:
+    def contract(d) -> None:
+        for column in d["schema"][0]["properties"]:
+            column.pop("primaryKey", None), column.pop("primaryKeyPosition", None)
+
+    index.edit("contracts/orders.odcs.yaml", contract)
+    answers = client({"/index.csv": b"day,value\n2026-01-01,1\n"})
+    with pytest.raises(ingest.Refused, match="has a DATE or TIMESTAMP in its key"):
+        ingest.load(given(index), {"period": "snapshot"}, answers)
+    (said,) = never_read(load_catalog(index.project), index.tables)  # so `covenant check` says it
+    assert said.startswith("shop-orders is judged: true")
+
+
+def test_a_load_taken_later_was_not_held_before_that(index, no_pause) -> None:
+    ctx, scope = given(index), {"period": "snapshot"}
+    first = ingest.load(ctx, scope, client({"/index.csv": b"day,value\n2026-01-01,1\n"}))
+    with pytest.raises(ingest.Refused, match="no_leap"):
+        ingest.load(ctx, scope, client({"/index.csv": b"day,value\n2026-01-02,101\n"}))
+    refused_at = datetime.now(UTC)
+    index.edit("contracts/orders.odcs.yaml", lambda d: d["schema"][0].update(quality=[]))
+    name = list(landings(ctx.lake, "shop-orders"))[-1][0]
+    second = ingest.reparse(given(index), name)
+    assert second.retrieved_at < refused_at < second.accepted_at
+    assert store.held_at(ctx.lake, "shop-orders", refused_at) == first
+    assert store.held_at(ctx.lake, "shop-orders", datetime.now(UTC)) == second
+
+
 def test_a_judged_load_finds_its_seed_where_dbt_does(index, no_pause) -> None:
     transform = index.root / "transform"
     (transform / "seeds/open_days.csv").rename(transform / "models/open_days.csv")
@@ -446,20 +617,32 @@ def test_a_file_fetched_by_hand_passes_the_same_check(shop, tmp_path) -> None:
     bad.write_bytes(b"a,b\n1,2\n")
     with pytest.raises(ingest.Refused, match="lacks the field"):
         ingest.load_file(ctx, "2026-01", bad)
-    assert ingest.load_file(ctx, "2026-01", good).records == 73
-    assert [d["scope"]["by_hand"] for _, d in landings(ctx.lake, "shop-orders")] == [
-        "bad.csv",
-        "good.csv",
-    ]
+    entry = ingest.load_file(ctx, "2026-01", good)
+    assert entry.records == 73
+    ((name, _), (_, landed)) = landings(ctx.lake, "shop-orders")
+    assert landed["scope"]["by_hand"] == "good.csv"
+    # Wherever the file is named, it says that somebody loaded it: the publisher sent nothing.
+    assert store.newest_per_period(ctx.lake, "shop-orders") == [entry]
+    assert entry.model_dump(mode="json")["by_hand"] == "good.csv"
+    assert "1 load(s) by hand" in status.lines(shop.project, date(2026, 2, 1))[0]
+    # A project may want none, neither a new one nor one that was refused.
+    shop.edit("covenant.yaml", lambda d: d.update(ingest={"by_hand": "refuse"}))
+    for way_in in (
+        lambda: ingest.load_file(given(shop), "2026-01", good),
+        lambda: ingest.reparse(given(shop), name),
+    ):
+        with pytest.raises(ValueError, match="lets no file in by hand"):
+            way_in()
 
 
 # ------------------------------------------------------------------- the formats
 
 
-def zipped(name, content):
+def zipped(files):
     out = io.BytesIO()
-    with zipfile.ZipFile(out, "w") as archive:
-        archive.writestr(name, content)
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as archive:
+        for name, content in files.items():
+            archive.writestr(name, content)
     return out.getvalue()
 
 
@@ -478,7 +661,7 @@ def test_every_format_gives_the_same_rows(shop, no_pause, tmp_path, kind) -> Non
         raw = sample.replace(b",", b"\t")
     elif kind == "zip":
         as_format(shop, member="orders.csv", zip=True)
-        raw = zipped("export/orders.csv", sample)
+        raw = zipped({"export/orders.csv": sample})
     else:
         as_format(shop, member="." if kind == "json" else "file", format=kind)
         path, out = tmp_path / "in.csv", tmp_path / "out"
@@ -501,7 +684,7 @@ def test_every_format_gives_the_same_rows(shop, no_pause, tmp_path, kind) -> Non
 
 def test_a_file_that_is_not_quite_a_table_is_put_in_order(shop, no_pause) -> None:
     settings = {"delimiter": "|", "quoted": False, "encoding": "latin-1", "skip_lines": 1}
-    settings |= {"row_count_line": "Rows ([0-9]+)", "text_field": "status"}
+    settings |= {"row_count_line": "Rows ([0-9]+)?", "text_field": "status"}
     as_format(shop, member="orders.csv", zip=True, one_table=True, **settings)
     ctx = given(shop)
 
@@ -510,7 +693,7 @@ def test_a_file_that_is_not_quite_a_table_is_put_in_order(shop, no_pause) -> Non
         lines += ["A1|2026-01-02|caf\u00e9 | bar|1.10|2026-01-02 10:00:00"]
         lines += ["A2\0|2026-01-02|placed|2.20|2026-01-02 11:00:00", *more]
         lines += [f"Rows {said}", "Not a row"]
-        return zipped(name, "\r\n".join(lines).encode("latin-1"))
+        return zipped({name: "\r\n".join(lines).encode("latin-1")})
 
     entry = ingest.load(ctx, SCOPE, client({PATH: file()}))
     with typed(ctx, entry) as con:
@@ -523,6 +706,7 @@ def test_a_file_that_is_not_quite_a_table_is_put_in_order(shop, no_pause) -> Non
     for raw, why in (
         (file(said=3), "it has 2 rows and says it has 3"),
         (file(more=["Rows 2"]), "does not say how many rows"),
+        (file(said=""), "gives no number"),
     ):
         with pytest.raises(ingest.Refused, match=why):
             ingest.load(ctx, SCOPE, client({PATH: raw}))
@@ -532,7 +716,7 @@ def test_only_the_file_being_read_is_unpacked(shop, no_pause, tmp_path) -> None:
     """Every quarter of one source, unpacked at once, took 14 GB of disk."""
     ctx = given(as_format(shop, member="orders.csv", zip=True))
     for month in ("2026-01", "2026-02", "2026-03"):
-        answers = client({f"/exports/orders-{month}.csv": zipped("orders.csv", shop.sample)})
+        answers = client({f"/exports/orders-{month}.csv": zipped({"orders.csv": shop.sample})})
         ingest.load(ctx, {"period": month}, answers)
     (table,), folder = ctx.tables, tmp_path / "unpacked"
     folder.mkdir()
@@ -545,11 +729,42 @@ def test_only_the_file_being_read_is_unpacked(shop, no_pause, tmp_path) -> None:
 
 def test_one_table_means_one(shop, no_pause) -> None:
     as_format(shop, member="orders.csv", zip=True, one_table=True)
-    out = io.BytesIO(zipped("a.csv", shop.sample))
-    with zipfile.ZipFile(out, "a") as archive:
-        archive.writestr("b.csv", shop.sample)
+    two = zipped({"a.csv": shop.sample, "b.csv": shop.sample})
     with pytest.raises(ingest.Refused, match="holds 2 files, not one"):
-        ingest.load(given(shop), SCOPE, client({PATH: out.getvalue()}))
+        ingest.load(given(shop), SCOPE, client({PATH: two}))
+
+
+@pytest.mark.parametrize("checksum", [False, True])
+def test_a_spoiled_archive_stops_nothing_else_and_is_fetched_again(
+    shop, no_pause, checksum
+) -> None:
+    ctx = given(as_format(shop, member="orders.csv", zip=True))
+    whole = zipped({"orders.csv": shop.sample})
+    here = len(whole) // 2
+    part = zlib.crc32(shop.sample).to_bytes(4, "little") if checksum else whole[here : here + 8]
+    spoiled = whole.replace(part, bytes(byte ^ 255 for byte in part))
+    answers = {PATH: spoiled, PATH.replace("01.csv", "02.csv"): whole}
+    assert ingest.run(ctx, Asked(("2026-01", "2026-02")), client(answers)) == 1
+    assert [e.period for e in store.newest_per_period(ctx.lake, "shop-orders")] == ["2026-02"]
+    (_, landed), _ = landings(ctx.lake, "shop-orders")
+    assert "orders.csv does not unpack" in landed["problem"]
+    assert ingest.run(ctx, Asked(("2026-01",)), client({PATH: whole})) == 0
+
+
+def test_a_moment_is_read_in_utc_on_every_machine(shop, no_pause, tmp_path) -> None:
+    as_format(shop, format="parquet")
+    columns = "order_id, order_date, status, amount, timestamptz '2026-01-02 02:00Z' as updated_at"
+    source, out = tmp_path / "in.csv", tmp_path / "out"
+    source.write_bytes(shop.sample)
+    duckdb.sql(f"COPY (SELECT {columns} FROM read_csv('{source}')) TO '{out}' (FORMAT parquet)")
+    ctx = given(shop)
+    entry = ingest.load(ctx, SCOPE, client({PATH: out.read_bytes()}))
+    (table,) = ctx.tables
+    with duckdb.connect(config={"TimeZone": "America/New_York"}) as con:
+        read = list(batches(con, ctx.lake, ctx.source, [entry], wanted(table), tmp_path))
+    assert read[0].column("updated_at")[0].as_py() == "2026-01-02 02:00:00+00"
+    with typed(ctx, entry) as con:
+        assert con.execute("select current_setting('TimeZone')").fetchall() == [("UTC",)]
 
 
 @pytest.mark.parametrize(
@@ -559,6 +774,7 @@ def test_one_table_means_one(shop, no_pause) -> None:
         ({"text_field": "status"}, "only with quoted: false"),
         ({"row_count_line": "Rows", "quoted": False}, "no group for the number"),
         ({"format": "jsonl", "text_field": "status"}, "only for csv and tsv"),
+        ({"encoding": "latin-one"}, "no encoding is named latin-one"),
     ],
 )
 def test_settings_that_say_nothing_are_refused(settings, said) -> None:
@@ -836,8 +1052,6 @@ def letters(shop, monkeypatch):
 
 
 def test_a_projects_own_manifest_is_saved_read_and_set_aside(letters, no_pause) -> None:
-    from covenant import cli, status
-
     ctx = given(letters, "letters")
     entry = ingest.load(ctx, {"writer": "ann"}, client({"/ann": b"Dear Bob"}))
     assert isinstance(entry, Letter)
@@ -860,4 +1074,5 @@ def test_a_manifest_says_nothing_its_load_does_not(shop, no_pause) -> None:
     entry = ingest.load(ctx, SCOPE, client({PATH: shop.sample}))
     (path,) = (ctx.lake / "manifests/shop-orders").glob("*.json")
     assert "members" not in json.loads(path.read_text())
+    assert not {"members", "by_hand", "accepted_at"} & set(entry.model_dump(mode="json"))
     assert store.newest_per_period(ctx.lake, "shop-orders") == [entry]

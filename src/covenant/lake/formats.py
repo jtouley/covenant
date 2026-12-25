@@ -16,12 +16,14 @@ objects stay JSON. Parquet has types, so its values are written as DuckDB writes
 The archive and page readers are ported from QuantFlux's dbt_raw.py and sec_datasets.py.
 """
 
+import codecs
 import csv
 import io
 import json
 import re
 import shutil
 import zipfile
+import zlib
 from collections import Counter
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
@@ -67,6 +69,10 @@ class Format(Strict):
 
     @model_validator(mode="after")
     def text_settings(self) -> "Format":
+        try:
+            codecs.lookup(self.encoding)
+        except LookupError:
+            raise ValueError(f"no encoding is named {self.encoding}") from None
         plain = {k for k in ("row_count_line", "text_field") if getattr(self, k) is not None}
         given = plain | {"delimiter", "quoted", "encoding", "skip_lines"} & self.model_fields_set
         if given and self.format not in ("csv", "tsv"):
@@ -154,6 +160,8 @@ def parse_json(raw: bytes | str) -> Any:
         return json.loads(raw, parse_float=str, parse_int=str)
     except (json.JSONDecodeError, UnicodeDecodeError):
         raise Unreadable("the page is not JSON") from None
+    except RecursionError:
+        raise Unreadable("the page is nested too deep to be read") from None
 
 
 _ABSENT = object()
@@ -175,9 +183,13 @@ def found(value: Any) -> bool:
 
 
 def records(body: Any, member: str) -> list[Any]:
-    """The page's list of records. A page without the key holds none (a last, empty page)."""
-    listed = body if member == "." else dig(body, member)
-    if listed is _ABSENT or listed is None:
+    """The page's list of records. An object without it, or with null there, holds none: whether a
+    page may be so is for the adapter type to judge, when the load is accepted."""
+    if member == ".":
+        listed = body
+    elif not isinstance(body, dict):
+        raise Unreadable(f"the page is not an object, so it has no {member}")
+    elif not found(listed := dig(body, member)) or listed is None:
         return []
     if not isinstance(listed, list) or not all(isinstance(r, dict) for r in listed):
         raise Unreadable(f"{member} is not a list of objects")
@@ -228,10 +240,13 @@ def _counted(text: str, pattern: str) -> str:
     said = list(re.finditer(rf"(?m)^{pattern}\r?$", text))
     if len(said) != 1:
         raise Unreadable("it does not say how many rows it has")
+    told = (said[0][1] or "").strip()
+    if not told.isdecimal():
+        raise Unreadable("the line under its rows gives no number")
     kept = text[: said[0].start()]
     rows = sum(bool(line.strip()) for line in kept.split("\n")) - 1
-    if rows != int(said[0][1]):
-        raise Unreadable(f"it has {rows} rows and says it has {said[0][1]}")
+    if rows != int(told):
+        raise Unreadable(f"it has {rows} rows and says it has {told}")
     return kept
 
 
@@ -274,12 +289,16 @@ def _unpack(raw: bytes, fmt: Format, member: str, target: Path) -> None:
         target.write_bytes(raw)
         return
     name = member_name(member_sizes(raw), member, fmt.one_table)
-    with (
-        zipfile.ZipFile(io.BytesIO(raw)) as archive,
-        archive.open(name) as src,
-        target.open("wb") as out,
-    ):
-        shutil.copyfileobj(src, out)
+    try:
+        with (
+            zipfile.ZipFile(io.BytesIO(raw)) as archive,
+            archive.open(name) as src,
+            target.open("wb") as out,
+        ):
+            shutil.copyfileobj(src, out)
+    except (zipfile.BadZipFile, zlib.error, EOFError, RuntimeError) as exc:
+        # RuntimeError: a password, or a way of packing that Python does not know.
+        raise Unreadable(f"{name} does not unpack: {exc}") from None
 
 
 def _scan(path: Path, fmt: Format) -> str:
@@ -290,7 +309,8 @@ def _scan(path: Path, fmt: Format) -> str:
     skip, encoding = (0, "utf-8") if fmt.rewritten else (fmt.skip_lines, fmt.encoding)
     return (
         f"read_csv({where}, delim={literal(fmt.separator)}, header=true, all_varchar=true, "
-        f"quote={mark}, escape={mark}, skip={skip}, "
+        # Said, or DuckDB may take # for a remark once one line does not fit, and drop its rows.
+        f"quote={mark}, escape={mark}, comment='', skip={skip}, "
         f"encoding={literal(encoding)}, null_padding=false, strict_mode=true)"
     )
 
@@ -298,6 +318,9 @@ def _scan(path: Path, fmt: Format) -> str:
 def file_sql(con: duckdb.DuckDBPyConnection, path: Path, fmt: Format, wanted: Wanted) -> str:
     """A SELECT of each contracted column as text, over one extracted file."""
     _one_column_each(path, fmt, wanted)
+    # A moment in a Parquet file becomes text in the connection's time zone, by default the
+    # machine's.
+    con.execute("SET TimeZone = 'UTC'")
     scan = _scan(path, fmt)
     try:
         header = {row[0]: str(row[1]) for row in con.execute(f"DESCRIBE FROM {scan}").fetchall()}
