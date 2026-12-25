@@ -65,6 +65,7 @@ class _Now:
         read = {
             source: {e["period"]: e["dataset_version"] for e in loads}
             for source, loads in pinned["inputs"].items()
+            if source in self.inputs  # what a repository stages itself, only its own code can tell
         }
         files = pinned.get("files", self.files)
         return self == _Now(read, pinned.get("contracts", self.contracts), files)

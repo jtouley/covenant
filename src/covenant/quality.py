@@ -611,7 +611,9 @@ def results(
     """Every rule's outcome. `without` names the sources the build had no file of."""
     out = []
     for table in built(tables):
-        unread = table.custom("catalogSource") in without
+        # Files that the repository stages itself go by their table's name.
+        given = table.custom("catalogSource") if table.reads_text else table.is_raw and table.id
+        unread = given in without
         for name, bundle in dbt_tests(table, tables).items():
             said = statuses.get(name, "not_run")
             for check in bundle:

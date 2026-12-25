@@ -147,6 +147,8 @@ class Build(Strict):
     # `layers:` that dbt builds.
     served_layers: list[str] = []
     memory_limit: str = Field(default="6GB", pattern=r"^[0-9]+(MB|GB)$")
+    # How long dbt may take before it is stopped; unset, as long as it needs.
+    time_limit_s: float | None = Field(default=None, gt=0)
     # Other folders whose files decide what a build is, such as a semantic layer.
     pinned: list[str] = []
     # The command this project builds with, where its own code checks more and then calls
@@ -155,16 +157,19 @@ class Build(Strict):
 
 
 class Dataset(Strict):
-    """What one dataset of the remote keeps: all there is of some sources, or some files."""
+    """What one dataset of the remote keeps: all there is of some sources, or some files, or what a
+    machine without earlier builds needs to compare a new one with."""
 
     sources: list[str] = []
     files: list[str] = []
     # Files that are written once and never changed or lost, such as a ledger's.
     fixed: list[str] = []
+    # The served tables of the build in use, and the serving log (build/kept.py).
+    served: bool = False
 
     @model_validator(mode="after")
     def one_kind(self) -> "Dataset":
-        if bool(self.sources) == bool(self.files or self.fixed):
+        if bool(self.sources) == bool(self.files or self.fixed or self.served):
             raise ValueError("a dataset holds sources or files, one of the two")
         return self
 

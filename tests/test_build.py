@@ -12,14 +12,16 @@ import duckdb
 import msgpack
 import pytest
 import yaml
-from conftest import Shop, columns, custom
+from conftest import Api, Shop, columns, custom
 
 from covenant.build import release, run
 from covenant.build.run import BuildFailed, BuildHeld
 from covenant.cli import main
-from covenant.lake import ingest, store
+from covenant.lake import ingest, remote, store
+from covenant.lake.huggingface import HuggingFace
+from covenant.lake.remote import AnotherLedger
 from covenant.lake.sources import context, load_catalog
-from covenant.project import Project
+from covenant.project import Dataset, Project
 from covenant.status import build_problems, lines
 
 
@@ -72,7 +74,7 @@ def again(built, monkeypatch, tmp_path):
     shutil.rmtree(kept)
 
     def build(change=lambda left: None, status=0):
-        def dbt(project, directory, lake, build_id):
+        def dbt(given, directory, build_id):
             shutil.copytree(left, directory, dirs_exist_ok=True)
             (directory / "manifest.json").unlink()
             return status
@@ -741,8 +743,8 @@ def test_a_rule_only_the_warehouse_breaks_the_second_time_is_not_forgotten(
 ) -> None:
     dbt = run._run_dbt
 
-    def twice(project, directory, lake, build_id):
-        status = dbt(project, directory, lake, build_id)
+    def twice(given, directory, build_id):
+        status = dbt(given, directory, build_id)
         with duckdb.connect(str(directory / "warehouse.duckdb")) as con:
             con.execute("insert into staging.stg_orders from staging.stg_orders limit 1")
         return status
@@ -756,8 +758,8 @@ def test_a_rule_only_the_warehouse_breaks_the_second_time_is_not_forgotten(
 def test_a_rule_broken_only_the_second_time_is_not_forgotten(built, monkeypatch) -> None:
     dbt, runs = run._run_dbt, []
 
-    def fails_once(project, directory, lake, build_id):
-        status = dbt(project, directory, lake, build_id)
+    def fails_once(given, directory, build_id):
+        status = dbt(given, directory, build_id)
         path = directory / "dbt/run_results.json"
         record = json.loads(path.read_text())
         rule = next(r for r in record["results"] if "unique_key" in r["unique_id"])
@@ -889,3 +891,125 @@ def test_a_failed_rule_at_warning_is_served_and_recorded(built) -> None:
     assert served(built) == manifest.build_id
     (warned,) = manifest.quality_for({"orders"})
     assert (warned.rule, warned.status) == ("few_cancelled", "warn") and warned.value > 0
+
+
+# ------------------------------------- the served tables on a machine without earlier builds
+
+SERVED = Dataset(served=True)
+KEPT = "owner/shop-lake-served"
+
+
+@pytest.fixture
+def elsewhere(built, tmp_path, monkeypatch):
+    """The lake of a machine that starts empty, once it pulled what the first one pushed. It lands
+    the shop's files itself."""
+    there = HuggingFace(Api())
+    run.keep_served(built.project, built.project.lake())
+    remote.push(there, built.project.lake(), KEPT, SERVED)
+    lake = tmp_path / "elsewhere"
+    remote.pull(there, lake, KEPT, SERVED)
+    monkeypatch.setenv("COVENANT_LAKE", str(lake))
+    return there
+
+
+def test_a_job_that_starts_empty_holds_a_build_that_lost_rows(built, elsewhere) -> None:
+    lake, first = built.project.lake(), served(built)
+    assert sorted(p.name for p in (lake / "builds" / first).iterdir()) == [
+        "dbt",
+        "manifest.json",
+        "served.duckdb",
+    ]
+    land(built, b"".join(built.sample.splitlines(keepends=True)[:55]))
+    with pytest.raises(BuildHeld, match="marts.fct_daily_sales lost") as held:
+        run.build(built.project)
+    assert served(built) == first
+    changes = json.loads((lake / "builds" / held.value.build_id / "diff.json").read_text())
+    assert changes["tables"].keys() == {"marts.fct_daily_sales"}
+    # Accepted, it is the one that the next empty machine compares with.
+    run.build(built.project, accept_id=held.value.build_id, accept_shrink="they were withdrawn")
+    run.keep_served(built.project, lake)
+    remote.push(elsewhere, lake, KEPT, SERVED)
+    third = built.root / "third"
+    remote.pull(elsewhere, third, KEPT, SERVED)
+    assert release.latest_id(third / "builds") == held.value.build_id
+    # The first machine never saw that build, so its own does not take its place.
+    with pytest.raises(AnotherLedger, match="2 line.s. that this lake lacks"):
+        remote.push(elsewhere, built.root / "lake", KEPT, SERVED)
+
+
+def test_the_build_in_use_is_made_whole_from_the_same_files(built, elsewhere) -> None:
+    lake, first = built.project.lake(), served(built)
+    for folder in ("raw", "manifests", "landing"):
+        shutil.copytree(built.root / "lake" / folder, lake / folder)
+    assert main(["--root", str(built.root), "status"]) == 0
+    assert run.build(built.project, rebuild=True).build_id == first == served(built)
+    assert ask(built, "select count(*) > 0 from marts.fct_daily_sales") == [(True,)]
+    assert (lake / "builds" / first / "served.duckdb").is_file()
+
+
+def test_a_damaged_copy_of_the_served_tables_is_not_taken(built, elsewhere, tmp_path) -> None:
+    kept = elsewhere.api.repos[KEPT]
+    (name,) = (file for file in kept if file.endswith("served.duckdb"))
+    other = tmp_path / "other.duckdb"
+    other.write_bytes(kept[name])
+    with duckdb.connect(str(other)) as con:
+        con.execute("update marts.fct_daily_sales set orders = orders + 1")
+    kept[name] = other.read_bytes()
+    lake = tmp_path / "third"
+    with pytest.raises(ValueError, match="other rows of marts.fct_daily_sales"):
+        remote.pull(elsewhere, lake, KEPT, SERVED)
+    assert release.latest_id(lake / "builds") is None
+    assert not list((lake / "builds").glob("build-*"))
+
+
+def test_push_keeps_the_served_tables_as_the_config_says(built, tmp_path, monkeypatch) -> None:
+    api = Api()
+    monkeypatch.setattr(remote, "open_store", lambda config: HuggingFace(api))
+    datasets = {"shop-lake-served": {"served": True}}
+    config = {"store": "huggingface", "datasets": datasets}
+    built.edit("covenant.yaml", lambda d: d.update(remote=config))
+    assert main(["--root", str(built.root), "push"]) == 0
+    first = f"builds/{served(built)}"
+    names = ("LATEST", "serving_log.jsonl")
+    parts = ("manifest.json", "dbt/manifest.json", "served.duckdb")
+    assert api.repos[KEPT].keys() == {f"builds/{n}" for n in names} | {
+        f"{first}/{p}" for p in parts
+    }
+    assert len(api.commits) == 1
+    assert main(["--root", str(built.root), "push"]) == 0 and len(api.commits) == 1
+    monkeypatch.setenv("COVENANT_LAKE", str(tmp_path / "empty"))
+    assert main(["--root", str(built.root), "pull"]) == 0
+    assert served(built) == first.removeprefix("builds/")
+
+
+# ------------------------------------------------------ a column that changes with every build
+
+
+def test_a_column_that_is_expected_to_change_is_not_counted(built) -> None:
+
+    def listed(sql: str, **more: str):
+        def change(contract) -> None:
+            column = {"name": "weeks", "physicalType": "BIGINT", "logicalType": "integer"}
+            column["description"] = "How many weeks the day was listed."
+            for key, value in {"expression": sql, **more}.items():
+                custom(column, key, value)
+            kept = [c for c in contract["schema"][0]["properties"] if c["name"] != "weeks"]
+            contract["schema"][0]["properties"] = [*kept, column]
+
+        return change
+
+    why = {"expectedToChange": "one more each week"}
+    built.edit(MART, listed("count(*)", **why)).sync()
+    run.build(built.project)
+    lake, digests = built.project.lake(), []
+    for sql in ("count(*) + 1", "count(*) + 2"):
+        built.edit(MART, listed(sql, **why)).sync()
+        changes = json.dumps(run.build(built.project).outputs["tables"]["marts.fct_daily_sales"])
+        digests.append(json.loads(changes))
+    assert digests[0]["sha256"] != digests[1]["sha256"]
+    assert digests[0]["steady_sha256"] == digests[1]["steady_sha256"]
+    changes = run.build_diff(built.project, built.tables, lake)
+    table = changes["tables"]["marts.fct_daily_sales"]
+    assert table["expected"] == ["weeks"] and table["past"]["changed"] == 0 and not table["same"]
+    said = "\n".join(release.describe(changes))
+    assert "not counted, as its contract expects it: weeks" in said

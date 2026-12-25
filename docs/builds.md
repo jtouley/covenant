@@ -55,7 +55,12 @@ promises the table, or accept the build.
 
 Tables with `derivedOutput` are never held for changed rows, since old rows move as new events join them.
 
-Whatever passes this way is named in the log:
+A column that moves with every build, such as a count of weeks, would make every row a changed one. Say so in its contract,
+with the reason: `{property: expectedToChange, value: "one more each week it is listed"}`. The guard then leaves that column
+out when it counts changed rows, and `covenant diff` names it. In the build that brings the property the column still counts,
+so no edit excuses the change it arrives with. A key can't have it. Rollbacks go by the other columns too.
+
+What a contract explains is named in the log:
 
 > passed its tests [let through: marts.fct_daily_sales changed 9 of 18 rows (50.0%): fct_daily_sales changed how it is made]
 
@@ -69,6 +74,24 @@ build is here to compare with, so lost or changed rows would not show`. Pull the
 tables that were [rolled back](#after-a-rollback) stay out. A rollback logged by an older covenant names only the build:
 keep that folder.
 
+To hold lost and changed rows there too, keep the served tables in a private dataset of their own:
+
+```yaml
+remote:
+  store: huggingface
+  datasets:
+    shop-lake-served: {served: true}
+```
+
+The job then runs `covenant pull --if-there`, `covenant build` and `covenant push`. The dataset holds the serving log and, of
+the build in use, its manifests and `served.duckdb`, a copy of the served tables. Good to know:
+
+- A pull takes them only into a lake without a build of its own, and only if every table has the digest its manifest gives.
+- Staging and intermediate tables are not kept, so they are not compared there.
+- A push is refused if another machine served or took back a build that this lake's log lacks. Pull into a new lake, and
+  build there.
+- Every served build adds its copy to the dataset's history.
+
 ## Settings
 
 ```yaml
@@ -78,6 +101,7 @@ build:
   pinned: [semantic]            # other folders that decide what a build is
   command: shop-build           # what builds here, if not covenant build
   memory_limit: 6GB
+  time_limit_s: 3600            # dbt is stopped after this; without it, never
 ```
 
 Name a `command` when your own code checks something first and then calls `covenant.build.run.build`. `covenant build` then
@@ -88,7 +112,31 @@ A served view is run again each time it is compared, so serve a costly one as a 
 
 ## A project that loads its own data
 
-`covenant build` needs files covenant ingested. A project that loads its own runs `dbt build`, then `covenant gate
+With `raw.read: typed`, your own code writes the lake. Have it name the files to a build, by table and by a name of your own:
+
+```python
+from covenant.build.run import build
+from covenant.build.staged import Staged
+
+files = {
+    "orders": {"day=2026-01-01/a.parquet": path},
+    "refunds": {},
+}  # {} says that there are none yet
+build(project, staged=Staged(files, vars={"as_of": "2026-01-01"}))
+```
+
+All that this page promises then holds for it. covenant hashes the files, and links them in one folder,
+`$COVENANT_STAGED/<table>/<name>`, which is there while dbt runs. Read that folder in the macro that `raw.macro` names, and
+nothing else of the lake is in reach. Three more things can be given:
+
+- `vars`: dbt variables. They are part of the build's id.
+- `paths`: variables that name a file or a folder of this machine. What is in it is part of the id, and where it lies is not.
+- `leave_out`: models to do without, with the tests that read them. One that a contract promises is refused.
+
+Name your command under `build.command`, so that messages point to it. A bad file is taken out by your own code: the next
+build is then another one. If other tables came with the bad build, that one is held once, as after a mended contract.
+
+Without this, run `dbt build` yourself, then `covenant gate
 --target DIR`, which judges the rules and promises nothing else above. The gate reads the record of dbt's last command, so `dbt run`
 and then `dbt test` leaves it no model built. It holds a run whose files are not the ones the contracts give
 now, one without a model or a test the contracts ask for, and one made with `--empty` or `--sample`.

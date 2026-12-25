@@ -651,6 +651,23 @@ def test_past_rows_that_went_or_changed_are_not_hidden_by_new_ones(
     ]
 
 
+@pytest.mark.parametrize("key", [True, False], ids=["by key", "without a key"])
+def test_only_what_both_builds_expected_to_change_is_left_out(
+    shop: Shop, tmp_path: Path, key: bool
+) -> None:
+    table = bars_table(shop, key=key)
+    old = _bars(tmp_path / "old", {day: 10.0 for day in range(20)})
+    new = _bars(tmp_path / "new", {day: 11.0 for day in range(20)})
+    shape = {"rows": 20, "columns": [], "sha256": "a", "expected": ["close"]}
+    for before, changed in ((["close"], 0), ([], 20)):
+        tables = release.compare_tables(
+            {BARS: shape | {"expected": before}}, {BARS: shape | {"sha256": "b"}}
+        )
+        changes = {"tables": tables}
+        rows.add(changes, old, new, {BARS: table})
+        assert tables[BARS]["past"] == {"gone": 0, "changed": changed, "pooled": False}
+
+
 def test_a_row_whose_key_has_an_empty_column_is_matched(shop: Shop, tmp_path: Path) -> None:
     before: dict[int, float | None] = {day: 10.0 for day in range(20)}
     old = _bars(tmp_path / "old.db", before)

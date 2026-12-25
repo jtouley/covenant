@@ -18,6 +18,8 @@ canonical JSON):
                       package, and of each package named under `adapters`, which
                       is code that runs. With no git checkout the first two are null
     engines           Python, dbt-core, dbt-duckdb and DuckDB versions
+    staged            only where the repository loads its own files (staged.py): the dbt
+                      variables, the sha256 of each file behind one, and the models left out
 
 No clock, host, path or random value is in it, so the same inputs give the same
 id whenever and wherever the build runs. The output digest is a content hash of
@@ -267,14 +269,16 @@ def engines() -> dict[str, str | None]:
 
 def pin(
     project: Project,
-    inputs: Mapping[str, list[Any]],
+    inputs: Mapping[str, Sequence[Any]],
     *,
     code: Mapping[str, Any],
     engine_versions: Mapping[str, Any] | None = None,
     dbt: DbtProject | None = None,
+    staged: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """The build's pinned part. `inputs` are the lake's loads by source; `code` is code_state's
-    record; `dbt` is read_dbt's, read here unless given."""
+    record; `dbt` is read_dbt's, read here unless given; `staged` is what else a repository that
+    loads its own files gave (staged.py)."""
     dbt = dbt or read_dbt(project)
     return {
         "manifest_version": MANIFEST_VERSION,
@@ -287,6 +291,7 @@ def pin(
         "environment": _variables(dbt.variables),
         "code": dict(code),
         "engines": dict(engine_versions or engines()),
+        **({"staged": dict(staged)} if staged is not None else {}),
     }
 
 
@@ -393,11 +398,30 @@ _ROW = "__covenant_digest_row__"
 HASH_METHOD = "md5-of-row-json-summed-v1"
 
 
-def _table_digest(con: Any, schema: str, table: str) -> dict[str, Any]:
-    """One table's row count, its columns, and a hash of its rows that ignores
-    their order. Each row is hashed as its JSON (so NULL and the text 'NULL'
-    differ) and the hashes are summed, as two 64-bit halves, so every row counts,
-    duplicates included."""
+def _rows_hash(
+    con: Any, relation: str, shape: list[list[str]], without: Sequence[str] = ()
+) -> tuple[int, str]:
+    """How many rows a table has, and a hash of them that ignores their order. Each row is hashed
+    as its JSON (so NULL and the text 'NULL' differ) and the hashes are summed, as two 64-bit
+    halves, so every row counts, duplicates included."""
+    picked = f"* EXCLUDE ({', '.join(map(quote, without))})" if without else "*"
+    rows, high, low = con.execute(
+        "SELECT count(*), "
+        "coalesce(sum(('0x' || h[1:16])::UBIGINT::HUGEINT), 0), "
+        "coalesce(sum(('0x' || h[17:32])::UBIGINT::HUGEINT), 0) "
+        f"FROM (SELECT md5(CAST(to_json({_ROW}) AS VARCHAR)) AS h "
+        f"FROM (SELECT {picked} FROM query_table($1)) AS {_ROW})",
+        [relation],
+    ).fetchone()
+    content = canonical([HASH_METHOD, shape, int(rows), str(high), str(low)])
+    return int(rows), hashlib.sha256(content).hexdigest()
+
+
+def _table_digest(
+    con: Any, schema: str, table: str, expected: Collection[str] = ()
+) -> dict[str, Any]:
+    """One table's row count, its columns, and the hash of its rows. Of a table with columns that
+    are `expected` to change with every build, their names too, and the hash without them."""
     columns = con.execute(
         "SELECT column_name, data_type FROM duckdb_columns() "
         "WHERE database_name = current_database() "
@@ -409,21 +433,20 @@ def _table_digest(con: Any, schema: str, table: str) -> dict[str, Any]:
             f"the build's table {schema}.{table} has a column named {_ROW}, "
             "which the digest reads rows by"
         )
-    rows, high, low = con.execute(
-        "SELECT count(*), "
-        "coalesce(sum(('0x' || h[1:16])::UBIGINT::HUGEINT), 0), "
-        "coalesce(sum(('0x' || h[17:32])::UBIGINT::HUGEINT), 0) "
-        f"FROM (SELECT md5(CAST(to_json({_ROW}) AS VARCHAR)) AS h "
-        f"FROM query_table($1) AS {_ROW})",
-        [f"{quote(schema)}.{quote(table)}"],
-    ).fetchone()
+    relation = f"{quote(schema)}.{quote(table)}"
     shape = [[str(name), str(kind)] for name, kind in columns]
-    content = canonical([HASH_METHOD, shape, int(rows), str(high), str(low)])
-    return {
-        "rows": int(rows),
-        "columns": shape,
-        "sha256": hashlib.sha256(content).hexdigest(),
-    }
+    rows, sha256 = _rows_hash(con, relation, shape)
+    found = {"rows": rows, "columns": shape, "sha256": sha256}
+    if apart := [name for name, _ in shape if name in expected]:
+        rest = [column for column in shape if column[0] not in apart]
+        found |= {"expected": apart, "steady_sha256": _rows_hash(con, relation, rest, apart)[1]}
+    return found
+
+
+def steady(table: Mapping[str, Any]) -> str:
+    """What tells a digested table from another one, whatever its columns that are expected to
+    change hold."""
+    return str(table.get("steady_sha256") or table["sha256"])
 
 
 def digests(
@@ -431,10 +454,12 @@ def digests(
     *,
     views: Collection[str] = (),
     among: Collection[str] | None = None,
+    expected: Mapping[str, Collection[str]] | None = None,
     memory_limit: str = "6GB",
 ) -> dict[str, dict[str, Any]]:
     """The content digest of each table in a build's DuckDB file, or of those `among` the names
-    given, and of each of these `views`. A view is run to be read, so only what is served is."""
+    given, and of each of these `views`. A view is run to be read, so only what is served is.
+    `expected` names the columns of a table that change with every build."""
     import duckdb
 
     if not db.is_file():
@@ -459,7 +484,9 @@ def digests(
             "ORDER BY ALL"
         ).fetchall()
         return {
-            f"{schema}.{name}": _table_digest(con, schema, name)
+            f"{schema}.{name}": _table_digest(
+                con, schema, name, (expected or {}).get(f"{schema}.{name}", ())
+            )
             for schema, name, is_view in held
             if (among is None or f"{schema}.{name}" in among)
             and (not is_view or f"{schema}.{name}" in views)
@@ -473,12 +500,17 @@ def digests(
 
 
 def output_digest(
-    db: Path, *, build_id: str, memory_limit: str = "6GB", views: Collection[str] = ()
+    db: Path,
+    *,
+    build_id: str,
+    memory_limit: str = "6GB",
+    views: Collection[str] = (),
+    expected: Mapping[str, Collection[str]] | None = None,
 ) -> dict[str, Any]:
     """The digest of every table a build wrote and of the `views` it serves, and one sha256 over
     them all. Other views are left out: each is a query over the tables, pinned with the
     transform code."""
-    tables = digests(db, views=views, memory_limit=memory_limit)
+    tables = digests(db, views=views, expected=expected, memory_limit=memory_limit)
     if not tables:
         raise BuildManifestError(f"the build's database {db} holds no tables, so no build wrote it")
     return {

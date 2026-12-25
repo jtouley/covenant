@@ -32,6 +32,8 @@ Columns:
     from                    model.column, reached by a declared foreign key or the asofJoin
     via                     with from: the foreign key column to take, where several reach the model
     expression              SQL over the source's columns
+    expectedToChange        why its value moves with every build, such as "one more each week". The
+                            release gate leaves it out when it counts the rows that changed
 
 Any other customProperty must be listed under custom_properties in covenant.yaml, so a typo
 cannot silently drop a rule.
@@ -83,7 +85,9 @@ RAW_ONLY = ("catalogSource", "member", "latestBy")
 MODEL_ONLY = ("source", "filter", "grain", "latest", "asofJoin", "derivedOutput")
 TABLE_PROPERTIES = frozenset(("layer", *RAW_ONLY, *MODEL_ONLY))
 READING = ("dateFormat", "booleanValues", "missingCodes", "mayBeAbsent", "tolerateUnreadable")
-COLUMN_PROPERTIES = frozenset(("sourceField", "from", "via", "expression", *READING))
+COLUMN_PROPERTIES = frozenset(
+    ("sourceField", "from", "via", "expression", "expectedToChange", *READING)
+)
 # strptime's year, month, day and time of day only, with plain separators between them.
 _DATE_LAYOUT = re.compile(r"(%[YmbdByHMSpI]|[-/., :T])+")
 ORDER = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)( (asc|desc))?( nulls (first|last))?")
@@ -388,6 +392,15 @@ class Column:
             raise ContractError(f"{self.name}: from names model.column")
         if self.custom("via") and not taken:
             raise ContractError(f"{self.name}: via goes with from")
+        self._check_expected()
+
+    def _check_expected(self) -> None:
+        why = self.custom("expectedToChange")
+        if why is not None and (not isinstance(why, str) or not why.strip() or self.is_key):
+            raise ContractError(
+                f"{self.name}: expectedToChange gives a written reason, on a column outside the "
+                "primary key, since the key says which row is which"
+            )
 
     def _check_enum(self) -> None:
         listed = [e.value for e in self.enum]
@@ -546,6 +559,11 @@ class Table:
         return self.is_raw and raw.read == "text" and raw.dir is not None
 
     @cached_property
+    def expected_to_change(self) -> tuple[str, ...]:
+        """The columns whose values move with every build, by the contract."""
+        return tuple(c.name for c in self.columns if c.custom("expectedToChange") is not None)
+
+    @cached_property
     def table_rules(self) -> tuple[Rule, ...]:
         return tuple(Rule(r) for r in self.doc.get("quality") or [])
 
@@ -647,6 +665,11 @@ class Table:
         positions = [c.key_position for c in self.key]
         if positions != list(range(1, len(positions) + 1)):
             raise ContractError("primaryKeyPosition must run 1, 2, ...")
+        if not self.key and set(self.expected_to_change) == set(self._by_name):
+            raise ContractError(
+                "expectedToChange on every column of a table without a primary key leaves nothing "
+                "to compare two builds by"
+            )
 
     def _check_rules(self) -> None:
         rules = self.rules()

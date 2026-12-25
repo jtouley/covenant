@@ -30,7 +30,7 @@ import re
 import shutil
 import subprocess
 import sys
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -40,10 +40,11 @@ from typing import Any
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError
 
-from covenant.build import lineage, release, rows
+from covenant.build import kept, lineage, release, rows
 from covenant.build import manifest as build_manifest
 from covenant.build.manifest import BuildManifestError, DbtProject
 from covenant.build.manifest import sha256_file as file_sha256
+from covenant.build.staged import FOLDER, Prepared, Staged, StagedFile, prepare
 from covenant.contracts import Table, Tables, load_tables, raw_sources
 from covenant.generate import generate, sync
 from covenant.lake import store
@@ -95,11 +96,18 @@ class BuildManifest(BaseModel):
     # Table to the version of its contract.
     contracts: dict[str, str]
     inputs: dict[str, list[Load]]
+    # The files that a repository staged itself, by table.
+    staged: dict[str, list[StagedFile]] = {}
     warehouse_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     quality: tuple[QualityResult, ...] = ()
     # Absent from builds made before the id was the hash of the pin.
     pinned: dict[str, Any] | None = None
     outputs: dict[str, Any] | None = None
+
+    @property
+    def read(self) -> Mapping[str, Sequence[Load | StagedFile]]:
+        """Every file it read, by source or by table."""
+        return {**self.inputs, **self.staged}
 
     def quality_for(self, contract_ids: set[str]) -> list[QualityResult]:
         """The rules of these tables that did not hold in this build."""
@@ -111,21 +119,50 @@ def served_tables(tables: Tables) -> dict[str, Table]:
     return {f"{t.schema}.{t.model_name}": t for t in built(tables) if t.is_served}
 
 
-def _checked(project: Project) -> Tables:
+def _expected(tables: Tables) -> dict[str, tuple[str, ...]]:
+    """The columns of each served table that change with every build."""
+    return {name: t.expected_to_change for name, t in served_tables(tables).items()}
+
+
+def _checked(project: Project, staged: Staged | None) -> Tables:
     """The project's tables, once it is one this build can pin and its files are up to date."""
-    if project.config.raw.read != "text" or project.config.catalog is None:
+    typed = project.config.raw.read == "typed"
+    if staged is None and (typed or project.config.catalog is None):
         raise BuildFailed(
             "covenant build pins the files covenant ingest brought in, which needs a catalog and "
-            "raw.read: text. A project that loads its own files runs dbt itself, then "
-            "`covenant gate` on the run"
+            "raw.read: text. A project that loads its own files names them to "
+            "covenant.build.run.build(staged=...), or runs dbt itself and then `covenant gate`"
+        )
+    if staged is not None and not typed:
+        raise BuildFailed(
+            "staged files are for raw.read: typed; covenant ingest brings in the rest"
         )
     tables = load_tables(project)
+    if staged is not None:
+        _check_staged(tables, staged)
     load_products(project, tables)
     if drift := sync(project, tables, generate(project, tables), write=False):
         raise BuildFailed(
             "Generated models differ from the contracts; run covenant generate: " + ", ".join(drift)
         )
     return tables
+
+
+def _check_staged(tables: Tables, staged: Staged) -> None:
+    """Each raw table is given its files, if only to say that it has none, and no contract's model
+    is left out."""
+    raw = {t.id for t in tables.values() if t.is_raw}
+    if missing := raw - staged.files.keys():
+        raise BuildFailed(
+            f"no files were named for {', '.join(sorted(missing))}. A table that has none yet is "
+            "given an empty mapping"
+        )
+    if unknown := staged.files.keys() - raw:
+        raise BuildFailed(f"no raw contract is named {', '.join(sorted(unknown))}")
+    if promised := {t.model_name for t in built(tables)} & {*staged.leave_out}:
+        raise BuildFailed(
+            f"{', '.join(sorted(promised))} can't be left out: a contract promises each of them"
+        )
 
 
 def pin_inputs(project: Project, tables: Tables, lake: Path) -> dict[str, list[Load]]:
@@ -154,8 +191,9 @@ def dbt_environment(project: Project, lake: Path) -> dict[str, str]:
     return {**os.environ, **given}
 
 
-def _run_dbt(project: Project, directory: Path, lake: Path, build_id: str) -> int:
-    env = dbt_environment(project, lake) | {
+def _run_dbt(given: "_Inputs", directory: Path, build_id: str) -> int:
+    project, staged = given.project, given.staged
+    env = dbt_environment(project, given.lake) | {
         "COVENANT_WAREHOUSE": str(directory / "warehouse.duckdb"),
         "COVENANT_BUILD_PIN": str(directory / "pin.json"),
         f"DBT_ENV_CUSTOM_ENV_{build_manifest.BUILD_ID_ENV}": build_id,
@@ -163,9 +201,26 @@ def _run_dbt(project: Project, directory: Path, lake: Path, build_id: str) -> in
     command = dbt_command(project, "--quiet", "build")
     command += ["--target-path", str(directory / "dbt"), "--log-path", str(directory / "logs")]
     command += ["--no-partial-parse", "--no-use-colors"]
-    # dbt runs in its own process, so DuckDB has closed and checkpointed the warehouse before
-    # it is hashed.
-    done = subprocess.run(command, env=env, check=False, cwd=project.root)  # noqa: S603 - our own
+    if staged is not None:
+        staged.lay_out(directory / FOLDER)
+        env["COVENANT_STAGED"] = str(directory / FOLDER)
+        command += staged.arguments()
+    # dbt runs in its own process, so DuckDB has closed and checkpointed the warehouse before it is
+    # hashed. It holds the lock too: where this process is stopped dbt goes on, and the next build
+    # has to wait for it.
+    limit = project.config.build.time_limit_s
+    try:
+        done = subprocess.run(  # noqa: S603 - our own
+            command, env=env, check=False, cwd=project.root, timeout=limit, pass_fds=(given.lock,)
+        )
+    except subprocess.TimeoutExpired:
+        raise BuildFailed(
+            f"dbt was stopped after {limit:g} seconds, the build.time_limit_s of covenant.yaml; "
+            "nothing was served"
+        ) from None
+    finally:
+        # Links into this machine's lake, which say nothing once dbt has read them.
+        shutil.rmtree(directory / FOLDER, ignore_errors=True)
     return done.returncode
 
 
@@ -180,19 +235,21 @@ class _Inputs:
     lake: Path
     pinned: dict[str, Any]
     dbt: DbtProject
-    inputs: dict[str, list[Load]]
+    inputs: Mapping[str, Sequence[Load | StagedFile]]
+    loads: dict[str, list[Load]]  # those covenant brought in
     built_at: datetime
+    lock: int
+    staged: Prepared | None = None
 
 
 def _new_files(given: _Inputs, served: str | None) -> list[str]:
     """The files the served build did not read, each with the command that sets it aside."""
     try:
-        held = read_manifest(given.lake, served).inputs if served else {}
+        held = read_manifest(given.lake, served).read if served else {}
     except ValueError:
-        return [
-            f"Which files are new cannot be told: {served} is not here to compare with. A bad one "
-            "is set aside with covenant ingest SOURCE --reject VERSION --reason WHY"
-        ]
+        unknown = f"Which files are new cannot be told: {served} is not here to compare with"
+        aside = "A bad one is set aside with covenant ingest SOURCE --reject VERSION --reason WHY"
+        return [unknown if given.staged else f"{unknown}. {aside}"]
     known = {load.dataset_version for loads in held.values() for load in loads}
     new = [
         (source, load)
@@ -201,7 +258,9 @@ def _new_files(given: _Inputs, served: str | None) -> list[str]:
         if load.dataset_version not in known
     ]
     lines = [
-        f"New: {source} {load.period}. If it is a bad file: "
+        f"New: {source} {load.period}"
+        if isinstance(load, StagedFile)
+        else f"New: {source} {load.period}. If it is a bad file: "
         f"covenant ingest {source} --reject {load.dataset_version} --reason WHY"
         for source, load in new[:NEW_FILES_SHOWN]
     ]
@@ -209,29 +268,46 @@ def _new_files(given: _Inputs, served: str | None) -> list[str]:
     return [*lines, f"New: {more} more file(s)"] if more else lines
 
 
-def _pinned(project: Project, tables: Tables, lake: Path, now: datetime | None) -> _Inputs:
+def _pinned(
+    project: Project,
+    tables: Tables,
+    lake: Path,
+    now: datetime | None,
+    lock: int,
+    staged: Staged | None,
+) -> _Inputs:
     """Everything a build of the lake as it is now reads, named by its hash."""
     code = build_manifest.code_state(
         project.checkout or project.root, git=git, adapters=project.config.adapters
     )
     if code["commit"] is None:
         print("No git commit found here, so the build records none", file=sys.stderr)
-    inputs, dbt = pin_inputs(project, tables, lake), build_manifest.read_dbt(project)
-    pinned = build_manifest.pin(project, inputs, code=code, dbt=dbt)
+    ready = prepare(staged) if staged is not None else None
+    loads = {} if ready else pin_inputs(project, tables, lake)
+    inputs, dbt = ready.inputs if ready else loads, build_manifest.read_dbt(project)
+    pinned = build_manifest.pin(
+        project, inputs, code=code, dbt=dbt, staged=ready.pinned if ready else None
+    )
     at = (now or datetime.now(UTC)).astimezone(UTC)
-    return _Inputs(project, tables, lake, pinned, dbt, inputs, at)
+    return _Inputs(project, tables, lake, pinned, dbt, inputs, loads, at, lock, ready)
 
 
 def _judged(directory: Path, given: _Inputs, build_id: str, status: int) -> release.Verdict:
     """The gate on the run in `directory`, whose dbt ended with `status`."""
     tables, target = given.tables, directory / "dbt"
     models = [t.model_name for t in built(tables)]
-    verdict = release.judge(target, expected_tests(tables), build_id, models=models)
+    left_out = given.staged.given.leave_out if given.staged else ()
+    verdict = release.judge(
+        target, expected_tests(tables), build_id, models=models, left_out=left_out
+    )
     if status != 0 and verdict.passed:
         verdict.incomplete.append(f"dbt exited with status {status}")
     if verdict.passed:
         found = build_manifest.unpinned(given.project, given.pinned, given.dbt, target)
         verdict.incomplete += found
+    if given.staged and (changed := given.staged.changed()):
+        more = f" and {len(changed) - 1} more" if len(changed) > 1 else ""
+        verdict.incomplete.append(f"{changed[0]}{more} changed while the build ran; build again")
     return verdict
 
 
@@ -243,7 +319,11 @@ def _outputs(
     served = served_tables(given.tables)
     limit = given.project.config.build.memory_limit
     outputs = build_manifest.output_digest(
-        warehouse, build_id=build_id, memory_limit=limit, views=served
+        warehouse,
+        build_id=build_id,
+        memory_limit=limit,
+        views=served,
+        expected=_expected(given.tables),
     )
     if absent := sorted(served.keys() - outputs["tables"].keys()):
         verdict.incomplete.append(
@@ -276,7 +356,7 @@ def _run(directory: Path, given: _Inputs) -> BuildManifest:
         shutil.rmtree(directory)  # what an earlier run that failed left
     directory.mkdir(parents=True)
     _write_json(directory / "pin.json", {"build_id": build_id, **pinned})
-    status = _run_dbt(given.project, directory, given.lake, build_id)
+    status = _run_dbt(given, directory, build_id)
     verdict = _judged(directory, given, build_id, status)
     warehouse = directory / "warehouse.duckdb"
     outputs = _outputs(warehouse, given, build_id, verdict) if verdict.passed else {}
@@ -303,7 +383,8 @@ def _run(directory: Path, given: _Inputs) -> BuildManifest:
         build_id=build_id,
         built_at=given.built_at,
         contracts={t.id: t.version for t in tables.values()},
-        inputs=given.inputs,
+        inputs={} if given.staged else given.loads,
+        staged=given.staged.inputs if given.staged else {},
         warehouse_sha256=file_sha256(warehouse),
         quality=tuple(quality),
         pinned=pinned,
@@ -322,6 +403,8 @@ def _run_new(directory: Path, given: _Inputs) -> BuildManifest:
     warehouse may be open or be the only copy, and never holds a run that has not passed."""
     if release.latest_id(directory.parent) != directory.name:
         return _run(directory, given)
+    if kept.only_served(directory):
+        return _made_whole(directory, given)
     if directory.exists():
         raise BuildFailed(
             f"LATEST names {directory.name}, whose folder holds no whole manifest.json, so nothing "
@@ -339,7 +422,7 @@ def _kept(lake: Path, build_id: str) -> BuildManifest | None:
     recorded; the same file holds the same tables, so they are not read. A manifest that cannot be
     read is a run that never finished, unless LATEST names it."""
     directory = lake / "builds" / build_id
-    if not (directory / "manifest.json").is_file():
+    if not (directory / "manifest.json").is_file() or kept.only_served(directory):
         return None
     try:
         manifest = read_manifest(lake, build_id)
@@ -389,10 +472,10 @@ def _unlike(given: _Inputs, build_id: str, why: str, differs: list[str]) -> Buil
     )
 
 
-def _repeat(kept: BuildManifest, given: _Inputs) -> None:
-    """Build a passed build's inputs again, beside it, and compare the digests. The kept build
-    is never rewritten."""
-    build_id = kept.build_id
+def _same_again(passed: BuildManifest, given: _Inputs) -> Path:
+    """Build a passed build's inputs again, beside it, and compare the digests. The folder of the
+    second build, whose tables are the same."""
+    build_id = passed.build_id
     scratch = given.lake / "builds" / f"{build_id}.rebuild"
     try:
         again = _run(scratch, given)
@@ -401,13 +484,29 @@ def _repeat(kept: BuildManifest, given: _Inputs) -> None:
             why = f"the same inputs passed once and then broke {', '.join(broken)}"
             raise _unlike(given, build_id, why, broken) from exc
         raise
-    if again.outputs != kept.outputs:
-        sides = ((m.outputs or {}).get("tables") or {} for m in (kept, again))
+    if again.outputs != passed.outputs:
+        sides = ((m.outputs or {}).get("tables") or {} for m in (passed, again))
         found = release.compare_tables(*sides)
         differ = [name for name, change in found.items() if not change["same"]]
         why = f"the same inputs gave another result: {', '.join(differ)}"
         raise _unlike(given, build_id, why, differ)
     release.repeated(given.lake / "builds", build_id)
+    return scratch
+
+
+def _made_whole(directory: Path, given: _Inputs) -> BuildManifest:
+    """Build what a pull brought only the served tables of. It is the build in use, so it has to
+    come out as it did where it was served."""
+    beside = _same_again(read_manifest(given.lake, directory.name), given)
+    (directory / kept.SERVED).replace(beside / kept.SERVED)
+    shutil.rmtree(directory)
+    beside.rename(directory)
+    return read_manifest(given.lake, directory.name)
+
+
+def _repeat(passed: BuildManifest, given: _Inputs) -> None:
+    """The kept build is never rewritten."""
+    scratch = _same_again(passed, given)
     (scratch / "warehouse.duckdb").chmod(0o644)
     shutil.rmtree(scratch)
 
@@ -416,7 +515,7 @@ def _set_aside(lake: Path, left: str, back: str) -> bool:
     """Whether a file that the build `left` read, and the one gone `back` to did not, has been
     rejected since. Without both manifests nothing says so."""
     try:
-        read, before = (read_manifest(lake, build_id).inputs for build_id in (left, back))
+        read, before = (read_manifest(lake, build_id).read for build_id in (left, back))
     except ValueError:
         return False
     known = {load.dataset_version for loads in before.values() for load in loads}
@@ -513,8 +612,9 @@ def _promote(
 
 
 @contextmanager
-def _one_at_a_time(lake: Path) -> Iterator[None]:
-    """Hold builds/.lock: two builds would write one folder, or move LATEST by turns."""
+def _one_at_a_time(lake: Path) -> Iterator[int]:
+    """Hold builds/.lock: two builds would write one folder, or move LATEST by turns. What dbt is
+    started with holds it as well."""
     builds = lake / "builds"
     builds.mkdir(parents=True, exist_ok=True)
     with (builds / ".lock").open("a") as lock:
@@ -522,7 +622,7 @@ def _one_at_a_time(lake: Path) -> Iterator[None]:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise BuildFailed("another build of this lake is running") from None
-        yield
+        yield lock.fileno()
 
 
 def build(
@@ -533,9 +633,11 @@ def build(
     rebuild: bool = False,
     accept_shrink: str | None = None,
     accept_id: str | None = None,
+    staged: Staged | None = None,
 ) -> BuildManifest:
     """Build (or reuse) the warehouse for the lake's current inputs and serve it.
 
+    `staged` names the files of a project that loads its own (staged.py), which are then the inputs.
     `rebuild` builds the inputs once more and checks the result is the same.
     `accept_shrink` is the owner's reason to serve a build in which a served table lost more rows
     than the shrink guard allows. `accept_id` is the build that reason was given for, as the
@@ -548,13 +650,13 @@ def build(
         raise ValueError(
             "a build is accepted by its id and with a reason; give both accept_id and accept_shrink"
         )
-    lake, tables = lake or project.lake(), _checked(project)
+    lake, tables = lake or project.lake(), _checked(project, staged)
     builds = lake / "builds"
-    with _one_at_a_time(lake):
+    with _one_at_a_time(lake) as lock:
         if lost := release.lost(builds):
             raise BuildFailed(lost)
         try:
-            given = _pinned(project, tables, lake, now)
+            given = _pinned(project, tables, lake, now, lock, staged)
             build_id = build_manifest.build_id_of(given.pinned)
             if accept_id not in (None, build_id):
                 raise BuildFailed(
@@ -649,7 +751,7 @@ def _held(lake: Path, build_id: str, tables: Tables) -> dict[str, str]:
         found = _digests(tables, lake, manifest)
     except ValueError:
         pass  # what it recorded, or nothing
-    return {name: table["sha256"] for name, table in found.items()}
+    return {name: build_manifest.steady(table) for name, table in found.items()}
 
 
 def _digests(tables: Tables, lake: Path, manifest: BuildManifest) -> dict[str, Any]:
@@ -660,8 +762,8 @@ def _digests(tables: Tables, lake: Path, manifest: BuildManifest) -> dict[str, A
     missing = None if recorded is None else served - recorded.keys()
     if missing is not None and not missing:
         return dict(recorded or {})
-    warehouse = lake / "builds" / manifest.build_id / "warehouse.duckdb"
-    return (recorded or {}) | build_manifest.digests(warehouse, views=served, among=missing)
+    file = kept.tables_file(lake / "builds" / manifest.build_id)
+    return (recorded or {}) | build_manifest.digests(file, views=served, among=missing)
 
 
 def _side(tables: Tables, lake: Path, build_id: str) -> dict[str, Any]:
@@ -682,7 +784,7 @@ def _side(tables: Tables, lake: Path, build_id: str) -> dict[str, Any]:
         },
         "inputs": {
             source: [entry.model_dump(mode="json") for entry in entries]
-            for source, entries in manifest.inputs.items()
+            for source, entries in manifest.read.items()
         },
         "tables": _digests(tables, lake, manifest),
     }
@@ -698,11 +800,17 @@ def build_diff(
     old = old or (release.replaced_by(builds, new) if new else None)
     if not (old and new):
         raise ValueError("need two builds to compare; name them, or serve a second build first")
-    changes = release.diff(_side(tables, lake, old), _side(tables, lake, new))
+    sides = (_side(tables, lake, old), _side(tables, lake, new))
+    files = (kept.tables_file(builds / old), kept.tables_file(builds / new))
+    if any(kept.only_served(builds / build_id) for build_id in (old, new)):
+        # Only what is served was kept of one of them, so nothing else can be compared.
+        for side, file in zip(sides, files, strict=True):
+            among = kept.held(file) & served_tables(tables).keys()
+            side["tables"] = {n: found for n, found in side["tables"].items() if n in among}
+    changes = release.diff(*sides)
     rows.add(
         changes,
-        builds / old / "warehouse.duckdb",
-        builds / new / "warehouse.duckdb",
+        *files,
         served_tables(tables),
         project.config.build.memory_limit,
     )
@@ -719,3 +827,14 @@ def build_diff(
         if table in changes["tables"]:
             changes["tables"][table]["by"] = contracts
     return changes
+
+
+def keep_served(project: Project, lake: Path) -> None:
+    """Write the served tables of the build in use beside it, for a dataset to keep (kept.py)."""
+    found = latest_build(lake)
+    if found is not None:
+        directory = lake / "builds" / found[0].build_id
+        # A contract that is newer than the build promises a table that is not in it.
+        recorded = (found[0].outputs or {}).get("tables") or {}
+        among = served_tables(load_tables(project)).keys() & recorded.keys()
+        kept.write(directory, among, project.config.build.memory_limit)

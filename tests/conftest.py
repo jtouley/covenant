@@ -1,14 +1,18 @@
 """The scaffold is the fixture: what `covenant init` writes is what the tests run on."""
 
+import hashlib
 import shutil
 import subprocess
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
+import httpx2
 import pytest
 import yaml
+from huggingface_hub.hf_api import RepoFile, RepoFolder
 
 from covenant.contracts import Tables, load_tables
 from covenant.generate import generate, sync
@@ -118,3 +122,59 @@ def git(root: Path, *args: str) -> str:
         ["git", "-C", str(root), *who, *args], check=True, capture_output=True, text=True
     )
     return done.stdout.strip()
+
+
+class Api:
+    """The calls huggingface.py makes, on dictionaries: one repo to its files, now and at each
+    state."""
+
+    def __init__(self) -> None:
+        self.private: Any = True
+        self.repos: dict[str, dict[str, bytes]] = {}
+        self.commits: list[list[str]] = []
+        self.states: dict[tuple[str, str], dict[str, bytes]] = {}
+
+    def whoami(self) -> dict[str, str]:
+        return {"name": "owner"}
+
+    def repo_exists(self, repo: str, repo_type: str) -> bool:
+        return repo in self.repos
+
+    def create_repo(self, repo: str, repo_type: str, private: bool) -> None:
+        assert private is True
+        self.repos[repo] = {}
+
+    def repo_info(self, repo: str, repo_type: str) -> SimpleNamespace:
+        state = str(len(self.commits))
+        self.states[repo, state] = dict(self.repos[repo])
+        return SimpleNamespace(private=self.private, sha=state)
+
+    def list_repo_files(self, repo: str, repo_type: str, revision: str) -> list[str]:
+        return sorted(self.states[repo, revision])
+
+    def list_repo_tree(self, repo: str, repo_type: str, revision: str, recursive: bool) -> Any:
+        assert recursive is True
+        yield RepoFolder(path="ledger", oid="0" * 40)
+        for name, body in self.states[repo, revision].items():
+            sha = hashlib.sha256(body).hexdigest()
+            lfs = {"oid": sha, "size": len(body), "pointerSize": 1} if len(body) > 99 else None
+            git = hashlib.sha1(b"blob %d\0" % len(body) + body, usedforsecurity=False).hexdigest()
+            yield RepoFile(path=name, size=len(body), oid="1" * 40 if lfs else git, lfs=lfs)
+
+    def create_commit(
+        self, repo: str, operations: list[Any], parent_commit: str, **more: Any
+    ) -> SimpleNamespace:
+        if parent_commit != str(len(self.commits)):
+            raise httpx2.HTTPError("412: the branch moved on\nand more lines")
+        self.commits.append([op.path_in_repo for op in operations])
+        for op in operations:
+            self.repos[repo][op.path_in_repo] = Path(op.path_or_fileobj).read_bytes()
+        return SimpleNamespace(oid=str(len(self.commits)))
+
+    def hf_hub_download(
+        self, repo: str, name: str, repo_type: str, revision: str, local_dir: Path
+    ) -> str:
+        path = local_dir / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(self.states[repo, revision][name])
+        return str(path)

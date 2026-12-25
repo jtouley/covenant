@@ -35,7 +35,8 @@ classes:
     description: >-
       What is computed or checked from the same raw rows: quality rules (query, metric, threshold, severity) and
       how a model derives its rows and columns (layer, source, filter, grain, latest, asofJoin, derivedOutput, from,
-      expression). The raw layer is unchanged, but the models and tests are not, so it needs a new build.
+      expression), and which columns the release gate expects to change (expectedToChange). The raw layer is
+      unchanged, but the models and tests are not, so it needs a new build.
   - name: terms
     bumps: [minor, major]
     compatible: false
@@ -104,6 +105,7 @@ rules:
       - "schema[*].properties[*].customProperties[from].**"
       - "schema[*].properties[*].customProperties[via].**"
       - "schema[*].properties[*].customProperties[expression].**"
+      - "schema[*].properties[*].customProperties[expectedToChange].**"
   - class: terms
     paths:
       - "**customProperties[catalogSource].**"

@@ -78,6 +78,7 @@ class Verdict:
     skipped: list[dict[str, str]] = field(default_factory=list)
     warnings: list[dict[str, str]] = field(default_factory=list)
     incomplete: list[str] = field(default_factory=list)
+    left_out: list[str] = field(default_factory=list)
     models_built: int = 0
     tests_passed: int = 0
 
@@ -153,11 +154,30 @@ def _no_result(name: str, message: str) -> dict[str, str]:
     return {"node": name, "status": "no result", "message": message}
 
 
-def _unreached(verdict: Verdict, nodes: Mapping[str, Any], seen: set[str]) -> None:
-    """Each node the project declares that the run never reached."""
+def _unreached(
+    verdict: Verdict, nodes: Mapping[str, Any], seen: set[str], left_out: Collection[str]
+) -> None:
+    """Each node the project declares that the run never reached. The models the build was told to
+    do without, and the tests that read one, are named apart."""
+    apart = {
+        uid
+        for uid, node in nodes.items()
+        if _name(uid, node) in left_out and _kind(uid, node) in BUILT_TYPES
+    }
+    if unknown := set(left_out) - {_name(uid, nodes[uid]) for uid in apart}:
+        verdict.incomplete.append(f"no model is named {', '.join(sorted(unknown))}, to be left out")
+    apart |= {
+        uid
+        for uid, node in nodes.items()
+        if _kind(uid, node) in TEST_TYPES
+        and apart & {*((node.get("depends_on") or {}).get("nodes") or [])}
+    }
     for uid, node in nodes.items():
         kind = _kind(uid, node)
         if uid in seen:
+            continue
+        if uid in apart:
+            verdict.left_out.append(_name(uid, node))
             continue
         if kind in BUILT_TYPES:
             verdict.model_errors.append(_no_result(_name(uid, node), "no part of dbt's last run"))
@@ -265,12 +285,14 @@ def judge(
     *,
     models: Collection[str] = (),
     project: str | None = None,
+    left_out: Collection[str] = (),
 ) -> Verdict:
     """Sort one dbt build (run_results.json and manifest.json in `target`).
 
     `expected` names the test of every contract quality rule with its severity, `models` the model
     of every contract; the other tests come from dbt's manifest. `build_id` and `project`, when
-    given, must be the ones the run record names.
+    given, must be the ones the run record names. `left_out` names the models that dbt was told to
+    do without.
     """
     verdict = Verdict()
     results = _read(target / "run_results.json")
@@ -282,7 +304,7 @@ def judge(
     rows = results.get("results") or []
     for row in rows:
         _sort_result(verdict, row, nodes.get(str(row.get("unique_id", ""))) or {})
-    _unreached(verdict, nodes, {str(row.get("unique_id", "")) for row in rows})
+    _unreached(verdict, nodes, {str(row.get("unique_id", "")) for row in rows}, left_out)
     _undeclared(verdict, manifest, models, expected)
     verdict.incomplete += _changed(nodes, models, expected) + _replaced(manifest)
     if not rows:
@@ -500,8 +522,9 @@ def _input_changes(
     how many periods were added, removed or read from another file."""
     out = {}
     for source in sorted(old.keys() | new.keys()):
-        a = {e["period"]: e for e in old.get(source, [])}
-        b = {e["period"]: e for e in new.get(source, [])}
+        a, b = (
+            {e.get("period") or e["name"]: e for e in side.get(source, [])} for side in (old, new)
+        )
         if a == b:
             continue
         out[source] = {
@@ -535,10 +558,13 @@ def compare_tables(old: Mapping[str, Any], new: Mapping[str, Any]) -> dict[str, 
             out[table] = {"same": False, "missing_from": side, "rows": rows}
             continue
         out[table] = {
-            "same": a == z,
+            "same": all(a[part] == z[part] for part in ("rows", "columns", "sha256")),
             "rows": {"old": a["rows"], "new": z["rows"]},
             "columns": _column_changes(a["columns"], z["columns"]),
         }
+        # Only what both builds expected: a contract excuses no change that came with it.
+        if apart := sorted({*a.get("expected", ())} & {*z.get("expected", ())}):
+            out[table]["expected"] = apart
     return out
 
 
@@ -625,6 +651,8 @@ def describe(changes: Mapping[str, Any]) -> list[str]:
         if past := change.get("past"):
             gone, changed = f"{past['gone']:,} gone", f"{past['changed']:,} changed"
             lines.append(f"  of the rows it had: {gone}, {changed}")
+        if apart := change.get("expected"):
+            lines.append(f"  not counted, as its contract expects it: {', '.join(apart)}")
         if by := change.get("by"):
             lines.append(f"  made otherwise than before: {', '.join(by)} changed")
     return lines

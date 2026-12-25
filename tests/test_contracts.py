@@ -347,3 +347,29 @@ def test_a_draft_from_a_publishers_metadata_is_a_contract_that_loads(shop, capsy
     CSVW["tables"][0]["tableSchema"]["columns"][2]["datatype"] = "anyURI"
     path.write_text(json.dumps(CSVW))
     assert main(asked) == 1 and "PRICE: no type is known" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("column", "why", "said"),
+    [
+        ("ordered_on", "one more each week", "on a column outside the primary key"),
+        ("orders", True, "gives a written reason"),
+        ("orders", " ", "gives a written reason"),
+    ],
+)
+def test_a_column_expected_to_change_says_why_and_is_no_key(shop, column, why, said) -> None:
+    file = "contracts/models/fct_daily_sales.odcs.yaml"
+    shop.edit(file, lambda d: custom(columns(d)[column], "expectedToChange", why))
+    with pytest.raises(ContractError, match=said):
+        _ = shop.tables
+
+
+def test_a_table_without_a_key_keeps_a_column_to_compare(shop) -> None:
+    def every(contract) -> None:
+        for column in columns(contract).values():
+            column.pop("primaryKey", None), column.pop("primaryKeyPosition", None)
+            custom(column, "expectedToChange", "it is counted again")
+
+    shop.edit("contracts/models/fct_daily_sales.odcs.yaml", every)
+    with pytest.raises(ContractError, match="leaves nothing to compare two builds by"):
+        _ = shop.tables

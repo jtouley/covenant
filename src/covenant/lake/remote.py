@@ -19,6 +19,9 @@ dataset there holds what: some sources, or some files.
 - Files under `fixed:` are a ledger: a push is refused when one there is missing here or is another
   one, since two machines wrote two of them, and all that is new goes in one commit.
 - The record of a load changes once more, when a refused load is accepted. The further one stands.
+- The served tables of the build in use go in one commit, and are taken only by a lake that has no
+  build. A push is refused where the dataset's serving log has a line that this lake lacks
+  (build/kept.py).
 - Anything else a pull finds here stays as it is.
 
 `store` is `huggingface` (huggingface.py), or `package.module:Class` for a store of the project's
@@ -31,6 +34,7 @@ wine-registry's lake.py.
 import hashlib
 import json
 import os
+import shutil
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
@@ -40,6 +44,9 @@ from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
 from typing import Any, Protocol
 
+from covenant.build import kept as kept_build
+from covenant.build import release
+from covenant.contracts import load_tables, raw_sources
 from covenant.lake.sources import load_catalog, refuse_barred
 from covenant.lake.store import atomic_write, raw_problem
 from covenant.project import Dataset, Project, Remote, load_named
@@ -148,6 +155,11 @@ def kept(lake: Path, dataset: Dataset) -> tuple[set[str], set[str]]:
     growing = [f"landing/{s}/*.json" for s in dataset.sources]
     growing += [f"rejected/{s}.jsonl" for s in dataset.sources]
     fixed = _raw_named(lake, dataset.sources) | manifests | _under(lake, dataset.fixed)
+    if dataset.served:
+        growing.append(kept_build.LOG)
+        if build_id := release.latest_id(lake / "builds"):
+            growing.append(kept_build.LATEST)
+            fixed |= _under(lake, kept_build.names(build_id))
     return fixed, _under(lake, [*growing, *dataset.files])
 
 
@@ -161,7 +173,9 @@ def _belongs(name: str, dataset: Dataset) -> bool:
     if Path(name).is_absolute() or ".." in Path(name).parts:
         return False
     folder, _, rest = name.partition("/")
-    if dataset.files or dataset.fixed:
+    if dataset.served and (kept_build.is_name(name) or name == kept_build.LOG):
+        return True
+    if not dataset.sources:
         return _listed(name, [*dataset.files, *dataset.fixed]) and folder not in OF_SOURCES
     if folder == "raw":
         return len(rest) == 64 and rest.isalnum()
@@ -234,6 +248,8 @@ def _changed(lake: Path, file: str, there: set[str], fetch: Callable[[str], Path
         # A load's record goes before its manifest, so with that one there, so is the record.
         further = accepted not in there and _progress(lake / file) > _progress(fetch(file))
         return lake / file if further else None
+    if file == kept_build.LATEST and fetch(file).read_bytes() == (lake / file).read_bytes():
+        return None
     return lake / file
 
 
@@ -258,6 +274,23 @@ def _refuse_another_ledger(store: Store, lake: Path, name: str, state: str, held
         )
 
 
+def _refuse_unseen_builds(
+    lake: Path, name: str, there: set[str], fetch: Callable[[str], Path]
+) -> None:
+    """The dataset's build is the one that others compare with, and its log says what was taken
+    back. Where this lake lacks a line of that log, its own in place would hide both."""
+    if kept_build.LOG not in there or not (lake / kept_build.LOG).is_file():
+        return
+    here = {*(lake / kept_build.LOG).read_text(encoding="utf-8").splitlines()}
+    served = fetch(kept_build.LOG).read_text(encoding="utf-8").splitlines()
+    if missing := [line for line in served if line not in here]:
+        raise AnotherLedger(
+            f"the serving log of {name} has {len(missing)} line(s) that this lake lacks, since "
+            "another machine served or took back a build; nothing was sent. Pull into a new lake, "
+            "and build there"
+        )
+
+
 def push(store: Store, lake: Path, name: str, dataset: Dataset) -> int:
     """Send what the dataset lacks; how many files were sent. A missing dataset is made even when
     this lake has nothing for it yet, so that a pull finds one."""
@@ -275,13 +308,16 @@ def push(store: Store, lake: Path, name: str, dataset: Dataset) -> int:
         )
     with TemporaryDirectory(prefix="covenant-push-") as folder:
         fetch = partial(_fetched, store, name, state, Path(folder))
+        if dataset.served:
+            _refuse_unseen_builds(lake, name, there, fetch)
         sending = {file: lake / file for file in (fixed | growing) - there}
         for file in sorted(growing & there):
             if path := _changed(lake, file, there, fetch):
                 sending[file] = path
         sent = 0
-        # A push that breaks off never leaves a part of a ledger's day.
-        for batch in [sorted(sending)] if dataset.fixed and sending else _batches(sending):
+        # A push that breaks off never leaves a part of a ledger's day, or of a build.
+        whole = dataset.fixed or dataset.served
+        for batch in [sorted(sending)] if whole and sending else _batches(sending):
             _still_private(store, name, sent, "the push")
             files = {file: sending[file] for file in batch}
             state = store.commit(name, files, f"Lake: {len(batch)} files", state)
@@ -291,7 +327,34 @@ def push(store: Store, lake: Path, name: str, dataset: Dataset) -> int:
     return len(sending)
 
 
-def pull(store: Store, lake: Path, name: str, dataset: Dataset) -> int:
+def _take_served(lake: Path, there: set[str], fetch: Callable[[str], Path], limit: str) -> int:
+    """Bring the served tables of the dataset's build to a lake that has none, LATEST last."""
+    if kept_build.LATEST not in there or (lake / kept_build.LATEST).exists():
+        return 0
+    if any((lake / "builds").glob(f"*/{kept_build.WAREHOUSE}")):
+        return 0  # its own LATEST was lost, and `covenant build` says how to put it back
+    latest = fetch(kept_build.LATEST)
+    build_id = latest.read_text(encoding="utf-8").strip()
+    parts = kept_build.names(build_id)
+    if missing := sorted(set(parts) - there):
+        raise ValueError(f"the dataset names the build {build_id} and lacks {', '.join(missing)}")
+    for part in parts:
+        got = fetch(part)
+        (lake / part).parent.mkdir(parents=True, exist_ok=True)
+        os.replace(got, lake / part)
+    directory = lake / "builds" / build_id
+    try:
+        kept_build.check(directory, limit)
+    except ValueError:
+        shutil.rmtree(directory)
+        raise
+    os.replace(latest, lake / kept_build.LATEST)
+    return len(parts) + 1
+
+
+def pull(
+    store: Store, lake: Path, name: str, dataset: Dataset, *, memory_limit: str = "6GB"
+) -> int:
     """Add what this lake lacks of the dataset's files, and of the lines of its logs of files set
     aside; how many files changed."""
     if not store.exists(name):
@@ -301,6 +364,8 @@ def pull(store: Store, lake: Path, name: str, dataset: Dataset) -> int:
         )
     state = private_state(store, name)
     ours = {file for file in store.files(name, state) if _belongs(file, dataset)}
+    of_build = {file for file in ours if dataset.served and kept_build.is_name(file)}
+    ours -= of_build
     logs = {file for file in ours if file.startswith("rejected/")}
     new = {file for file in ours - logs if not (lake / file).exists()}
     lake.mkdir(parents=True, exist_ok=True)
@@ -327,9 +392,10 @@ def pull(store: Store, lake: Path, name: str, dataset: Dataset) -> int:
         refused = [f for f in sorted(ours - logs - new) if _may_go_on(lake, f)]
         further = [f for f in refused if _progress(fetch(f)) > _progress(lake / f)]
         list(pool.map(take, further))
-        if logs or new or refused:
-            _still_private(store, name, len(logs) + got + len(further), "the pull")
-    return len(new) + len(grown) + len(further)
+        taken = _take_served(lake, of_build, fetch, memory_limit)
+        if logs or new or refused or of_build:
+            _still_private(store, name, len(logs) + got + len(further) + taken, "the pull")
+    return len(new) + len(grown) + len(further) + taken
 
 
 def _may_go_on(lake: Path, file: str) -> bool:
@@ -364,7 +430,8 @@ def configured(project: Project) -> Remote:
     if config is None:
         raise ValueError("covenant.yaml has no remote:, so there is nowhere to keep the lake")
     listed = {source for held in config.datasets.values() for source in held.sources}
-    catalog = load_catalog(project)
+    # A project that loads its own files has no catalog.
+    catalog = load_catalog(project) if project.config.catalog or listed else {}
     if unknown := listed - catalog.keys():
         raise ValueError(f"remote: the catalog has no source {', '.join(sorted(unknown))}")
     for name, held in config.datasets.items():
@@ -375,6 +442,8 @@ def configured(project: Project) -> Remote:
                 f"of sources ({', '.join(f'{folder}/' for folder in OF_SOURCES)}). List those "
                 "sources under sources:, so that each one's terms are asked first"
             )
+    if any(held.served for held in config.datasets.values()):
+        listed |= {*raw_sources(load_tables(project))}  # what is served was made from these
     refuse_barred(catalog[source] for source in sorted(listed))
     return config
 
@@ -394,6 +463,18 @@ def left_out(lake: Path, config: Remote) -> list[str]:
     return sorted(found - listed)
 
 
+def _moved(project: Project, lake: Path, store: Store, action: str, name: str, there: str) -> int:
+    """Push or pull one dataset, by the name it has in covenant.yaml and at the store."""
+    from covenant.build.run import keep_served  # which reads the lake through this package
+
+    held = configured(project).datasets[name]
+    if action == "pull":
+        return pull(store, lake, there, held, memory_limit=project.config.build.memory_limit)
+    if held.served:
+        keep_served(project, lake)
+    return push(store, lake, there, held)
+
+
 def run(
     project: Project, lake: Path, action: str, names: Iterable[str] = (), *, if_there: bool = False
 ) -> Iterator[str]:
@@ -405,10 +486,9 @@ def run(
         raise ValueError(f"remote: no dataset is named {', '.join(sorted(unknown))}")
     store = open_store(config)
     owner = config.owner or store.owner()
-    move = {"push": push, "pull": pull}[action]
     for name in chosen:
         try:
-            done = move(store, lake, f"{owner}/{name}", config.datasets[name])
+            done = _moved(project, lake, store, action, name, f"{owner}/{name}")
         except Missing:
             if not if_there:
                 raise

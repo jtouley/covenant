@@ -11,7 +11,7 @@ explains every past row a release changes.
 """
 
 import tempfile
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -59,15 +59,20 @@ def _whole(column: str) -> str:
 
 
 def _past(
-    connection: duckdb.DuckDBPyConnection, table: str, key: list[str], rows: Mapping[str, int]
+    connection: duckdb.DuckDBPyConnection,
+    table: str,
+    key: list[str],
+    rows: Mapping[str, int],
+    apart: Collection[str] = (),
 ) -> dict[str, int]:
-    """The old build's rows that are gone or changed in the new one. `rows` is how many each held.
+    """The old build's rows that are gone or changed in the new one. `rows` is how many each held,
+    `apart` the columns that are expected to change.
 
     Only the key, the numbers that may differ in their last digits and a hash of
     everything else are joined, PASS_ROWS at a time: joining a mart of 116 million
     rows whole took 12 GB of memory, or 20 GB of disk."""
     old, new = (_columns(connection, side, table) for side in ("a_db", "b_db"))
-    both = [c for c in old if c in new]
+    both = [c for c in old if c in new and (c in key or c not in apart)]
     # A column of another type is compared as the new type holds it.
     was = {c: quote(c) if old[c] == new[c] else f"TRY_CAST({quote(c)} AS {new[c]})" for c in both}
     schema, name = map(quote, table.split(".", 1))
@@ -151,7 +156,8 @@ def add(
             con.execute(f"ATTACH {literal(str(path))} AS {side} (READ_ONLY)")
         for name in differing:
             table = served[name]
-            rows = changes["tables"][name]["rows"]
-            past = _past(con, name, [c.name for c in table.key], rows)
+            change = changes["tables"][name]
+            key, apart = [c.name for c in table.key], change.get("expected", ())
+            past = _past(con, name, key, change["rows"], apart)
             # A pooled row is meant to move as new events join it.
-            changes["tables"][name]["past"] = past | {"pooled": bool(table.custom("derivedOutput"))}
+            change["past"] = past | {"pooled": bool(table.custom("derivedOutput"))}
