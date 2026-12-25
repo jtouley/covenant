@@ -1,7 +1,8 @@
 # How a change to a contract is classified (covenant.changes applies it; no rule is in Python).
 #
 # Read by the contract-version check (`covenant versions`): every contract file changed since the base needs a
-# version bump of a size its most severe class allows.
+# version bump at least as large as the smallest one its most severe class lists under `bumps`. A larger one always
+# does, and a version never goes down. Before 1.0.0 a minor bump does for a major one, as in SemVer.
 #
 # A contract is compared as a tree of ODCS paths. List items are named by their `name`, `id` or `property` key, so
 #   schema[splits].properties[symbol].customProperties[sourceField].value
@@ -9,13 +10,15 @@
 # item and `**` anything, dots and brackets included. Other brackets are literal.
 #
 # Each changed path takes the class of the first rule whose pattern matches it; a path no rule matches takes
-# `default`, so anything not listed here fails safe. A change's class is the most severe class among its paths, in
-# the order `classes` lists them (least severe first). The check classifies with this file and the base's copy and
-# reports what either finds, so a rule never excuses the change that adds it.
+# `default`, so anything not listed here fails safe. A rule with `change:` is only for a value that was `added`,
+# `removed` (`false` counts as not there) or `changed`. A change's class is the most severe class among its paths, in
+# the order `classes` lists them (least severe first). The check classifies with this file and with the classes the
+# base was judged by, and reports what either finds, so a rule never excuses the change that adds it.
 #
 # `compatible` says whether a warehouse built with the old text still holds what the new text describes. Only
-# `metadata` does; every other class needs a new build. tests/test_changes.py builds a synthetic change for
-# every rule and class and checks it is classified as declared here.
+# `metadata` does; every other class needs a new build. So what a version tells a reader is: patch, the same tables;
+# minor, build again; major, something they could rely on is gone, and what reads it may need a change too.
+# tests/test_changes.py builds a synthetic change for every rule and class and checks it is classified as declared here.
 # A project may keep its own copy at contracts/_change_classes.yaml; without one, this file holds.
 version: 1
 default: schema
@@ -46,7 +49,29 @@ classes:
       What the raw layer holds or staging reads, and the shape of every table: columns, physical and
       logical types, required, keys, relationships, the archive member, publisher fields, date formats, boolean
       values, fields a file may lack, the ODCS version of the document, and any path not listed in this file.
+  - name: breaking
+    bumps: [major]
+    compatible: false
+    description: >-
+      What a reader of the table relied on is gone: a table or column taken out or renamed, another type, a column
+      that is no longer required, a key or a uniqueness dropped.
 rules:
+  - class: breaking
+    change: removed
+    paths:
+      - "schema[*].name"
+      - "**properties[*].name"
+      - "**properties[*].required"
+      - "**properties[*].primaryKey"
+      - "**properties[*].unique"
+      - "**properties[*].physicalType"
+      - "**properties[*].logicalType"
+  - class: breaking
+    change: changed
+    paths:
+      - "schema[*].physicalName"
+      - "**properties[*].physicalType"
+      - "**properties[*].logicalType"
   - class: metadata
     paths:
       - "name"

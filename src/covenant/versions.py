@@ -3,14 +3,15 @@
 It compares the working tree with the merge base of HEAD and --base, and fails when:
 
   - a contract file changed without a higher version, or with a bump smaller than its most
-    severe change class allows (changes.py, change_classes.yaml);
-  - a contract was deleted, or renamed (its id now lives in another file);
+    severe change class needs (changes.py, change_classes.yaml), or its version went down;
+  - a contract was deleted, renamed (its id now lives in another file), or left out of
+    `contracts:` in covenant.yaml;
   - the contracts or data products no longer load, which is how a product port naming a
     contract's old version shows up (products.py).
 
-A contract new since the base passes. Every change is classified with the working tree's
-change-class config and the base's, so a change to the config never relaxes the rules it is
-judged by.
+A contract new since the base passes. What counts as a contract, and the class of each change,
+are read from the working tree and from the base, and whatever either finds counts: a change
+never relaxes the rules it is judged by.
 
 From QuantFlux's contract_check.py, itself ported from health-data-registry's.
 """
@@ -18,14 +19,17 @@ From QuantFlux's contract_check.py, itself ported from health-data-registry's.
 import os
 import re
 import subprocess
-from collections.abc import Callable, Mapping, Sequence
-from pathlib import Path, PurePosixPath
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from glob import translate
+from pathlib import Path
+from posixpath import normpath
 from typing import Any
 
 import yaml
 
 from covenant.changes import (
     CONFIG,
+    PACKAGED,
     ChangeConfig,
     classify,
     load_config,
@@ -34,7 +38,7 @@ from covenant.changes import (
 )
 from covenant.contracts import load_tables
 from covenant.products import load_products
-from covenant.project import Project
+from covenant.project import CONFIG_FILE, Config, Project, parse_yaml
 
 
 class GitError(RuntimeError):
@@ -57,15 +61,30 @@ def git(root: Path, *args: str) -> bytes:
     return proc.stdout
 
 
+def listed(root: Path, command: str, *args: str) -> list[str]:
+    """What a git command lists. With -z, for without it git quotes and escapes every name that is
+    not plain ASCII, and such a name is that of no file."""
+    return [os.fsdecode(name) for name in git(root, command, "-z", *args).split(b"\0") if name]
+
+
 def merge_base(root: Path, ref: str) -> str:
     """Where this tree and `ref` parted. During a merge, where the merge commit will have:
     else a branch that takes in main is blamed for what main changed."""
-    # The ^{commit} suffix means no ref, whatever it starts with, reads as an option.
-    commit = git(root, "rev-parse", "--verify", f"{ref}^{{commit}}").decode().strip()
+    try:
+        # The ^{commit} suffix means no ref, whatever it starts with, reads as an option.
+        commit = git(root, "rev-parse", "--verify", f"{ref}^{{commit}}").decode().strip()
+    except GitError as exc:
+        raise GitError(f"no commit here is named {ref} ({exc}); fetch it, or name another") from exc
     merging = Path(git(root, "rev-parse", "--absolute-git-dir").decode().strip()) / "MERGE_HEAD"
     taken_in = merging.read_text().split() if merging.is_file() else []
-    # With more than two commits, git takes the base of the first and a merge of all the others.
-    return git(root, "merge-base", commit, "HEAD", *taken_in).decode().strip()
+    try:
+        # With more than two commits, git takes the base of the first and a merge of all the others.
+        return git(root, "merge-base", commit, "HEAD", *taken_in).decode().strip()
+    except GitError as exc:
+        raise GitError(
+            f"this checkout and {ref} have no commit in common; if it is a shallow one, "
+            "git fetch --unshallow brings the rest"
+        ) from exc
 
 
 def show(root: Path, commit: str, path: str) -> bytes | None:
@@ -79,36 +98,56 @@ def show(root: Path, commit: str, path: str) -> bytes | None:
 def changed_files(root: Path, commit: str) -> list[tuple[str, str]]:
     """(status letter, path) for every file that differs between `commit` and
     the working tree, files git does not track yet included (as added)."""
-    out = git(root, "diff", "--name-status", "--no-renames", commit).decode()
-    found = []
-    for line in out.splitlines():
-        status, _, name = line.partition("\t")
-        if name:
-            found.append((status[:1], name))
-    untracked = git(root, "ls-files", "--others", "--exclude-standard").decode()
-    return found + [("A", name) for name in untracked.splitlines() if name]
+    out = listed(root, "diff", "--name-status", "--no-renames", commit)
+    untracked = listed(root, "ls-files", "--others", "--exclude-standard")
+    return [*zip(out[::2], out[1::2], strict=True), *(("A", name) for name in untracked)]
 
 
-def _doc(data: bytes | None) -> dict[str, Any]:
-    doc = yaml.safe_load(data.decode("utf-8")) if data else None
+def _doc(data: bytes, name: str) -> dict[str, Any]:
+    try:
+        doc = parse_yaml(data.decode("utf-8"), name)
+    except UnicodeDecodeError as exc:
+        raise ValueError(f"{name} is not UTF-8 text: {exc.reason} at byte {exc.start}") from None
     return dict(doc) if isinstance(doc, Mapping) else {}
+
+
+def _earlier(root: Path, commit: str, path: str) -> dict[str, Any]:
+    """A file at the base; empty when it was not there. One that is refused today may have been
+    read then, such as one that repeats a key, and it must not stop the change that mends it."""
+    data = show(root, commit, path) or b""
+    try:
+        return _doc(data, path)
+    except ValueError:
+        try:
+            doc = yaml.safe_load(data)
+        except (yaml.YAMLError, UnicodeDecodeError):
+            doc = None  # nothing was ever built from it
+        return dict(doc) if isinstance(doc, Mapping) else {}
 
 
 Is = Callable[[str], bool]
 
 
-def contract_matcher(project: Project) -> Is:
-    """Whether a path of the repository is one of the project's contracts."""
-    prefix = PurePosixPath(project.root.relative_to(top(project.root)).as_posix())
-    patterns = [_glob((prefix / pattern).as_posix()) for pattern in project.config.contracts]
-    return lambda path: any(p.fullmatch(path) for p in patterns)
+def _matcher(project: Project, patterns: Iterable[str]) -> Is:
+    """Whether a path of the repository is one that the project's patterns name."""
+    prefix = project.root.relative_to(top(project.root)).as_posix()
+    read = [_glob(normpath(f"{prefix}/{pattern}")) for pattern in patterns]
+    return lambda path: any(p.match(path) for p in read)
 
 
 def _glob(pattern: str) -> re.Pattern[str]:
     """A path pattern as Path.glob reads it: * within one folder, **/ over any."""
-    parts = re.split(r"(\*\*/|\*|\?)", pattern)
-    means = {"**/": "(?:.*/)?", "*": "[^/]*", "?": "[^/]"}
-    return re.compile("".join(means.get(p, re.escape(p)) for p in parts))
+    return re.compile(translate(pattern, recursive=True, include_hidden=True, seps="/"))
+
+
+def _base_patterns(project: Project, root: Path, commit: str) -> list[str]:
+    """What named the contracts at the base; nothing when it had no covenant.yaml."""
+    path = (project.config_path or project.root / CONFIG_FILE).resolve()
+    if not path.is_relative_to(root):
+        return []
+    config = _earlier(root, commit, path.relative_to(root).as_posix())
+    default = Config.model_fields["contracts"].default if config else []
+    return [str(pattern) for pattern in config.get("contracts") or default]
 
 
 def top(root: Path) -> Path:
@@ -117,14 +156,13 @@ def top(root: Path) -> Path:
 
 
 def configs(project: Project, base: str) -> list[ChangeConfig]:
-    """The working tree's change-class config, and the base's when it has one."""
-    out = [load_config(project.root)]
+    """The change classes of the working tree, and those the base was judged by: its own, or
+    covenant's when it had none."""
     root = top(project.root)
     where = (project.root / CONFIG).relative_to(root).as_posix()
     old = show(root, base, where)
-    if old is not None:
-        out.append(parse_config(yaml.safe_load(old.decode("utf-8"))))
-    return out
+    before = load_config(PACKAGED.parent) if old is None else parse_config(_doc(old, where))
+    return [load_config(project.root), before]
 
 
 def _removed(
@@ -132,7 +170,7 @@ def _removed(
 ) -> list[str]:
     """Each contract file the base has and the working tree does not."""
     added = {
-        str(_doc((root / p).read_bytes()).get("id") or ""): p
+        str(_doc((root / p).read_bytes(), p).get("id") or ""): p
         for s, p in changed
         if s == "A" and is_contract(p)
     }
@@ -140,7 +178,7 @@ def _removed(
     for status, path in changed:
         if status != "D" or not is_contract(path):
             continue
-        cid = str(_doc(show(root, base, path)).get("id") or "")
+        cid = str(_earlier(root, base, path).get("id") or "")
         if cid and cid in added:
             found.append(
                 f"{cid}: the contract was renamed from {path} to {added[cid]}; "
@@ -154,6 +192,25 @@ def _removed(
     return found
 
 
+def _links(project: Project) -> list[str]:
+    """Each contract that is another file by a link: a change to that one shows under its name."""
+    return [
+        f"{path.relative_to(project.root)} is a link; make it a file, or its changes go unseen"
+        for path in project.contract_paths()
+        if Path(normpath(path)) != path.resolve()
+    ]
+
+
+def _left_out(root: Path, commit: str, now: Is, before: Is) -> list[str]:
+    """Each contract whose file is still there, though covenant.yaml no longer names it."""
+    return [
+        f"{path}: {CONFIG_FILE} no longer names this contract under contracts:; everything "
+        "built from it loses its contract"
+        for path in listed(root, "ls-tree", "-r", "--name-only", commit)
+        if before(path) and not now(path) and (root / path).is_file()
+    ]
+
+
 def _loading_problems(project: Project) -> list[str]:
     """Why the contracts or products do not load, a stale product port included."""
     try:
@@ -163,19 +220,28 @@ def _loading_problems(project: Project) -> list[str]:
     return []
 
 
+def _wrong_bump(root: Path, commit: str, path: str, rules: Sequence[ChangeConfig]) -> list[str]:
+    """What is wrong with one contract's change, by any of the change classes that count."""
+    old, new = _earlier(root, commit, path), _doc((root / path).read_bytes(), path)
+    if not old:
+        return []  # nothing at the base that was a contract
+    said = [line for config in rules for line in problems(classify(old, new, config), config)]
+    return list(dict.fromkeys(said))
+
+
 def check(project: Project, base: str) -> list[str]:
     """Every problem with the contract changes since the merge base with `base`."""
-    root, is_contract = top(project.root), contract_matcher(project)
+    root = top(project.root)
     commit = merge_base(root, base)
+    now = _matcher(project, project.config.contracts)
+    before = _matcher(project, _base_patterns(project, root, commit))
+    is_contract: Is = lambda path: now(path) or before(path)  # noqa: E731
     rules = configs(project, commit)
     changed = changed_files(root, commit)
     found = _removed(root, commit, changed, is_contract)
+    found += _left_out(root, commit, now, before) + _links(project)
+    # Every other status is a change: M, and T for a file that became a link, or the other way.
     for status, path in sorted(changed):
-        if status != "M" or not is_contract(path):
-            continue
-        old, new = _doc(show(root, commit, path)), _doc((root / path).read_bytes())
-        for config in rules:
-            for line in problems(classify(old, new, config), config):
-                if line not in found:
-                    found.append(line)
+        if status not in "AD" and is_contract(path):
+            found += _wrong_bump(root, commit, path, rules)
     return found + _loading_problems(project)

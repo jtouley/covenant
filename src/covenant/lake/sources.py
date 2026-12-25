@@ -28,7 +28,7 @@ from pydantic import Field, HttpUrl, SerializeAsAny, WithJsonSchema, model_valid
 
 from covenant.contracts import Table, Tables
 from covenant.lake.store import Accepted, Load, RawFetch
-from covenant.project import Ingest, Project, Strict, read_yaml
+from covenant.project import Ingest, Project, Strict, load_named, read_yaml
 
 BUILT_IN = ("covenant.adapters.file", "covenant.adapters.json_api")
 USER_AGENT_ENV = "COVENANT_USER_AGENT"
@@ -231,8 +231,7 @@ def _source_model(project: Project) -> type[Source]:
     named = project.config.source_model
     if named is None:
         return Source
-    module, _, name = named.partition(":")
-    found = getattr(import_module(module), name, None)
+    found = load_named(named, "source_model")
     if not (isinstance(found, type) and issubclass(found, Source)):
         raise ValueError(f"source_model {named} is not a subclass of covenant's Source")
     return found

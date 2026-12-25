@@ -7,7 +7,9 @@ this module only applies it and reads no git:
     flatten    an ODCS document as {path: leaf value}; list items are named by
                their name, id or property key, so reordering a list is no change
     classify   the changed paths between two versions of a contract, each with
-               the class its first matching rule gives, or the config's default
+               the class its first matching rule gives, or the config's default.
+               A rule may be for one kind of change: a value taken away, or one
+               that is another
     problems   what is wrong with one contract's change and its version bump
 
 versions.py runs it on every contract changed since a base commit.
@@ -21,10 +23,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-import yaml
+from covenant.project import parse_yaml
 
 CONFIG = Path("contracts/_change_classes.yaml")
 LEVELS = ("patch", "minor", "major")
+KINDS = ("added", "removed", "changed")
 # The version itself is the bump, never a change to classify.
 IGNORED = frozenset({"version"})
 _KEYS = ("name", "id", "property")
@@ -48,6 +51,7 @@ class Rule:
     change_class: str
     pattern: str
     regex: re.Pattern[str]
+    change: str | None = None  # one of KINDS; None is any
 
 
 @dataclass(frozen=True)
@@ -66,9 +70,9 @@ class ChangeConfig:
     def severity(self, name: str) -> int:
         return [c.name for c in self.classes].index(self.get(name).name)
 
-    def classify_path(self, path: str) -> str:
+    def classify_path(self, path: str, kind: str) -> str:
         for rule in self.rules:
-            if rule.regex.fullmatch(path):
+            if rule.change in (None, kind) and rule.regex.fullmatch(path):
                 return rule.change_class
         return self.default
 
@@ -97,6 +101,8 @@ def pattern_regex(pattern: str) -> re.Pattern[str]:
 
 
 def _parse_class(c: Any) -> ChangeClass:
+    if not isinstance(c, Mapping):
+        raise ChangeConfigError(f"{CONFIG}: class {c!r} needs a name, bumps and a description")
     name = str(c.get("name") or "")
     bumps = tuple(str(b) for b in c.get("bumps") or [])
     if not name or not bumps or not set(bumps) <= set(LEVELS):
@@ -114,13 +120,20 @@ def _parse_class(c: Any) -> ChangeClass:
 def _parse_rules(doc: Mapping[str, Any], names: set[str]) -> list[Rule]:
     rules: list[Rule] = []
     for r in doc.get("rules") or []:
+        if not isinstance(r, Mapping):
+            raise ChangeConfigError(f"{CONFIG}: rule {r!r} needs a class and paths")
         cls = str(r.get("class") or "")
         if cls not in names:
             raise ChangeConfigError(f"{CONFIG}: a rule names unknown class {cls!r}")
         paths = r.get("paths") or []
         if not paths:
             raise ChangeConfigError(f"{CONFIG}: the {cls} rule lists no paths")
-        rules.extend(Rule(cls, str(p), pattern_regex(str(p))) for p in paths)
+        change = r.get("change")
+        if change not in (None, *KINDS):
+            raise ChangeConfigError(
+                f"{CONFIG}: a {cls} rule is for change {change!r}; it is one of {', '.join(KINDS)}"
+            )
+        rules.extend(Rule(cls, str(p), pattern_regex(str(p)), change) for p in paths)
     return rules
 
 
@@ -147,8 +160,8 @@ def load_config(root: Path) -> ChangeConfig:
     """The project's own classes, else the packaged ones."""
     path = root / CONFIG if (root / CONFIG).is_file() else PACKAGED
     try:
-        doc = yaml.safe_load(path.read_text(encoding="utf-8"))
-    except (OSError, yaml.YAMLError) as e:
+        doc = parse_yaml(path.read_text(encoding="utf-8"), path)
+    except (OSError, ValueError) as e:
         raise ChangeConfigError(f"{CONFIG} can't be read ({e}); nothing is classified") from e
     return parse_config(doc)
 
@@ -192,6 +205,15 @@ class Change:
         return frozenset(self.paths.values())
 
 
+def _kind(old: Any, new: Any) -> str:
+    """What became of a value. `false` is as good as not there: a column set to `required: false`
+    is no longer required, and one that gets `primaryKey: false` loses no key."""
+    was, stays = (value is not None and value is not False for value in (old, new))
+    if was == stays:
+        return "changed"
+    return "removed" if was else "added"
+
+
 def classify(old: Mapping[str, Any], new: Mapping[str, Any], config: ChangeConfig) -> Change:
     a, b = flatten(old), flatten(new)
     changed = sorted(
@@ -201,7 +223,7 @@ def classify(old: Mapping[str, Any], new: Mapping[str, Any], config: ChangeConfi
         contract_id=str(new.get("id") or old.get("id") or ""),
         old_version=str(old.get("version") or ""),
         new_version=str(new.get("version") or ""),
-        paths={p: config.classify_path(p) for p in changed},
+        paths={p: config.classify_path(p, _kind(a.get(p), b.get(p))) for p in changed},
     )
 
 
@@ -222,6 +244,13 @@ def bump_level(old: str, new: str) -> str | None:
     return "minor" if b[1] != a[1] else "patch"
 
 
+def least_level(old: str, change_class: ChangeClass) -> str:
+    """The smallest bump a class allows. Before 1.0.0 a version promises less: there, as SemVer
+    has it, a minor bump does for a major one."""
+    level = min(change_class.bumps, key=LEVELS.index)
+    return "minor" if level == "major" and semver(old)[0] == 0 else level
+
+
 def smallest_bump(old: str, level: str) -> str:
     """The smallest version above `old` with a bump of `level`."""
     major, minor, patch = semver(old)
@@ -240,28 +269,36 @@ def most_severe(change: Change, config: ChangeConfig) -> ChangeClass | None:
 
 def problems(change: Change, config: ChangeConfig) -> list[str]:
     """What is wrong with one contract's change, in plain words; [] when it may
-    merge."""
+    merge. A larger bump than the change needs is the owner's to choose."""
     worst = most_severe(change, config)
-    if worst is None:
-        return []
     cid, old, new = change.contract_id, change.old_version, change.new_version
-    shown = ", ".join(f"{p} ({c})" for p, c in list(change.paths.items())[:8])
-    more = f" and {len(change.paths) - 8} more" if len(change.paths) > 8 else ""
+    if worst is None and old == new:
+        return []
     try:
         level = bump_level(old, new)
+        needed = least_level(old, worst) if worst else "patch"
     except ValueError as e:
         return [f"{cid}: {e}"]
-    suggested = smallest_bump(old, worst.bumps[0])
-    needs = " or ".join(worst.bumps)
-    if level is None:
-        state = f"is still {old}" if new == old else f"went down from {old} to {new}"
+    suggested = smallest_bump(old, needed)
+    if level is None and old != new:
         return [
-            f"{cid}: the contract changed ({shown}{more}) but its version {state}; "
-            f"bump it to {suggested} (a {worst.name} change needs a {needs} bump)"
+            f"{cid}: its version went down from {old} to {new}, and a version is used once; "
+            f"set it to {suggested} or higher"
         ]
-    if level not in worst.bumps:
+    if worst is None:
+        return []
+    # The paths that ask for the bump come first.
+    paths = sorted(change.paths.items(), key=lambda path: -config.severity(path[1]))
+    shown = ", ".join(f"{p} ({c})" for p, c in paths[:8])
+    more = f" and {len(change.paths) - 8} more" if len(change.paths) > 8 else ""
+    if level is None:
         return [
-            f"{cid}: a {worst.name} change ({shown}{more}) needs a {needs} bump, "
-            f"but {old} -> {new} is a {level} bump; set version to {suggested}"
+            f"{cid}: the contract changed ({shown}{more}) but its version is still {old}; "
+            f"bump it to {suggested} or higher (a {worst.name} change needs a {needed} bump)"
+        ]
+    if LEVELS.index(level) < LEVELS.index(needed):
+        return [
+            f"{cid}: a {worst.name} change ({shown}{more}) needs a {needed} bump, "
+            f"but {old} -> {new} is a {level} bump; set version to {suggested} or higher"
         ]
     return []

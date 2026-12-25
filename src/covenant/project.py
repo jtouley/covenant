@@ -341,13 +341,23 @@ class Project:
 
     def load_adapters(self) -> None:
         for module in self.config.adapters:
-            import_module(module)
+            load_named(module, "adapters")
 
     def relative(self, path: Path) -> str:
         try:
             return path.resolve().relative_to(self.root).as_posix()
         except ValueError:
             return path.name
+
+
+def load_named(target: str, setting: str) -> Any:
+    """What a setting of covenant.yaml names: `package.module`, or `package.module:Name`."""
+    module, _, name = target.partition(":")
+    try:
+        found = import_module(module)
+        return getattr(found, name) if name else found
+    except (ImportError, AttributeError) as exc:
+        raise ValueError(f"{CONFIG_FILE}, {setting}: {target} can't be loaded: {exc}") from exc
 
 
 def _said(exc: ValidationError) -> str:

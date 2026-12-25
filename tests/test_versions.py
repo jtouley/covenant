@@ -10,17 +10,21 @@ from conftest import columns, git
 from covenant import changes, contracts, skills_sync
 from covenant.changes import ChangeConfigError, classify, load_config
 from covenant.products import load_products
-from covenant.versions import _glob, check
+from covenant.versions import GitError, _glob, check
 
 RAW, MART = "contracts/orders.odcs.yaml", "contracts/models/fct_daily_sales.odcs.yaml"
 
 
-@pytest.fixture
-def tracked(shop):
+def _on_main(shop):
     git(shop.root, "init", "-b", "main")
     git(shop.root, "add", ".")
     git(shop.root, "commit", "-m", "base")
     return shop
+
+
+@pytest.fixture
+def tracked(shop):
+    return _on_main(shop)
 
 
 def bump(version):
@@ -36,7 +40,7 @@ def test_an_unchanged_project_passes(tracked) -> None:
     [
         (lambda d: d["description"].update(usage="Other words."), "1.0.1", None),
         (lambda d: columns(d)["sales"].update(logicalTypeOptions={"minimum": 0}), "1.1.0", "1.0.1"),
-        (lambda d: columns(d)["sales"].update(physicalType="DECIMAL(20, 2)"), "1.1.0", "1.0.1"),
+        (lambda d: columns(d)["sales"].update(physicalType="DECIMAL(20, 2)"), "2.0.0", "1.1.0"),
     ],
     ids=["words", "a rule", "a type"],
 )
@@ -66,15 +70,90 @@ def test_a_deleted_or_renamed_contract_is_found(tracked) -> None:
     assert any("was deleted" in line for line in check(tracked.project, "main"))
 
 
-def test_a_contract_new_since_the_base_needs_no_bump(tracked) -> None:
-    text = (tracked.root / "contracts/orders.odcs.yaml").read_text()
-    (tracked.root / "contracts/returns.odcs.yaml").write_text(
-        text.replace("id: orders", "id: returns")
-        .replace("name: orders\n", "name: returns\n")
-        .replace("physicalName: orders", "physicalName: returns")
+def _another(shop, name: str) -> None:
+    """A second raw contract, called returns, in a file of the given name."""
+    text = (shop.root / RAW).read_text().replace("physicalName: orders", "physicalName: returns")
+    text = text.replace("id: orders", "id: returns").replace("name: orders\n", "name: returns\n")
+    shop.write(name, text)
+
+
+def _retype(contract) -> None:
+    columns(contract)["amount"].update(physicalType="DECIMAL(9, 1)")
+
+
+def test_a_contract_is_found_whatever_letters_its_file_name_has(shop) -> None:
+    name = "contracts/bestellungen_köln.odcs.yaml"
+    _another(shop, name)
+    _on_main(shop)
+    shop.edit(name, _retype)
+    assert any("returns: the contract changed" in line for line in check(shop.project, "main"))
+
+
+def test_a_contract_that_became_a_link_is_found(tracked) -> None:
+    path = tracked.root / RAW
+    path.rename(tracked.root / "orders.yaml")
+    path.symlink_to("../orders.yaml")
+    assert f"{RAW} is a link; make it a file, or its changes go unseen" in check(
+        tracked.project, "main"
     )
+    tracked.edit("orders.yaml", _retype)
+    assert any("orders: the contract changed" in line for line in check(tracked.project, "main"))
+
+
+def test_contracts_are_the_ones_named_at_the_base_too(tracked) -> None:
+    named = lambda *patterns: lambda d: d.update(contracts=list(patterns))  # noqa: E731
+    models = tracked.root / "contracts/models"
+    # A move with its pattern, and a column retyped on the way.
+    models.rename(models.with_name("tables"))
+    tracked.edit("covenant.yaml", named("contracts/*.odcs.yaml", "contracts/tables/*.odcs.yaml"))
+    assert any(
+        "fct_daily_sales: the contract was renamed" in line
+        for line in check(tracked.project, "main")
+    )
+    models.with_name("tables").rename(models)
+    # Left out of the pattern, though the file stays.
+    tracked.edit("covenant.yaml", named("contracts/*.odcs.yaml"))
+    assert any(
+        f"{MART}: covenant.yaml no longer names" in x for x in check(tracked.project, "main")
+    )
+
+
+def test_a_contract_new_since_the_base_needs_no_bump(tracked) -> None:
+    _another(tracked, "contracts/returns.odcs.yaml")
     assert "returns" in tracked.tables
     assert check(tracked.project, "main") == []
+
+
+@pytest.mark.parametrize(
+    ("broken", "said"),
+    [
+        (b"<<<<<<< ours\nversion: 1.0.0\n=======\n", r"orders\.odcs\.yaml is not valid YAML, line"),
+        (b"name: \x01\n", r"orders\.odcs\.yaml is not valid YAML"),
+        (b"name: K\xf6ln\n", r"orders\.odcs\.yaml is not UTF-8 text: .* at byte 7"),
+    ],
+    ids=["a merge conflict", "a control character", "not UTF-8"],
+)
+def test_a_contract_that_cannot_be_read_is_named(tracked, broken, said) -> None:
+    (tracked.root / RAW).write_bytes(broken)
+    with pytest.raises(ValueError, match=said):
+        check(tracked.project, "main")
+
+
+def test_a_contract_broken_at_the_base_does_not_stop_what_mends_it(shop) -> None:
+    good = (shop.root / RAW).read_text()
+    shop.write(RAW, "<<<<<<< ours\n" + good)
+    _on_main(shop)
+    shop.write(RAW, good)
+    assert check(shop.project, "main") == []
+
+
+def test_a_base_that_is_not_there_is_named(tracked) -> None:
+    with pytest.raises(GitError, match="no commit here is named nope"):
+        check(tracked.project, "nope")
+    git(tracked.root, "checkout", "--orphan", "apart")
+    git(tracked.root, "commit", "-m", "no parent")
+    with pytest.raises(GitError, match="main have no commit in common"):
+        check(tracked.project, "main")
 
 
 def test_the_change_classes_fail_safe(shop) -> None:
@@ -103,6 +182,8 @@ def test_every_custom_property_covenant_reads_has_a_class_of_its_own(shop) -> No
         ("contracts/**/*.odcs.yaml", "contracts/a.odcs.yaml", True),
         ("contracts/**/*.odcs.yaml", "contracts/x/y/a.odcs.yaml", True),
         ("contracts/*.odcs.yaml", "contracts/aXodcs.yaml", False),
+        ("contracts/[fi]*.odcs.yaml", "contracts/fct.odcs.yaml", True),
+        ("contracts/[fi]*.odcs.yaml", "contracts/orders.odcs.yaml", False),
     ],
 )
 def test_contract_patterns_match_as_the_loader_does(pattern, path, hit) -> None:
