@@ -6,6 +6,12 @@ requires-python = "==3.13.*"
 excludes = ["dbt-core-experimental-parser"]
 
 [[package]]
+name = "actionlint-py"
+version = "1.7.12.25"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/33/75/36ee89db39bb3620d1e46fe1f6ec77d6000d30ff45345699e51b4c850e83/actionlint_py-1.7.12.25.tar.gz", hash = "sha256:83f83be4cd317c79b15cbb7022787513a6994f00bfb2dd8da02fa4e62b4f640d", size = 12438, upload-time = "2026-09-22T16:24:42.477Z" }
+
+[[package]]
 name = "agate"
 version = "1.9.1"
 source = { registry = "https://pypi.org/simple" }
@@ -762,13 +768,17 @@ dependencies = [
 
 [package.optional-dependencies]
 dev = [
+    { name = "actionlint-py" },
     { name = "complexipy" },
     { name = "mypy" },
     { name = "pre-commit" },
     { name = "pytest" },
     { name = "pytest-cov" },
+    { name = "pytest-deadfixtures" },
     { name = "pytest-xdist" },
     { name = "ruff" },
+    { name = "shellcheck-py" },
+    { name = "vulture" },
 ]
 
 [package.dev-dependencies]
@@ -779,6 +789,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "actionlint-py", marker = "extra == 'dev'", specifier = "==1.7.12.25" },
     { name = "complexipy", marker = "extra == 'dev'", specifier = "==9.0.0" },
     { name = "dbt-core", specifier = "==1.12.8" },
     { name = "dbt-duckdb", specifier = "==1.12.0" },
@@ -791,9 +802,12 @@ requires-dist = [
     { name = "pydantic", specifier = ">=2.11,<3" },
     { name = "pytest", marker = "extra == 'dev'", specifier = "==9.2.0" },
     { name = "pytest-cov", marker = "extra == 'dev'", specifier = "==7.1.0" },
+    { name = "pytest-deadfixtures", marker = "extra == 'dev'", specifier = "==4.0.1" },
     { name = "pytest-xdist", marker = "extra == 'dev'", specifier = "==3.9.0" },
     { name = "pyyaml", specifier = ">=6,<7" },
     { name = "ruff", marker = "extra == 'dev'", specifier = "==0.17.8" },
+    { name = "shellcheck-py", marker = "extra == 'dev'", specifier = "==0.12.0.1" },
+    { name = "vulture", marker = "extra == 'dev'", specifier = "==2.16" },
 ]
 provides-extras = ["dev"]
 
@@ -999,6 +1013,18 @@ wheels = [
 ]
 
 [[package]]
+name = "pytest-deadfixtures"
+version = "4.0.1"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "pytest" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/82/af/d478265f52a394058dba271d019d872c82c3f67dc91ade3c64d4823339ed/pytest_deadfixtures-4.0.1.tar.gz", hash = "sha256:d7fb08efae2d51c03d188e5da318f9aaff1d4763b3f41589f32dbdd6e1d3ce52", size = 16421, upload-time = "2026-12-14T13:55:08.986Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/f7/33/0008c27d7c1a266d79ef67f9d76cb90587b6b48976c10f61525a946cd517/pytest_deadfixtures-4.0.1-py3-none-any.whl", hash = "sha256:7dac1a0d4ea2afae2eddffe840bd91021e3b7add8eacb5c2a00cf6e61814ed9f", size = 11037, upload-time = "2026-12-14T13:55:07.946Z" },
+]
+
+[[package]]
 name = "pytest-xdist"
 version = "3.9.0"
 source = { registry = "https://pypi.org/simple" }
@@ -1195,6 +1221,18 @@ wheels = [
 ]
 
 [[package]]
+name = "shellcheck-py"
+version = "0.12.0.1"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/19/97/b47795b3a4ad5bcc6edbfea376e721a262e8787dcf2063018617293a763b/shellcheck_py-0.12.0.1.tar.gz", hash = "sha256:e9bb2348dd4bfb4a5688554aa9e7952b5a49c00c94c176c25db2c7e5bf5cec81", size = 3162, upload-time = "2026-12-16T01:35:49.299Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/b6/33/75943c04acf30992ac4625504c1b418298b10fbcf8db2a96ac8156b00403/shellcheck_py-0.12.0.1-py2.py3-none-macosx_10_13_x86_64.whl", hash = "sha256:ba81508debf530849fbfdf0abb97490ca42a5a88b4bb46372dd38f1079096be5", size = 1878291, upload-time = "2026-12-16T01:37:42.409Z" },
+    { url = "https://files.pythonhosted.org/packages/3a/43/1005f286d35452e5dbfd31f36fb9584541f449955340b06872950cc47b21/shellcheck_py-0.12.0.1-py2.py3-none-macosx_11_0_arm64.whl", hash = "sha256:f0c890c1a63ac690b570c3e84c8e9f4d37cf82dd0e8166c81ffd99287f9486c7", size = 9462609, upload-time = "2026-12-16T01:37:44.003Z" },
+    { url = "https://files.pythonhosted.org/packages/6b/8d/0c0c76099befb65cc242dd437d7cc35f6ce0de48b9503623b1472f96eb27/shellcheck_py-0.12.0.1-py2.py3-none-manylinux1_x86_64.manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_5_x86_64.whl", hash = "sha256:31ffd1104e3855bcb4801325d499bc132128830dd45d32cb867885123b9aa0ef", size = 2003159, upload-time = "2026-12-16T01:41:03.012Z" },
+    { url = "https://files.pythonhosted.org/packages/f2/82/efee295dad79dbf6203fd9a19dcfb007ce49fdeed765830b03e61b7ead5c/shellcheck_py-0.12.0.1-py2.py3-none-win_amd64.whl", hash = "sha256:d704211f984dcf4a2af86fa170e93cb1dcdb175da9e2a4d14e4850a8be95b510", size = 2039811, upload-time = "2026-12-16T01:37:46.181Z" },
+]
+
+[[package]]
 name = "six"
 version = "1.17.0"
 source = { registry = "https://pypi.org/simple" }
@@ -1305,6 +1343,15 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/d8/fe/7ffc0db3b7c8b7e0dcfbfd5e4299022eaf6d49dcb826fd7fb3e614bce2ba/virtualenv-21.19.0.tar.gz", hash = "sha256:123b198e16bd4700b02c01513d1c3c4e97fb0efb19cdb76c434bb1a3585e9d05", size = 3071369, upload-time = "2026-12-18T00:03:13.501Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/03/a2/03d05e41314b1367e214637e4a0fd1d9da95f419fe79207302cb6f5635ea/virtualenv-21.19.0-py3-none-any.whl", hash = "sha256:184ab6a8b4653ad148ab9bedab2c8b5c79c83736b3a7ece1d5c629780cccbb5b", size = 3015050, upload-time = "2026-12-18T00:03:11.133Z" },
+]
+
+[[package]]
+name = "vulture"
+version = "2.16"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/66/3e/4d08c5903b2c0c70cad583c170cc4a663fc6a61e2ad00b711fcda61358cd/vulture-2.16.tar.gz", hash = "sha256:f8d9f6e2af03011664a3c6c240c9765b3f392917d3135fddca6d6a68d359f717", size = 52680, upload-time = "2026-03-25T14:41:27.141Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/f5/be/f935130312330614811dae2ea9df3f395f6d63889eb6c2e68c14507152ee/vulture-2.16-py3-none-any.whl", hash = "sha256:6e0f1c312cef1c87856957e5c2ca9608834a7c794c2180477f30bf0e4cc58eee", size = 26993, upload-time = "2026-03-25T14:41:26.21Z" },
 ]
 
 [[package]]

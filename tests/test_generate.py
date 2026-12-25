@@ -2,7 +2,7 @@
 
 import pytest
 import yaml
-from test_contracts import columns, custom
+from conftest import columns, custom
 
 from covenant.contracts import ContractError
 from covenant.generate import sync

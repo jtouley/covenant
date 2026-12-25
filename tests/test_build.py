@@ -330,6 +330,9 @@ def test_latest_moves_only_with_a_reason_in_the_log(tmp_path) -> None:
 
 
 def test_two_builds_of_one_lake_never_run_together(tmp_path) -> None:
-    with run._one_at_a_time(tmp_path), pytest.raises(BuildFailed, match="another build"):
-        with run._one_at_a_time(tmp_path):
-            pass
+    with (
+        run._one_at_a_time(tmp_path),
+        pytest.raises(BuildFailed, match="another build"),
+        run._one_at_a_time(tmp_path),
+    ):
+        pass

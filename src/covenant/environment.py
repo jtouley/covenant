@@ -5,6 +5,7 @@ A repository gets the engines by depending on covenant and the development tools
 runs is something else: another Python, an engine overridden in the repository, no uv.lock.
 """
 
+import json
 import re
 import sys
 from importlib import metadata
@@ -35,6 +36,13 @@ def installed(name: str) -> str | None:
         return metadata.version(name)
     except metadata.PackageNotFoundError:
         return None  # a tool of the dev group, in an install without it
+
+
+def commit() -> str | None:
+    """The covenant commit this one was installed from, as uv records it for a git source."""
+    record = metadata.distribution(DISTRIBUTION).read_text("direct_url.json")
+    found = json.loads(record or "{}").get("vcs_info", {}).get("commit_id")
+    return str(found) if found else None
 
 
 def problems(root: Path) -> list[str]:

@@ -137,7 +137,7 @@ register(
         jobs=periods.jobs,
         pages=_pages,
         accept=_accept,
-        expected=lambda source: 1 if source.source.next is None else None,
+        expected=lambda source: 1 if source.config.next is None else None,
         missing=periods.missing,
     )
 )

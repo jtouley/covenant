@@ -1,0 +1,9 @@
+{
+  "path": ["src", "compat", "tests"],
+  "format": ["python"],
+  "minTokens": 40,
+  "minLines": 5,
+  "ignore": ["**/skills/**", "**/__pycache__/**"],
+  "reporters": ["console"],
+  "silent": false
+}

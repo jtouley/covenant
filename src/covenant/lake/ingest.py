@@ -25,6 +25,7 @@ import sys
 import time
 from collections.abc import Callable
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 
 import httpx
@@ -172,8 +173,7 @@ def run(context: Context, asked: Asked, client: httpx.Client) -> int:
     for scope in adapter_type(context.source).jobs(context, asked):
         try:
             manifest = with_retries(
-                context.ingest.crawl,
-                lambda scope=scope: load(context, scope, client, started=started),
+                context.ingest.crawl, partial(load, context, scope, client, started=started)
             )
         except (Refused, fetch.FetchRefused) as exc:
             if isinstance(exc, fetch.FetchRefused) and exc.status != 404:

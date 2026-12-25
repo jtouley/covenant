@@ -3,7 +3,7 @@
 import re
 
 import pytest
-from test_contracts import custom
+from conftest import custom
 
 from covenant.guard import ContractSqlRefused
 

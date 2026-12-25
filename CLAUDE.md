@@ -17,10 +17,14 @@ One library for contract-driven ELT, used by several repositories. A change here
 7. **One environment, chosen in `pyproject.toml`:** uv always, DuckDB 2.0.1 or newer always, each engine and
    tool at one exact version. Raise a version here, never in a repository.
 8. A new contract property needs a class in `change_classes.yaml`; a test checks it.
+9. **A `workarounds:` entry in a repository is a request to this one.** Do the general form here, release it,
+   then take the entry and its code out there.
+10. **Gates live in `covenant/lint`,** not in a workflow or a hook, so every repository gets them. The two
+   baselines here stay empty: fix the finding.
 
 ## Before a push
 
-    uv run ruff format --check . && uv run ruff check .
+    uv run pre-commit run --all-files                     # every gate; `covenant lint` alone is quicker
     uv run pytest -n auto --ignore tests/test_build.py    # seconds
     uv run pytest -n auto tests/test_build.py             # real dbt builds, half a minute
 

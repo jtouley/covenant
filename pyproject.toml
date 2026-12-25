@@ -31,13 +31,17 @@ dependencies = [
 # The development tools, at one version everywhere: a repository's dev group names odcs-covenant[dev].
 [project.optional-dependencies]
 dev = [
+    "actionlint-py==1.7.12.25",
     "complexipy==9.0.0",
     "mypy==2.5.0",
     "pre-commit==4.7.0",
     "pytest==9.2.0",
     "pytest-cov==7.1.0",
+    "pytest-deadfixtures==4.0.1",
     "pytest-xdist==3.9.0",
     "ruff==0.17.8",
+    "shellcheck-py==0.12.0.1",
+    "vulture==2.16",
 ]
 
 [project.urls]
@@ -70,8 +74,52 @@ addopts = "--strict-markers"
 
 [tool.ruff]
 line-length = 100
-# Copied unchanged from jtouley/odcs-skills.
-extend-exclude = ["src/covenant/skills"]
+# Copied unchanged from jtouley/odcs-skills; and another project's files, with settings of its own.
+extend-exclude = ["src/covenant/skills", "src/covenant/template"]
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "UP", "B"]
+select = ["E", "F", "I", "B", "UP", "SIM", "S"]
+# S608: writing SQL from contracts is what this library does; guard.py parses every piece a contract
+# gives, and names and values go through sqltext.quote and literal. SIM905: a long list of words
+# reads better as text.
+ignore = ["S608", "SIM905"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "S106", "S603", "S607"]
+"src/covenant/lint/**" = ["S603"] # runs the project's own tools, with fixed arguments
+
+[tool.mypy]
+python_version = "3.13"
+files = ["src", "compat"]
+exclude = ["src/covenant/skills/"]
+strict = true
+
+[[tool.mypy.overrides]]
+module = ["pyarrow.*", "jsonschema.*", "yaml", "sqlglot.*"]
+ignore_missing_imports = true
+
+# The gates (covenant/lint). The complexity limit is covenant's own, the same everywhere.
+[tool.complexipy]
+paths = ["."]
+exclude = [".venv/**", "src/covenant/skills/**"]
+
+[tool.check_sprawl]
+dead_code_kinds = ["function", "method", "class", "property", "import", "unreachable"]
+
+[tool.vulture]
+paths = ["src", "compat", "tests"]
+min_confidence = 60
+exclude = ["src/covenant/skills/", ".venv/"]
+ignore_decorators = ["@pytest.fixture", "@*validator"]
+# Called by name: dbt-duckdb's plugin hooks.
+ignore_names = ["Plugin", "initialize", "configure_connection"]
+
+[tool.coverage.run]
+source = ["covenant"]
+omit = ["*/covenant/skills/*"]
+branch = true
+parallel = true
+patch = ["subprocess"] # dbt runs in a process of its own, and the plugin only there
+
+[tool.coverage.report]
+fail_under = 85

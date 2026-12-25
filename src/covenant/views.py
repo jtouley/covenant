@@ -31,11 +31,11 @@ from covenant.contracts import ORDER, Column, ContractError, Table, Tables
 from covenant.project import NAME, Project, read_yaml
 from covenant.sqltext import literal, quote
 
-_MODEL_KEYS = frozenset(
-    "table description columns drop not_null match_vars latest retracted materialized "
-    "materialized_why data_tests".split()
-)
-_COLUMN_KEYS = frozenset("name from default description data_tests".split())
+_MODEL_KEYS = {
+    *("table", "description", "columns", "drop", "not_null", "match_vars", "latest"),
+    *("retracted", "materialized", "materialized_why", "data_tests"),
+}
+_COLUMN_KEYS = {"name", "from", "default", "description", "data_tests"}
 
 
 def _default(value: Any) -> str:
@@ -48,7 +48,7 @@ def _default(value: Any) -> str:
 
 def _columns(spec: dict[str, Any], table: Table) -> list[dict[str, Any]]:
     """The output columns: name, contract column, default, description, extra tests."""
-    out = []
+    out: list[dict[str, Any]] = []
     for given in spec.get("columns") or []:
         c = {"name": given} if isinstance(given, str) else dict(given)
         if unknown := set(c) - _COLUMN_KEYS:
@@ -146,32 +146,34 @@ def _enum_test(column: Column) -> list[Any]:
     return [{"accepted_values": {"arguments": {"values": values}}}]
 
 
+def _column_entry(c: dict[str, Any], key: list[str], not_null: list[str]) -> dict[str, Any]:
+    only_key, has_default = key == [c["name"]], c["default"] is not None
+    tests: list[Any] = ["unique"] if only_key else []
+    if only_key or has_default or c["column"].name in not_null:
+        tests.append("not_null")
+    if has_default:
+        # A passed-through enum is the raw model's check; a default can add a value.
+        tests += _enum_test(c["column"])
+    tests += [t for t in c["tests"] if t not in tests]
+    entry = {"name": c["name"], "description": c["description"]}
+    return entry | ({"data_tests": tests} if tests else {})
+
+
 def view_schema(
     name: str, spec: dict[str, Any], table: Table, columns: list[dict[str, Any]]
 ) -> dict[str, Any]:
     """The model's properties: tests from the patterns, then the configured ones."""
     out_of = {c["column"].name: c["name"] for c in columns}
-    key = [out_of.get(k) for k in (spec.get("latest") or {}).get("key", [])]
-    if None in key:
+    named = (spec.get("latest") or {}).get("key", [])
+    if not set(named) <= set(out_of):
         raise ContractError("a latest key column must be output")
+    key = [out_of[k] for k in named]
     entry: dict[str, Any] = {"name": name, "description": spec["description"].strip()}
     tests: list[Any] = [{"unique_key": {"arguments": {"columns": key}}}] if len(key) > 1 else []
     tests += spec.get("data_tests") or []
     if tests:
         entry["data_tests"] = tests
-    entry["columns"] = []
-    for c in columns:
-        only_key = key == [c["name"]]
-        wanted: list[Any] = ["unique"] if only_key else []
-        filled = c["column"].name in (spec.get("not_null") or []) or c["default"] is not None
-        if filled or only_key:
-            wanted.append("not_null")
-        if c["default"] is not None:
-            # A passed-through enum is the raw model's check; a default can add a value.
-            wanted += _enum_test(c["column"])
-        wanted += [t for t in c["tests"] if t not in wanted]
-        column = {"name": c["name"], "description": c["description"]}
-        entry["columns"].append(column | ({"data_tests": wanted} if wanted else {}))
+    entry["columns"] = [_column_entry(c, key, spec.get("not_null") or []) for c in columns]
     return entry
 
 

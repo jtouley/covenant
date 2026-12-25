@@ -1,0 +1,22 @@
+name: A repository needs something covenant does not do
+description: Ask here before building it there. The issue's number is what a `workarounds:` entry names.
+title: "<area>: <what is missing>"
+body:
+  - type: input
+    id: repository
+    attributes:
+      label: Which repository, and which file has the workaround (if there is one)
+    validations: {required: true}
+  - type: textarea
+    id: need
+    attributes:
+      label: What it needs to do, and what covenant does today
+    validations: {required: true}
+  - type: textarea
+    id: general
+    attributes:
+      label: What the general form would be
+      description: >-
+        A config key, a contract property, an adapter type or a rule that names no project, vendor or place.
+        This repository is public, so leave out private data.
+    validations: {required: true}

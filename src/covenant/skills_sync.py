@@ -7,6 +7,7 @@ drift to their own. A project's own skills, under other names, are left alone.
 
 from pathlib import Path
 
+from covenant.files import mirror
 from covenant.project import Project
 
 COMMIT = "982d99bca70db96dbebb86f850f53e1b0f80c51a"
@@ -36,20 +37,13 @@ def files() -> dict[str, bytes]:
 
 def sync(project: Project, write: bool) -> list[str]:
     """The skill files that differ from the packaged ones. With write, make them match."""
-    root, drift, wanted = project.root / TARGET, [], files()
-    for name, content in wanted.items():
-        path = root / name
-        if not path.is_file() or path.read_bytes() != content:
-            drift.append(f"{TARGET}/{name}")
-            if write:
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_bytes(content)
-    # A file left in one of the packaged skills' folders, from an earlier version.
-    for skill in {name.split("/")[0] for name in wanted if "/" in name}:
-        for path in sorted((root / skill).rglob("*")):
-            name = path.relative_to(root).as_posix()
-            if path.is_file() and name not in wanted and "__pycache__" not in path.parts:
-                drift.append(f"{TARGET}/{name}")
-                if write:
-                    path.unlink()
-    return drift
+    root, wanted = project.root / TARGET, files()
+    # A file left in one of the packaged skills' folders, from an earlier version, is ours too.
+    skills = sorted({name.split("/")[0] for name in wanted if "/" in name})
+    ours = [
+        path
+        for skill in skills
+        for path in sorted((root / skill).rglob("*"))
+        if path.is_file() and "__pycache__" not in path.parts
+    ]
+    return [f"{TARGET}/{name}" for name in mirror(root, wanted, ours, write)]

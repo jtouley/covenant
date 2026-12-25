@@ -21,7 +21,9 @@ them. Do that on a copy before the pull request merges.
 1. Copy `compat/<repository>.yaml` to `covenant.yaml`.
 2. `covenant generate --adopt` replaces the files the old generator wrote. Read the diff: it should be
    headers and tests, not SQL.
-3. Point CI at `covenant check` and `covenant versions --base origin/main`.
+3. Replace the repository's own lint scripts with `covenant lint`: one local hook in
+   `.pre-commit-config.yaml` (copy covenant's), and covenant's lint action in CI. It reads the
+   `.sprawl-baseline.json` and `.jscpd-baseline.json` that wine-registry and health-data-registry have.
 4. Delete the modules covenant replaces, and their tests.
 5. Build old and new from the same inputs and compare the tables.
 6. Clear `layer_exceptions` over time. Each names a model that skips a layer today.

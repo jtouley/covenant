@@ -63,7 +63,8 @@ class _RateLimited(Exception):
 def _asked_wait(retry_after: str | None) -> float:
     """The publisher's Retry-After in seconds, never under our own pause. One
     given as a date, or not at all, is our own pause."""
-    asked = float(retry_after) if (retry_after or "").strip().isdigit() else 0.0
+    said = (retry_after or "").strip()
+    asked = float(said) if said.isdigit() else 0.0
     return max(asked, RATE_LIMIT_PAUSE)
 
 

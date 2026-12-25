@@ -81,6 +81,15 @@ def no_pause(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(fetch.time, "sleep", lambda seconds: None)
 
 
+def columns(contract: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """The first table's columns by name, to change in place."""
+    return {c["name"]: c for c in contract["schema"][0]["properties"]}
+
+
+def custom(holder: dict[str, Any], key: str, value: Any) -> None:
+    holder.setdefault("customProperties", []).append({"property": key, "value": value})
+
+
 Answer = bytes | int
 
 

@@ -35,6 +35,7 @@ from tempfile import NamedTemporaryFile
 from typing import Any
 
 from covenant.build.manifest import BUILD_ID_ENV
+from covenant.files import append_record
 
 LATEST = "LATEST"
 SERVING_LOG = "serving_log.jsonl"
@@ -159,30 +160,31 @@ def judge(target: Path, expected: Iterable[str], build_id: str | None = None) ->
     the run record names.
     """
     verdict = Verdict()
-    results, manifest = (
-        _read(target / "run_results.json"),
-        _read(target / "manifest.json"),
-    )
+    results = _read(target / "run_results.json")
+    manifest = _read(target / "manifest.json")
     if results is None or manifest is None:
         verdict.incomplete.append("dbt's run record could not be read, so nothing was judged")
         return verdict
     nodes = {**(manifest.get("nodes") or {}), **(manifest.get("unit_tests") or {})}
     rows = results.get("results") or []
-    seen: set[str] = set()
-    for result in rows:
-        uid = str(result.get("unique_id", ""))
-        seen.add(uid)
-        _sort_result(verdict, result, nodes.get(uid) or {})
+    for row in rows:
+        _sort_result(verdict, row, nodes.get(str(row.get("unique_id", ""))) or {})
+    seen = {str(row.get("unique_id", "")) for row in rows}
     _unreached(verdict, nodes, seen, set(expected))
     if not rows:
         verdict.incomplete.append("dbt's run record lists nothing built or tested")
-    meta = results.get("metadata") or {}
-    invocation = str(meta.get("invocation_id") or "")
-    if invocation != str((manifest.get("metadata") or {}).get("invocation_id") or "?"):
-        verdict.incomplete.append("dbt's run record and its manifest come from different runs")
-    if build_id is not None and (meta.get("env") or {}).get(BUILD_ID_ENV) != build_id:
-        verdict.incomplete.append("dbt's run record does not name this build")
+    _same_run(verdict, results.get("metadata") or {}, manifest.get("metadata") or {}, build_id)
     return verdict
+
+
+def _same_run(
+    verdict: Verdict, ran: Mapping[str, Any], parsed: Mapping[str, Any], build_id: str | None
+) -> None:
+    """The run record and the manifest come from one dbt run, and from this build's."""
+    if str(ran.get("invocation_id") or "") != str(parsed.get("invocation_id") or "?"):
+        verdict.incomplete.append("dbt's run record and its manifest come from different runs")
+    if build_id is not None and (ran.get("env") or {}).get(BUILD_ID_ENV) != build_id:
+        verdict.incomplete.append("dbt's run record does not name this build")
 
 
 # ------------------------------------------------------------- the serving log
@@ -199,14 +201,6 @@ def serving_log(builds: Path) -> list[dict[str, Any]]:
     if not path.is_file():
         return []
     return [json.loads(line) for line in path.read_text().splitlines() if line]
-
-
-def _append(builds: Path, entry: Mapping[str, Any]) -> None:
-    builds.mkdir(parents=True, exist_ok=True)
-    with (builds / SERVING_LOG).open("a", encoding="utf-8") as log:
-        log.write(json.dumps(entry, sort_keys=True) + "\n")
-        log.flush()
-        os.fsync(log.fileno())
 
 
 def _entry(builds: Path, build_id: str, action: str, reason: str, to: str | None) -> dict[str, Any]:
@@ -231,7 +225,7 @@ def serve(builds: Path, build_id: str, *, action: str = "serve", reason: str) ->
     build passed."""
     if not (builds / build_id / "manifest.json").is_file():
         raise ValueError(f"no build {build_id} that passed its tests")
-    _append(builds, _entry(builds, build_id, action, reason, build_id))
+    append_record(builds / SERVING_LOG, _entry(builds, build_id, action, reason, build_id))
     with NamedTemporaryFile("w", dir=builds, delete=False) as temporary:
         temporary.write(build_id + "\n")
         temporary.flush()
@@ -241,7 +235,7 @@ def serve(builds: Path, build_id: str, *, action: str = "serve", reason: str) ->
 
 def hold(builds: Path, build_id: str, reason: str) -> None:
     """Record that a build passed its tests but LATEST stayed where it was."""
-    _append(builds, _entry(builds, build_id, "hold", reason, latest_id(builds)))
+    append_record(builds / SERVING_LOG, _entry(builds, build_id, "hold", reason, latest_id(builds)))
 
 
 def replaced_by(builds: Path, build_id: str) -> str | None:
@@ -268,7 +262,7 @@ def rolled_back(builds: Path, build_id: str) -> str | None:
 # -------------------------------------------------------------- the build diff
 
 
-def _contract_changes(old: Mapping[str, Any], new: Mapping[str, Any]) -> dict:
+def _contract_changes(old: Mapping[str, Any], new: Mapping[str, Any]) -> dict[str, Any]:
     """`old` and `new` map contract id -> {version, sha256}; sha256 is None for a
     build from before contract hashes were pinned."""
 
@@ -287,7 +281,9 @@ def _contract_changes(old: Mapping[str, Any], new: Mapping[str, Any]) -> dict:
     }
 
 
-def _input_changes(old: Mapping[str, list], new: Mapping[str, list]) -> dict:
+def _input_changes(
+    old: Mapping[str, list[Any]], new: Mapping[str, list[Any]]
+) -> dict[str, dict[str, int]]:
     """Per source whose pinned files differ: how many files each build read, and
     how many periods were added, removed or read from another file."""
     out = {}
@@ -306,8 +302,8 @@ def _input_changes(old: Mapping[str, list], new: Mapping[str, list]) -> dict:
     return out
 
 
-def _column_changes(old: list[list[str]], new: list[list[str]]) -> dict[str, list]:
-    a, b = dict(map(tuple, old)), dict(map(tuple, new))
+def _column_changes(old: list[list[str]], new: list[list[str]]) -> dict[str, list[str]]:
+    a, b = ({name: kind for name, kind in side} for side in (old, new))
     return {
         "added": sorted(b.keys() - a.keys()),
         "removed": sorted(a.keys() - b.keys()),
@@ -315,10 +311,10 @@ def _column_changes(old: list[list[str]], new: list[list[str]]) -> dict[str, lis
     }
 
 
-def compare_tables(old: Mapping[str, Any], new: Mapping[str, Any]) -> dict[str, dict]:
+def compare_tables(old: Mapping[str, Any], new: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
     """Per table in either build: whether it is the same (rows, columns and
     content hash all equal), its rows before and after, and its changed columns."""
-    out: dict[str, dict] = {}
+    out: dict[str, dict[str, Any]] = {}
     for table in sorted(old.keys() | new.keys()):
         a, z = old.get(table), new.get(table)
         if a is None or z is None:
@@ -351,8 +347,8 @@ def _lost(change: Mapping[str, Any]) -> int:
     """Rows the table had that are gone. New rows never make up for them, where
     the rows were matched by key."""
     if "past" in change:
-        return change["past"]["gone"]
-    return change["rows"]["old"] - (change["rows"]["new"] or 0)
+        return int(change["past"]["gone"])
+    return int(change["rows"]["old"] - (change["rows"]["new"] or 0))
 
 
 def shrunk(changes: Mapping[str, Any], limit: float, served: Collection[str]) -> list[str]:

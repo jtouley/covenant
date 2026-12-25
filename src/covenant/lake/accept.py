@@ -14,6 +14,7 @@ import tempfile
 from pathlib import Path
 
 import duckdb
+from pydantic import HttpUrl
 
 from covenant.contracts import Table
 from covenant.lake import store
@@ -32,26 +33,31 @@ def wanted(table: Table) -> Wanted:
 
 def _rows(context: Context, fmt: Format, fetches: list[RawFetch]) -> int:
     """Rows over every table and response, each table holding some."""
-    total = 0
-    with tempfile.TemporaryDirectory(prefix="covenant-check-") as folder:
-        with duckdb.connect() as con:
-            for table in context.tables:
-                want, rows, seen = wanted(table), 0, set()
-                for number, fetch in enumerate(fetches):
-                    target = Path(folder) / f"{number}.{fmt.format}"
-                    try:
-                        here, fields = count(con, fetch.content, fmt, want, target)
-                    except Unreadable as exc:
-                        raise ValueError(f"{table.id}: {exc}") from exc
-                    rows, seen = rows + here, seen | fields
-                    target.unlink(missing_ok=True)
-                if rows == 0:
-                    raise ValueError(f"{table.id}: {want.member} holds no rows")
-                if lacks := set(want.fields) - seen - want.may_be_absent:
-                    fields = ", ".join(sorted(want.fields[name] for name in lacks))
-                    raise ValueError(f"{table.id}: no record has {fields}")
-                total += rows
-    return total
+    with (
+        tempfile.TemporaryDirectory(prefix="covenant-check-") as folder,
+        duckdb.connect() as con,
+    ):
+        return sum(_table_rows(con, t, fmt, fetches, Path(folder)) for t in context.tables)
+
+
+def _table_rows(
+    con: duckdb.DuckDBPyConnection, table: Table, fmt: Format, fetches: list[RawFetch], folder: Path
+) -> int:
+    want, rows, seen = wanted(table), 0, set[str]()
+    for number, fetch in enumerate(fetches):
+        target = folder / f"{number}.{fmt.format}"
+        try:
+            here, fields = count(con, fetch.content, fmt, want, target)
+        except Unreadable as exc:
+            raise ValueError(f"{table.id}: {exc}") from exc
+        rows, seen = rows + here, seen | fields
+        target.unlink(missing_ok=True)
+    if rows == 0:
+        raise ValueError(f"{table.id}: {want.member} holds no rows")
+    if lacks := set(want.fields) - seen - want.may_be_absent:
+        named = ", ".join(sorted(want.fields[name] for name in lacks))
+        raise ValueError(f"{table.id}: no record has {named}")
+    return rows
 
 
 def check_drop(context: Context, period: str, records: int) -> None:
@@ -85,7 +91,8 @@ def save_load(
 ) -> Load:
     """Write the manifest of a load that passed its adapter type's own checks."""
     payloads = tuple(
-        RawPayload(source_url=f.url, retrieved_at=f.retrieved_at, raw_sha256=f.sha256) for f in data
+        RawPayload(source_url=HttpUrl(f.url), retrieved_at=f.retrieved_at, raw_sha256=f.sha256)
+        for f in data
     )
     for fetch in data:
         store.write_raw(context.lake, fetch)

@@ -32,11 +32,62 @@ versions are chosen, and every repository on it gets the same ones:
 | | |
 | --- | --- |
 | Python 3.13; DuckDB 2.0.1, never older; dbt-core, dbt-duckdb and pyarrow | by depending on `odcs-covenant` |
-| ruff, pytest, mypy, pre-commit, complexipy | by naming `odcs-covenant[dev]` in the dev group |
-| uv and the CI setup | with `uses: jtouley/covenant/.github/actions/setup@<commit>` |
+| ruff, pytest, mypy, pre-commit, complexipy, vulture, actionlint, shellcheck | by naming `odcs-covenant[dev]` in the dev group |
+| uv, the CI setup and the CI gates | with `uses: jtouley/covenant/.github/actions/{setup,lint}@<commit>` |
 
 `covenant check` fails where a repository runs anything else, or has no `uv.lock`. To upgrade, change
 covenant, then run `uv lock --upgrade-package odcs-covenant` in each repository.
+
+covenant is a pure-Python wheel. A repository names it as a git source, and `uv.lock` records the exact
+commit, so an upgrade here reaches nobody until that repository asks for it:
+
+```toml
+dependencies = ["odcs-covenant"]
+
+[tool.uv.sources]
+odcs-covenant = { git = "https://github.com/jtouley/covenant" }
+```
+
+## One set of gates
+
+`covenant lint` holds the code checks that the four repositories each had some of. The commit hook and CI run
+that one command, so they cannot disagree. The settings stay in each repository's `pyproject.toml`.
+
+| Gate | Fails on |
+| --- | --- |
+| `lock` | a `uv.lock` that does not match `pyproject.toml` |
+| `ruff`, `format`, `types` | what ruff and mypy find |
+| `complexity` | a new or worsened function over 15 in cognitive complexity, compared with the merge base |
+| `sprawl` | new dead code, a test importing another test, a fixture defined twice |
+| `copies` | a new copied block (jscpd; needs Node) |
+| `workflows` | what actionlint and shellcheck find in the workflows |
+| `boundary` | something built here that belongs in covenant (below) |
+| `contracts`, `versions` | `covenant check`, and a changed contract without its version bump |
+| `dead-fixtures` | a fixture no test uses; by name only, because it collects every test |
+
+Old findings can sit in `.sprawl-baseline.json` and `.jscpd-baseline.json`. The baselines only shrink:
+`covenant lint --fix` drops what is fixed, and adding to them takes `--accept-new`. covenant's own are empty.
+
+## Build with it, not onto it
+
+What only one repository needs stays there: its contracts, its config, its own SQL, and an adapter type or
+source model for a publisher nobody else reads, each named in `covenant.yaml`. Anything a second repository
+could want is [an issue here](https://github.com/jtouley/covenant/issues/new/choose), not code there. The
+`boundary` gate fails a repository that
+
+- imports a covenant module that isn't public, or patches one;
+- finds contract files, runs dbt, or defines a generic dbt test itself.
+
+Where the work can't wait, `covenant.yaml` lists the file with the issue that will replace it:
+
+```yaml
+workarounds:
+  transform/macros/primes.sql: {issue: 7, reason: no contract rule for primes yet, kinds: [rules]}
+```
+
+An entry without an issue number is refused, and so is one that no longer excuses anything. The gate reads
+code and doesn't run it, so it catches drift, not someone set on getting round it. It blocks a merge only
+where the repository's CI check is a required one.
 
 ## How the layers are kept
 
@@ -99,6 +150,7 @@ A value outside a column's `enum` only warns by default, because publishers add 
 | `covenant check` | contracts, layers, products, generated files and skills all agree |
 | `covenant versions --base REF` | every changed contract has the version bump its change needs |
 | `covenant skills --write` | install or update the odcs-skills |
+| `covenant lint` | the code gates above |
 | `covenant ingest SOURCE` | fetch what is missing; `--file` for one fetched by hand |
 | `covenant build`, `diff`, `rollback` | build and serve, compare, go back |
 | `covenant gate --target DIR` | judge a dbt run you made yourself |

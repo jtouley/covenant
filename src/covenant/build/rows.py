@@ -25,7 +25,7 @@ PASS_ROWS = 20_000_000
 EXACT = "_exact"  # no contract can declare it: a column's name starts with a letter
 
 
-def _columns(connection: duckdb.DuckDBPyConnection, side: str, table: str) -> dict:
+def _columns(connection: duckdb.DuckDBPyConnection, side: str, table: str) -> dict[str, str]:
     schema, name = table.split(".", 1)
     found = connection.execute(
         "SELECT column_name, data_type FROM duckdb_columns() "

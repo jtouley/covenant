@@ -35,12 +35,13 @@ from typing import Any, Literal, get_args
 
 from pydantic import BaseModel, ConfigDict
 
-from covenant.contracts import OPERATORS, Column, ContractError, Rule, Table, Tables
+from covenant.contracts import OPERATORS, Column, ContractError, Rule, Severity, Table, Tables
 from covenant.sqltext import literal, quote
 from covenant.staging import problem_select, raw_relation
 
 TABLE = "{object}"
 Status = Literal["pass", "warn", "fail", "error", "not_evaluated", "skipped", "not_run"]
+STATUS: dict[str, Status] = {status: status for status in get_args(Status)}
 HELD = ("fail", "error", "not_evaluated")
 EXAMPLES = 3
 # A file this small says nothing by a column it leaves empty.
@@ -55,7 +56,7 @@ class Check:
     query: str
     operator: str
     threshold: tuple[float, ...]
-    severity: str
+    severity: Severity
     dimension: str
     description: str
     # A value rule: a missing number means its column holds nothing to judge.
@@ -175,7 +176,7 @@ def own_checks(table: Table, tables: Tables) -> list[Check]:
     for column, rule in table.rules():
         if not rule.runs_here:
             continue
-        query, reads = rule_query(rule, column), {}
+        query, reads = rule_query(rule, column), dict[str, str]()
         if rule.kind == "sql":
             query, reads = _other_tables(query, table, tables)
         found.append(
@@ -200,7 +201,15 @@ def own_checks(table: Table, tables: Tables) -> list[Check]:
 
 
 def _none(
-    table: Table, name: str, query: str, dimension: str, description: str, **more: Any
+    table: Table,
+    name: str,
+    query: str,
+    dimension: str,
+    description: str,
+    *,
+    column: str | None = None,
+    severity: Severity = "error",
+    listing: str | None = None,
 ) -> Check:
     """A generated check that counts what breaks it, and passes at zero."""
     return Check(
@@ -211,7 +220,9 @@ def _none(
         threshold=(0.0,),
         dimension=dimension,
         description=description,
-        **({"column": None, "severity": "error"} | more),
+        column=column,
+        severity=severity,
+        listing=listing,
     )
 
 
@@ -268,10 +279,11 @@ def _load_checks(table: Table) -> list[Check]:
         )
     empty = _empty_columns(table)
     found += [empty] if empty else []
-    for tolerated, name, severity in (
+    readings: tuple[tuple[bool, str, Severity], ...] = (
         (False, "values_are_read", "error"),
         (True, "values_are_read_tolerated", "warning"),
-    ):
+    )
+    for tolerated, name, severity in readings:
         listing = problem_select(table, tolerated)
         if listing is not None:
             found.append(
@@ -291,20 +303,28 @@ def _load_checks(table: Table) -> list[Check]:
 
 def _column_checks(table: Table, column: Column) -> list[Check]:
     """The checks a column's own declarations ask for."""
-    col, found = quote(column.name), []
+    col = quote(column.name)
     severity = table.project.config.enum_severity
     said = f"Every {column.name} is one the contract lists; another is new, to review."
-    enum_more = {"column": column.name, "severity": severity}
+    listed: list[str] = []  # the count of each value the contract does not list
     own = [r for r in column.rules if r.metric == "invalidValues"]
     if column.enum and all("pattern" in r.arguments for r in own):
-        count = _invalid({}, col, tuple(e.value for e in column.enum))
-        query = f"select {count} from {TABLE}"
-        found.append(_none(table, f"enum_{column.name}", query, "conformity", said, **enum_more))
+        listed.append(_invalid({}, col, tuple(e.value for e in column.enum)))
     if column.item_enum:
         allowed = ", ".join(map(literal, column.item_enum))
-        bad = f"count(*) FILTER (WHERE NOT list_has_all([{allowed}], {col}))"
-        query = f"select {bad} from {TABLE}"
-        found.append(_none(table, f"enum_{column.name}", query, "conformity", said, **enum_more))
+        listed.append(f"count(*) FILTER (WHERE NOT list_has_all([{allowed}], {col}))")
+    found = [
+        _none(
+            table,
+            f"enum_{column.name}",
+            f"select {count} from {TABLE}",
+            "conformity",
+            said,
+            column=column.name,
+            severity=severity,
+        )
+        for count in listed
+    ]
     if pattern := column.options.get("pattern"):
         count = f"count(*) FILTER (WHERE NOT regexp_matches({col}, {literal(pattern)}))"
         found.append(
@@ -344,20 +364,21 @@ class QualityResult(BaseModel):
     rule: str
     column: str | None
     dimension: str
-    severity: Literal["error", "warning"]
+    severity: Severity
     condition: str
     status: Status
     value: float | None
 
 
-def _status(result: dict[str, Any]) -> str:
+def _status(result: dict[str, Any]) -> Status:
     # The odcs_check macro raises this text when a value rule had nothing to judge.
     if result["status"] == "error" and "Not evaluated:" in str(result.get("message")):
         return "not_evaluated"
-    return str(result["status"])
+    # A status this library does not know is a rule that did not run.
+    return STATUS.get(str(result["status"]), "error")
 
 
-def read_run_results(path: Path) -> dict[str, str]:
+def read_run_results(path: Path) -> dict[str, Status]:
     """dbt's status for each test and model node, by node name."""
     if not path.exists():
         return {}
@@ -394,12 +415,11 @@ def measure(warehouse: Path, tables: Tables) -> dict[str, float | None]:
 
 
 def results(
-    tables: Tables, statuses: dict[str, str], values: dict[str, float | None]
+    tables: Tables, statuses: Mapping[str, Status], values: dict[str, float | None]
 ) -> list[QualityResult]:
     out = []
     for table in built(tables):
         for check in checks(table, tables):
-            status = statuses.get(check.test_name, "not_run")
             out.append(
                 QualityResult(
                     contract=table.id,
@@ -408,7 +428,7 @@ def results(
                     dimension=check.dimension,
                     severity=check.severity,
                     condition=check.condition,
-                    status=status if status in get_args(Status) else "error",
+                    status=statuses.get(check.test_name, "not_run"),
                     value=values.get(check.test_name),
                 )
             )

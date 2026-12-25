@@ -5,7 +5,7 @@ requires-python = ">=3.13,<3.14"
 # DuckDB, dbt and pyarrow come with covenant, at the versions every repository on it runs.
 dependencies = ["odcs-covenant"]
 
-# So do ruff, pytest, mypy, pre-commit and complexipy.
+# So do the tools behind `covenant lint`, and pytest.
 [dependency-groups]
 dev = ["odcs-covenant[dev]"]
 
@@ -18,3 +18,33 @@ package = false
 required-version = ">=0.11.32"
 # dbt's opt-in preview parser is a compiled binary that nothing here runs.
 exclude-dependencies = ["dbt-core-experimental-parser"]
+
+# The gates of `covenant lint`, for the Python this project comes to hold.
+[tool.ruff]
+line-length = 100
+extend-exclude = [".claude/skills"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM", "S"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101"]
+
+[tool.mypy]
+python_version = "3.13"
+files = ["."]
+exclude = ["^\\.claude/", "^\\.venv/", "^transform/target/", "^tests/"]
+strict = true
+
+[tool.complexipy]
+paths = ["."]
+exclude = [".venv/**", ".claude/skills/**"]
+
+[tool.check_sprawl]
+dead_code_kinds = ["function", "method", "class", "property", "import", "unreachable"]
+
+[tool.vulture]
+paths = ["."]
+min_confidence = 60
+exclude = [".venv/", ".claude/skills/", "transform/target/"]
+ignore_decorators = ["@pytest.fixture", "@*validator"]

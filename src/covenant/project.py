@@ -7,11 +7,13 @@ contracts, never a branch in the library. Unknown keys are refused, so a typo is
 import os
 from importlib import import_module
 from pathlib import Path
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, get_args
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+# libyaml's safe loader where PyYAML has it, as its wheels do: the same rules, much faster.
+_LOADER: Any = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
 CONFIG_FILE = "covenant.yaml"
 NAME = r"^[a-z][a-z0-9_]*$"
 Materialized = Literal["view", "table"]
@@ -77,6 +79,15 @@ class Crawl(Strict):
     resume_within_s: float = Field(default=3600, gt=0, le=86400)
 
 
+class Required(Strict):
+    """Fields this project's contracts must fill in beyond what the standard and the library
+    ask. A dot goes one level down: description.usage."""
+
+    contract: list[str] = []
+    table: list[str] = []
+    rule: list[str] = []
+
+
 class Ingest(Strict):
     crawl: Crawl = Crawl()
     # The least share of the accepted copy's rows a new load of its period may hold.
@@ -94,6 +105,19 @@ class Build(Strict):
     pinned: list[str] = []
 
 
+WorkaroundKind = Literal["internals", "patches", "contracts", "dbt", "rules"]
+WORKAROUND_KINDS: tuple[str, ...] = get_args(WorkaroundKind)
+
+
+class Workaround(Strict):
+    """A file that does for itself what covenant should do for every repository
+    (lint/boundary.py), until the issue that asks for it is done."""
+
+    issue: int = Field(gt=0)
+    reason: str = Field(min_length=10)
+    kinds: list[WorkaroundKind] = Field(min_length=1)
+
+
 class Config(Strict):
     version: Literal[1]
     name: str = Field(pattern=NAME)
@@ -107,6 +131,8 @@ class Config(Strict):
     # The layer the views belong to; unset, the raw one.
     views_layer: str | None = None
     lake: str = "lake"
+    # An environment variable of the project's own that names the lake, as COVENANT_LAKE does.
+    lake_env: str | None = Field(default=None, pattern=r"^[A-Z][A-Z0-9_]*$")
     raw: RawLayer = RawLayer()
     layers: dict[str, ModelLayer] = {
         "intermediate": ModelLayer(dir="intermediate", schema="intermediate"),
@@ -123,6 +149,9 @@ class Config(Strict):
     exclude_tables: list[str] = []
     # customProperties the project's own code reads. Any other unknown one is refused.
     custom_properties: list[str] = []
+    required: Required = Required()
+    # Whether a contract holds one table, and the file, the contract and the table share a name.
+    one_table_per_contract: bool = False
     # Whether a hand-written file may stand beside the generated ones in a layer's folder. A
     # model whose contract names no `source` is hand-written either way.
     handwritten: Literal["refuse", "allow"] = "refuse"
@@ -135,6 +164,10 @@ class Config(Strict):
     uncontracted_sources: dict[str, Annotated[str, Field(min_length=10)]] = {}
     # Modules that register this project's own adapter types when imported.
     adapters: list[str] = []
+    # A subclass of covenant.lake.sources.Source with fields of the project's own, checked like
+    # the rest: `package.module:Class`. Without one, such fields go under a source's `meta`.
+    source_model: str | None = Field(default=None, pattern=r"^[\w.]+:\w+$")
+    workarounds: dict[str, Workaround] = {}
     ingest: Ingest = Ingest()
     build: Build = Build()
 
@@ -148,7 +181,8 @@ class Config(Strict):
         named = {self.views_layer or "raw", *(self.contracted_layers or [])}
         if unknown := named - {"raw", *self.layers}:
             raise ValueError(f"no layer is named {', '.join(sorted(unknown))}")
-        folders = [x.dir for x in (self.raw, *self.layers.values()) if x.dir]
+        built: list[RawLayer | ModelLayer] = [self.raw, *self.layers.values()]
+        folders = [layer.dir for layer in built if layer.dir]
         if len(set(folders)) != len(folders):
             raise ValueError("two layers share a folder")
         return self
@@ -167,12 +201,15 @@ class Project:
         path = config or base / CONFIG_FILE
         if not path.is_file():
             raise ValueError(f"no {CONFIG_FILE} in {base}: run this from the project's root")
-        document = yaml.safe_load(path.read_text(encoding="utf-8"))
+        document = read_yaml(path)
         project = cls(base, Config.model_validate(document))
         project.config_path = path
         return project
 
     config_path: Path | None = None
+    # The git checkout the project's files came from, where `root` is a copy inside an installed
+    # package. A build records its commit and uv.lock.
+    checkout: Path | None = None
 
     @property
     def dbt_dir(self) -> Path:
@@ -190,13 +227,14 @@ class Project:
         return list(found)
 
     def lake(self) -> Path:
-        """$COVENANT_LAKE, a full path, else the configured folder of this project."""
-        given = os.environ.get("COVENANT_LAKE")
-        if given:
-            path = Path(given).expanduser()
-            if not path.is_absolute():
-                raise ValueError("COVENANT_LAKE must be a full path")
-            return path.resolve()
+        """$COVENANT_LAKE or the project's own `lake_env`, a full path, else the configured
+        folder of this project."""
+        for name in ("COVENANT_LAKE", self.config.lake_env):
+            if name and (given := os.environ.get(name)):
+                path = Path(given).expanduser()
+                if not path.is_absolute():
+                    raise ValueError(f"{name} must be a full path")
+                return path.resolve()
         return self.root / self.config.lake
 
     def load_adapters(self) -> None:
@@ -211,4 +249,4 @@ class Project:
 
 
 def read_yaml(path: Path) -> Any:
-    return yaml.safe_load(path.read_text(encoding="utf-8"))
+    return yaml.load(path.read_text(encoding="utf-8"), Loader=_LOADER)  # noqa: S506 - a safe one

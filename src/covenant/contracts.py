@@ -31,11 +31,11 @@ types and hand-written marts, and coffee-data-tracker's contracts of several tab
 """
 
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from functools import cached_property
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from covenant.column_types import dbt_spelling, duckdb_type, is_nested
 from covenant.project import NAME, Project, read_yaml
@@ -53,16 +53,14 @@ OPERATORS = {
     "mustNotBeBetween": "",
 }
 METRICS = ("nullValues", "missingValues", "invalidValues", "duplicateValues", "rowCount")
-SEVERITY = {"error": "error", "warning": "warning", "warn": "warning"}
+Severity = Literal["error", "warning"]
+SEVERITY: dict[str, Severity] = {"error": "error", "warning": "warning", "warn": "warning"}
 
-TABLE_PROPERTIES = frozenset(
-    "layer catalogSource member latestBy source filter grain latest asofJoin derivedOutput".split()
-)
-COLUMN_PROPERTIES = frozenset(
-    "sourceField dateFormat booleanValues missingCodes mayBeAbsent tolerateUnreadable "
-    "from expression".split()
-)
+RAW_ONLY = ("catalogSource", "member", "latestBy")
+MODEL_ONLY = ("source", "filter", "grain", "latest", "asofJoin", "derivedOutput")
+TABLE_PROPERTIES = frozenset(("layer", *RAW_ONLY, *MODEL_ONLY))
 READING = ("dateFormat", "booleanValues", "missingCodes", "mayBeAbsent", "tolerateUnreadable")
+COLUMN_PROPERTIES = frozenset(("sourceField", "from", "expression", *READING))
 # strptime's year, month, day and time of day only, with plain separators between them.
 _DATE_LAYOUT = re.compile(r"(%[YmbdByHMSpI]|[-/., :T])+")
 ORDER = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)( (asc|desc))?( nulls (first|last))?")
@@ -78,6 +76,16 @@ def _customs(holder: Mapping[str, Any]) -> dict[str, Any]:
     if len(found) != len(listed):
         raise ContractError("a custom property is given twice")
     return found
+
+
+def _check_fields(what: str, holder: Mapping[str, Any], fields: Iterable[str]) -> None:
+    """Each dotted field is there and says something."""
+    for field in fields:
+        value: Any = holder
+        for step in field.split("."):
+            value = value.get(step) if isinstance(value, Mapping) else None
+        if value is None or not str(value).strip():
+            raise ContractError(f"{what} has no {field}")
 
 
 def _parent(to: str) -> str:
@@ -115,7 +123,7 @@ class Rule:
         return dict(self.doc.get("arguments") or {})
 
     @property
-    def severity(self) -> str:
+    def severity(self) -> Severity:
         return SEVERITY[self.doc.get("severity") or "error"]
 
     @property
@@ -152,6 +160,17 @@ class Rule:
         if self.metric == "rowCount" and self.doc.get("unit") == "percent":
             raise ContractError(f"{self.name}: a row count is in rows")
 
+    def check_on(self, column: "Column") -> None:
+        """A library rule, on the column that carries it."""
+        if self.metric == "rowCount":
+            raise ContractError(f"{self.name}: rowCount is a table rule")
+        reads = {"validValues", "pattern"} & set(self.arguments) or column.enum
+        if self.metric == "invalidValues" and not reads:
+            raise ContractError(
+                f"{self.name}: invalidValues takes validValues or pattern, or reads the "
+                "column's enum"
+            )
+
 
 @dataclass(frozen=True)
 class EnumValue:
@@ -165,7 +184,7 @@ class Column:
 
     @property
     def name(self) -> str:
-        return self.doc["name"]
+        return str(self.doc["name"])
 
     @property
     def type(self) -> str:
@@ -228,7 +247,7 @@ class Column:
     @cached_property
     def enum(self) -> tuple[EnumValue, ...]:
         return tuple(
-            EnumValue(e["value"], e.get("label") or e.get("description"))
+            EnumValue(e["value"], e.get("label", e.get("description")))
             for e in self.doc.get("enum") or []
         )
 
@@ -263,6 +282,65 @@ class Column:
     def source_field(self) -> str:
         return str(self.custom("sourceField") or self.name)
 
+    def check(self) -> None:
+        """Everything about one column that the official schema does not ask."""
+        _ = self.kind
+        if not self.description:
+            raise ContractError(f"{self.name}: no description")
+        self._check_enum()
+        self._check_date_format()
+        self._check_boolean_values()
+        self._check_leniency()
+        if self.custom("from") and self.custom("expression"):
+            raise ContractError(f"{self.name}: a column is taken or derived, not both")
+
+    def _check_enum(self) -> None:
+        listed = [e.value for e in self.enum]
+        if len(set(map(repr, listed))) != len(listed):
+            raise ContractError(f"{self.name}: enum repeats a value")
+        wrong = str if self.logical in ("integer", "number") else int | float
+        if any(isinstance(value, wrong) for value in listed):
+            raise ContractError(f"{self.name}: enum values are not of the column's type")
+        if any(str(e.label).strip() == "" for e in self.enum):
+            raise ContractError(f"{self.name}: an enum label is empty")
+
+    def _check_date_format(self) -> None:
+        layout = self.custom("dateFormat")
+        if layout is not None and (
+            self.kind != "DATE"
+            or not _DATE_LAYOUT.fullmatch(str(layout))
+            or not {"%Y", "%y"} & set(re.findall("%.", str(layout)))
+        ):
+            raise ContractError(
+                f"{self.name}: dateFormat applies to DATE columns: a year (%Y, %y), %m, %b or %B "
+                "and %d, with plain separators between them, and a time of day if one is sent"
+            )
+
+    def _check_boolean_values(self) -> None:
+        flags = self.custom("booleanValues")
+        if flags is not None and (
+            self.kind != "BOOLEAN"
+            or set(flags) != {"true", "false"}
+            or set(flags["true"]) & set(flags["false"])
+        ):
+            raise ContractError(
+                f"{self.name}: booleanValues gives a BOOLEAN disjoint true and false lists"
+            )
+
+    def _check_leniency(self) -> None:
+        """A column that may be missing or unreadable says so, and is not required."""
+        absent = self.custom("mayBeAbsent")
+        if absent not in (None, True) or (absent and self.required):
+            raise ContractError(
+                f"{self.name}: mayBeAbsent is true, on a column that is not required"
+            )
+        reason = self.custom("tolerateUnreadable")
+        if reason is not None and (self.required or not str(reason).strip() or reason is True):
+            raise ContractError(
+                f"{self.name}: tolerateUnreadable gives a written reason, on a column that is not "
+                "required"
+            )
+
 
 @dataclass(frozen=True, eq=False)
 class Table:
@@ -276,7 +354,7 @@ class Table:
 
     @property
     def id(self) -> str:
-        return self.doc["name"]
+        return str(self.doc["name"])
 
     @property
     def version(self) -> str:
@@ -325,7 +403,8 @@ class Table:
 
     @property
     def source(self) -> str | None:
-        return self.custom("source")
+        source = self.custom("source")
+        return None if source is None else str(source)
 
     @property
     def hand_written(self) -> bool:
@@ -373,6 +452,22 @@ class Table:
 
     # ------------------------------------------------------------------ checks
 
+    def _check_required(self) -> None:
+        """What covenant.yaml's `required` asks of the contract, the table and each rule."""
+        required = self.project.config.required
+        _check_fields("the contract", self.contract, required.contract)
+        _check_fields("the table", self.doc, required.table)
+        for _, rule in self.rules():
+            _check_fields(rule.name, rule.doc, required.rule)
+
+    def _check_one_table(self) -> None:
+        names = {self.id, self.contract_id, self.path.name.removesuffix(".odcs.yaml")}
+        if len(self.contract["schema"]) != 1 or len(names) != 1:
+            raise ContractError(
+                "a contract holds one table, and the file, the contract's id and the table "
+                "share one name"
+            )
+
     def check(self) -> None:
         """Everything the official schema does not ask that this library needs to hold."""
         config = self.project.config
@@ -388,9 +483,12 @@ class Table:
         if not self.is_raw and not self.id.startswith(config.layers[self.layer].prefix):
             prefix = config.layers[self.layer].prefix
             raise ContractError(f"a {self.layer} table starts {prefix}")
+        self._check_required()
+        if config.one_table_per_contract:
+            self._check_one_table()
         self._check_customs(set(config.custom_properties))
         for column in self.columns:
-            self._check_column(column)
+            column.check()
         self._check_key()
         self._check_rules()
         if self.is_raw:
@@ -413,74 +511,29 @@ class Table:
         if positions != list(range(1, len(positions) + 1)):
             raise ContractError("primaryKeyPosition must run 1, 2, ...")
 
-    def _check_column(self, column: Column) -> None:
-        where = column.name
-        _ = column.kind
-        if not column.description:
-            raise ContractError(f"{where}: no description")
-        listed = [e.value for e in column.enum]
-        if len(set(map(repr, listed))) != len(listed):
-            raise ContractError(f"{where}: enum repeats a value")
-        layout = column.custom("dateFormat")
-        if layout is not None and (
-            column.kind != "DATE"
-            or not _DATE_LAYOUT.fullmatch(str(layout))
-            or not {"%Y", "%y"} & set(re.findall("%.", str(layout)))
-        ):
-            raise ContractError(
-                f"{where}: dateFormat applies to DATE columns: a year (%Y, %y), %m, %b or %B and "
-                "%d, with plain separators between them, and a time of day if one is sent"
-            )
-        flags = column.custom("booleanValues")
-        if flags is not None and (
-            column.kind != "BOOLEAN"
-            or set(flags) != {"true", "false"}
-            or set(flags["true"]) & set(flags["false"])
-        ):
-            raise ContractError(
-                f"{where}: booleanValues gives a BOOLEAN disjoint true and false lists"
-            )
-        if column.custom("mayBeAbsent") not in (None, True) or (
-            column.custom("mayBeAbsent") and column.required
-        ):
-            raise ContractError(f"{where}: mayBeAbsent is true, on a column that is not required")
-        reason = column.custom("tolerateUnreadable")
-        if reason is not None and (column.required or not str(reason).strip() or reason is True):
-            raise ContractError(
-                f"{where}: tolerateUnreadable gives a written reason, on a column that is not "
-                "required"
-            )
-        if column.custom("from") and column.custom("expression"):
-            raise ContractError(f"{where}: a column is taken or derived, not both")
-
     def _check_rules(self) -> None:
         rules = self.rules()
-        names = [rule.name for _, rule in rules]
         for _, rule in rules:
             rule.check()
-        if len(set(names)) != len(names):
+        if len({rule.name for _, rule in rules}) != len(rules):
             raise ContractError("quality rule names repeat")
         for column, rule in rules:
             if rule.kind != "library":
                 continue
-            if column is not None and rule.metric == "rowCount":
-                raise ContractError(f"{rule.name}: rowCount is a table rule")
-            if column is None and rule.metric in ("nullValues", "missingValues", "invalidValues"):
-                raise ContractError(f"{rule.name}: {rule.metric} is a column rule")
-            if column is None and rule.metric == "duplicateValues":
-                listed = rule.arguments.get("properties") or []
-                if not listed or not set(listed) <= set(self._by_name):
-                    raise ContractError(f"{rule.name}: a table duplicateValues lists properties")
-            if rule.metric == "invalidValues" and not (
-                {"validValues", "pattern"} & set(rule.arguments) or (column and column.enum)
-            ):
-                raise ContractError(
-                    f"{rule.name}: invalidValues takes validValues or pattern, or reads the "
-                    "column's enum"
-                )
+            if column is None:
+                self._check_table_metric(rule)
+            else:
+                rule.check_on(column)
+
+    def _check_table_metric(self, rule: Rule) -> None:
+        if rule.metric in ("nullValues", "missingValues", "invalidValues"):
+            raise ContractError(f"{rule.name}: {rule.metric} is a column rule")
+        listed = rule.arguments.get("properties") or []
+        if rule.metric == "duplicateValues" and not (listed and set(listed) <= set(self._by_name)):
+            raise ContractError(f"{rule.name}: a table duplicateValues lists properties")
 
     def _check_raw(self) -> None:
-        for name in ("source", "filter", "grain", "latest", "asofJoin", "derivedOutput"):
+        for name in MODEL_ONLY:
             if self.custom(name) is not None:
                 raise ContractError(f"{name} belongs to a model contract, with a layer")
         for column in self.columns:
@@ -495,7 +548,7 @@ class Table:
             raise ContractError("a raw contract names its catalogSource and member")
 
     def _check_model(self, names: list[str]) -> None:
-        for name in ("catalogSource", "member", "latestBy"):
+        for name in RAW_ONLY:
             if self.custom(name) is not None:
                 raise ContractError(f"{name} belongs to a raw contract")
         for column in self.columns:
@@ -567,8 +620,8 @@ class Table:
                 "derivedOutput gives a reason, a reviewed date (YYYY-MM-DD) and minimumRows of "
                 "at least 10"
             )
-        if not grain:
-            raise ContractError("derived output has a grain")
+        if not self.is_served or not grain:
+            raise ContractError("derived output is a served table with a grain")
         for column in self.columns:
             if column.custom("from") is not None:
                 raise ContractError(f"{column.name}: derived output takes nothing")
@@ -583,9 +636,19 @@ Tables = dict[str, Table]
 
 
 def read_contract(path: Path) -> dict[str, Any]:
-    document = read_yaml(path)
+    document: dict[str, Any] = read_yaml(path)
     conform("odcs", document, path.name)
     return document
+
+
+def tables_in(document: Mapping[str, Any], path: Path, project: Project) -> list[Table]:
+    """The tables a contract declares, not yet checked. A file or a topic is declared too, but is
+    no table dbt reads."""
+    return [
+        Table(doc, document, path, project.relative(path), project)
+        for doc in document.get("schema") or []
+        if doc.get("physicalType", "table") in ("table", "view")
+    ]
 
 
 def load_tables(project: Project) -> Tables:
@@ -596,32 +659,32 @@ def load_tables(project: Project) -> Tables:
     if not paths:
         raise ContractError(f"no contract matches {', '.join(project.config.contracts)}")
     excluded = set(project.config.exclude_tables)
-    for path in paths:
-        try:
-            document = read_contract(path)
-        except ValueError as exc:
-            faults.append(str(exc))
+    for table in _declared(project, paths, faults):
+        if table.id in excluded:
+            excluded.discard(table.id)
             continue
-        for table_doc in document.get("schema") or []:
-            if table_doc.get("physicalType", "table") not in ("table", "view"):
-                continue  # a file or a topic: declared, not a table dbt reads
-            if table_doc["name"] in excluded:
-                excluded.discard(table_doc["name"])
-                continue
-            table = Table(table_doc, document, path, project.relative(path), project)
-            try:
-                table.check()
-                if table.id in found:
-                    raise ContractError("the table is in two contracts")
-            except ContractError as exc:
-                faults.append(f"{table.relative_path}, {table.id}: {exc}")
-            found[table.id] = table
+        try:
+            table.check()
+            if table.id in found:
+                raise ContractError("the table is in two contracts")
+        except ContractError as exc:
+            faults.append(f"{table.relative_path}, {table.id}: {exc}")
+        found[table.id] = table
     if excluded:
         faults.append(f"exclude_tables names no table: {', '.join(sorted(excluded))}")
     if faults:
         raise ContractError("\n".join(faults))
     _check_models(found.values())
     return dict(sorted(found.items(), key=lambda item: not item[1].is_raw))
+
+
+def _declared(project: Project, paths: Iterable[Path], faults: list[str]) -> Iterator[Table]:
+    """Each table of each contract. A contract that cannot be read is added to `faults`."""
+    for path in paths:
+        try:
+            yield from tables_in(read_contract(path), path, project)
+        except ValueError as exc:
+            faults.append(str(exc))
 
 
 def _check_models(tables: Iterable[Table]) -> None:
@@ -647,16 +710,6 @@ def stale(built: Mapping[str, str], needed: Iterable[Table]) -> list[str]:
 
 def raw_sources(tables: Tables) -> list[str]:
     return sorted({t.custom("catalogSource") for t in tables.values() if t.reads_text})
-
-
-def fields_by_member(tables: Tables, source: str) -> dict[str, list[str]]:
-    """Member to the publisher's fields every file must carry. One marked mayBeAbsent (added by
-    the publisher later) is left out."""
-    return {
-        t.custom("member"): [c.source_field for c in t.columns if not c.custom("mayBeAbsent")]
-        for t in tables.values()
-        if t.reads_text and t.custom("catalogSource") == source
-    }
 
 
 def not_run(tables: Tables) -> list[str]:

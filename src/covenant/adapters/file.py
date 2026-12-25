@@ -45,7 +45,7 @@ def links(source: Source, page: bytes) -> dict[str, str]:
         url = urljoin(source.endpoint_template, unescape(href))
         parts = urlsplit(url)
         name = parts.path.rsplit("/", 1)[-1]
-        if not re.fullmatch(source.source.index_pattern, name):
+        if not re.fullmatch(source.config.index_pattern, name):
             continue
         if parts.scheme != "https" or parts.hostname != source.host or parts.query:
             raise ValueError(f"the index links {name} off the catalog host {source.host}")
@@ -83,7 +83,7 @@ register(
         jobs=periods.jobs,
         pages=_pages,
         accept=_accept,
-        expected=lambda source: 1 if source.source.index_pattern is None else 2,
+        expected=lambda source: 1 if source.config.index_pattern is None else 2,
         missing=periods.missing,
         listing=_listing,
     )

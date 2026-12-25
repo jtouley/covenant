@@ -9,16 +9,16 @@ from datetime import UTC, date, datetime, timedelta
 import duckdb
 import httpx
 import pytest
-from conftest import client
-from test_contracts import columns, custom
+from conftest import client, columns, custom
 
 from covenant.adapters import periods
-from covenant.lake import fetch, ingest, store
+from covenant.lake import fetch, ingest, sources, store
 from covenant.lake.checkpoint import Crawl, TimeUp
 from covenant.lake.fetch import FetchRefused, redact_url
 from covenant.lake.landing import landings
 from covenant.lake.sources import Asked, Request, context, load_catalog
 from covenant.lake.store import RawFetch, write_raw
+from covenant.project import Crawl as CrawlConfig
 
 KEY = "0123456789abcdef0123456789abcdef"
 PATH = "/exports/orders-2026-01.csv"
@@ -99,6 +99,27 @@ def test_only_a_failure_that_may_pass_is_tried_again(shop, no_pause, status, ret
     with pytest.raises(FetchRefused) as refused:
         fetch.get(shop.root, given(shop).source, url, client({"/a": status}), Request())
     assert refused.value.retry is retry
+
+
+def test_a_load_waits_and_goes_on_only_after_a_failure_that_may_pass() -> None:
+    def failing(*outcomes):
+        left = iter(outcomes)
+
+        def attempt():
+            outcome = next(left)
+            if isinstance(outcome, Exception):
+                raise outcome
+            return outcome
+
+        return attempt
+
+    crawling, waited = CrawlConfig(retry_waits_s=[60, 300]), []
+    busy, gone = fetch.FetchRefused("busy", retry=True), fetch.FetchRefused("gone", retry=False)
+    assert ingest.with_retries(crawling, failing(busy, busy, "done"), waited.append) == "done"
+    assert waited == [60, 300]
+    for outcomes in ([gone], [busy, busy, busy]):
+        with pytest.raises(fetch.FetchRefused):
+            ingest.with_retries(crawling, failing(*outcomes), waited.append)
 
 
 def test_a_response_over_the_size_limit_is_refused(shop, no_pause) -> None:
@@ -419,6 +440,39 @@ source: {format: csv}
         shop.write("catalog/shop-orders.yaml", bad)
         with pytest.raises(ValueError, match=said):
             load_catalog(shop.project)
+
+
+class Licensed(sources.Source):
+    """A project's own source: whether its data may be shown."""
+
+    may_be_shown: bool
+
+
+def test_a_project_may_give_its_sources_fields_of_its_own(shop) -> None:
+    def named(value):
+        return lambda d: d.update(source_model=value)
+
+    shop.edit("covenant.yaml", named(f"{__name__}:{Licensed.__name__}"))
+    with pytest.raises(ValueError, match="may_be_shown"):
+        load_catalog(shop.project)
+    shop.edit("catalog/shop-orders.yaml", lambda d: d.update(may_be_shown=False))
+    assert load_catalog(shop.project)["shop-orders"].may_be_shown is False
+    shop.edit("covenant.yaml", named(f"{__name__}:KEY"))
+    with pytest.raises(ValueError, match="not a subclass"):
+        load_catalog(shop.project)
+
+
+def test_a_project_may_name_its_lake_in_its_own_variable(shop, tmp_path, monkeypatch) -> None:
+    monkeypatch.delenv("COVENANT_LAKE", raising=False)
+    shop.edit("covenant.yaml", lambda d: d.update(lake_env="SHOP_LAKE"))
+    assert shop.project.lake() == shop.root / "lake"
+    monkeypatch.setenv("SHOP_LAKE", "lake")
+    with pytest.raises(ValueError, match="SHOP_LAKE must be a full path"):
+        shop.project.lake()
+    monkeypatch.setenv("SHOP_LAKE", str(tmp_path / "own"))
+    assert shop.project.lake() == tmp_path / "own"
+    monkeypatch.setenv("COVENANT_LAKE", str(tmp_path / "given"))
+    assert shop.project.lake() == tmp_path / "given"
 
 
 # ------------------------------------------ a source the project reads by itself

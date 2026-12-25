@@ -13,6 +13,7 @@ From QuantFlux's sql_guard.py, itself ported from health-data-registry's.
 
 import json
 from collections.abc import Callable, Iterator, Mapping
+from functools import cache
 from typing import Any
 
 import duckdb
@@ -69,11 +70,12 @@ class ContractSqlRefused(ValueError):
 def _tree(connection: duckdb.DuckDBPyConnection, sql: str) -> dict[str, Any]:
     """DuckDB's own parse of one SELECT."""
     row = connection.execute("SELECT json_serialize_sql(?)", [sql]).fetchone()
-    parsed = json.loads(row[0]) if row else {"error": True}
+    parsed: dict[str, Any] = json.loads(row[0]) if row else {"error": True}
     statements = parsed.get("statements") or []
     if parsed.get("error") or len(statements) != 1:
         raise ContractSqlRefused("it is not one SELECT or expression")
-    return statements[0]["node"]
+    node: dict[str, Any] = statements[0]["node"]
+    return node
 
 
 def _nodes(tree: Any) -> Iterator[dict[str, Any]]:
@@ -115,17 +117,25 @@ def _refusal(node: dict[str, Any], tables: set[str], allowed: frozenset[str]) ->
     return _function_refusal(node, allowed) if group in ("FUNCTION", "WINDOW") else None
 
 
+@cache
+def _database() -> duckdb.DuckDBPyConnection:
+    """One empty database that reaches nothing outside itself. Opening one is most of a check's
+    time, so every check shares it, each on a cursor with temporary tables of its own."""
+    database = duckdb.connect(":memory:")
+    database.execute("SET enable_external_access = false")
+    database.execute("SET lock_configuration = true")
+    return database
+
+
 class _Sandbox:
     """Empty tables of declared columns, on a connection that reaches nothing else."""
 
     def __init__(self, tables: Mapping[str, Mapping[str, str]], allowed: frozenset[str]) -> None:
         self.names, self.allowed = {name.lower() for name in tables}, allowed
-        self.connection = duckdb.connect(":memory:")
+        self.connection = _database().cursor()
         for name, columns in tables.items():
             listed = ", ".join(f"{quote(c)} {kind}" for c, kind in columns.items())
-            self.connection.execute(f"CREATE TABLE {quote(name)} ({listed})")
-        self.connection.execute("SET enable_external_access = false")
-        self.connection.execute("SET lock_configuration = true")
+            self.connection.execute(f"CREATE TEMP TABLE {quote(name)} ({listed})")
 
     def check(self, sql: str) -> dict[str, Any]:
         tree = _tree(self.connection, sql)
@@ -139,7 +149,7 @@ class _Sandbox:
                 raise ContractSqlRefused(refusal)
         return tree
 
-    def run(self, sql: str) -> tuple | None:
+    def run(self, sql: str) -> tuple[Any, ...] | None:
         """The SQL on empty tables: an undeclared column or a wrong type is refused."""
         try:
             return self.connection.execute(sql).fetchone()

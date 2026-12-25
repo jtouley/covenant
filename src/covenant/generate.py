@@ -15,6 +15,7 @@ From QuantFlux's transform_gen.py (after health-data-registry's), with wine-regi
 latest-row base models and coffee-data-tracker's models over typed Parquet.
 """
 
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -22,9 +23,10 @@ import yaml
 
 from covenant import quality
 from covenant.contracts import Column, ContractError, Table, Tables
+from covenant.files import mirror
 from covenant.guard import guard
 from covenant.layers import Medallion
-from covenant.project import Project
+from covenant.project import ModelLayer, Project, RawLayer
 from covenant.sqltext import quote
 from covenant.staging import typed
 
@@ -39,7 +41,7 @@ META_COLUMNS = (
 )
 
 
-class _Dumper(yaml.SafeDumper):
+class _Dumper(yaml.SafeDumper):  # type: ignore[misc]  # PyYAML has no types
     """Writes SQL of several lines as a block, so the generated file can be read."""
 
 
@@ -52,7 +54,7 @@ _Dumper.add_representer(
 
 
 def dump(body: dict[str, Any], path: str) -> str:
-    text = yaml.dump(body, Dumper=_Dumper, sort_keys=False, width=100, allow_unicode=True)
+    text: str = yaml.dump(body, Dumper=_Dumper, sort_keys=False, width=100, allow_unicode=True)
     return YAML_HEADER.format(path=path) + text
 
 
@@ -188,64 +190,98 @@ def _asof_kind(asof: dict[str, Any]) -> tuple[str, str]:
     return ("asof left join", " < ") if "after" in asof else ("asof join", " <= ")
 
 
+@dataclass
+class _Join:
+    """One model a table takes columns from: how it is reached, and what is read of it."""
+
+    alias: str
+    model: str
+    kind: str
+    pairs: list[tuple[str, str]]
+    last: str = " = "  # how the last pair compares: an ASOF join's date
+    columns: list[str] = field(default_factory=list)
+
+    def hidden(self, column: str) -> str:
+        """The column's name inside the join, where it can clash with nothing."""
+        return f"__{self.alias}_{column}"
+
+    def take(self, column: str) -> str:
+        if column not in self.columns:
+            self.columns.append(column)
+        return f"{self.alias}.{quote(self.hidden(column))}"
+
+    def sql(self) -> str:
+        keys = [
+            f"{quote(right)} AS {quote(f'__key{i}')}" for i, (_, right) in enumerate(self.pairs, 1)
+        ]
+        read = ", ".join(keys + [f"{quote(c)} AS {quote(self.hidden(c))}" for c in self.columns])
+        compared = [" = "] * (len(self.pairs) - 1) + [self.last]
+        conditions = [
+            f"src.{quote(left)}{sign}{self.alias}.{quote(f'__key{i}')}"
+            for i, ((left, _), sign) in enumerate(zip(self.pairs, compared, strict=True), 1)
+        ]
+        return (
+            f"{self.kind} (select {read} from {{{{ ref('{self.model}') }}}}) "
+            f"AS {self.alias} on {' and '.join(conditions)}"
+        )
+
+
+class _Joins:
+    """The joins one table's `from` columns ask for, in the order they are first needed."""
+
+    def __init__(self, table: Table, source: Table, resolver: Resolver) -> None:
+        self.table, self.source, self.resolver = table, source, resolver
+        self.asof = table.custom("asofJoin") or {}
+        self.made: dict[str, _Join] = {}
+
+    def take(self, reference: str) -> str:
+        model, column = reference.split(".", 1)
+        target = self.resolver.model(model)
+        target.column(column)
+        if model not in self.made:
+            self.made[model] = self._join(model, target)
+        return self.made[model].take(column)
+
+    def _join(self, model: str, target: Table) -> _Join:
+        alias = f"j{len(self.made) + 1}"
+        if model != self.asof.get("model"):
+            pairs = self.resolver.join_columns(self.source, target)
+            return _Join(alias, target.model_name, "left join", pairs)
+        kind, sign = _asof_kind(self.asof)
+        pairs = _asof_pairs(self.table, self.source, target)
+        return _Join(alias, target.model_name, kind, pairs, sign)
+
+    def sql(self) -> list[str]:
+        if self.asof and self.asof["model"] not in self.made:
+            raise ContractError(f"{self.table.id}: no column is taken from the asofJoin's model")
+        return [join.sql() for join in self.made.values()]
+
+
+def _value(column: Column, source: Table, joins: _Joins) -> str:
+    if taken := column.custom("from"):
+        return joins.take(str(taken))
+    if expression := column.custom("expression"):
+        return f"({expression})"
+    return f"src.{quote(source.column(column.source_field).name)}"
+
+
 def model_sql(table: Table, resolver: Resolver) -> str:
     source = resolver.model(str(table.source))
-    asof = table.custom("asofJoin") or {}
-    joins: dict[str, tuple[str, list[tuple[str, str]], list[tuple[str, str]]]] = {}
-    selects = []
-    for column in table.columns:
-        taken = column.custom("from")
-        expression = column.custom("expression")
-        if taken:
-            model, field = str(taken).split(".", 1)
-            target = resolver.model(model)
-            target.column(field)
-            if model not in joins:
-                if model == asof.get("model"):
-                    pairs = _asof_pairs(table, source, target)
-                else:
-                    pairs = resolver.join_columns(source, target)
-                joins[model] = (f"j{len(joins) + 1}", pairs, [])
-            alias, _, columns = joins[model]
-            hidden = f"__{alias}_{field}"
-            if (field, hidden) not in columns:
-                columns.append((field, hidden))
-            value = f"{alias}.{quote(hidden)}"
-        elif expression:
-            value = f"({expression})"
-        else:
-            value = f"src.{quote(source.column(column.source_field).name)}"
-        selects.append(f"  CAST({value} AS {column.type}) AS {quote(column.name)}")
-    if asof and asof["model"] not in joins:
-        raise ContractError(f"{table.id}: no column is taken from the asofJoin's model")
-
+    joins = _Joins(table, source, resolver)
+    selects = [
+        f"  CAST({_value(column, source, joins)} AS {column.type}) AS {quote(column.name)}"
+        for column in table.columns
+    ]
     lines = [
         HEADER.format(path=table.relative_path),
         "select",
         ",\n".join(selects),
         f"from {{{{ ref('{source.model_name}') }}}} AS src",
+        *joins.sql(),
     ]
-    for model, (alias, pairs, columns) in joins.items():
-        keys = ", ".join(
-            f"{quote(right)} AS {quote(f'__key{i}')}" for i, (_, right) in enumerate(pairs, 1)
-        )
-        hidden = ", ".join(f"{quote(c)} AS {quote(h)}" for c, h in columns)
-        conditions = [
-            f"src.{quote(left)} = {alias}.{quote(f'__key{i}')}"
-            for i, (left, _) in enumerate(pairs, 1)
-        ]
-        kind, read = "left join", resolver.model(model).model_name
-        if model == asof.get("model"):
-            kind, comparison = _asof_kind(asof)
-            conditions[-1] = conditions[-1].replace(" = ", comparison)
-        lines.append(
-            f"{kind} (select {keys}, {hidden} from {{{{ ref('{read}') }}}}) "
-            f"AS {alias} on {' and '.join(conditions)}"
-        )
     if table.custom("filter"):
         lines.append(f"where {table.custom('filter')}")
-    lines += _rows(table, source)
-    return "\n".join([*lines, ""])
+    return "\n".join([*lines, *_rows(table, source), ""])
 
 
 def _rows(table: Table, source: Table) -> list[str]:
@@ -292,18 +328,18 @@ def _column(table: Table, column: Column, resolver: Resolver) -> dict[str, Any]:
     if column.unique and list(table.key) != [column]:
         tests.append("unique")
     for to in column.parents:
-        parent, _, field = to.partition(".")
+        parent, _, named = to.partition(".")
         if parent not in resolver.tables:
             raise ContractError(f"{table.id}.{column.name} names an unknown contract {parent}")
         target = resolver.tables[parent]
-        target.column(field)
+        target.column(named)
         if target.folder is not None:
-            arguments = {"to": f"ref('{target.model_name}')", "field": field}
+            arguments = {"to": f"ref('{target.model_name}')", "field": named}
             tests.append({"relationships": {"arguments": arguments}})
     bounds = {k: column.options.get(k) for k in ("minimum", "maximum")}
     if column.logical in ("integer", "number") and any(v is not None for v in bounds.values()):
-        arguments = {k: None if v is None else float(v) for k, v in bounds.items()}
-        tests.append({"value_between": {"arguments": arguments}})
+        limits = {k: None if v is None else float(v) for k, v in bounds.items()}
+        tests.append({"value_between": {"arguments": limits}})
     entry: dict[str, Any] = {
         "name": column.name,
         "data_type": column.dbt_type,
@@ -316,6 +352,8 @@ def _column(table: Table, column: Column, resolver: Resolver) -> dict[str, Any]:
 
 def _check_test(check: quality.Check) -> dict[str, Any]:
     """The dbt test that runs one quality check."""
+    kind: str
+    arguments: dict[str, Any]
     if check.listing is not None:
         kind, arguments = "values_are_read", {"listing": check.listing}
     else:
@@ -392,9 +430,9 @@ def generate(project: Project, tables: Tables) -> dict[str, str]:
     """Path under the dbt project to file content."""
     from covenant import views
 
-    if project.config.layering == "enforce":
-        if problems := Medallion(project, tables).problems():
-            raise ContractError("\n".join(problems))
+    layered = project.config.layering == "enforce"
+    if layered and (problems := Medallion(project, tables).problems()):
+        raise ContractError("\n".join(problems))
     resolver = Resolver(tables)
     read = [t for t in tables.values() if t.reads_text]
     files = macro_files(lake=bool(read))
@@ -423,30 +461,45 @@ def is_generated(path: Path) -> bool:
         return False
 
 
+def _missing_sql(project: Project, table: Table, paths: list[Path]) -> list[str]:
+    if any(not is_generated(p) for p in paths):
+        return []
+    return [
+        f"{table.id} names no source, so its SQL is hand-written, and there is no "
+        f"{table.model_name}.sql under {project.relative(project.models_dir)}"
+    ]
+
+
 def _hand_written_problems(project: Project, tables: Tables, files: dict[str, str]) -> list[str]:
     """Hand-written SQL that is missing, and hand-written files where none may be."""
-    found, expected = [], set()
+    found: list[str] = []
+    expected: set[Path] = set()
     for table in tables.values():
         if table.hand_written and table.folder is not None:
             # The model may sit anywhere under models/, as dbt allows.
-            paths = list(project.models_dir.rglob(f"{table.model_name}.sql"))
-            paths += project.models_dir.rglob(f"{table.model_name}.py")
+            paths = [
+                path
+                for suffix in ("sql", "py")
+                for path in project.models_dir.rglob(f"{table.model_name}.{suffix}")
+            ]
             expected |= set(paths)
-            if not any(not is_generated(p) for p in paths):
-                found.append(
-                    f"{table.id} names no source, so its SQL is hand-written, and there is no "
-                    f"{table.model_name}.sql under {project.relative(project.models_dir)}"
-                )
+            found += _missing_sql(project, table, paths)
     if project.config.handwritten == "allow":
         return found
-    folders = {layer.dir for layer in project.config.layers.values() if layer.dir}
-    folders |= {project.config.raw.dir} if project.config.raw.dir else set()
-    for folder in sorted(folders):
-        for path in sorted((project.models_dir / folder).rglob("*")):
-            written = path.relative_to(project.dbt_dir).as_posix() in files  # judged by sync
-            if path.is_file() and path not in expected and not (written or is_generated(path)):
-                found.append(f"hand-written file among generated models: {project.relative(path)}")
-    return found
+    # What covenant itself writes, or would write over, is judged by sync.
+    known = expected | {project.dbt_dir / name for name in files}
+    return found + [
+        f"hand-written file among generated models: {project.relative(path)}"
+        for folder in _generated_folders(project)
+        for path in sorted((project.models_dir / folder).rglob("*"))
+        if path.is_file() and path not in known and not is_generated(path)
+    ]
+
+
+def _generated_folders(project: Project) -> list[str]:
+    config = project.config
+    layers: list[RawLayer | ModelLayer] = [config.raw, *config.layers.values()]
+    return sorted({layer.dir for layer in layers if layer.dir})
 
 
 def sync(
@@ -455,28 +508,19 @@ def sync(
     """Paths that differ from the contracts. With write, make them match. Only files that carry
     the generated mark are ever overwritten or removed; `adopt` also takes over a file that
     stands where a generated one goes, as an earlier tool left it."""
-    root, drift = project.dbt_dir, []
+    root = project.dbt_dir
     if problems := _hand_written_problems(project, tables, files):
         raise ContractError("; ".join(problems))
-    for relative in files:
-        path = root / relative
+    for path in (root / name for name in files):
         if path.exists() and not is_generated(path) and not adopt:
             raise ContractError(
                 f"{project.relative(path)} is not covenant's, so it is not overwritten; "
                 "`covenant generate --adopt` replaces it"
             )
-    for relative, content in files.items():
-        path = root / relative
-        if not path.exists() or path.read_text(encoding="utf-8") != content:
-            drift.append(relative)
-            if write:
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text(content, encoding="utf-8")
-    for folder in ("models", "macros"):
-        for path in sorted((root / folder).rglob("*")):
-            relative = path.relative_to(root).as_posix()
-            if path.is_file() and relative not in files and is_generated(path):
-                drift.append(relative)
-                if write:
-                    path.unlink()
-    return drift
+    ours = [
+        path
+        for folder in ("models", "macros")
+        for path in sorted((root / folder).rglob("*"))
+        if path.is_file() and is_generated(path)
+    ]
+    return mirror(root, {name: text.encode() for name, text in files.items()}, ours, write)

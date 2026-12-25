@@ -22,6 +22,8 @@ from uuid import uuid4
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, HttpUrl
 
+from covenant.files import append_record
+
 VERSION_PATTERN = r"^[0-9]{20}-[0-9a-f]{32}$"
 
 
@@ -140,7 +142,7 @@ def new_version(retrieved_at: datetime) -> str:
     return f"{retrieved_at.astimezone(UTC):%Y%m%d%H%M%S%f}-{uuid4().hex}"
 
 
-def save_manifest[M: Accepted](root: Path, source_id: str, entry: M) -> M:
+def save_manifest[M: Accepted = Load](root: Path, source_id: str, entry: M) -> M:
     """Publish an accepted load's manifest. Only this makes a load readable. A field left at its
     default is not written, so a manifest says nothing its load does not."""
     version = entry.dataset_version
@@ -193,17 +195,16 @@ def decide(
         "version": version,
         "reason": reason.strip(),
     }
-    path = root / "rejected" / f"{source_id}.jsonl"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("a", encoding="utf-8") as log:
-        log.write(json.dumps(entry, sort_keys=True) + "\n")
-        log.flush()
-        os.fsync(log.fileno())
+    append_record(root / "rejected" / f"{source_id}.jsonl", entry)
     return entry
 
 
-def manifests[M: Accepted](
-    root: Path, source_id: str, model: type[M] = Load, *, newest_first: bool = False
+def manifests[M: Accepted = Load](
+    root: Path,
+    source_id: str,
+    model: type[M] = Load,  # type: ignore[assignment]  # M's own default
+    *,
+    newest_first: bool = False,
 ) -> Iterator[M]:
     """Every accepted manifest of a source that was not set aside, oldest first
     unless asked otherwise."""
@@ -220,8 +221,11 @@ def newest_per_period(root: Path, source_id: str) -> list[Load]:
     return [newest[period] for period in sorted(newest)]
 
 
-def manifest_by_version[M: Accepted](
-    root: Path, source_id: str, dataset_version: str, model: type[M] = Load
+def manifest_by_version[M: Accepted = Load](
+    root: Path,
+    source_id: str,
+    dataset_version: str,
+    model: type[M] = Load,  # type: ignore[assignment]  # M's own default
 ) -> M:
     if not re.fullmatch(VERSION_PATTERN, dataset_version):
         raise ValueError("Not a dataset version")

@@ -5,7 +5,7 @@ import subprocess
 import sys
 
 import pytest
-from test_contracts import columns
+from conftest import columns
 
 from covenant import changes, contracts, skills_sync
 from covenant.changes import ChangeConfigError, classify, load_config

@@ -33,7 +33,8 @@ def load_schema(kind: Kind, path: Path) -> dict[str, Any]:
             f"{path.name} is missing or is not the text Bitol published "
             f"(sha256 {digest}, expected {SHA256[kind]})"
         )
-    return json.loads(data)
+    schema: dict[str, Any] = json.loads(data)
+    return schema
 
 
 @cache

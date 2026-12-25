@@ -7,6 +7,7 @@ covenant ingest SOURCE         bring a source's files into the lake
 covenant build                 build, test and serve the warehouse
 covenant status                what the lake holds, what is missing, what is served
 covenant versions --base REF   every changed contract carries the version bump it needs
+covenant lint                  the code gates: complexity, types, sprawl, copies and the rest
 """
 
 import argparse
@@ -15,9 +16,13 @@ import sys
 from collections.abc import Callable
 from datetime import date
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from covenant import __version__
 from covenant.project import Project
+
+if TYPE_CHECKING:
+    from covenant.lake.sources import Context
 
 
 def _project(args: argparse.Namespace) -> Project:
@@ -109,11 +114,9 @@ def _skills(args: argparse.Namespace) -> int:
 
 
 def _ingest(args: argparse.Namespace) -> int:
-    import httpx
-
     from covenant.contracts import load_tables
-    from covenant.lake import ingest, store
-    from covenant.lake.sources import Asked, adapter_type, context, load_catalog
+    from covenant.lake import ingest
+    from covenant.lake.sources import context, load_catalog
 
     project = _project(args)
     catalog = load_catalog(project)
@@ -121,35 +124,51 @@ def _ingest(args: argparse.Namespace) -> int:
         raise ValueError(f"unknown source; the catalog has {', '.join(catalog)}")
     given = context(project, catalog[args.source], load_tables(project))
     if args.reject or args.restore:
-        action = "reject" if args.reject else "restore"
-        version, reason = args.reject or args.restore, args.reason or ""
-        model = adapter_type(given.source).manifest
-        entry = store.decide(given.lake, args.source, version, action, reason, model)
-        print(json.dumps(entry, sort_keys=True))
-        return 0
-    if args.reparse:
+        _decide(given, args)
+    elif args.reparse:
         print(ingest.summary(ingest.reparse(given, args.reparse, args.accept_drop)))
-        return 0
-    if args.file:
+    elif args.file:
         if len(args.items) != 1:
             raise ValueError("--file takes the one period it holds: ingest SOURCE PERIOD --file F")
         print(ingest.summary(ingest.load_file(given, args.items[0], args.file)))
-        return 0
+    else:
+        _fetch(given, args)
+    return 0
+
+
+def _decide(given: "Context", args: argparse.Namespace) -> None:
+    """Set an accepted file aside, or take it back."""
+    from covenant.lake import store
+    from covenant.lake.sources import adapter_type
+
+    action = "reject" if args.reject else "restore"
+    version, reason = args.reject or args.restore, args.reason or ""
+    model = adapter_type(given.source).manifest
+    entry = store.decide(given.lake, args.source, version, action, reason, model)
+    print(json.dumps(entry, sort_keys=True))
+
+
+def _fetch(given: "Context", args: argparse.Namespace) -> None:
+    """List what the publisher has, or load what was asked for."""
+    import httpx
+
+    from covenant.lake import ingest
+    from covenant.lake.sources import Asked
+
     with httpx.Client(timeout=60) as client:
         items = tuple(args.items)
         if args.list or args.new:
             listed = ingest.listed(given, client)
             if args.list:
                 print("\n".join(listed))
-                return 0
+                return
             items = tuple(ingest.not_held(given, listed))
             if not items:
                 print(f"{args.source}: the lake holds every file the index lists")
-                return 0
-        refused = ingest.run(given, Asked(items, args.start, args.end), client)
+                return
+        refused = ingest.run(given, Asked(items, args.start, args.end, args.since), client)
     if refused:
         raise ValueError(f"{refused} load(s) were refused and have no manifest")
-    return 0
 
 
 def _build(args: argparse.Namespace) -> int:
@@ -176,7 +195,7 @@ def _build(args: argparse.Namespace) -> int:
         _say([f"Build failed: {exc}"])
         return 1
     show(manifest.build_id)
-    print(f"Built {manifest.build_id}; output digest {manifest.outputs['sha256']}")
+    print(f"Built {manifest.build_id}; output digest {(manifest.outputs or {}).get('sha256')}")
     warned = [r for r in manifest.quality if r.status == "warn"]
     print(f"{len(manifest.quality)} quality rules, {len(warned)} warned")
     print("\n".join(f"  {r.contract}.{r.rule}: {r.value} ({r.condition})" for r in warned))
@@ -218,6 +237,17 @@ def _gate(args: argparse.Namespace) -> int:
     return int(not verdict.passed)
 
 
+def _lint(args: argparse.Namespace) -> int:
+    from covenant import lint
+
+    root = Path(args.root).resolve()
+    if args.accept_new:
+        lint.accept_new(root)
+    elif args.fix:
+        lint.fix(root)
+    return lint.run(root, args.gates)
+
+
 def _status(args: argparse.Namespace) -> int:
     from covenant.status import lines
 
@@ -232,7 +262,9 @@ def parser() -> argparse.ArgumentParser:
     top.add_argument("--config", type=Path, help="another file than <root>/covenant.yaml")
     commands = top.add_subparsers(dest="command", required=True)
 
-    def add(name: str, run: Callable[[argparse.Namespace], int], text: str):
+    def add(
+        name: str, run: Callable[[argparse.Namespace], int], text: str
+    ) -> argparse.ArgumentParser:
         command = commands.add_parser(name, help=text, description=text)
         command.set_defaults(run=run)
         return command
@@ -255,6 +287,7 @@ def parser() -> argparse.ArgumentParser:
     c.add_argument("items", nargs="*", help="periods or file names (default: all not yet held)")
     c.add_argument("--start", type=date.fromisoformat, help="first day")
     c.add_argument("--end", type=date.fromisoformat, help="last day")
+    c.add_argument("--since", type=date.fromisoformat, help="first period to look at")
     c.add_argument("--list", action="store_true", help="print the files the index lists")
     c.add_argument("--new", action="store_true", help="fetch every listed file not yet held")
     c.add_argument("--file", type=Path, help="load a file on this machine as that period")
@@ -276,6 +309,12 @@ def parser() -> argparse.ArgumentParser:
     c.add_argument("--reason", required=True, help="why, for the serving log")
     c = add("gate", _gate, "Judge a dbt run this project made itself")
     c.add_argument("--target", type=Path, help="dbt's target folder")
+    c = add("lint", _lint, "Run the code gates every repository passes (default: all)")
+    c.add_argument("gates", nargs="*", help="only these, such as complexity or types")
+    c.add_argument("--fix", action="store_true", help="first let ruff fix, and drop fixed debt")
+    c.add_argument(
+        "--accept-new", action="store_true", help="first add new findings to the baselines"
+    )
     add("status", _status, "What the lake holds, what is missing, and what is served")
     return top
 
@@ -285,7 +324,7 @@ def main(argv: list[str] | None = None) -> int:
 
     args = parser().parse_args(argv)
     try:
-        return args.run(args)
+        return int(args.run(args))
     except TimeUp as exc:
         _say([f"Stopped: {exc}. Run it again to go on."])
     except (OSError, ValueError, RuntimeError) as exc:
@@ -295,7 +334,3 @@ def main(argv: list[str] | None = None) -> int:
 
 def entry() -> None:
     sys.exit(main())
-
-
-if __name__ == "__main__":
-    entry()

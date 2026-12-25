@@ -1,0 +1,8 @@
+{
+  "name": "covenant-jscpd",
+  "private": true,
+  "description": "jscpd, every package pinned by sha512. covenant/lint/copies.py runs npm ci on a copy of this folder.",
+  "dependencies": {
+    "jscpd": "5.4.4"
+  }
+}

@@ -1,4 +1,4 @@
-name: Contracts
+name: CI
 on:
   push:
     branches: [main]
@@ -7,19 +7,33 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
-  check:
+  # Every commit hook on every file. `covenant lint` among them checks the code, the contracts, the
+  # generated files and the contract versions.
+  lint:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 0 # a contract change is compared with the merge base
+          fetch-depth: 0 # a change is compared with its merge base
       # uv, Python and every engine and tool, at the versions all repositories on covenant run.
-      - uses: jtouley/covenant/.github/actions/setup@main # or a commit, to move it by hand
-      - run: uv run --no-sync covenant check
-      - if: github.event_name == 'pull_request'
-        run: uv run --no-sync covenant versions --base "origin/$GITHUB_BASE_REF"
-      # The example's synthetic file, through every layer and rule.
+      - uses: jtouley/covenant/.github/actions/setup@__COVENANT__
+      - uses: jtouley/covenant/.github/actions/lint@__COVENANT__
+
+  # The example's synthetic file, through every layer and rule.
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jtouley/covenant/.github/actions/setup@__COVENANT__
       - run: uv run --no-sync covenant ingest shop-orders 2026-01 --file sample/2026-01.csv
       - run: uv run --no-sync covenant build

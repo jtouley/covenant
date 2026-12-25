@@ -3,6 +3,7 @@
 import re
 
 import pytest
+from conftest import columns, custom
 
 from covenant.column_types import canonical, duckdb_type
 from covenant.contracts import ContractError
@@ -10,14 +11,6 @@ from covenant.contracts import ContractError
 
 def raw(change):
     return lambda d: change(d["schema"][0], d)
-
-
-def columns(d):
-    return {c["name"]: c for c in d["schema"][0]["properties"]}
-
-
-def custom(holder, key, value):
-    holder.setdefault("customProperties", []).append({"property": key, "value": value})
 
 
 BROKEN_RAW = [
@@ -32,6 +25,11 @@ BROKEN_RAW = [
     (lambda d: custom(columns(d)["status"], "mayBeAbsent", True), "column that is not required"),
     (lambda d: custom(d, "latestBy", "nope"), "no column nope"),
     (lambda d: custom(d, "grain", ["status"]), "grain belongs to a model contract"),
+    (lambda d: columns(d)["amount"].update(enum=[{"value": "1"}]), "not of the column's type"),
+    (
+        lambda d: columns(d)["status"].update(enum=[{"value": "a", "label": ""}]),
+        "an enum label is empty",
+    ),
     (lambda d: d.pop("version"), "does not conform to odcs-json-schema"),
     (
         lambda d: d["schema"][0].update(quality=[{"metric": "rowCount", "mustBe": 0}]),
@@ -54,6 +52,15 @@ BROKEN_MODEL = [
     (lambda d: d["customProperties"][3].update(value=["nope"]), "grain names unknown columns"),
     (lambda d: custom(d, "latest", {"key": ["a"]}), "latest gives a key and an order"),
     (lambda d: custom(d, "derivedOutput", {"reason": "x"}), "derivedOutput gives a reason"),
+    (
+        lambda d: (
+            custom(
+                d, "derivedOutput", {"reason": "x", "reviewed": "2026-01-01", "minimumRows": 10}
+            ),
+            d["customProperties"].pop(3),
+        ),
+        "a served table with a grain",
+    ),
 ]
 
 
@@ -88,6 +95,40 @@ def test_one_contract_may_hold_several_tables_with_their_own_properties(shop) ->
     assert shop.tables["returns"].custom("member") == "returns.csv"
     assert shop.tables["orders"].custom("member") == "file"
     assert shop.tables["returns"].custom("catalogSource") == "shop-orders"
+
+
+def test_a_project_may_ask_more_of_its_contracts(shop) -> None:
+    asked = {"contract": ["description.usage"], "table": ["description"], "rule": ["dimension"]}
+    shop.edit("covenant.yaml", lambda d: d.update(required=asked))
+    rule = {"name": "some", "metric": "rowCount", "mustBeGreaterThan": 0}
+    with pytest.raises(ContractError, match="the contract has no description.usage"):
+        _ = shop.tables
+    for file in ("orders", "models/int_orders", "models/fct_daily_sales"):
+        shop.edit(
+            f"contracts/{file}.odcs.yaml",
+            lambda d: (
+                d.update(description={"purpose": "p", "usage": "u"}),
+                d["schema"][0].update(description="d"),
+                [r.setdefault("dimension", "accuracy") for r in rules(d)],
+            ),
+        )
+    assert shop.tables
+    shop.edit("contracts/orders.odcs.yaml", lambda d: d["schema"][0].update(quality=[rule]))
+    with pytest.raises(ContractError, match="some has no dimension"):
+        _ = shop.tables
+
+
+def rules(d):
+    table = d["schema"][0]
+    return [r for held in (table, *table["properties"]) for r in held.get("quality", [])]
+
+
+def test_a_project_may_hold_one_table_to_a_contract(shop) -> None:
+    shop.edit("covenant.yaml", lambda d: d.update(one_table_per_contract=True))
+    assert shop.tables
+    shop.edit("contracts/orders.odcs.yaml", lambda d: d.update(id="shop_orders"))
+    with pytest.raises(ContractError, match="share one name"):
+        _ = shop.tables
 
 
 def test_config_typos_are_refused(shop) -> None:

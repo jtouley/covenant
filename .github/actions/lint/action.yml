@@ -1,0 +1,22 @@
+# Every commit hook, on every file: for a repository on covenant, after a checkout with its whole
+# history and the setup action.
+#   - uses: jtouley/covenant/.github/actions/lint@<commit>
+name: covenant lint
+description: The repository's pre-commit hooks on every file, compared with the right commit.
+runs:
+  using: composite
+  steps:
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ~/.cache/pre-commit
+          ~/.cache/covenant
+        key: covenant-lint-${{ hashFiles('.pre-commit-config.yaml', 'uv.lock') }}
+    # A pull request is compared with its merge base. A push to main is its own merge base, so it is
+    # compared with the commit main was at before. Zeros mean there was none.
+    - shell: bash
+      env:
+        BEFORE: ${{ github.event_name == 'push' && github.event.before || '' }}
+      run: |
+        if [ -n "${BEFORE//0/}" ]; then export COVENANT_BASE="$BEFORE"; fi
+        uv run --no-sync pre-commit run --all-files --show-diff-on-failure

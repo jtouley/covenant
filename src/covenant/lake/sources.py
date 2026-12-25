@@ -54,6 +54,8 @@ class Asked:
     items: tuple[str, ...] = ()
     start: date | None = None
     end: date | None = None
+    # The first period to look at, for a source whose loads are periods still to settle.
+    since: date | None = None
 
 
 @dataclass(frozen=True)
@@ -69,7 +71,7 @@ class Context:
     @property
     def config(self) -> Any:
         """The source's own settings, as its adapter type's config model."""
-        return self.source.source
+        return self.source.config
 
     def headers(self) -> dict[str, str]:
         """What every request says, whichever type sends it. The agent may name a contact, so it
@@ -151,6 +153,11 @@ class Source(Strict):
     # Whatever else the project records about the source. The library does not read it.
     meta: dict[str, Any] = {}
 
+    @property
+    def config(self) -> Any:
+        """The `source:` block, as the adapter type's config model."""
+        return self.source
+
     @model_validator(mode="before")
     @classmethod
     def read_source_block(cls, data: Any) -> Any:
@@ -179,14 +186,26 @@ def adapter_type(source: Source) -> AdapterType:
     return _types()[source.adapter]
 
 
+def _source_model(project: Project) -> type[Source]:
+    named = project.config.source_model
+    if named is None:
+        return Source
+    module, _, name = named.partition(":")
+    found = getattr(import_module(module), name, None)
+    if not (isinstance(found, type) and issubclass(found, Source)):
+        raise ValueError(f"source_model {named} is not a subclass of covenant's Source")
+    return found
+
+
 def load_catalog(project: Project) -> dict[str, Source]:
     if project.config.catalog is None:
         raise ValueError("covenant.yaml names no catalog folder")
     project.load_adapters()
+    model = _source_model(project)
     sources: dict[str, Source] = {}
     for path in sorted((project.root / project.config.catalog).glob("*.yaml")):
         try:
-            source = Source.model_validate(read_yaml(path))
+            source = model.model_validate(read_yaml(path))
         except ValueError as exc:
             raise ValueError(f"{project.relative(path)}: {exc}") from exc
         if path.stem != source.id:

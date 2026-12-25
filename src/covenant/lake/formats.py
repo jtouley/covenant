@@ -173,9 +173,12 @@ def extract(raw: bytes, fmt: Format, member: str, target: Path) -> Path:
         target.write_bytes(raw)
         return target
     name = member_name(member_sizes(raw), member)
-    with zipfile.ZipFile(io.BytesIO(raw)) as archive, archive.open(name) as src:
-        with target.open("wb") as out:
-            shutil.copyfileobj(src, out)
+    with (
+        zipfile.ZipFile(io.BytesIO(raw)) as archive,
+        archive.open(name) as src,
+        target.open("wb") as out,
+    ):
+        shutil.copyfileobj(src, out)
     return target
 
 

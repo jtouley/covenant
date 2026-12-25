@@ -1,6 +1,7 @@
 """The commands: what each prints and the status it ends with."""
 
 import json
+import subprocess
 
 import pytest
 
@@ -66,3 +67,16 @@ def test_a_source_no_contract_reads_yet_needs_a_reason(shop, capsys) -> None:
     excuse["shop-orders"] = "this one has a contract already"
     shop.edit("covenant.yaml", lambda d: d.update(uncontracted_sources=excuse))
     assert run(shop, "check") == 1 and "excuses shop-orders" in str(capsys.readouterr())
+
+
+def test_lint_runs_the_gates_and_names_a_wrong_one(shop, capsys) -> None:
+    subprocess.run(["git", "init", "-q", str(shop.root)], check=True)
+    assert run(shop, "lint", "contracts") == 0
+    path = shop.root / "transform/models/intermediate/int_orders.sql"
+    text = path.read_text()
+    path.write_text(text + "--")
+    assert run(shop, "lint", "--fix", "contracts") == 1  # only `generate` writes a model
+    path.write_text(text)
+    assert run(shop, "lint", "contracts") == 0
+    assert run(shop, "lint", "contrats") != 0
+    assert "no gate is named contrats" in capsys.readouterr().err

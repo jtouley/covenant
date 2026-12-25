@@ -150,7 +150,8 @@ def _run_dbt(project: Project, directory: Path, lake: Path, build_id: str) -> in
     command += ["--no-partial-parse", "--no-use-colors"]
     # dbt runs in its own process, so DuckDB has closed and checkpointed the warehouse before
     # it is hashed.
-    return subprocess.run(command, env=env, check=False, cwd=project.root).returncode
+    done = subprocess.run(command, env=env, check=False, cwd=project.root)  # noqa: S603 - our own
+    return done.returncode
 
 
 def _write_json(path: Path, document: Any) -> None:
@@ -323,7 +324,9 @@ def build(
     """
     lake, tables = lake or project.lake(), _checked(project)
     inputs = pin_inputs(project, tables, lake)
-    code = build_manifest.code_state(project.root, git=git, adapters=project.config.adapters)
+    code = build_manifest.code_state(
+        project.checkout or project.root, git=git, adapters=project.config.adapters
+    )
     if code["commit"] is None:
         print("WARNING: no git checkout, so the build records no commit", file=sys.stderr)
     pinned = build_manifest.pin(project, inputs, code=code)
