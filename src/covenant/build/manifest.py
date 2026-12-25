@@ -67,6 +67,13 @@ FILES_SHOWN = 5
 BUILD_ID_ENV = "COVENANT_BUILD_ID"
 
 
+def node_name(uid: str) -> str:
+    """The name in dbt's <type>.<package>.<name>, to which a generic test adds .<hash>. A name
+    may hold dots: a rule bears its column's."""
+    name = uid.split(".", 2)[-1]
+    return re.sub(r"\.[0-9a-f]+$", "", name) if uid.startswith("test.") else name
+
+
 class BuildManifestError(ValueError):
     """A pin or digest can't be made or read; the message says why."""
 

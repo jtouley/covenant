@@ -34,7 +34,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from covenant.build.manifest import BUILD_ID_ENV
+from covenant.build.manifest import BUILD_ID_ENV, node_name
 from covenant.files import append_record, read_records, who
 from covenant.lake.store import atomic_write
 
@@ -120,8 +120,7 @@ def _kind(uid: str, node: Mapping[str, Any]) -> str:
 
 
 def _name(uid: str, node: Mapping[str, Any]) -> str:
-    parts = uid.split(".")
-    return str(node.get("name") or (parts[2] if len(parts) > 2 else uid))
+    return str(node.get("name") or node_name(uid))
 
 
 def _sort_result(verdict: Verdict, result: Mapping[str, Any], node: Mapping[str, Any]) -> None:

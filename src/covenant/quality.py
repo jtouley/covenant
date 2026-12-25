@@ -41,6 +41,7 @@ from typing import Any, Literal, get_args
 
 from pydantic import BaseModel, ConfigDict
 
+from covenant.build.manifest import node_name
 from covenant.contracts import OPERATORS, Column, ContractError, Rule, Severity, Table, Tables
 from covenant.sqltext import literal, quote
 from covenant.staging import problem_select, raw_relation, typed
@@ -559,8 +560,7 @@ def read_run_results(path: Path) -> dict[str, Status]:
     if not path.exists():
         return {}
     results = json.loads(path.read_text())["results"]
-    # unique_id is <type>.<package>.<name>, and a test adds .<hash>.
-    return {r["unique_id"].split(".")[2]: _status(r) for r in results}
+    return {node_name(r["unique_id"]): _status(r) for r in results}
 
 
 def built(tables: Tables) -> list[Table]:

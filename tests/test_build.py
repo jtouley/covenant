@@ -456,7 +456,7 @@ def test_settings_under_which_a_test_judges_the_same_hold_nothing(built) -> None
 
 
 def test_a_column_may_be_named_as_its_publisher_names_it(built) -> None:
-    said = ["order status", "order_status", "status / now", "état (100%)", "it's"]
+    said = ["order status", "order_status", "status / now", "état (100%)", "it's", "status.now"]
 
     def name_them(d):
         listed = d["schema"][0]["properties"]
