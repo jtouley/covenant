@@ -9,7 +9,9 @@ types           mypy
 complexity      no new or worsened function over LIMIT in cognitive complexity
 sprawl          no new test-to-test imports, duplicate fixtures or dead code
 copies          no new copy-pasted blocks
-workflows       actionlint, with shellcheck on every `run:` block
+workflows       actionlint, with shellcheck on every `run:` block, and zizmor: actions pinned to a
+                commit, least permissions, no untrusted input in a script
+openssf         the files OpenSSF Scorecard looks for: security policy, updates, static analysis
 boundary        nothing built here that belongs in covenant, unless an issue there asks for it
 contracts       `covenant check`, where there is a covenant.yaml
 versions        every changed contract carries the version bump it needs
@@ -23,7 +25,7 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from covenant.lint import boundary, complexity, copies, sprawl
+from covenant.lint import boundary, complexity, copies, openssf, sprawl
 from covenant.lint.base import merge_base_or_none, program
 from covenant.project import CONFIG_FILE
 from covenant.skills_sync import TARGET as SKILLS
@@ -52,8 +54,14 @@ def _workflows(root: Path) -> int:
         return 0
     # actionlint skips its shell checks without a word when it cannot find shellcheck, so that is
     # looked for here, and a missing one fails.
-    command = [program("actionlint"), "-shellcheck", program("shellcheck")]
-    return subprocess.run(command, cwd=root, check=False).returncode
+    correct = [program("actionlint"), "-shellcheck", program("shellcheck")]
+    # Offline: what it finds depends on the commit alone, not on the day.
+    safe = [program("zizmor"), "--offline", "--quiet", "--min-severity=medium", "--format=plain"]
+    done = [
+        subprocess.run(command, cwd=root, check=False).returncode
+        for command in (correct, [*safe, ".github"])
+    ]
+    return max(map(abs, done))
 
 
 def _on_covenant(gate: Callable[[Path], int]) -> Callable[[Path], int]:
@@ -101,6 +109,7 @@ GATES: dict[str, Callable[[Path], int]] = {
     "sprawl": _python(sprawl.run),
     "copies": _python(copies.run),
     "workflows": _workflows,
+    "openssf": openssf.run,
     "boundary": _on_covenant(boundary.run),
     "contracts": _on_covenant(_module("covenant", "check")),
     "versions": _on_covenant(_versions),

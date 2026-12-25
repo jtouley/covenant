@@ -60,7 +60,8 @@ that one command, so they cannot disagree. The settings stay in each repository'
 | `complexity` | a new or worsened function over 15 in cognitive complexity, compared with the merge base |
 | `sprawl` | new dead code, a test importing another test, a fixture defined twice |
 | `copies` | a new copied block (jscpd; needs Node) |
-| `workflows` | what actionlint and shellcheck find in the workflows |
+| `workflows` | what actionlint, shellcheck and zizmor find in the workflows: errors, an action not pinned to a commit, too many permissions |
+| `openssf` | a missing security policy, dependency updates, CodeQL or OpenSSF Scorecard workflow |
 | `boundary` | something built here that belongs in covenant (below) |
 | `contracts`, `versions` | `covenant check`, and a changed contract without its version bump |
 | `dead-fixtures` | a fixture no test uses; by name only, because it collects every test |

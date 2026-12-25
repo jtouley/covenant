@@ -74,6 +74,8 @@ jobs:
           uvx --from "$wheel" covenant init shop
           # This commit's wheel in place of the one on main.
           sed -i "s|^odcs-covenant = .*|odcs-covenant = { path = \"$wheel\" }|" pyproject.toml
+          # A wheel does not know its commit, which the workflows pin the actions to.
+          sed -i "s|covenant/.github/actions/\(.*\)@main|covenant/.github/actions/\1@$GITHUB_SHA|" .github/workflows/covenant.yml
           uv sync
           uv run covenant ingest shop-orders 2026-01 --file sample/2026-01.csv
           uv run covenant build

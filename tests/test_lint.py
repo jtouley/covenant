@@ -181,6 +181,41 @@ def test_a_broken_workflow_fails(repo, capfd) -> None:
     assert "SC2086" in capfd.readouterr().out  # shellcheck ran
 
 
+UNSAFE = [
+    ({"uses": "actions/checkout@v7"}, "unpinned-uses"),
+    ({"run": "echo '${{ github.event.issue.title }}'"}, "template-injection"),
+]
+
+
+@pytest.mark.parametrize(("step", "said"), UNSAFE, ids=[said for _, said in UNSAFE])
+def test_an_unsafe_workflow_fails(repo, capfd, step, said) -> None:
+    job = {"runs-on": "ubuntu-latest", "steps": [step]}
+    flow = {"on": "issues", "permissions": {}, "jobs": {"a": job}}
+    repo.write(".github/workflows/ci.yml", yaml.safe_dump(flow))
+    assert lint.run(repo.root, ["workflows"]) != 0
+    assert said in capfd.readouterr().out
+
+
+def test_the_files_scorecard_looks_for_are_asked_of_every_repository(repo, capsys) -> None:
+    assert lint.run(repo.root, ["openssf"]) == 0  # not on GitHub
+    repo.write(".github/workflows/ci.yml", "on: push\n")
+    assert lint.run(repo.root, ["openssf"]) == 1
+    said = capsys.readouterr().out
+    assert all(part in said for part in ("SECURITY.md", "dependabot", "CodeQL", "Scorecard itself"))
+    template = REPOSITORY / "src/covenant/template"
+    repo.write("SECURITY.md", (template / "SECURITY.md").read_text())
+    repo.write(".github/dependabot.yml", (template / "dependabot.yml").read_text())
+    for name in ("codeql.yml", "scorecard.yml"):
+        repo.write(f".github/workflows/{name}", (template / name).read_text())
+    assert lint.run(repo.root, ["openssf"]) == 0
+
+
+@pytest.mark.parametrize("name", ["codeql.yml", "scorecard.yml"])
+def test_a_new_project_gets_covenants_own_workflow(name) -> None:
+    ours = REPOSITORY / ".github/workflows" / name
+    assert ours.read_text() == (REPOSITORY / "src/covenant/template" / name).read_text()
+
+
 def test_every_gate_runs_and_the_failed_ones_are_named(repo, capsys) -> None:
     repo.write("src/new.py", TANGLED.replace("tangled", "other"))
     assert lint.run(repo.root, ["complexity", "workflows", "contracts", "versions"]) == 1

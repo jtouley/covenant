@@ -12,12 +12,18 @@ RENAMED = {
     "python-version": ".python-version",
     "CLAUDE.md": "CLAUDE.md",
     "workflow.yml": ".github/workflows/covenant.yml",
+    "codeql.yml": ".github/workflows/codeql.yml",
+    "scorecard.yml": ".github/workflows/scorecard.yml",
+    "dependabot.yml": ".github/dependabot.yml",
     "pre-commit-config.yaml": ".pre-commit-config.yaml",
     "jscpd.json": ".jscpd.json",
     "jscpd-baseline.json": ".jscpd-baseline.json",
 }
 # A repository often has these already; its own are kept.
 KEPT = {
+    ".github/dependabot.yml",
+    ".github/workflows/codeql.yml",
+    ".github/workflows/scorecard.yml",
     ".gitignore",
     ".jscpd-baseline.json",
     ".jscpd.json",
@@ -25,6 +31,7 @@ KEPT = {
     ".python-version",
     "CLAUDE.md",
     "README.md",
+    "SECURITY.md",
     "pyproject.toml",
 }
 
