@@ -13,8 +13,8 @@ From QuantFlux's sql_guard.py, itself ported from health-data-registry's.
 
 import json
 import math
-from collections.abc import Callable, Iterator, Mapping
-from functools import cache
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
+from functools import cache, partial
 from typing import Any
 
 import duckdb
@@ -171,7 +171,7 @@ class _Sandbox:
                 "without them"
             )
 
-    def expression(self, text: str) -> None:
+    def expression(self, text: str, grouped: Iterable[str] = ()) -> None:
         # Alone, so it cannot close the brackets the generator writes round it; and in
         # brackets, so a comment cannot swallow what follows.
         alone = _tree(self.connection, f"select {text}")
@@ -185,7 +185,12 @@ class _Sandbox:
                 name = column[0]
             if name in UNSTABLE | CLOCK:
                 raise ContractSqlRefused(f"{name} can differ between two builds")
-        self.run(sql)
+        try:
+            self.run(sql)
+        except ContractSqlRefused:
+            if not grouped:
+                raise
+            self.run(f"{sql} group by {', '.join(map(quote, grouped))}")
 
 
 def _columns(table: Table) -> dict[str, str]:
@@ -196,6 +201,14 @@ def _columns(table: Table) -> dict[str, str]:
 Found = list[tuple[str, str, Callable[["_Sandbox", str], None]]]
 
 
+def _grouped(table: Table, columns: Collection[str]) -> Callable[[_Sandbox, str], None]:
+    """Of a table with a grain, an expression may use a column of the grain beside an aggregate, for
+    its rows come in groups. Those are the columns taken as they stand."""
+    grain = table.custom("grain") or []
+    taken = [c.name for c in table.columns if c.name in grain and not c.custom("expression")]
+    return partial(_Sandbox.expression, grouped=[name for name in taken if name in columns])
+
+
 def _expressions(table: Table, source: Table) -> Iterator[tuple[dict[str, str], Found]]:
     """Each expression, with the columns it may read: the source's, then those this contract
     joins or derives higher in its list. DuckDB looks a name up in that order too, so a new
@@ -204,7 +217,7 @@ def _expressions(table: Table, source: Table) -> Iterator[tuple[dict[str, str], 
     for column in table.columns:
         text = column.custom("expression")
         if text:
-            yield columns, [(column.name, text, _Sandbox.expression)]
+            yield columns, [(column.name, text, _grouped(table, columns))]
         if text or column.custom("from"):
             columns = {column.name: column.type} | columns
     if table.custom("filter"):

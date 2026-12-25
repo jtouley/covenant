@@ -9,6 +9,7 @@ from conftest import columns, custom
 
 from covenant.contracts import ContractError
 from covenant.generate import Resolver, model_sql, raw_sql
+from covenant.guard import ContractSqlRefused
 from covenant.quality import TABLE, checks
 
 
@@ -130,6 +131,36 @@ def test_two_foreign_keys_to_one_model_are_told_apart_by_via(shop) -> None:
         "stg_orders": "('a', 1), ('b', 2)) t(order_id, amount)",
     }
     assert run(built(shop, "int_two"), rows) == [("a", 1, 2)]
+
+
+def test_a_column_of_the_grain_stands_beside_an_aggregate(shop) -> None:
+    def grain(*names: str) -> list:
+        return [*INT, ("grain", list(names))]
+
+    int_model(
+        shop, "int_numbers", grain("status"), ["status VARCHAR", "n INTEGER expression=sum(amount)"]
+    )
+    fields = [
+        "status VARCHAR",
+        "n INTEGER from=int_numbers.n",
+        "most INTEGER expression=n*max(amount)",
+    ]
+    shop.edit("contracts/models/int_numbers.odcs.yaml", keyed("status"))
+    parent = [{"to": "int_numbers.status"}]
+    shop.edit(
+        "contracts/models/int_orders.odcs.yaml",
+        lambda d: columns(d)["status"].update(relationships=parent),
+    )
+    int_model(shop, "int_most", grain("status", "n"), fields)
+    rows = {
+        "int_orders": "('a', 1), ('a', 5), ('b', 2)) t(status, amount)",
+        "int_numbers": "('a', 10), ('b', 100)) t(status, n)",
+    }
+    assert sorted(run(built(shop, "int_most"), rows)) == [("a", 10, 50), ("b", 100, 200)]
+    fields[2] = "most INTEGER expression=amount*max(amount)"
+    int_model(shop, "int_most", grain("status", "n"), fields)
+    with pytest.raises(ContractSqlRefused, match="amount.* must appear in the GROUP BY"):
+        shop.generate()
 
 
 def test_a_small_group_is_left_out_of_a_derived_output(shop) -> None:
