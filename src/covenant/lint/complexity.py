@@ -1,7 +1,7 @@
 """Cognitive complexity: a new or worsened function stays at or under LIMIT.
 
-complexipy matches a function by path and name, so a moved file or a renamed function counts as new.
-What was over the limit before the gate came in is let be until someone touches it. A function that
+What was over the limit before the gate came in is let be until someone makes it worse, and so is a
+function that only moved to another file or got another name. A function that
 `# complexipy: ignore` hides is not counted. That can be right, so the gate passes and names it.
 """
 

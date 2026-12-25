@@ -1,5 +1,6 @@
 # The versions every repository on covenant gets are raised here, so one pull request moves them all.
-# A release waits a week, so its problems surface first; security updates do not wait.
+# A release waits a week before Dependabot raises it, so its problems surface first; security updates do not wait. `uv lock`
+# run by hand waits for nothing.
 version: 2
 updates:
   - package-ecosystem: github-actions
