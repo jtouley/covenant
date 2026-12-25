@@ -4,7 +4,7 @@
 # version bump at least as large as the smallest one its most severe class lists under `bumps`. A larger one always
 # does, and a version never goes down. Before 1.0.0 a minor bump does for a major one, as in SemVer.
 #
-# A contract is compared as a tree of ODCS paths. List items are named by their `name`, `id` or `property` key, so
+# A contract is compared as a tree of ODCS paths. List items are named by their `name`, `id`, `property` or `value` key, so
 #   schema[splits].properties[symbol].customProperties[sourceField].value
 # is the publisher's field of the `symbol` column. In a pattern, `*` matches within one step (no dots), `[*]` any one list
 # item and `**` anything, dots and brackets included. Other brackets are literal.
@@ -84,6 +84,8 @@ rules:
       - "schema[*].properties[*].description"
       - "schema[*].properties[*].examples"
       - "schema[*].properties[*].businessName"
+      - "**.enum[*].label"
+      - "**.enum[*].description"
       - "**.customProperties[*].description"
       - "**.quality[*].description"
       - "**.quality[*].dimension"

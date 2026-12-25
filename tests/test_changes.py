@@ -170,6 +170,16 @@ def test_an_empty_list_is_no_list() -> None:
     assert classify(old, new, CONFIG).classes == {"rules"}
 
 
+def test_the_words_of_an_enum_value_are_metadata_and_the_value_is_not() -> None:
+    def table(*enum):
+        return {"schema": [{"name": "t", "properties": [{"name": "c", "enum": list(enum)}]}]}
+
+    old = table({"value": "a", "label": "A"}, {"value": "b", "description": "B"})
+    worded = table({"value": "b", "description": "second"}, {"value": "a", "label": "first"})
+    assert classify(old, worded, CONFIG).classes == {"metadata"}
+    assert "schema" in classify(old, table({"value": "a", "label": "A"}), CONFIG).classes
+
+
 def test_flatten_names_list_items_so_reordering_is_no_change(shop) -> None:
     doc = yaml.safe_load((shop.root / RAW).read_text())
     turned = json.loads(json.dumps(doc))

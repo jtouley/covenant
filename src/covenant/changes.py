@@ -30,7 +30,7 @@ LEVELS = ("patch", "minor", "major")
 KINDS = ("added", "removed", "changed")
 # The version itself is the bump, never a change to classify.
 IGNORED = frozenset({"version"})
-_KEYS = ("name", "id", "property")
+_KEYS = ("name", "id", "property", "value")
 _SEMVER = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
 
 
@@ -176,8 +176,8 @@ def _item_names(node: list[Any]) -> list[str] | None:
 
 
 def flatten(node: Any, prefix: str = "") -> dict[str, Any]:
-    """{ODCS path: leaf}. Lists of mappings are keyed by name, id or property
-    when each item has a distinct one."""
+    """{ODCS path: leaf}. Lists of mappings are keyed by name, id, property
+    or value when each item has a distinct one."""
     out: dict[str, Any] = {}
     if isinstance(node, Mapping):
         for k, v in node.items():
