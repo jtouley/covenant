@@ -33,7 +33,7 @@ FUNCTIONS = frozenset(
     "any_value arg_max arg_min first last bool_and bool_or string_agg row_number "
     "rank dense_rank percent_rank ntile lag lead first_value last_value "
     # lists and objects
-    "list_has_all list_has_any list_contains list_distinct list_sort list_aggregate "
+    "list_has_all list_has_any list_contains list_distinct list_sort "
     "list_count list_sum list_min list_max list_avg list_unique list_filter list_transform "
     "len array_length struct_extract list_value json_extract json_extract_string "
     "json_valid json_array_length json_type unnest "
@@ -81,15 +81,27 @@ def _tree(connection: duckdb.DuckDBPyConnection, sql: str) -> dict[str, Any]:
     return node
 
 
-def _nodes(tree: Any) -> Iterator[dict[str, Any]]:
-    stack = [tree]
+def _parts(node: dict[str, Any]) -> list[tuple[str, Any]]:
+    """The parts of a WITH: the name and the query of each."""
+    listed = (node.get("cte_map") or {}).get("map", [])
+    return [(str(part["key"]).lower(), part["value"]) for part in listed]
+
+
+def _nodes(tree: Any, tables: frozenset[str]) -> Iterator[tuple[dict[str, Any], frozenset[str]]]:
+    """Each node, with the names it may read: `tables`, and the parts of a WITH where DuckDB sees
+    them, which is after each one and never outside its query. Anywhere else the same name is
+    DuckDB's own, such as duckdb_databases or pg_settings."""
+    stack = [(tree, tables)]
     while stack:
-        node = stack.pop()
-        if isinstance(node, dict):
-            yield node
-            stack.extend(node.values())
-        elif isinstance(node, list):
-            stack.extend(node)
+        node, names = stack.pop()
+        if isinstance(node, list):
+            stack.extend((item, names) for item in node)
+        elif isinstance(node, dict):
+            for name, query in _parts(node):
+                stack.append((query, names))
+                names |= {name}
+            yield node, names
+            stack.extend((value, names) for key, value in node.items() if key != "cte_map")
 
 
 def _function_refusal(node: dict[str, Any], allowed: frozenset[str]) -> str | None:
@@ -104,7 +116,7 @@ def _function_refusal(node: dict[str, Any], allowed: frozenset[str]) -> str | No
     return None
 
 
-def _refusal(node: dict[str, Any], tables: set[str], allowed: frozenset[str]) -> str | None:
+def _refusal(node: dict[str, Any], names: frozenset[str], allowed: frozenset[str]) -> str | None:
     kind, group = str(node.get("type")), node.get("class")
     sources = [node.get("from_table")]
     if kind == "JOIN":
@@ -118,7 +130,7 @@ def _refusal(node: dict[str, Any], tables: set[str], allowed: frozenset[str]) ->
     if node.get("sample") is not None:
         return "a sample is not a repeatable read"
     qualified = node.get("schema_name") or node.get("catalog_name")
-    if kind == "BASE_TABLE" and (qualified or node["table_name"].lower() not in tables):
+    if kind == "BASE_TABLE" and (qualified or node["table_name"].lower() not in names):
         return f"it reads {node['table_name']}, not its own table"
     return _function_refusal(node, allowed) if group in ("FUNCTION", "WINDOW") else None
 
@@ -134,10 +146,17 @@ def _database() -> duckdb.DuckDBPyConnection:
 
 
 class _Sandbox:
-    """Empty tables of declared columns, on a connection that reaches nothing else."""
+    """Empty tables of declared columns, on a connection that reaches nothing else. `taken` are the
+    names that are a table's wherever they stand, as `from orders` is in a rule."""
 
-    def __init__(self, tables: Mapping[str, Mapping[str, str]], allowed: frozenset[str]) -> None:
-        self.names, self.allowed = {name.lower() for name in tables}, allowed
+    def __init__(
+        self,
+        tables: Mapping[str, Mapping[str, str]],
+        allowed: frozenset[str],
+        taken: frozenset[str] = frozenset(),
+    ) -> None:
+        self.names, self.allowed = frozenset(name.lower() for name in tables), allowed
+        self.taken = self.names | taken
         self.connection = _database().cursor()
         for name, columns in tables.items():
             listed = ", ".join(f"{quote(c)} {kind}" for c, kind in columns.items())
@@ -145,13 +164,12 @@ class _Sandbox:
 
     def check(self, sql: str) -> dict[str, Any]:
         tree = _tree(self.connection, sql)
-        parts = {
-            str(entry["key"]).lower()
-            for node in _nodes(tree)
-            for entry in (node.get("cte_map") or {}).get("map", [])
-        }
-        for node in _nodes(tree):
-            if refusal := _refusal(node, self.names | parts, self.allowed):
+        for node, names in _nodes(tree, self.names):
+            if both := self.taken & {name for name, _ in _parts(node)}:
+                raise ContractSqlRefused(
+                    f"a part of its WITH takes the name of the table {', '.join(sorted(both))}"
+                )
+            if refusal := _refusal(node, names, self.allowed):
                 raise ContractSqlRefused(refusal)
         return tree
 
@@ -178,7 +196,7 @@ class _Sandbox:
         if len(alone.get("select_list") or []) != 1:
             raise ContractSqlRefused("it is not one expression")
         sql = f"select ({text}) from {ROWS} as src"
-        for node in _nodes(self.check(sql)):
+        for node, _ in _nodes(self.check(sql), self.names):
             name = str(node.get("function_name", "")).lower()
             column = [part.lower() for part in node.get("column_names") or []]
             if len(column) == 1 and column[0] in CLOCK:
@@ -256,9 +274,7 @@ def guard(table: Table, tables: Tables, source: Table | None) -> None:
         parts += [({ROWS: columns}, found) for columns, found in _expressions(table, source)]
     for read, found in parts:
         for name, text, check_text in found:
-            if any(mark in text for mark in ("{{", "{%", "{#")):
-                raise _refused(table, name, "dbt would read it as a template")
-            sandbox = _Sandbox(read, allowed)
+            sandbox = _Sandbox(read, allowed, frozenset(tables))
             try:
                 check_text(sandbox, text)
             except ContractSqlRefused as exc:

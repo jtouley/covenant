@@ -23,6 +23,9 @@ def with_query(shop, query):
         "select count(*) from f where n < (select median(n) from f)",
         "select count(*) from {object} as o where not exists "
         "(select 1 from int_orders as i where i.order_id = o.order_id)",
+        "with a as (select amount from {object}), b as (select * from a where amount < 0) "
+        "select count(*) from b where amount < (with c as (select * from a) select avg(amount) "
+        "from c) or exists (select 1 from A)",
         "select count(*) from {object} where list_sum([amount, 1]) > 100 "
         "or len(list_filter([status], lambda s: regexp_matches(s, '[0-9]{1,2}'))) > 0",
     ],
@@ -54,7 +57,33 @@ def test_a_read_of_declared_columns_passes(shop, query) -> None:
             "table function",
         ),
         ("select max(amount) from {object}", "no number for a table with no rows"),
-        ("select count(*) from {object} where '{{ x }}' = ''", "template"),
+        ("select list_aggregate([1], 'reservoir_quantile', 0.5) from {object}", "list_aggregate"),
+        # A part of a WITH is there for what follows it, and nowhere else.
+        (
+            "select count(*) from {object}, duckdb_databases, "
+            "(with duckdb_databases as (select 1 as x) select x from duckdb_databases) as t",
+            "duckdb_databases, not its own table",
+        ),
+        (
+            "with pg_settings as (select name from pg_settings) "
+            "select count(*) from pg_settings, {object}",
+            "pg_settings, not its own table",
+        ),
+        (
+            "with a as (select sql from sqlite_master), sqlite_master as (select 1 as x) "
+            "select count(*) from a, sqlite_master, {object}",
+            "sqlite_master, not its own table",
+        ),
+        (
+            "with recursive a as (select 1 as x union all select x + 1 from a where x < 3) "
+            "select count(*) from a, {object}",
+            "RECURSIVE_CTE_NODE",
+        ),
+        # `from orders` is the table, whatever a part of that name holds.
+        (
+            "with orders as (select * from {object} where amount < 0) select count(*) from orders",
+            "takes the name of the table orders",
+        ),
     ],
 )
 def test_anything_else_is_refused(shop, query, said) -> None:
