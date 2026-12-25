@@ -463,7 +463,7 @@ def bars_table(shop: Shop) -> Table:
     return table
 
 
-def _bars(path: Path, closes: dict[int, float]) -> Path:
+def _bars(path: Path, closes: dict[int, float | None]) -> Path:
     """A warehouse whose daily bars are one symbol's, by day of January."""
     with duckdb.connect(str(path)) as con:
         con.execute("CREATE SCHEMA marts")
@@ -510,6 +510,32 @@ def test_every_kind_of_change_is_counted_once_in_however_many_passes(
     rows.add(changes, *paths, {BARS: bars_table(shop)})
     past = changes["tables"][BARS]["past"]
     assert past == {"gone": 2, "changed": 5, "pooled": False}
+
+
+NAN, INF = float("nan"), float("inf")
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "changed"),
+    [
+        (0.0, NAN, 1),  # DuckDB's answer to 0.0 / 0
+        (NAN, 0.0, 1),
+        (5.0, INF, 1),
+        (INF, -INF, 1),
+        (None, NAN, 1),
+        (NAN, NAN, 0),
+        (INF, INF, 0),
+        (1.0, 1.0 + 1e-6, 1),
+        (1.0, 1.0 + 1e-15, 0),  # the last digit of a sum depends on its order
+    ],
+)
+def test_a_double_changed_unless_it_is_the_same_or_a_last_digit_apart(
+    shop: Shop, tmp_path: Path, before: float | None, after: float | None, changed: int
+) -> None:
+    old, new = _bars(tmp_path / "old.db", {1: before}), _bars(tmp_path / "new.db", {1: after})
+    changes = _changes(1, 1)
+    rows.add(changes, old, new, {BARS: bars_table(shop)})
+    assert changes["tables"][BARS]["past"] == {"gone": 0, "changed": changed, "pooled": False}
 
 
 def test_past_rows_that_went_or_changed_are_not_hidden_by_new_ones(

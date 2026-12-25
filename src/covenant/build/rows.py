@@ -36,9 +36,14 @@ def _columns(connection: duckdb.DuckDBPyConnection, side: str, table: str) -> di
 
 
 def _differs(column: str) -> str:
+    """Two numbers that are not the same, nor both finite and a last digit apart. DuckDB answers
+    a division by zero with NaN or infinity, which no difference can be taken of."""
     a, b = f"a.{quote(column)}", f"b.{quote(column)}"
-    apart = f"abs({a} - {b}) > {TOLERANCE} * greatest(abs({a}), abs({b}))"
-    return f"(({a} IS NULL) <> ({b} IS NULL) OR coalesce({apart}, false))"
+    close = (
+        f"isfinite({a}) AND isfinite({b}) "
+        f"AND abs({a} - {b}) <= {TOLERANCE} * greatest(abs({a}), abs({b}))"
+    )
+    return f"({a} IS DISTINCT FROM {b} AND NOT coalesce({close}, false))"
 
 
 def _past(
