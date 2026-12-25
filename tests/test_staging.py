@@ -32,6 +32,12 @@ READS = [
     ("DATE", "date", {}, "epoch", None),
     ("DATE", "date", {"dateFormat": "%d/%m/%Y"}, "02/01/26", None),
     ("DATE", "date", {"dateFormat": "%d/%m/%y"}, "02/01/26", dt.date(2026, 1, 2)),
+    # A filer's slip is what the publisher sent: a rule may judge it, and it is no text to refuse.
+    ("DATE", "date", {"dateFormat": "%d-%b-%Y"}, "02-JAN-0024", dt.date(24, 1, 2)),
+    ("DATE", "date", {"dateFormat": "%Y%m%d"}, "00240102", dt.date(24, 1, 2)),
+    ("DATE", "date", {"dateFormat": "%d-%b-%Y"}, "02-JAN-024", None),
+    ("DATE", "date", {"dateFormat": "%d-%b-%Y"}, "02-JAN-0000", None),
+    ("DATE", "date", {"dateFormat": "%d/%m/%Y %H%M"}, "02/01/26 0026", None),
     ("TIMESTAMP", "timestamp", {}, "2026-01-02 10:00", dt.datetime(2026, 1, 2, 10)),
     ("TIMESTAMP", "timestamp", {}, "2026-01-02T10:00:00Z", dt.datetime(2026, 1, 2, 10)),
     ("TIMESTAMP", "timestamp", {}, "2026-01-02T10:00:00+02:00", None),

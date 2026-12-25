@@ -92,9 +92,24 @@ def _flag(raw: str, flags: Mapping[str, Sequence[object]]) -> str:
 
 
 def _date(raw: str, layout: str) -> str:
-    # strptime reads 26 as a year of %Y, and 'epoch' and 'infinity' by any layout.
+    # strptime reads 26 as a year of %Y, and 'epoch' and 'infinity' by any layout. The year 0024 is
+    # a slip of whoever wrote it, and what the publisher sent.
     day = f"CAST(try_strptime({raw}, {literal(layout)}) AS DATE)"
-    return f"CASE WHEN year({day}) BETWEEN 1000 AND 9999 AND {raw} NOT ILIKE 'epoch' THEN {day} END"
+    year = f"year({day})"
+    in_full = f"regexp_full_match({raw}, {literal(_with_a_whole_year(layout))})"
+    return (
+        f"CASE WHEN {year} BETWEEN 1 AND 9999 AND ({year} >= 1000 OR {in_full}) "
+        f"AND {raw} NOT ILIKE 'epoch' THEN {day} END"
+    )
+
+
+def _with_a_whole_year(layout: str) -> str:
+    """A pattern of text laid out so whose %Y has four digits."""
+    parts = re.split(r"(%.)", layout)
+    return "".join(
+        "[0-9]{4}" if part == "%Y" else ".+" if part.startswith("%") else re.escape(part)
+        for part in parts
+    )
 
 
 def _scalar(raw: str, kind: str, spelled: str = "") -> str:
