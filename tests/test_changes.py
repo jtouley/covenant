@@ -108,10 +108,17 @@ def test_flatten_names_list_items_so_reordering_is_no_change(shop) -> None:
     assert changes.flatten(doc)[f"{column}.customProperties[sourceField].value"] == "order_date"
 
 
-def test_the_check_compares_with_the_merge_base_not_the_tip(shop) -> None:
+@pytest.fixture
+def committed(shop):
+    """The shop as the first commit of a branch called main."""
     git(shop.root, "init", "-q", "-b", "main")
     git(shop.root, "add", ".")
     git(shop.root, "commit", "-q", "-m", "base")
+    return shop
+
+
+def test_the_check_compares_with_the_merge_base_not_the_tip(committed) -> None:
+    shop = committed
     git(shop.root, "checkout", "-q", "-b", "side")
     shop.edit(RAW, lambda d: d["description"].update(purpose="Reworded."))
     git(shop.root, "commit", "-q", "-am", "reworded on the side branch")
@@ -123,10 +130,8 @@ def test_the_check_compares_with_the_merge_base_not_the_tip(shop) -> None:
     assert check(shop.project, "side") == []
 
 
-def test_taking_in_main_is_not_blamed_for_what_main_changed(shop) -> None:
-    git(shop.root, "init", "-q", "-b", "main")
-    git(shop.root, "add", ".")
-    git(shop.root, "commit", "-q", "-m", "base")
+def test_taking_in_main_is_not_blamed_for_what_main_changed(committed) -> None:
+    shop = committed
     git(shop.root, "branch", "side")
     shop.edit(RAW, lambda d: d["description"].update(purpose="Reworded."))
     git(shop.root, "commit", "-q", "-am", "reworded on main, as nothing stopped it")
