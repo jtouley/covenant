@@ -51,10 +51,16 @@ SECRET_PARAMS: Final = OUR_KEYS | {
     "key", "token", "signature", "sig", "credential", "sessiontoken", "securitytoken"
 }  # fmt: skip
 SECRET_PREFIXES: Final = ("xamz", "xgoog", "xms", "awsaccesskey")
-# A header with such a name carries a key.
-KEY_HEADER: Final = re.compile("key|token|secret|auth|password|credential|cookie", re.IGNORECASE)
-# A shorter key is known only where it is all of a value: it may be a part of any word.
+# A header with such a name carries a key. X-Auth-Version and X-Author do not.
+KEY_HEADER: Final = re.compile(
+    "token|secret|password|credential|cookie|(key|auth|authorization)$", re.IGNORECASE
+)
+# A shorter key is known only where it stands as a word of its own, and one shorter still is no
+# key: it is the 2 of any page.
 LONG_KEY: Final = 8
+SHORT_KEY: Final = 4
+# How often a link may be encoded inside another.
+ENCODED: Final = 5
 
 # At INFO they log every URL as it is sent, with the key in its query.
 for _logger in ("httpx", "httpcore"):
@@ -120,11 +126,30 @@ def _keys(request: Request) -> Iterator[str]:
     """The value of each key a request carries: `Bearer abc` is one, and so is `abc`."""
     named = [value for name, value in request.headers.items() if KEY_HEADER.search(name)]
     for value in (*request.secret.values(), *request.keys, *named):
-        yield from {value, value.split()[-1]} if value.split() else ()
+        for key in {value, value.split()[-1]} if value.split() else ():
+            yield from _spelled(key)
+
+
+def _spelled(text: str) -> Iterator[str]:
+    """The text, and what is left of it as each encoding is taken off. A space was sent as one, or
+    was the + of a key that nobody encoded."""
+    for _ in range(ENCODED):
+        yield text
+        yield text.replace(" ", "+")
+        if (plain := unquote(text)) == text:
+            return
+        text = plain
+
+
+def _stands_in(key: str, text: str) -> bool:
+    if len(key) >= LONG_KEY:
+        return key in text
+    alone = rf"(?<![0-9A-Za-z]){re.escape(key)}(?![0-9A-Za-z])"
+    return len(key) >= SHORT_KEY and bool(re.search(alone, text))
 
 
 def _holds_key(text: str, request: Request) -> bool:
-    return any(key == text or (len(key) >= LONG_KEY and key in text) for key in _keys(request))
+    return any(_stands_in(key, said) for key in _keys(request) for said in _spelled(text))
 
 
 def _ours(request: Request, name: str, value: str) -> bool:
@@ -141,8 +166,7 @@ def requested_url(url: str, request: Request = Request()) -> str:  # noqa: B008 
     """`url` as it is sent: without a key of ours, which goes only where the catalog says. One that
     stands in the path is refused, since no address is left without it."""
     asked = _without(url, partial(_ours, request))
-    path = unquote(urlsplit(asked).path)
-    if any(_holds_key(text, request) for text in (path, *path.split("/"))):
+    if _holds_key(urlsplit(asked).path, request):
         raise FetchRefused(
             f"{urlsplit(asked).hostname} repeats the key in the path of a link, which would be "
             "recorded, so it was not asked for"

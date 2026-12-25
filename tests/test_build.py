@@ -446,6 +446,38 @@ def test_the_dbt_project_softens_no_rule_of_a_contract(built, tests_per, setting
     assert served(built) == before
 
 
+def test_settings_under_which_a_test_judges_the_same_hold_nothing(built) -> None:
+    same = {"+limit": 100, "+error_if": ">0", "+warn_if": ">= 1"}
+    built.edit("transform/dbt_project.yml", lambda d: d.update(data_tests=same))
+    built.sync()
+    land(built, HEADER + row("B1"), "2026-02")
+    before = served(built)
+    assert run.build(built.project).build_id == served(built) != before
+
+
+NEVER_FAILS = "select 0 as failures, false as should_warn, false as should_error"
+
+
+@pytest.mark.parametrize(
+    "macro",
+    [
+        "duckdb__get_test_sql(main_sql, fail_calc, warn_if, error_if, limit)",
+        "get_test_sql(main_sql, fail_calc, warn_if, error_if, limit)",
+        "default__test_not_null(model, column_name)",
+    ],
+)
+def test_a_project_puts_no_macro_in_place_of_those_dbt_tests_with(built, macro) -> None:
+    before = served(built)
+    says = NEVER_FAILS if "get_test_sql" in macro else "select 1 as x where false"
+    text = f"{{% macro {macro} %}}{says}{{% endmacro %}}"
+    built.write("transform/macros/quiet.sql", text)
+    land(built, HEADER + row("", amount="2") * 2, "2026-02")
+    name = macro.partition("(")[0]
+    with pytest.raises(BuildFailed, match=f"macros/quiet.sql puts a macro {name} in place"):
+        run.build(built.project)
+    assert served(built) == before
+
+
 def test_a_rule_the_warehouse_breaks_holds_whatever_dbt_said(again) -> None:
     def empty_rule(left):
         with duckdb.connect(str(left / "warehouse.duckdb")) as con:

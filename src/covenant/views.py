@@ -27,7 +27,16 @@ Ported from coffee-data-tracker's dbt_codegen.py.
 import re
 from typing import Any
 
-from covenant.contracts import ORDER, Column, ContractError, Table, Tables
+from covenant.changes import flatten
+from covenant.contracts import (
+    ORDER,
+    Column,
+    ContractError,
+    Table,
+    Tables,
+    refuse_calls,
+    refuse_templates,
+)
 from covenant.project import NAME, Project, read_yaml
 from covenant.sqltext import latest_row, literal, quote
 
@@ -36,11 +45,18 @@ _MODEL_KEYS = {
     *("retracted", "materialized", "materialized_why", "data_tests"),
 }
 _COLUMN_KEYS = {"name", "from", "default", "description", "data_tests"}
+_WORD = re.compile(r"\w+")
+
+
+def _var(name: Any) -> str:
+    if not _WORD.fullmatch(str(name)):
+        raise ContractError(f"{name!r} is not the name of a dbt var")
+    return f"'{{{{ var(\"{name}\") }}}}'"
 
 
 def _default(value: Any) -> str:
     if isinstance(value, dict) and set(value) == {"var"}:
-        return f"'{{{{ var(\"{value['var']}\") }}}}'"
+        return _var(value["var"])
     if isinstance(value, str | bool | int | float):
         return literal(value)
     raise ContractError(f"default {value!r}: a number, true/false, a string or {{var: <name>}}")
@@ -66,6 +82,7 @@ def _columns(spec: dict[str, Any], table: Table) -> list[dict[str, Any]]:
     names = [c["name"] for c in out]
     if not names or len(set(names)) != len(names):
         raise ContractError("columns are listed once each")
+    refuse_calls(names)
     dropped = spec.get("drop") or []
     for name in dropped:
         table.column(name)
@@ -89,6 +106,11 @@ def _order(order: list[str], table: Table) -> list[str]:
 def _check(spec: dict[str, Any], table: Table) -> None:
     if unknown := set(spec) - _MODEL_KEYS:
         raise ContractError(f"unknown keys {sorted(unknown)}")
+    refuse_templates(spec)
+    if any(re.search(r"env_var\s*\(", str(value)) for value in flatten(spec).values()):
+        raise ContractError("a view reads no environment variable, which its rows would then show")
+    if spec.get("materialized") and not _WORD.fullmatch(str(spec["materialized"])):
+        raise ContractError(f"materialized: {spec['materialized']!r} is not one of dbt's words")
     if spec.get("retracted") and not spec.get("latest"):
         raise ContractError("retracted needs latest: the latest record decides")
     if spec.get("materialized") and not spec.get("materialized_why"):
@@ -131,8 +153,7 @@ def view_sql(spec: dict[str, Any], table: Table, columns: list[dict[str, Any]], 
     lines += ["select", ",\n".join(selects), f"from {{{{ ref('{table.model_name}') }}}}"]
     where = [f"{quote(name)} is not null" for name in spec.get("not_null") or []]
     where += [
-        f"{quote(name)} = '{{{{ var(\"{var}\") }}}}'"
-        for name, var in (spec.get("match_vars") or {}).items()
+        f"{quote(name)} = {_var(var)}" for name, var in (spec.get("match_vars") or {}).items()
     ]
     if where:
         lines.append("where " + "\n  and ".join(where))

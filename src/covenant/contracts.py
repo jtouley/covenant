@@ -100,6 +100,24 @@ class ContractError(ValueError):
     """A contract this library cannot carry out as written."""
 
 
+def refuse_templates(document: Any) -> None:
+    """No text of a contract or a view is code to dbt, which would run it with the environment and
+    the files of whoever builds."""
+    # The names of fields are in the path of each value.
+    for at, value in flatten(document).items():
+        if _TEMPLATE.search(f"{at} {value}"):
+            raise ContractError(
+                f"{at}: {str(value)[:60]!r} holds {{{{, {{% or {{#, and dbt would run it as a "
+                "template. In a pattern write [{] for a bracket that stands before another"
+            )
+
+
+def refuse_calls(names: Iterable[str]) -> None:
+    """dbt calls a column's name that looks like a call, without any brackets."""
+    if called := [name for name in names if _CALL.fullmatch(name)]:
+        raise ContractError(f"dbt would call the column name {called[0]!r}; rename it")
+
+
 def _customs(holder: Mapping[str, Any]) -> dict[str, Any]:
     listed = holder.get("customProperties") or []
     found = {c["property"]: c.get("value") for c in listed}
@@ -570,18 +588,8 @@ class Table:
                     raise ContractError(f"{column.name}: no {name}")
 
     def _check_texts(self) -> None:
-        """No text of the contract is code to dbt, which would run it with the environment and the
-        files of whoever builds."""
-        document = {**self.contract, "schema": [self.doc], "file": self.relative_path}
-        # The names of fields are in the path of each value.
-        for at, value in flatten(document).items():
-            if _TEMPLATE.search(f"{at} {value}"):
-                raise ContractError(
-                    f"{at}: {str(value)[:60]!r} holds {{{{, {{% or {{#, and dbt would run it as a "
-                    "template. In a pattern write [{] for a bracket that stands before another"
-                )
-        if called := [c.name for c in self.columns if _CALL.fullmatch(c.name)]:
-            raise ContractError(f"dbt would call the column name {called[0]!r}; rename it")
+        refuse_templates({**self.contract, "schema": [self.doc], "file": self.relative_path})
+        refuse_calls(c.name for c in self.columns)
 
     def _check_one_table(self) -> None:
         names = {self.id, self.contract_id, self.path.name.removesuffix(".odcs.yaml")}

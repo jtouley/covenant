@@ -156,6 +156,18 @@ def test_a_view_of_the_latest_rows_names_the_key_it_may_lack(shop) -> None:
         ("table: orders", "table: nope", "no contract has a table nope"),
         ("stg_open_orders:", "stg_orders:", "a name no contract has"),
         ("    drop:", "    dorp: 1\n    drop:", "unknown keys"),
+        # dbt runs each of these with the environment of whoever builds.
+        ("Orders still open", "see {{ env_var('SHOP_KEY') }}", "run it as a template"),
+        ("from: order_id", "from: order_id, description: '{% raw %}'", "run it as a template"),
+        ("default: placed", "default: '{{ 1 }}'", "run it as a template"),
+        ("default: placed", "default: {var: 'x\") ~ env_var(\"SHOP_KEY'}", "environment variable"),
+        ("default: placed", "default: {var: 'x\") ~ (\"y'}", "not the name of a dbt var"),
+        ("name: id", "name: var('x')", "dbt would call the column name"),
+        (
+            "    drop:",
+            "    materialized: \"table', x='y\"\n    materialized_why: w\n    drop:",
+            "not one of dbt's words",
+        ),
     ],
 )
 def test_a_view_that_leaves_a_question_open_is_refused(shop, old, new, said) -> None:

@@ -14,9 +14,11 @@ is neither a file nor a JSON API gets an adapter type of your own: list its modu
 
 A key's environment variable is named in the catalog. covenant never records its value in a URL, a header or an error. A
 response is stored as sent, so a publisher that repeats your key in one puts it in the lake. A URL is recorded without
-any parameter that looks like a key. It is requested without those that can only be one, such as `api_key` or `password`: name
-yours under `query_env` or `headers_env`. `key`, `token` and a signature are sent as they stand, since they may name a file, a
-place in a list or a link the publisher signed.
+any parameter that looks like a key. It is requested without those that can only be one, such as `api_key` or
+`password`: name yours under `query_env` or `headers_env`, which is known however a link spells it. `key`, `token` and a
+signature are sent as they stand, since they may name a file, a place in a list or a link the publisher signed. covenant
+quiets the loggers `httpx` and `httpcore`, which write whole addresses: a program that turns them up again logs its
+keys.
 
 covenant does not read a site's `robots.txt`: whoever adds a source checks it, with the terms.
 

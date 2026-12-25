@@ -27,6 +27,7 @@ log, rollback and build diff are coffee-data-tracker's quality.py.
 """
 
 import json
+import re
 from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
@@ -44,6 +45,10 @@ BUILT_TYPES = ("model", "seed", "snapshot")
 TEST_TYPES = ("test", "unit_test")
 # dbt's flags that build the models without their rows, and what the tests then judged.
 PARTIAL = {"empty": "no rows", "sample": "a part of the rows"}
+# The packages dbt brings, and what a project may replace of them though a test reads it: where a
+# table goes.
+DBTS_OWN = ("dbt", "dbt_duckdb")
+OWN_NAMES = re.compile("generate_(schema|alias|database)_name")
 # What dbt's settings of a test are where nothing changes what it judges. Those of a test
 # covenant wrote are these, and the severity its contract gives it.
 UNTOUCHED: Mapping[str, Any] = {
@@ -53,6 +58,8 @@ UNTOUCHED: Mapping[str, Any] = {
     "warn_if": "!= 0",
     "error_if": "!= 0",
 }
+# Other words for "any broken row".
+ANY_ROW = re.compile(r"\s*(!=\s*0|<>\s*0|>\s*0|>=\s*1)\s*")
 
 
 # -------------------------------------------------------------------- the gate
@@ -183,6 +190,15 @@ def _undeclared(
     verdict.rule_errors += [_no_result(name, "disabled in the dbt project") for name in off]
 
 
+def _judges(setting: str, value: Any) -> Any:
+    """What a setting has a test judge: a broken row is one of 100 at most as of all."""
+    if setting == "limit" and isinstance(value, int) and value > 0:
+        return UNTOUCHED["limit"]
+    if setting in ("warn_if", "error_if") and ANY_ROW.fullmatch(str(value)):
+        return UNTOUCHED[setting]
+    return value
+
+
 def _changed(
     nodes: Mapping[str, Any], models: Collection[str], expected: Mapping[str, str]
 ) -> list[str]:
@@ -199,13 +215,44 @@ def _changed(
         given["severity"] = str(config.get("severity", "error")).lower()
         asked = {**UNTOUCHED, "severity": expected.get(name, "error")}
         for setting in given:
-            if given[setting] != asked[setting]:
+            if _judges(setting, given[setting]) != asked[setting]:
                 found.setdefault(f"{setting}: {given[setting]}", []).append(name)
     return [
         f"the dbt project changes what {len(names)} of its contracts' tests judge, with {setting} "
         f"({', '.join(sorted(names)[:3])}{', ...' if len(names) > 3 else ''}). A rule is changed "
         "in its contract"
         for setting, names in found.items()
+    ]
+
+
+def _replaced(manifest: Mapping[str, Any]) -> list[str]:
+    """The macros that dbt runs a test with and the project has put its own in place of: a rule
+    would then judge what they say."""
+
+    def plain(name: str) -> str:
+        # duckdb__x and default__x are what dbt calls for x.
+        name = re.sub("^(duckdb|default)__", "", name)
+        return re.sub("^(materialization_.+)_(duckdb|default)$", r"\1", name)
+
+    macros = manifest.get("macros") or {}
+    shipped = {uid for uid in macros if uid.split(".")[1] in DBTS_OWN}
+    todo = [uid for uid in macros if plain(uid.split(".")[2]) == "materialization_test"]
+    for node in (manifest.get("nodes") or {}).values():
+        if node.get("resource_type") == "test":
+            todo += (node.get("depends_on") or {}).get("macros") or []
+    reached: set[str] = set()
+    while todo:
+        if (uid := todo.pop()) in macros and uid not in reached:
+            reached.add(uid)
+            todo += (macros[uid].get("depends_on") or {}).get("macros") or []
+    # dbt has no macro of these two names, and calls one that stands there.
+    names = {plain(uid.split(".")[2]) for uid in reached} | {"ref", "source"}
+    judged = names & ({plain(uid.split(".")[2]) for uid in shipped} | {"ref", "source"})
+    return [
+        f"{macros[uid].get('original_file_path') or uid} puts a macro {uid.split('.')[2]} in place "
+        "of the one dbt runs the tests with. Take it out"
+        for uid in sorted(macros.keys() - shipped)
+        if plain(uid.split(".")[2]) in judged and not OWN_NAMES.fullmatch(plain(uid.split(".")[2]))
     ]
 
 
@@ -235,7 +282,7 @@ def judge(
         _sort_result(verdict, row, nodes.get(str(row.get("unique_id", ""))) or {})
     _unreached(verdict, nodes, {str(row.get("unique_id", "")) for row in rows})
     _undeclared(verdict, manifest, models, expected)
-    verdict.incomplete += _changed(nodes, models, expected)
+    verdict.incomplete += _changed(nodes, models, expected) + _replaced(manifest)
     if not rows:
         verdict.incomplete.append("dbt's run record lists nothing built or tested")
     flags = results.get("args") or {}

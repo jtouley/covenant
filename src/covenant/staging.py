@@ -93,22 +93,23 @@ def _flag(raw: str, flags: Mapping[str, Sequence[object]]) -> str:
 
 def _date(raw: str, layout: str) -> str:
     # strptime reads 26 as a year of %Y, and 'epoch' and 'infinity' by any layout. The year 0024 is
-    # a slip of whoever wrote it, and what the publisher sent.
+    # a slip of whoever wrote it, and what the publisher sent: four digits, where the year goes.
     day = f"CAST(try_strptime({raw}, {literal(layout)}) AS DATE)"
     year = f"year({day})"
-    in_full = f"regexp_full_match({raw}, {literal(_with_a_whole_year(layout))})"
+    written = f"regexp_extract({raw}, {literal(_with_a_whole_year(layout))}, 1)"
     return (
-        f"CASE WHEN {year} BETWEEN 1 AND 9999 AND ({year} >= 1000 OR {in_full}) "
+        f"CASE WHEN {year} BETWEEN 1 AND 9999 "
+        f"AND ({year} >= 1000 OR {written} = lpad(CAST({year} AS VARCHAR), 4, '0')) "
         f"AND {raw} NOT ILIKE 'epoch' THEN {day} END"
     )
 
 
 def _with_a_whole_year(layout: str) -> str:
-    """A pattern of text laid out so whose %Y has four digits."""
+    """A pattern of text laid out so whose %Y has four digits, which are its group."""
     parts = re.split(r"(%.)", layout)
-    return "".join(
-        "[0-9]{4}" if part == "%Y" else ".+" if part.startswith("%") else re.escape(part)
-        for part in parts
+    read = {"%Y": "([0-9]{4})"} | {f"%{one}": "[0-9]{1,2}" for one in "dmyHIMS"}
+    return "^{}$".format(
+        "".join(read.get(part, ".+") if part.startswith("%") else re.escape(part) for part in parts)
     )
 
 

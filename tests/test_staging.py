@@ -38,6 +38,13 @@ READS = [
     ("DATE", "date", {"dateFormat": "%d-%b-%Y"}, "02-JAN-024", None),
     ("DATE", "date", {"dateFormat": "%d-%b-%Y"}, "02-JAN-0000", None),
     ("DATE", "date", {"dateFormat": "%d/%m/%Y %H%M"}, "02/01/26 0026", None),
+    ("DATE", "date", {"dateFormat": "%d%m%Y"}, "020126", None),
+    ("DATE", "date", {"dateFormat": "%d%m%Y"}, "02010024", dt.date(24, 1, 2)),
+    # 10, 09 and 99, though 0999 stands at its end and 0099 in it.
+    ("DATE", "date", {"dateFormat": "%d%m%Y"}, "100999", None),
+    ("DATE", "date", {"dateFormat": "%d%Y%m"}, "02002401", dt.date(24, 1, 2)),
+    ("DATE", "date", {"dateFormat": "%d/%m/%Y"}, "2/1/0024", dt.date(24, 1, 2)),
+    ("DATE", "date", {"dateFormat": "%d/%m/%Y"}, "2/1/24", None),
     ("TIMESTAMP", "timestamp", {}, "2026-01-02 10:00", dt.datetime(2026, 1, 2, 10)),
     ("TIMESTAMP", "timestamp", {}, "2026-01-02T10:00:00Z", dt.datetime(2026, 1, 2, 10)),
     ("TIMESTAMP", "timestamp", {}, "2026-01-02T10:00:00+02:00", None),

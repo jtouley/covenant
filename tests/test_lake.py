@@ -11,6 +11,7 @@ from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta, timezone
 from decimal import Decimal
 from email.utils import format_datetime
+from urllib.parse import quote
 
 import duckdb
 import httpx
@@ -1071,6 +1072,46 @@ def test_a_header_key_a_link_repeats_is_not_recorded(
     assert all(r.headers[header] == sent and KEY not in str(r.url) for r in seen)
     print(refused.value, *status.lines(shop.project, date(2026, 2, 1)))
     holds_no_key(ctx.lake, capsys.readouterr(), first)
+
+
+@pytest.mark.parametrize("key", ["inv+ented/0123456789+ab==", "a%41b%2Bcdefgh", "abc123"])
+@pytest.mark.parametrize("encoded", [0, 1, 2, 3])
+@pytest.mark.parametrize("link", ["?p=2&user_key={}", "?p=2&next=v1.{}.x", "/{}/2"])
+def test_a_key_is_known_however_a_link_spells_it(
+    shop, no_pause, capsys, key, encoded, link
+) -> None:
+    api(shop, next={"link": "next"}, headers_env={"X-Client": "SHOP_KEY"})
+    said = key
+    for _ in range(encoded):
+        said = quote(said, safe="")
+    first = page([1], next=f"{URL}{link.format(said)}")
+    ctx, seen = given(shop, SHOP_KEY=key), list[httpx.Request]()
+    with pytest.raises((FetchRefused, ingest.Refused)) as refused:
+        ingest.load(ctx, {"period": "snapshot"}, client({URL: first, f"{URL}?p=2": 500}, seen))
+    printed = capsys.readouterr()
+    kept = ctx.lake / "raw" / hashlib.sha256(first).hexdigest()
+    texts = [p.read_text() for p in ctx.lake.rglob("*") if p.is_file() and p != kept]
+    texts += [printed.out, printed.err, str(refused.value), *(str(r.url) for r in seen)]
+    assert not [text for text in texts if key in text or said in text]
+
+
+@pytest.mark.parametrize(
+    "asked",
+    [
+        {"headers": {"X-Auth-Version": "2"}},
+        {"headers": {"X-Author": "orders"}},
+        {"headers": {"X-Auth-Version": "2026-01-01"}},
+        {"headers_env": {"X-Page-Format": "SHOP_FORMAT"}},
+    ],
+    ids=str,
+)
+def test_a_header_that_is_no_key_takes_nothing_from_a_link(shop, no_pause, asked) -> None:
+    api(shop, next={"link": "next"}, query_env={"appid": "SHOP_KEY"}, **asked)
+    ctx = given(shop, SHOP_KEY=KEY, SHOP_FORMAT="2")
+    later = "/2/orders?page=2&list=orders&since=2026-01-01"
+    first = page([1], next=f"{URL}{later}")
+    answers = {f"{URL}?appid={KEY}": first, f"{URL}{later}&appid={KEY}": page([2])}
+    assert ingest.load(ctx, {"period": "snapshot"}, client(answers)).records == 2
 
 
 def test_an_index_page_lists_the_files(shop, no_pause) -> None:
