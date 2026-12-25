@@ -2,6 +2,7 @@
 build. test_release.py has the gate's own cases, on run records made by hand."""
 
 import json
+import re
 import shutil
 import sys
 from datetime import UTC, datetime
@@ -113,9 +114,14 @@ HEADER = b"order_id,order_date,status,amount,updated_at\n"
 def test_bad_data_is_never_served(built, bad, said) -> None:
     before = served(built)
     land(built, HEADER + row("B0") + bad, "2026-02")
-    with pytest.raises(BuildFailed, match="LATEST is unchanged") as failed:
+    with pytest.raises(BuildFailed, match=f"{before} is still served") as failed:
         run.build(built.project)
     assert served(built) == before and said in str(failed.value)
+    # The contract's words come first, dbt's after, then what to do about the file.
+    lines = str(failed.value).splitlines()
+    assert lines[1].startswith("  orders.") and lines[-2].startswith("  New: shop-orders 2026-02.")
+    (version,) = re.findall(r"--reject (\S+) --reason", lines[-2])
+    assert (built.project.lake() / f"manifests/shop-orders/{version}.json").is_file()
     (record,) = (built.project.lake() / "builds").glob("*/failure.json")
     assert said in json.dumps(json.loads(record.read_text())["verdict"])
 

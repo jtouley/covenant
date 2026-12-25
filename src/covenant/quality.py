@@ -401,7 +401,9 @@ def _promises(table: Table, tables: Tables) -> list[Check]:
         ]
         if column.logical in ("integer", "number") and outside:
             query = f"select count(*) from {TABLE} where {' or '.join(outside)}"
-            ask(f"between_{name}", query, f"Every {name} is inside the contract's bounds.", name)
+            bounds = (("at least", low), ("at most", high))
+            said = " and ".join(f"{word} {at}" for word, at in bounds if at is not None)
+            ask(f"between_{name}", query, f"Every {name} is {said}.", name)
         found += _references(table, column, tables)
     return found
 
@@ -499,7 +501,9 @@ def built(tables: Tables) -> list[Table]:
     return [t for t in tables.values() if t.folder is not None]
 
 
-def measure(warehouse: Path, tables: Tables) -> dict[str, float | None]:
+def measure(
+    warehouse: Path, tables: Tables, promises: bool | None = None
+) -> dict[str, float | None]:
     """Each check's value on a built warehouse, None where its model is missing."""
     import duckdb
 
@@ -509,7 +513,7 @@ def measure(warehouse: Path, tables: Tables) -> dict[str, float | None]:
     known = relations(tables)
     with duckdb.connect(str(warehouse), read_only=True) as connection:
         for table in built(tables):
-            for check in checks(table, tables):
+            for check in checks(table, tables, promises):
                 try:
                     sql = check.sql({**known, TABLE: relation(table)})
                     row = connection.execute(sql).fetchone()
@@ -566,14 +570,29 @@ def unreadable(warehouse: Path, table: Table) -> list[str]:
     ]
 
 
+def _broken_promises(tables: Tables, warehouse: Path) -> list[str]:
+    """The columns' promises a refused build breaks. dbt's own generic tests ask them, and name
+    them in dbt's words; these are the contract's."""
+    values = measure(warehouse, tables, promises=True)
+    lines = []
+    for table in built(tables):
+        told = {check.name for check in checks(table, tables)}
+        for check in checks(table, tables, promises=True):
+            value = values.get(check.test_name)
+            if check.name not in told and value:
+                broken = f"{value:g} {'breaks' if value == 1 else 'break'} this."
+                lines.append(f"{table.id}.{check.name}: {check.description} {broken}")
+    return lines
+
+
 def failures(quality: list[QualityResult], tables: Tables, warehouse: Path) -> list[str]:
     """The rules that held a build, one line each. release.judge names every node."""
-    lines = []
+    lines = _broken_promises(tables, warehouse)
     for r in quality:
         if r.status not in HELD:
             continue
         said = {
-            "fail": f"{r.value}, needs {r.condition}",
+            "fail": f"{r.value:g}, needs {r.condition}" if r.value is not None else "broken",
             "error": "could not run or returned no number, so nothing was judged",
             "not_evaluated": f"no row has a value in {r.column}, so nothing was judged",
         }[r.status]

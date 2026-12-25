@@ -133,6 +133,12 @@ def test_a_project_may_hold_one_table_to_a_contract(shop) -> None:
         _ = shop.tables
 
 
+def test_a_file_that_is_no_yaml_is_named_with_its_line(shop) -> None:
+    shop.write("covenant.yaml", "version: 1\nname: [shop\nlayers:\n")
+    with pytest.raises(ValueError, match=r"covenant\.yaml is not valid YAML, line 3"):
+        shop.project  # noqa: B018
+
+
 def test_config_typos_are_refused(shop) -> None:
     shop.edit("covenant.yaml", lambda d: d.update(layerz={}))
     with pytest.raises(ValueError, match="layerz"):

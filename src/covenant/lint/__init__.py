@@ -55,8 +55,10 @@ def _workflows(root: Path) -> int:
     # actionlint skips its shell checks without a word when it cannot find shellcheck, so that is
     # looked for here, and a missing one fails.
     correct = [program("actionlint"), "-shellcheck", program("shellcheck")]
-    # Offline: what it finds depends on the commit alone, not on the day.
-    safe = [program("zizmor"), "--offline", "--quiet", "--min-severity=medium", "--format=plain"]
+    # Offline: what it finds depends on the commit alone, not on the day. The default persona lets
+    # `permissions: write-all` pass; the pedantic one does not, and below low there is only style.
+    safe = [program("zizmor"), "--offline", "--quiet", "--format=plain"]
+    safe += ["--persona=pedantic", "--min-severity=low"]
     done = [
         subprocess.run(command, cwd=root, check=False).returncode
         for command in (correct, [*safe, ".github"])

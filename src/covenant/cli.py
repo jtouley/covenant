@@ -212,10 +212,10 @@ def _build(args: argparse.Namespace) -> int:
         manifest = build(project, rebuild=args.rebuild, accept_shrink=accept)
     except BuildHeld as exc:
         show(exc.build_id)
-        _say([f"Build held: {exc}"])
+        _say([f"Held: {exc}"])
         return 1
     except BuildFailed as exc:
-        _say([f"Build failed: {exc}"])
+        _say([f"Refused: {exc}"])
         return 1
     show(manifest.build_id)
     print(f"Built {manifest.build_id}; output digest {(manifest.outputs or {}).get('sha256')}")

@@ -1,0 +1,73 @@
+# One library for several repositories
+
+covenant exists because four repositories had each grown their own copy of this:
+[QuantFlux](https://github.com/jtouley/QuantFlux), [wine-registry](https://github.com/jtouley/wine-registry),
+[coffee-data-tracker](https://github.com/jtouley/coffee-data-tracker) and
+[health-data-registry](https://github.com/jtouley/health-data-registry). [migrating.md](migrating.md) says how
+one moves over and how far each has got.
+
+## The same versions
+
+covenant's `pyproject.toml` is the one place the versions are chosen, and every repository on it gets the same ones:
+
+- **The engines**, with covenant itself: DuckDB 2.0.1, dbt-core 1.12.8, dbt-duckdb 1.12.0, pyarrow 27.0.0, Python 3.13.
+- **The tools**, with the extra `odcs-covenant[dev]`: ruff, mypy, pytest and its plugins, pre-commit, complexipy, vulture,
+  actionlint, shellcheck and zizmor.
+
+A project lists none of these itself. `covenant check` fails if one of its engines differs, naming both versions and the
+fix. The package is `odcs-covenant`, installed from Git; it is not on PyPI. `uv lock --upgrade-package odcs-covenant` moves
+a project to the newest; change the commit of covenant's actions in `.github/workflows/` to match. An existing project adds:
+
+```toml
+dependencies = ["odcs-covenant"]
+
+[tool.uv]
+exclude-dependencies = ["dbt-core-experimental-parser"]
+
+[tool.uv.sources]
+odcs-covenant = { git = "https://github.com/jtouley/covenant" }
+```
+
+## The same checks
+
+`covenant lint` holds the code checks that the four repositories each had some of. The commit hook and CI run that one
+command, so they cannot disagree. The hook adds `--fix`, which lets ruff correct what it can.
+
+| Gate | Fails on |
+| --- | --- |
+| `lock` | a `uv.lock` that does not match `pyproject.toml` |
+| `ruff`, `format`, `types` | what ruff and mypy find |
+| `complexity` | a new or worsened function over 15 in cognitive complexity, compared with the merge base |
+| `sprawl` | new dead code, a test importing another test, a fixture defined twice |
+| `copies` | a new copied block (jscpd; needs Node) |
+| `workflows` | what actionlint, shellcheck and zizmor find: errors, an action not pinned to a commit, too many permissions |
+| `openssf` | a missing security policy, dependency updates, CodeQL or OpenSSF Scorecard workflow |
+| `boundary` | something built here that belongs in covenant (below) |
+| `contracts`, `versions` | `covenant check`, and a changed contract without its version bump |
+| `dead-fixtures` | a fixture no test uses. Runs only when named, because it collects every test |
+
+Settings stay in each repository's `pyproject.toml` and `.jscpd.json`. Old findings can sit in `.sprawl-baseline.json` and
+`.jscpd-baseline.json`, which only shrink: `covenant lint --fix` drops what is fixed, and adding to them takes
+`--accept-new`. covenant's own are empty.
+
+## Build with it, not onto it
+
+What only one repository needs stays there: its contracts, its config, its own SQL, and an adapter type or source model
+for a publisher nobody else reads. Anything a second repository could want is
+[an issue here](https://github.com/jtouley/covenant/issues/new/choose), not code there. The `boundary` gate fails a
+repository that
+
+- imports a covenant module that isn't public (the list is in [`boundary.py`](../src/covenant/lint/boundary.py)), or patches
+  one;
+- finds contract files, runs dbt, or defines a generic dbt test itself.
+
+Where the work can't wait, `covenant.yaml` lists the file with the issue that will replace it:
+
+```yaml
+workarounds:
+  transform/macros/primes.sql: {issue: 7, reason: no contract rule for primes yet, kinds: [rules]}
+```
+
+An entry without an issue number is refused, and so is one that no longer excuses anything. The gate reads code and doesn't
+run it, so it catches drift, not someone set on getting round it. Tests are left alone. It blocks a merge only where the
+repository's CI check is a required one.

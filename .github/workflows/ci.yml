@@ -59,8 +59,12 @@ jobs:
 
   # The package as a new project meets it: installed from the wheel, not the checkout.
   quick-start:
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -73,15 +77,18 @@ jobs:
           wheel="$(echo "$RUNNER_TEMP"/dist/*.whl)"
           uvx --from "$wheel" covenant init shop
           # This commit's wheel in place of the one on main.
-          sed -i "s|^odcs-covenant = .*|odcs-covenant = { path = \"$wheel\" }|" pyproject.toml
+          sed -i.bak "s|^odcs-covenant = .*|odcs-covenant = { path = \"$wheel\" }|" pyproject.toml && rm pyproject.toml.bak
           # A wheel does not know its commit, which the workflows pin the actions to.
-          sed -i "s|covenant/.github/actions/\(.*\)@main|covenant/.github/actions/\1@$GITHUB_SHA|" .github/workflows/covenant.yml
+          sed -i.bak "s|covenant/.github/actions/\(.*\)@main|covenant/.github/actions/\1@$GITHUB_SHA|" .github/workflows/covenant.yml && rm .github/workflows/covenant.yml.bak
           uv sync
           uv run covenant ingest shop-orders 2026-01 --file sample/2026-01.csv
           uv run covenant build
           # A new project passes its own hooks as written.
           git add -A
           uv run pre-commit run --all-files --show-diff-on-failure
+      # The other jobs test on Linux.
+      - if: runner.os == 'macOS'
+        run: uv run --no-sync pytest -q -n auto
 
   # The one check to require. always(): GitHub counts a skipped required check as passed.
   result:

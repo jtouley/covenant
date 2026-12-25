@@ -308,4 +308,8 @@ class Project:
 
 
 def read_yaml(path: Path) -> Any:
-    return yaml.load(path.read_text(encoding="utf-8"), Loader=_LOADER)  # noqa: S506 - a safe one
+    try:
+        return yaml.load(path.read_text(encoding="utf-8"), Loader=_LOADER)  # noqa: S506 - a safe one
+    except yaml.MarkedYAMLError as exc:
+        at = f", line {exc.problem_mark.line + 1}" if exc.problem_mark else ""
+        raise ValueError(f"{path} is not valid YAML{at}: {exc.problem}") from None

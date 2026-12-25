@@ -1,0 +1,18 @@
+# Commands
+
+Run each with `uv run`; `--help` has the options.
+
+| | |
+| --- | --- |
+| `covenant init NAME` | start a project in this folder; overwrites nothing |
+| `covenant draft` | print a first contract from a publisher's CSVW metadata, to review |
+| `covenant generate` | write the dbt files from the contracts |
+| `covenant check` | versions, contracts, catalog, layers, products, generated files and skills all agree |
+| `covenant versions --base REF` | every changed contract has the version bump its change needs |
+| `covenant skills --write` | install or update the [odcs-skills](https://github.com/jtouley/odcs-skills) for coding agents |
+| `covenant lint` | the [code checks](repositories.md#the-same-checks) |
+| `covenant ingest SOURCE` | fetch what is missing; `PERIOD --file F` for one fetched by hand |
+| `covenant build`, `diff`, `rollback` | build and serve, compare two builds, go back |
+| `covenant gate --target DIR` | judge a dbt run you made yourself; it serves nothing and logs nothing |
+| `covenant push`, `pull` | keep the lake in private datasets off this machine |
+| `covenant status` | what is held, missing and served |

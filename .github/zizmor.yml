@@ -1,0 +1,4 @@
+# Settings of zizmor, which `covenant lint workflows` runs.
+rules:
+  self-repository:
+    disable: true # it asks for `$/...`, which actionlint 1.7.12 refuses

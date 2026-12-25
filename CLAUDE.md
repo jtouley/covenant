@@ -22,6 +22,17 @@ One library for contract-driven ELT, used by several repositories. A change here
 10. **Gates live in `covenant/lint`,** not in a workflow or a hook, so every repository gets them. The two
    baselines here stay empty: fix the finding.
 
+## How covenant writes
+
+The README is the front door: under 600 words, one idea, one real refusal, a start that works. Everything else goes in
+`docs/`. What the tool prints follows the same rules, since a refusal is what people see most.
+
+- Say what happens, in the contract's own words: `Every amount is at least 0. 1 breaks this.`, then dbt's name for it.
+- Refuse plainly, and say what still works and what to do. No apology, no exclamation mark, no emoji.
+- No claim without its number or its command. Name what covenant is not for.
+- The name is lower case. The mark is one sheet cut into two halves that fit, as deeds once were so that each half
+  proved the other: here the contract and the data. One colour, no slogan on it, no vows, seals or handshakes.
+
 ## Before a push
 
     uv run pre-commit run --all-files                     # every gate but dead-fixtures, which CI runs

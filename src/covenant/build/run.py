@@ -63,6 +63,9 @@ PINNED_ID = r"build-[0-9a-f]{64}"
 # It is still read, compared and served again.
 BUILD_ID = rf"^([0-9]{{8}}T[0-9]{{6}}Z-[0-9a-f]{{12}}|{PINNED_ID})$"
 
+# How many new files a refusal names; a first build of a long history has hundreds.
+NEW_FILES_SHOWN = 5
+
 
 class BuildFailed(RuntimeError):
     pass
@@ -168,6 +171,25 @@ class _Inputs:
     built_at: datetime
 
 
+def _new_files(given: _Inputs, served: str | None) -> list[str]:
+    """The files the served build did not read, each with the command that sets it aside."""
+    held = read_manifest(given.lake, served).inputs if served else {}
+    known = {load.dataset_version for loads in held.values() for load in loads}
+    new = [
+        (source, load)
+        for source, loads in given.inputs.items()
+        for load in loads
+        if load.dataset_version not in known
+    ]
+    lines = [
+        f"New: {source} {load.period}. If it is a bad file: "
+        f"covenant ingest {source} --reject {load.dataset_version} --reason WHY"
+        for source, load in new[:NEW_FILES_SHOWN]
+    ]
+    more = len(new) - len(lines)
+    return [*lines, f"New: {more} more file(s)"] if more else lines
+
+
 def _run(directory: Path, given: _Inputs) -> BuildManifest:
     """Run dbt in `directory` and judge it. A pass writes manifest.json; a
     failure writes failure.json and raises BuildFailed."""
@@ -194,11 +216,18 @@ def _run(directory: Path, given: _Inputs) -> BuildManifest:
             "verdict": verdict.record(),
             "quality": quality_json,
         }
-        why = [verdict.reason(), *failures(quality, tables, warehouse)]
+        why = [*failures(quality, tables, warehouse), f"dbt: {verdict.reason()}"]
         _write_json(directory / "failure.json", {**record, "why": why})
+        served = release.latest_id(directory.parent)
         raise BuildFailed(
-            f"the build failed; LATEST is unchanged. {'; '.join(why)}. "
-            f"Record: {directory / 'failure.json'}; logs: {directory / 'logs'}"
+            "\n  ".join(
+                [
+                    f"{f'{served} is still served' if served else 'nothing is served yet'}.",
+                    *why,
+                    *_new_files(given, served),
+                    f"Record: {directory / 'failure.json'}",
+                ]
+            )
         )
     manifest = BuildManifest(
         build_id=build_id,
@@ -327,7 +356,7 @@ def build(
         project.checkout or project.root, git=git, adapters=project.config.adapters
     )
     if code["commit"] is None:
-        print("WARNING: no git checkout, so the build records no commit", file=sys.stderr)
+        print("No git commit found here, so the build records none", file=sys.stderr)
     pinned = build_manifest.pin(project, inputs, code=code)
     build_id = build_manifest.build_id_of(pinned)
     directory = lake / "builds" / build_id

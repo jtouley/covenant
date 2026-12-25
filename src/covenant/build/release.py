@@ -80,8 +80,9 @@ class Verdict:
             (self.skipped, "model(s) or rule(s) skipped after a failure"),
         ):
             if items:
-                names = ", ".join(i["node"] for i in items)
-                parts.append(f"{len(items)} {what} ({names})")
+                # What was skipped did nothing wrong: failure.json lists it.
+                names = "" if items is self.skipped else ", ".join(i["node"] for i in items)
+                parts.append(f"{len(items)} {what}{names and f' ({names})'}")
         return "; ".join(parts)
 
     def record(self) -> dict[str, Any]:

@@ -1,0 +1,68 @@
+# Sources
+
+`covenant ingest SOURCE` loads every period not yet held. Where a source's files have names and no pattern (`period: item`),
+say which: `--list` prints what the publisher's index lists, `--new` fetches those not yet held, or name them.
+`covenant ingest SOURCE PERIOD --file F` takes a file you fetched by hand through the same checks.
+
+A source is HTTPS on one host, at most 32 MiB a response unless its entry raises `max_bytes` (2 GiB is the most). One that
+is neither a file nor a JSON API gets an adapter type of your own: list its module under `adapters:` in `covenant.yaml`.
+
+A key's environment variable is named in the catalog. covenant never records its value in a URL, a header or an error. A
+response is stored as sent, so a publisher that repeats your key in one puts it in the lake.
+
+## Formats
+
+CSV, TSV, JSON lines, Parquet or JSON; `zip: true` reads any but JSON from a zip archive. For delimited files, `delimiter`, `quoted`, `encoding`
+and `skip_lines` say how one is written. For a file that is not quite a table:
+
+| Setting | For |
+| --- | --- |
+| `one_table: true` | an archive whose single file has a new name each time |
+| `row_count_line: 'Trailer record count ([0-9]+)'` | a line under the rows that counts them. A file with another count is refused |
+| `text_field: DESCRIPTION` | a delimiter inside unquoted free text. The surplus ones become spaces |
+
+The last two need `quoted: false`. The file in the lake stays as sent.
+
+## Publishers' terms
+
+`terms:` records what you read, and whether a copy may be kept:
+
+```yaml
+terms:
+  read_on: 2026-12-25
+  may_store: false
+  basis: ["https://example.com/terms: no part may be stored or archived."]
+```
+
+With `may_store: false` covenant fetches nothing, takes in no file and backs none up. `covenant status` names the source and
+says so if a copy is still in the lake.
+
+## When a file is bad
+
+Files are saved before they are checked, so nothing is lost when a check is wrong.
+
+- **Refused at the door.** A load that lacks a contracted field, holds no rows, or has under half the rows of its period's
+  accepted copy is named, and no build reads it. `covenant ingest SOURCE --reparse LOAD` checks it again from disk;
+  `--accept-drop WHY` takes a smaller one.
+- **Refused by the build.** A value that breaks a rule is found when dbt runs, and [the build](builds.md) is refused.
+- **Set aside by you.** `covenant ingest SOURCE --reject VERSION --reason WHY` hides an accepted file, and `--restore VERSION
+  --reason WHY` brings it back. Do this after a rollback: a new build would read the bad file again.
+
+## A source read without a build
+
+A tool may need an index the moment it is published. `judged: true` in the entry accepts a load only if it passes every error
+rule of its contracts, and refuses one that ends before the copy held. The tool then reads the same typed table that was
+judged:
+
+```python
+from covenant.lake.store import held_at
+from covenant.lake.typed import typed
+
+entry = held_at(
+    context.lake, "stress-index", as_of
+)  # what was held then, less what was set aside by then
+with typed(context, entry) as con:
+    rows = con.execute("select day, value from staging.stg_stress_index order by day").fetchall()
+```
+
+Its rules may read its own tables and the seeds under `references:`, nothing a build makes.
