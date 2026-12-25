@@ -15,6 +15,8 @@ from covenant.lake import store
 from covenant.lake.sources import AdapterType, register
 from covenant.project import Project
 
+FOLDER = ROOT / "dbt"
+
 class Mine:
     def __init__(self):
         self.kind = store.VERSION_PATTERN
@@ -35,6 +37,7 @@ FOUND = [
     ("from covenant.build import run\nsetattr(run, 'build', None)", "patches", "on run"),
     ("list(root.glob('contracts/*.odcs.yaml'))", "contracts", "looks for contract files"),
     ("subprocess.run(['dbt', 'build'])", "dbt", "names the dbt command"),
+    ("run([sys.executable, '-m', 'dbt.cli.main', 'build'])", "dbt", "names the dbt command"),
     ("from dbt.cli.main import dbtRunner", "dbt", "imports dbt.cli.main"),
 ]
 

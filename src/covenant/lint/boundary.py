@@ -99,8 +99,11 @@ def _set_attributes(tree: ast.AST) -> Iterator[tuple[int, ast.expr]]:
 
 
 def _texts(tree: ast.AST) -> Iterator[tuple[int, str]]:
-    """The strings the code uses; docstrings only talk about things."""
+    """The strings the code uses. Docstrings only talk, and `root / "dbt"` is a folder."""
     talk = {id(node.value) for node in ast.walk(tree) if isinstance(node, ast.Expr)}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
+            talk.add(id(node.right))
     for node in ast.walk(tree):
         if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in talk:
             yield node.lineno, node.value
@@ -118,7 +121,9 @@ def in_python(text: str) -> Iterator[Finding]:
     for line, said in _texts(tree):
         if _CONTRACT_FILE in said:
             yield "contracts", f"line {line} looks for contract files"
-        elif said == "dbt":
+        elif said == "dbt" or said.startswith(
+            "dbt.cli"
+        ):  # the command, or `python -m dbt.cli.main`
             yield "dbt", f"line {line} names the dbt command"
 
 
