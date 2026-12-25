@@ -1,0 +1,54 @@
+apiVersion: v3.2.0
+kind: DataContract
+id: orders
+name: Orders as the shop exports them
+version: 1.0.0
+status: active
+description:
+  purpose: Every change of every order's status, as exported.
+  usage: Read int_orders for one row per order.
+  limitations: Synthetic sample data.
+customProperties:
+- {property: catalogSource, value: shop-orders}
+- {property: member, value: file}
+schema:
+- name: orders
+  physicalType: table
+  description: One row per order and change of status.
+  properties:
+  - name: order_id
+    physicalType: VARCHAR
+    logicalType: string
+    required: true
+    primaryKey: true
+    primaryKeyPosition: 1
+    description: The shop's order number.
+  - name: updated_at
+    physicalType: TIMESTAMP
+    logicalType: timestamp
+    required: true
+    primaryKey: true
+    primaryKeyPosition: 2
+    description: When the order took this status, UTC.
+  - name: ordered_on
+    physicalType: DATE
+    logicalType: date
+    required: true
+    description: The day the order was placed.
+    customProperties:
+    - {property: sourceField, value: order_date}
+  - name: status
+    physicalType: VARCHAR
+    logicalType: string
+    required: true
+    description: Where the order stands.
+    enum:
+    - {value: placed, description: Paid and not yet sent.}
+    - {value: shipped, description: Sent to the customer.}
+    - {value: cancelled, description: Refunded in full.}
+  - name: amount
+    physicalType: DECIMAL(18, 2)
+    logicalType: number
+    required: true
+    description: What the customer paid, in dollars.
+    logicalTypeOptions: {minimum: 0}

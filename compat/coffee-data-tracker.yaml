@@ -1,0 +1,35 @@
+version: 1
+name: coffeedata
+contracts: ["contracts/internal/*.odcs.yaml"]
+dbt: dbt
+raw: {dir: base, schema: null, prefix: base_, read: typed, macro: lake, cast: false}
+views: dbt/staging.yml
+views_dir: staging/generated
+handwritten: allow
+enum_severity: error
+custom_properties: [audience, consumers, docsFingerprint, interfaceFingerprint, lakeGlob, producer]
+# Written by the project and read by its own code, not by a base model.
+exclude_tables:
+  - job_manifests
+  - run_completeness
+  - release_changes
+  - product_decisions
+  - mart_flags
+  - eval_prefilter
+  - eval_prefilter_summary
+  - screen_scores
+  - screen_verdict_batches
+  - usage_events
+  - verdict_batches
+layers:
+  staging: {dir: staging}
+  intermediate: {dir: intermediate}
+  marts: {dir: marts}
+  public: {dir: public}
+views_layer: staging
+# Its marts are described in dbt's own YAML and in contracts/public-catalog.odcs.yaml so far.
+contracted_layers: []
+layer_exceptions:
+  int_current_catalog: "reads the mart dim_coffee"
+  mart_flags: "reads the public models it reports on"
+  release_changes: "compares the public models with the last release's"

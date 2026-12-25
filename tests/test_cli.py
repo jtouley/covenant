@@ -1,0 +1,56 @@
+"""The commands: what each prints and the status it ends with."""
+
+import json
+
+import pytest
+
+from covenant.cli import main
+
+
+def run(shop, *args):
+    return main(["--root", str(shop.root), *args])
+
+
+def test_init_never_overwrites(shop, capsys, tmp_path) -> None:
+    with pytest.raises((SystemExit, ValueError)) as refused:
+        raise SystemExit(run(shop, "init", "shop"))
+    assert refused.value.args[0] != 0
+    (tmp_path / "new/transform").mkdir(parents=True)
+    (tmp_path / "new/transform/profiles.yml").write_text("mine")
+    with pytest.raises((SystemExit, ValueError)):
+        raise SystemExit(main(["--root", str(tmp_path / "new"), "init", "new"]))
+    assert (tmp_path / "new/transform/profiles.yml").read_text() == "mine"
+    assert not (tmp_path / "new/covenant.yaml").exists()
+
+
+def test_init_keeps_a_repositorys_own_readme(tmp_path) -> None:
+    (tmp_path / "README.md").write_text("mine")
+    assert main(["--root", str(tmp_path), "init", "new"]) == 0
+    assert (tmp_path / "README.md").read_text() == "mine"
+    assert (tmp_path / ".gitignore").exists() and "__NAME__" not in "".join(
+        p.read_text() for p in tmp_path.rglob("*.y*ml")
+    )
+
+
+def test_check_finds_drift_and_generate_mends_it(shop, capsys) -> None:
+    assert run(shop, "check") == 0
+    path = shop.root / "transform/models/intermediate/int_orders.sql"
+    text = path.read_text()
+    path.write_text(text + "--")
+    assert run(shop, "check") == 1
+    assert run(shop, "generate", "--check") == 1
+    assert run(shop, "generate") == 0 and path.read_text() == text
+    assert run(shop, "check") == 0
+
+
+def test_a_file_by_hand_then_status(shop, capsys) -> None:
+    file = str(shop.root / "sample/2026-01.csv")
+    assert run(shop, "ingest", "shop-orders", "2026-01", "--file", file) == 0
+    assert json.loads(capsys.readouterr().out)["records"] == 73
+    assert run(shop, "status") == 0
+    out = capsys.readouterr().out
+    assert "1 period(s) held" in out and "no build" in out.lower()
+
+
+def test_a_project_that_runs_dbt_itself_is_judged_by_the_gate(shop, tmp_path, capsys) -> None:
+    assert run(shop, "gate", "--target", str(tmp_path / "none")) == 1

@@ -1,0 +1,21 @@
+apiVersion: v3.2.0
+kind: DataContract
+id: int_orders
+name: Orders as they stand now
+version: 1.0.0
+status: active
+description:
+  purpose: One row per order, with its latest status.
+customProperties:
+- {property: layer, value: intermediate}
+- {property: source, value: stg_orders}
+- {property: latest, value: {key: [order_id], order: [updated_at desc]}}
+schema:
+- name: int_orders
+  physicalType: table
+  description: The latest row of each order.
+  properties:
+  - {name: order_id, physicalType: VARCHAR, logicalType: string, required: true, primaryKey: true, primaryKeyPosition: 1, description: The shop's order number.}
+  - {name: ordered_on, physicalType: DATE, logicalType: date, required: true, description: The day the order was placed.}
+  - {name: status, physicalType: VARCHAR, logicalType: string, required: true, description: Where the order stands.}
+  - {name: amount, physicalType: "DECIMAL(18, 2)", logicalType: number, required: true, description: "What the customer paid, in dollars."}

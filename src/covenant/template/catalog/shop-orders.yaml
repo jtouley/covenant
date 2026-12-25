@@ -1,0 +1,12 @@
+# A made-up source. Point endpoint_template at a real one, or load files by hand with
+#   covenant ingest shop-orders 2026-01 --file sample/2026-01.csv
+id: shop-orders
+title: Orders exported by the shop, one file a month
+endpoint_template: https://example.com/exports/orders-{period}.csv
+adapter: file
+source:
+  format: csv
+  period: month
+  since: 2026-01-01
+caveats:
+  - An order appears once for each change of its status.

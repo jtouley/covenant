@@ -1,0 +1,198 @@
+"""The source catalog, and the adapter types that read its entries.
+
+Each `<catalog>/<id>.yaml` declares one source: where it is, how it is read, and what its
+publisher allows. Five fields are needed; a project keeps any others of its own under `meta`.
+
+    id: noaa-stations
+    title: Weather stations
+    endpoint_template: https://example.org/stations/{period}.csv
+    adapter: file
+    source: {format: csv, period: year, since: 2020-01-01}
+
+`source:` holds the adapter type's own settings. Two types are built in (covenant.adapters):
+`file` and `json_api`. A project registers more by listing its modules under `adapters:` in
+covenant.yaml; a new kind of source is a registered AdapterType, never a branch on a name.
+
+From QuantFlux's registry.py; the registration is health-data-registry's.
+"""
+
+import os
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
+from datetime import date
+from importlib import import_module
+from pathlib import Path
+from typing import Annotated, Any, Literal
+
+from pydantic import Field, HttpUrl, SerializeAsAny, WithJsonSchema, model_validator
+
+from covenant.contracts import Table, Tables
+from covenant.lake.store import Load, RawFetch
+from covenant.project import Ingest, Project, Strict, read_yaml
+
+BUILT_IN = ("covenant.adapters.file", "covenant.adapters.json_api")
+USER_AGENT_ENV = "COVENANT_USER_AGENT"
+
+Scope = dict[str, str]  # what one load asks for: a period, and whatever else its type needs
+Get = Callable[[str], RawFetch]
+
+
+class Request(Strict):
+    """What every request of a source carries besides its URL.
+
+    `secret` holds query parameters added to the request only, never recorded.
+    """
+
+    headers: dict[str, str] = {}
+    secret: dict[str, str] = {}
+
+
+@dataclass(frozen=True)
+class Asked:
+    """What a run was asked for on the command line."""
+
+    items: tuple[str, ...] = ()
+    start: date | None = None
+    end: date | None = None
+
+
+@dataclass(frozen=True)
+class Context:
+    """What an adapter type is given: one source, its contract tables, and the lake."""
+
+    lake: Path
+    source: "Source"
+    tables: tuple[Table, ...] = ()
+    ingest: Ingest = field(default_factory=Ingest)
+    env: Mapping[str, str] = field(default_factory=lambda: os.environ)
+
+    @property
+    def config(self) -> Any:
+        """The source's own settings, as its adapter type's config model."""
+        return self.source.source
+
+    def headers(self) -> dict[str, str]:
+        """What every request says, whichever type sends it. The agent may name a contact, so it
+        can come from the environment and stay out of a public repository."""
+        agent = self.env.get(USER_AGENT_ENV) or self.ingest.user_agent
+        return {"User-Agent": agent, "Accept-Encoding": "identity"}
+
+
+def _nothing_missing(_context: Context, _until: date) -> list[str]:
+    return []
+
+
+@dataclass(frozen=True)
+class AdapterType:
+    """One adapter type: its settings, and how a load is fetched, then accepted."""
+
+    name: str
+    config_model: type[Strict]
+    # The loads a run is asked for, as scopes. Each holds at least a period.
+    jobs: Callable[[Context, Asked], list[Scope]]
+    # Fetch every response of one load. Reads a page only to find the next.
+    pages: Callable[[Context, Scope, Get], list[RawFetch]]
+    # Check one load's saved responses, then write its manifest (accept.accept_load does both).
+    accept: Callable[[Context, Scope, list[RawFetch]], Load]
+    # Headers and keys, from the environment. Refuses a missing required one.
+    request: Callable[[Context], Request]
+    # How many responses one load is, where that is known before the first.
+    expected: Callable[["Source"], int | None] = lambda _source: None
+    # The periods up to a day that the lake should hold and does not, where the type can tell.
+    missing: Callable[[Context, date], list[str]] = _nothing_missing
+    # The periods the publisher's index lists, where the type has one.
+    listing: Callable[[Context, Get], list[str]] | None = None
+
+
+TYPES: dict[str, AdapterType] = {}
+
+
+def register(kind: AdapterType) -> AdapterType:
+    held = TYPES.get(kind.name)
+    if held is not None and held.pages.__module__ != kind.pages.__module__:
+        raise ValueError(f"adapter type {kind.name} is registered twice")
+    TYPES[kind.name] = kind
+    return kind
+
+
+def _types() -> dict[str, AdapterType]:
+    for module in BUILT_IN:
+        import_module(module)
+    return TYPES
+
+
+class Source(Strict):
+    id: str = Field(pattern=r"^[a-z][a-z0-9_-]+$")
+    title: str = Field(min_length=1)
+    endpoint_template: str
+    adapter: str
+    # The adapter type's own settings, checked by its config model.
+    source: Annotated[SerializeAsAny[Strict], WithJsonSchema({"type": "object"})]
+    # The one host requests go to; read from the endpoint.
+    host: str = ""
+    source_url: HttpUrl | None = None
+    license_url: HttpUrl | None = None
+    access: Literal["public", "private"] = "public"
+    max_bytes: int = Field(default=32 * 1024 * 1024, gt=0, le=2 * 1024 * 1024 * 1024)
+    max_seconds: int = Field(default=60, gt=0, le=3600)
+    requests_per_second: float = Field(default=1, gt=0, le=10)
+    # Seconds between requests, on top of requests_per_second, for limits counted per minute.
+    min_interval_seconds: float = Field(default=0, ge=0, le=120)
+    # A period that is loaded again at least this often, in days (`covenant status`).
+    refresh_days: int | None = Field(default=None, gt=0)
+    caveats: tuple[str, ...] = ()
+    # Whatever else the project records about the source. The library does not read it.
+    meta: dict[str, Any] = {}
+
+    @model_validator(mode="before")
+    @classmethod
+    def read_source_block(cls, data: Any) -> Any:
+        if not isinstance(data, Mapping):
+            return data
+        kind = _types().get(str(data.get("adapter")))
+        if kind is None:
+            raise ValueError(f"No adapter type is named {data.get('adapter')!r}")
+        block = data.get("source") or {}
+        if not isinstance(block, kind.config_model):
+            block = kind.config_model.model_validate(block)
+        host = data.get("host") or HttpUrl(str(data.get("endpoint_template"))).host
+        return {**data, "source": block, "host": host}
+
+    @model_validator(mode="after")
+    def validate_endpoint(self) -> "Source":
+        endpoint = HttpUrl(self.endpoint_template)
+        if endpoint.scheme != "https" or endpoint.host != self.host:
+            raise ValueError("Endpoint must use HTTPS and match the declared host")
+        if endpoint.username or endpoint.password or endpoint.port != 443:
+            raise ValueError("Endpoint must use standard HTTPS without credentials")
+        return self
+
+
+def adapter_type(source: Source) -> AdapterType:
+    return _types()[source.adapter]
+
+
+def load_catalog(project: Project) -> dict[str, Source]:
+    if project.config.catalog is None:
+        raise ValueError("covenant.yaml names no catalog folder")
+    project.load_adapters()
+    sources: dict[str, Source] = {}
+    for path in sorted((project.root / project.config.catalog).glob("*.yaml")):
+        try:
+            source = Source.model_validate(read_yaml(path))
+        except ValueError as exc:
+            raise ValueError(f"{project.relative(path)}: {exc}") from exc
+        if path.stem != source.id:
+            raise ValueError(f"Catalog filename does not match source ID: {path.name}")
+        sources[source.id] = source
+    if not sources:
+        raise ValueError(f"No source is declared in {project.config.catalog}/")
+    return sources
+
+
+def context(project: Project, source: Source, tables: Tables, lake: Path | None = None) -> Context:
+    """What the source's adapter type needs, with the raw contracts that read the source."""
+    reads = tuple(
+        t for t in tables.values() if t.reads_text and t.custom("catalogSource") == source.id
+    )
+    return Context(lake or project.lake(), source, reads, project.config.ingest)

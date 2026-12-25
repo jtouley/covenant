@@ -1,0 +1,212 @@
+"""covenant.yaml: what one repository's project is made of.
+
+Everything that differs between two repositories using this library is here or in their
+contracts, never a branch in the library. Unknown keys are refused, so a typo is an error.
+"""
+
+import os
+from importlib import import_module
+from pathlib import Path
+from typing import Annotated, Any, Literal
+
+import yaml
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+CONFIG_FILE = "covenant.yaml"
+NAME = r"^[a-z][a-z0-9_]*$"
+Materialized = Literal["view", "table"]
+Share = Annotated[float, Field(gt=0, lt=1)]
+
+
+class Strict(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+class RawLayer(Strict):
+    """How the models over raw tables (one per raw contract table) are written."""
+
+    # null: contract only. The tables are declared and checked, and the project loads them itself.
+    dir: str | None = "staging"
+    schema_: str | None = Field(default="staging", alias="schema")
+    prefix: str = "stg_"
+    # text: every field arrives as the publisher's text and is typed here, with TRY_CAST.
+    # typed: the files already carry types (Parquet written by the project itself).
+    read: Literal["text", "typed"] = "text"
+    # With `typed`, the dbt macro that gives a table's relation: {{ <macro>('<table>') }}.
+    macro: str | None = None
+    # Set, the generated schema file gives each model this and its schema. Unset, dbt_project.yml
+    # decides both, and its schema must be the one named here.
+    materialized: Materialized | None = None
+    # With `typed`, cast each column to its contract's type instead of taking it as it is.
+    cast: bool = True
+
+    @model_validator(mode="after")
+    def reader(self) -> "RawLayer":
+        if (self.read == "typed") != (self.macro is not None):
+            raise ValueError("raw.macro goes with read: typed, and only with it")
+        return self
+
+
+class ModelLayer(Strict):
+    """A layer of model contracts. `dir: null` is contract only: dbt builds nothing for it."""
+
+    dir: str | None
+    schema_: str | None = Field(default=None, alias="schema")
+    prefix: str = ""
+    materialized: Materialized | None = None
+    # Whether hand-written models here may read the lake, as a second staging layer does.
+    reads_lake: bool = False
+
+
+class Reference(Strict):
+    """A dbt model or seed a quality rule may read as {<name>}, such as a calendar."""
+
+    model: str = Field(pattern=NAME)
+    schema_: str = Field(alias="schema")
+    columns: dict[str, str] = Field(min_length=1)
+
+
+class Crawl(Strict):
+    """How a load saves its place and goes on."""
+
+    time_limit_s: float = Field(default=18000, gt=0)
+    # Bounded: how often a publisher is asked again, and how soon.
+    retry_waits_s: list[Annotated[float, Field(ge=60, le=3600)]] = Field(
+        default=[300, 900], max_length=3
+    )
+    resume_within_s: float = Field(default=3600, gt=0, le=86400)
+
+
+class Ingest(Strict):
+    crawl: Crawl = Crawl()
+    # The least share of the accepted copy's rows a new load of its period may hold.
+    row_drop_refuse_fraction: Share = 0.5
+    user_agent: str = "covenant"
+
+
+class Build(Strict):
+    # A served table that loses more than this share of its rows waits for the owner.
+    shrink_limit: Share = 0.01
+    # The layers whose tables are served, so guarded against shrinking.
+    served_layers: list[str] = ["marts"]
+    memory_limit: str = Field(default="6GB", pattern=r"^[0-9]+(MB|GB)$")
+    # Other folders whose files decide what a build is, such as a semantic layer.
+    pinned: list[str] = []
+
+
+class Config(Strict):
+    version: Literal[1]
+    name: str = Field(pattern=NAME)
+    contracts: list[str] = ["contracts/*.odcs.yaml", "contracts/models/*.odcs.yaml"]
+    dbt: str = "transform"
+    products: str | None = None
+    catalog: str | None = None
+    # A file of configured views (views.py), and the folder of models/ they are written to.
+    views: str | None = None
+    views_dir: str = "staging/generated"
+    # The layer the views belong to; unset, the raw one.
+    views_layer: str | None = None
+    lake: str = "lake"
+    raw: RawLayer = RawLayer()
+    layers: dict[str, ModelLayer] = {
+        "intermediate": ModelLayer(dir="intermediate", schema="intermediate"),
+        "marts": ModelLayer(dir="marts", schema="marts"),
+    }
+    # Whether a model may read only its own layer and earlier ones (layers.py). `off` is for a
+    # project on its way in.
+    layering: Literal["enforce", "off"] = "enforce"
+    # A model that may break the layering for now, and why. One that breaks nothing is refused.
+    layer_exceptions: dict[str, Annotated[str, Field(min_length=10)]] = {}
+    # Layers whose every model has a contract; unset, the served ones.
+    contracted_layers: list[str] | None = None
+    # Contract tables this project's dbt does not read.
+    exclude_tables: list[str] = []
+    # customProperties the project's own code reads. Any other unknown one is refused.
+    custom_properties: list[str] = []
+    # Whether a hand-written file may stand beside the generated ones in a layer's folder. A
+    # model whose contract names no `source` is hand-written either way.
+    handwritten: Literal["refuse", "allow"] = "refuse"
+    references: dict[str, Reference] = {}
+    # More DuckDB functions contract SQL may call. None may read a file, a URL or the catalog.
+    sql_functions: list[str] = []
+    # Severity of the generated check that a column holds only its enum's values.
+    enum_severity: Literal["error", "warning"] = "warning"
+    # Modules that register this project's own adapter types when imported.
+    adapters: list[str] = []
+    ingest: Ingest = Ingest()
+    build: Build = Build()
+
+    @model_validator(mode="after")
+    def layers_named(self) -> "Config":
+        if "raw" in self.layers:
+            raise ValueError("the raw layer is configured under raw:, not layers:")
+        unknown = set(self.build.served_layers) - set(self.layers)
+        if unknown and "build" in self.model_fields_set:
+            raise ValueError(f"build.served_layers names no layer: {', '.join(sorted(unknown))}")
+        named = {self.views_layer or "raw", *(self.contracted_layers or [])}
+        if unknown := named - {"raw", *self.layers}:
+            raise ValueError(f"no layer is named {', '.join(sorted(unknown))}")
+        folders = [x.dir for x in (self.raw, *self.layers.values()) if x.dir]
+        if len(set(folders)) != len(folders):
+            raise ValueError("two layers share a folder")
+        return self
+
+
+class Project:
+    """A repository's root and its covenant.yaml."""
+
+    def __init__(self, root: Path, config: Config) -> None:
+        self.root = root.resolve()
+        self.config = config
+
+    @classmethod
+    def load(cls, root: Path | str = ".", config: Path | None = None) -> "Project":
+        base = Path(root).resolve()
+        path = config or base / CONFIG_FILE
+        if not path.is_file():
+            raise ValueError(f"no {CONFIG_FILE} in {base}: run this from the project's root")
+        document = yaml.safe_load(path.read_text(encoding="utf-8"))
+        project = cls(base, Config.model_validate(document))
+        project.config_path = path
+        return project
+
+    config_path: Path | None = None
+
+    @property
+    def dbt_dir(self) -> Path:
+        return self.root / self.config.dbt
+
+    @property
+    def models_dir(self) -> Path:
+        return self.dbt_dir / "models"
+
+    def contract_paths(self) -> list[Path]:
+        found: dict[Path, None] = {}
+        for pattern in self.config.contracts:
+            for path in sorted(self.root.glob(pattern)):
+                found[path] = None
+        return list(found)
+
+    def lake(self) -> Path:
+        """$COVENANT_LAKE, a full path, else the configured folder of this project."""
+        given = os.environ.get("COVENANT_LAKE")
+        if given:
+            path = Path(given).expanduser()
+            if not path.is_absolute():
+                raise ValueError("COVENANT_LAKE must be a full path")
+            return path.resolve()
+        return self.root / self.config.lake
+
+    def load_adapters(self) -> None:
+        for module in self.config.adapters:
+            import_module(module)
+
+    def relative(self, path: Path) -> str:
+        try:
+            return path.resolve().relative_to(self.root).as_posix()
+        except ValueError:
+            return path.name
+
+
+def read_yaml(path: Path) -> Any:
+    return yaml.safe_load(path.read_text(encoding="utf-8"))

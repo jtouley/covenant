@@ -1,0 +1,53 @@
+covenant
+Copyright 2026 Jason Touleyrou
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+It contains no data. The sample that `covenant init` writes is made up.
+
+-------------------------------------------------------------------------------
+Adapted from the same author's repositories
+-------------------------------------------------------------------------------
+
+quantflux             https://github.com/jtouley/quantflux             Apache-2.0
+health-data-registry  https://github.com/jtouley/health-data-registry  Apache-2.0
+wine-registry         https://github.com/jtouley/wine-registry         MIT, below
+coffee-data-tracker   https://github.com/jtouley/coffee-data-tracker   MIT, below
+
+Each module's docstring names the one it came from. The two under the MIT License:
+
+MIT License
+
+Copyright (c) 2026 Jason Touleyrou
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+-------------------------------------------------------------------------------
+Included unchanged
+-------------------------------------------------------------------------------
+
+src/covenant/skills/odcs-context and odcs-data-contracts
+    https://github.com/jtouley/odcs-skills, Apache-2.0
+    (src/covenant/skills/LICENSE-odcs-skills)
+
+src/covenant/standards/odcs-json-schema-v3.2.0.json
+    Open Data Contract Standard, https://github.com/bitol-io/open-data-contract-standard
+src/covenant/standards/odps-json-schema-v1.0.0.json
+    Open Data Product Standard, https://github.com/bitol-io/open-data-product-standard
+    Both are Bitol projects of the LF AI & Data Foundation, Apache-2.0.

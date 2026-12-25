@@ -1,0 +1,289 @@
+"""Builds with real dbt: what is served, what is held, and that the same inputs give the same
+build. The gate's own cases, on run records made by hand, are at the end."""
+
+import json
+import shutil
+from datetime import UTC, datetime
+
+import duckdb
+import pytest
+from conftest import Shop
+
+from covenant.build import release, run
+from covenant.build.run import BuildFailed, BuildHeld
+from covenant.lake import ingest, store
+from covenant.lake.sources import context, load_catalog
+
+
+def land(shop: Shop, content: bytes, period: str = "2026-01"):
+    path = shop.root / "by-hand.csv"
+    path.write_bytes(content)
+    project = shop.project
+    ctx = context(project, load_catalog(project)["shop-orders"], shop.tables)
+    entry = ingest.load_file(ctx, period, path)
+    path.unlink()
+    return entry
+
+
+def served(shop: Shop) -> str | None:
+    return release.latest_id(shop.project.lake() / "builds")
+
+
+def ask(shop: Shop, sql: str):
+    _, warehouse = run.latest_build(shop.project.lake())
+    with duckdb.connect(str(warehouse), read_only=True) as con:
+        return con.execute(sql).fetchall()
+
+
+@pytest.fixture(scope="module")
+def built_once(template, tmp_path_factory):
+    root = tmp_path_factory.mktemp("built") / "shop"
+    shutil.copytree(template, root)
+    shop = Shop(root)
+    land(shop, shop.sample)
+    run.build(shop.project, now=datetime(2026, 2, 2, tzinfo=UTC))
+    return root
+
+
+@pytest.fixture
+def built(built_once, tmp_path, monkeypatch):
+    for name in ("COVENANT_LAKE", "COVENANT_BUILD_PIN", "COVENANT_PROJECT"):
+        monkeypatch.delenv(name, raising=False)
+    shutil.copytree(built_once, tmp_path / "shop")
+    return Shop(tmp_path / "shop")
+
+
+def test_each_layer_lands_in_its_schema_with_the_right_numbers(built) -> None:
+    found = ask(built, "select table_schema, table_name from information_schema.tables")
+    layers = {"staging": "stg_orders", "intermediate": "int_orders", "marts": "fct_daily_sales"}
+    assert set(layers.items()) <= set(found)
+    latest, standing = {}, {}
+    for line in built.sample.decode().splitlines()[1:]:
+        order, day, status, amount, at = line.split(",")
+        if at >= latest.get(order, ("",))[0]:
+            latest[order] = (at, day, status, amount)
+    for _, day, status, amount in latest.values():
+        if status != "cancelled":
+            count, total = standing.get(day, (0, 0))
+            standing[day] = (count + 1, total + round(float(amount) * 100))
+    sql = "select ordered_on::text, orders, (sales * 100)::int from marts.fct_daily_sales"
+    rows = ask(built, sql)
+    assert {day: (n, cents) for day, n, cents in rows} == standing
+    # Every row still says which file it came from.
+    (entry,) = store.newest_per_period(built.project.lake(), "shop-orders")
+    found = ask(built, "select distinct _snapshot_id, _raw_sha256, _period from staging.stg_orders")
+    assert found == [(entry.dataset_version, entry.raw_sha256, "2026-01")]
+
+
+def test_every_rule_ran_and_the_manifest_holds_its_result(built) -> None:
+    manifest, _ = run.latest_build(built.project.lake())
+    assert {r.status for r in manifest.quality} == {"pass"}
+    assert "sales_match_orders" in {r.rule for r in manifest.quality}
+    assert set(manifest.contracts) == {"orders", "int_orders", "fct_daily_sales"}
+    assert {"staging.stg_orders", "marts.fct_daily_sales"} <= set(manifest.outputs["tables"])
+
+
+def test_the_same_inputs_are_the_same_build_and_rebuild_to_the_same_tables(built) -> None:
+    before = served(built)
+    assert run.build(built.project).build_id == before
+    assert run.build(built.project, rebuild=True).build_id == before
+    log = release.serving_log(built.project.lake() / "builds")
+    assert [e["action"] for e in log] == ["serve"]
+
+
+def row(order, day="2026-02-03", status="placed", amount="5.00"):
+    return f"{order},{day},{status},{amount},{day} 10:00:00\n".encode()
+
+
+HEADER = b"order_id,order_date,status,amount,updated_at\n"
+
+
+@pytest.mark.parametrize(
+    ("bad", "said"),
+    [
+        (row("B1", amount="-5.00"), "amount"),
+        (row("B1", amount="n/a"), "amount"),
+        (row("B1", day="03/02/2026"), "ordered_on"),
+        (row("B1") + row("B1"), "order_id"),
+        (row(""), "order_id"),
+    ],
+    ids=["negative", "not a number", "bad date", "repeated key", "no key"],
+)
+def test_bad_data_is_never_served(built, bad, said) -> None:
+    before = served(built)
+    land(built, HEADER + row("B0") + bad, "2026-02")
+    with pytest.raises(BuildFailed, match="LATEST is unchanged") as failed:
+        run.build(built.project)
+    assert served(built) == before and said in str(failed.value)
+    (record,) = (built.project.lake() / "builds").glob("*/failure.json")
+    assert said in json.dumps(json.loads(record.read_text())["verdict"])
+
+
+@pytest.mark.parametrize("severity", ["warning", "error"])
+def test_a_value_the_enum_does_not_list_warns_or_holds_as_the_project_says(built, severity) -> None:
+    before = served(built)
+    built.edit("covenant.yaml", lambda d: d.update(enum_severity=severity))
+    built.sync()
+    land(built, HEADER + row("B1", status="lost"), "2026-02")
+    if severity == "error":
+        with pytest.raises(BuildFailed, match="status"):
+            run.build(built.project)
+        assert served(built) == before
+        return
+    manifest = run.build(built.project)
+    assert served(built) == manifest.build_id != before
+    assert [(r.status, r.value) for r in manifest.quality_for({"orders"})] == [("warn", 1)]
+
+
+def test_a_new_file_is_served_and_a_rollback_takes_it_back(built) -> None:
+    lake, first = built.project.lake(), served(built)
+    land(built, HEADER + row("B1"), "2026-02")
+    second = run.build(built.project).build_id
+    assert served(built) == second != first
+    changes = run.build_diff(built.project, built.tables, lake)
+    assert changes["inputs"]["shop-orders"]["added"] == 1
+    assert changes["tables"]["marts.fct_daily_sales"]["past"]["gone"] == 0
+    assert any("marts.fct_daily_sales: rows" in line for line in release.describe(changes))
+    run.rollback(lake, first, "February looks wrong")
+    assert served(built) == first
+    # The same inputs would give the bad build again, so it is held.
+    with pytest.raises(BuildHeld, match="rolled back: February looks wrong"):
+        run.build(built.project)
+    actions = [e["action"] for e in release.serving_log(lake / "builds")]
+    assert actions == ["serve", "serve", "rollback", "hold"]
+
+
+def test_a_mart_that_lost_days_is_held_until_the_owner_says_why(built) -> None:
+    first = served(built)
+    lines = built.sample.splitlines(keepends=True)
+    land(built, b"".join(lines[:55]))
+    with pytest.raises(BuildHeld, match="marts.fct_daily_sales lost"):
+        run.build(built.project)
+    assert served(built) == first
+    second = run.build(built.project, accept_shrink="the shop withdrew those days").build_id
+    assert served(built) == second != first
+
+
+def test_a_warehouse_changed_after_its_build_is_not_served(built) -> None:
+    _, warehouse = run.latest_build(built.project.lake())
+    warehouse.chmod(0o644)
+    with duckdb.connect(str(warehouse)) as con:
+        con.execute("delete from marts.fct_daily_sales")
+    with pytest.raises(BuildFailed, match="changed after it was built"):
+        run.build(built.project)
+
+
+def test_a_stored_file_that_changed_stops_the_build(built) -> None:
+    lake = built.project.lake()
+    entry = land(built, HEADER + row("B1"), "2026-02")
+    path = lake / "raw" / entry.raw_sha256
+    path.chmod(0o644)
+    path.write_bytes(HEADER + row("B2"))
+    before = served(built)
+    with pytest.raises((BuildFailed, ValueError)):
+        run.build(built.project)
+    assert served(built) == before
+
+
+def test_models_that_differ_from_their_contracts_are_not_built(built) -> None:
+    path = built.root / "transform/models/marts/fct_daily_sales.sql"
+    path.write_text(path.read_text().replace("count(*)", "1"))
+    with pytest.raises(BuildFailed, match="run covenant generate"):
+        run.build(built.project)
+
+
+def test_a_failed_rule_at_warning_is_served_and_recorded(built) -> None:
+    warn = {"name": "few_cancelled", "type": "sql", "severity": "warning", "mustBe": 0,
+            "query": "select count(*) from {object} where status = 'cancelled'"}  # fmt: skip
+
+    built.edit(
+        "contracts/orders.odcs.yaml",
+        lambda d: (d["schema"][0].update(quality=[warn]), d.update(version="1.1.0")),
+    )
+    built.edit("products/sales.odps.yaml", lambda d: d["inputPorts"][0].update(version="1.1.0"))
+    built.sync()
+    manifest = run.build(built.project)
+    assert served(built) == manifest.build_id
+    (warned,) = manifest.quality_for({"orders"})
+    assert (warned.rule, warned.status) == ("few_cancelled", "warn") and warned.value > 0
+
+
+# --------------------------------------------------- the gate, on records made by hand
+
+
+GOOD = [
+    ("model.shop.stg_a", "success"),
+    ("test.shop.odcs__a__key.1", "pass"),
+    ("test.shop.odcs__a__fill.2", "warn"),
+]
+EXPECTED = {"odcs__a__key", "odcs__a__fill"}
+
+
+def target(folder, results, declared=(), invocation="i", other=None):
+    folder.mkdir(exist_ok=True)
+    nodes = {
+        uid: {"resource_type": uid.split(".")[0], "name": uid.split(".")[2], "config": {}}
+        for uid in [r[0] for r in results] + list(declared)
+    }
+    record = [{"unique_id": u, "status": s, "message": None, "failures": 0} for u, s in results]
+    meta = {"invocation_id": invocation}
+    (folder / "run_results.json").write_text(json.dumps({"metadata": meta, "results": record}))
+    meta = {"invocation_id": other or invocation}
+    (folder / "manifest.json").write_text(json.dumps({"metadata": meta, "nodes": nodes}))
+    return folder
+
+
+def test_a_clean_run_passes_with_its_warnings(tmp_path) -> None:
+    verdict = release.judge(target(tmp_path, GOOD), EXPECTED)
+    assert verdict.passed and (verdict.models_built, verdict.tests_passed) == (1, 1)
+    assert [w["node"] for w in verdict.warnings] == ["odcs__a__fill"]
+
+
+@pytest.mark.parametrize(
+    ("result", "label"),
+    [
+        (("model.shop.b", "error"), "model_errors"),
+        (("model.shop.b", "skipped"), "skipped"),
+        (("test.shop.t.3", "error"), "rule_errors"),
+        (("test.shop.t.3", "fail"), "rule_failures"),
+        (("mystery.shop.x", "error"), "model_errors"),  # a kind it does not know fails closed
+    ],
+)
+def test_each_failure_is_sorted_under_its_own_label(tmp_path, result, label) -> None:
+    verdict = release.judge(target(tmp_path, [*GOOD, result]), EXPECTED)
+    assert not verdict.passed
+    assert [i["node"] for i in getattr(verdict, label)] == [result[0].split(".")[2]]
+
+
+def test_what_never_ran_is_never_a_pass(tmp_path) -> None:
+    declared = ("test.shop.has_rows.9", "model.shop.fct_b")
+    verdict = release.judge(target(tmp_path, GOOD, declared), {*EXPECTED, "odcs__a__gone"})
+    assert {i["node"] for i in verdict.rule_errors} == {"has_rows", "odcs__a__gone"}
+    assert [i["node"] for i in verdict.model_errors] == ["fct_b"]
+    assert not release.judge(tmp_path / "none", EXPECTED).passed
+    assert not release.judge(target(tmp_path, []), set()).passed
+    mixed = release.judge(target(tmp_path, GOOD, other="another run"), EXPECTED)
+    assert "different runs" in mixed.reason()
+
+
+@pytest.mark.parametrize(("rows", "held"), [(1000, 0), (990, 0), (989, 1), (0, 1)])
+def test_only_a_served_table_that_lost_over_the_limit_is_a_shrink(rows, held) -> None:
+    table = {"rows": {"old": 1000, "new": rows}}
+    changes = {
+        "contracts": {"removed": {}, "changed": {}},
+        "tables": {"marts.a": table, "staging.a": table},
+    }
+    assert len(release.shrunk(changes, 0.01, {"marts.a"})) == held
+
+
+def test_latest_moves_only_with_a_reason_in_the_log(tmp_path) -> None:
+    build_id = "build-" + "a" * 64
+    with pytest.raises(ValueError):
+        release.serve(tmp_path, build_id, reason=" ")
+    assert release.latest_id(tmp_path) is None and release.serving_log(tmp_path) == []
+
+
+def test_two_builds_of_one_lake_never_run_together(tmp_path) -> None:
+    with run._one_at_a_time(tmp_path), pytest.raises(BuildFailed, match="another build"):
+        with run._one_at_a_time(tmp_path):
+            pass

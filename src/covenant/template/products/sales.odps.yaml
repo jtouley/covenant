@@ -1,0 +1,12 @@
+apiVersion: v1.0.0
+kind: DataProduct
+id: sales
+name: Sales
+version: 1.0.0
+status: active
+description:
+  purpose: What the shop sells, by day.
+inputPorts:
+- {name: orders, version: 1.0.0, contractId: orders}
+outputPorts:
+- {name: daily-sales, version: 1.0.0, contractId: fct_daily_sales}

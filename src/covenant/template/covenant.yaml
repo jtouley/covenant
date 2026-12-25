@@ -1,0 +1,18 @@
+# The one place this project's layers are declared. covenant reads it for every command:
+# lake (bronze) -> staging -> intermediate (silver) -> marts (gold).
+version: 1
+name: __NAME__
+catalog: catalog
+products: products
+contracts: ["contracts/*.odcs.yaml", "contracts/models/*.odcs.yaml"]
+dbt: transform
+lake: lake
+raw: {dir: staging, schema: staging, prefix: stg_, materialized: table}
+layers:
+  intermediate: {dir: intermediate, schema: intermediate, prefix: int_, materialized: view}
+  marts: {dir: marts, schema: marts, materialized: table}
+# A value no enum lists: `warning` serves the build and records it, since publishers add codes;
+# `error` holds the build until the contract lists the value.
+enum_severity: warning
+build:
+  served_layers: [marts]

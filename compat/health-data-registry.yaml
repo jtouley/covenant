@@ -1,0 +1,25 @@
+# Reading and checking the contracts only: this repository's own generator does much more
+# (see docs/migrating.md), and its models are not generated here.
+version: 1
+name: health_data_registry
+contracts: ["contracts/*.odcs.yaml", "contracts/models/*.odcs.yaml"]
+raw: {dir: null}
+layering: "off"
+layers:
+  intermediate: {dir: null, schema: intermediate}
+  marts: {dir: null, schema: marts}
+  reference: {dir: null, schema: reference}
+  flag: {dir: null, schema: flags}
+custom_properties:
+  [askedAs, attribution, calendar, candidateKey, caseDefinitionYearsUnrecorded, caseDefinitions,
+   caseStatusByCondition, citation, codeList, conformedDimensions, countsDeaths,
+   countsDeathsAges, coverage, declaration, derivedBy, displayFor, evidence, flagCodes, flagFor,
+   footnoteKey, gbdCauseProposals, gbdScope, geographyBasis, idDimensions, incidenceCounterpart,
+   inlineCodes, inputs, labelCrosswalk, licence, licenceNote, licenceSource, mayBeEmpty,
+   measureMeaning, noCasesCode, noPlaceKey, notIncidence, notIncidenceLabel, noteFor,
+   openQuestions, overStoredReads, partialPlaces, percentSign, periodMarks, periodSpans,
+   periodThrough, placeKey, placeKeyNotQueued, placeKeyQueue, placeKeyWhere, places,
+   printedBeside, printedUnder, publisherSuggestedCitation, rateDenominator, rawLoad,
+   readFromCopy, redistribution, refresh, releaseStatus, renamedLabels, role, sourceModel,
+   stacks, suppression, tableShape, thousandsSeparator, tier, totalRows, unit, unnests,
+   unreliableRule, valueBands, view]

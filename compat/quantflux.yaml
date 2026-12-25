@@ -1,0 +1,9 @@
+version: 1
+name: quantflux
+products: products
+catalog: catalog
+references:
+  calendar: {model: nyse_sessions, schema: calendar, columns: {day: DATE}}
+layer_exceptions:
+  int_forward_returns: "reads the mart fct_daily_bars, not int_daily_bars, which it could"
+  int_insider_events: "reads the mart fct_insider_transactions; its columns belong in an int_ model"

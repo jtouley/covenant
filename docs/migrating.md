@@ -1,0 +1,43 @@
+# Moving a repository to covenant
+
+`compat/` holds a `covenant.yaml` for each of the four repositories, and `compat/check.py` compares what
+covenant generates with what each has committed. On each one's `main` of 25 December 2026:
+
+| Repository | Result |
+| --- | --- |
+| QuantFlux | 34 tables; all 69 generated files the same, apart from the header line, the plugin's name and one test argument |
+| wine-registry | 18 tables; 6 base models the same; all 342 enforced column types the same |
+| coffee-data-tracker | 18 tables; 18 base and 9 staging models the same; 62 `text` and `custom` rules not run |
+| health-data-registry | 277 contracts load and their SQL passes the guard; **models not generated**; 160 dbt-expectations rules not run |
+
+"The same" compares parsed SQL. It is not a build on the real lake, which has not been tried for any of
+them. Do that on a copy before the pull request merges.
+
+## The steps
+
+1. Add the dependency and copy `compat/<repository>.yaml` to `covenant.yaml`.
+2. `covenant generate --adopt` replaces the files the old generator wrote. Read the diff: it should be
+   headers and tests, not SQL.
+3. Point CI at `covenant check` and `covenant versions --base origin/main`.
+4. Delete the modules covenant replaces, and their tests.
+5. Build old and new from the same inputs and compare the tables.
+6. Clear `layer_exceptions` over time. Each names a model that skips a layer today.
+
+## Each repository
+
+**QuantFlux** first; it is the closest. covenant replaces its contract, generation, quality, guard, lake
+and build modules, about 4,800 lines. Its catalog files do not load yet: its adapter types (`massive`,
+`alpaca`, `fred`, `sec_dataset`, `https_json`) need registering with covenant, and fields covenant does not
+know move under `meta:`. covenant reads its existing load manifests. Whether it can read its existing build
+manifests is untested, so keep the old lake until the first covenant build is served.
+`quantflux_exec` is not touched.
+
+**wine-registry** and **coffee-data-tracker** load their own files, so they take contracts, generation,
+layers, versions and skills now, and keep their dbt run with `covenant gate` after it. Moving their
+fetching to `covenant ingest` is a later, separate step. coffee-data-tracker's marts have no contracts yet;
+once they do, add `marts` and `public` to `contracted_layers`.
+
+**health-data-registry** last. It can use the contract checks, the version check and the skills today. Its
+generator (about 4,800 lines) does much that covenant does not: crosswalks, footnotes and flags,
+place matching, suppression. Its 121 catalog files have their own shape. Move those one feature at a time,
+each generalised here first, and after its open pull requests on those files are merged.

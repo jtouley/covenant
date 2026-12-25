@@ -1,0 +1,27 @@
+name: Contracts
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # a contract change is compared with the merge base
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          python-version: "3.12"
+      - run: uv sync
+      - run: uv run --no-sync covenant check
+      - if: github.event_name == 'pull_request'
+        run: uv run --no-sync covenant versions --base "origin/$GITHUB_BASE_REF"
+      # The example's synthetic file, through every layer and rule.
+      - run: uv run --no-sync covenant ingest shop-orders 2026-01 --file sample/2026-01.csv
+      - run: uv run --no-sync covenant build

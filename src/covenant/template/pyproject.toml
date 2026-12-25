@@ -1,0 +1,12 @@
+[project]
+name = "__NAME__"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = ["odcs-covenant"]
+
+# uv.lock records the exact commit; `uv lock --upgrade-package odcs-covenant` takes a newer one.
+[tool.uv.sources]
+odcs-covenant = { git = "https://github.com/jtouley/covenant" }
+
+[tool.uv]
+package = false

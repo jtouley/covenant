@@ -1,0 +1,293 @@
+"""The `covenant` command.
+
+covenant init NAME             start a project here: config, a source, contracts, dbt
+covenant generate              write the dbt models, tests and macros from the contracts
+covenant check                 contracts, layers, products, generated files and skills
+covenant ingest SOURCE         bring a source's files into the lake
+covenant build                 build, test and serve the warehouse
+covenant status                what the lake holds, what is missing, what is served
+covenant versions --base REF   every changed contract carries the version bump it needs
+"""
+
+import argparse
+import json
+import sys
+from collections.abc import Callable
+from datetime import date
+from pathlib import Path
+
+from covenant import __version__
+from covenant.project import Project
+
+
+def _project(args: argparse.Namespace) -> Project:
+    return Project.load(args.root, args.config)
+
+
+def _say(lines: list[str]) -> None:
+    for line in lines:
+        print(line, file=sys.stderr)
+
+
+def _init(args: argparse.Namespace) -> int:
+    from covenant.scaffold import scaffold
+
+    written = scaffold(Path(args.root), args.name)
+    print("\n".join(f"wrote {name}" for name in written))
+    print(
+        "Next:\n  covenant ingest shop-orders 2026-01 --file sample/2026-01.csv\n  covenant build\n"
+        "Keep lake/, transform/target/ and transform/logs/ out of Git."
+    )
+    return 0
+
+
+def _generate(args: argparse.Namespace) -> int:
+    from covenant.contracts import load_tables, not_run
+    from covenant.generate import generate, sync
+
+    project = _project(args)
+    tables = load_tables(project)
+    drift = sync(project, tables, generate(project, tables), not args.check, args.adopt)
+    verb = "out of date" if args.check else "changed"
+    print(f"{len(tables)} tables; {len(drift)} generated files {verb}")
+    _say([f"  {name}" for name in drift])
+    if skipped := not_run(tables):
+        print(f"{len(skipped)} rules of type custom or text are not run by covenant")
+    return int(args.check and bool(drift))
+
+
+def _check(args: argparse.Namespace) -> int:
+    from covenant import skills_sync
+    from covenant.contracts import load_tables
+    from covenant.generate import generate, sync
+    from covenant.lake.sources import load_catalog
+    from covenant.products import load_products
+
+    project = _project(args)
+    tables = load_tables(project)
+    products = load_products(project, tables)
+    drift = sync(project, tables, generate(project, tables), write=False)
+    problems = [f"{name} is out of date; run covenant generate" for name in drift]
+    if project.config.catalog:
+        catalog = load_catalog(project)
+        wanted = {t.custom("catalogSource") for t in tables.values() if t.reads_text}
+        problems += [f"no catalog source is named {name}" for name in sorted(wanted - set(catalog))]
+        problems += [f"no raw contract reads {name}" for name in sorted(set(catalog) - wanted)]
+    if (project.root / skills_sync.TARGET / "SOURCE.md").is_file():
+        stale = skills_sync.sync(project, write=False)
+        problems += [f"{name} is out of date; run covenant skills --write" for name in stale]
+    _say([f"FAIL {line}" for line in problems])
+    if not problems:
+        print(f"{len(tables)} tables and {len(products)} products hold")
+    return int(bool(problems))
+
+
+def _versions(args: argparse.Namespace) -> int:
+    from covenant.versions import check
+
+    found = check(_project(args), args.base)
+    _say([f"FAIL {line}" for line in found])
+    if not found:
+        print("every changed contract carries the version bump it needs")
+    return int(bool(found))
+
+
+def _skills(args: argparse.Namespace) -> int:
+    from covenant.skills_sync import sync
+
+    drift = sync(_project(args), args.write)
+    print(f"{len(drift)} skill files {'written' if args.write else 'out of date'}")
+    _say([f"  {name}" for name in drift])
+    return int(not args.write and bool(drift))
+
+
+def _ingest(args: argparse.Namespace) -> int:
+    import httpx
+
+    from covenant.contracts import load_tables
+    from covenant.lake import ingest, store
+    from covenant.lake.sources import Asked, context, load_catalog
+
+    project = _project(args)
+    catalog = load_catalog(project)
+    if args.source not in catalog:
+        raise ValueError(f"unknown source; the catalog has {', '.join(catalog)}")
+    given = context(project, catalog[args.source], load_tables(project))
+    if args.reject or args.restore:
+        action = "reject" if args.reject else "restore"
+        version, reason = args.reject or args.restore, args.reason or ""
+        entry = store.decide(given.lake, args.source, version, action, reason)
+        print(json.dumps(entry, sort_keys=True))
+        return 0
+    if args.reparse:
+        print(ingest.summary(ingest.reparse(given, args.reparse, args.accept_drop)))
+        return 0
+    if args.file:
+        if len(args.items) != 1:
+            raise ValueError("--file takes the one period it holds: ingest SOURCE PERIOD --file F")
+        print(ingest.summary(ingest.load_file(given, args.items[0], args.file)))
+        return 0
+    with httpx.Client(timeout=60) as client:
+        items = tuple(args.items)
+        if args.list or args.new:
+            listed = ingest.listed(given, client)
+            if args.list:
+                print("\n".join(listed))
+                return 0
+            items = tuple(ingest.not_held(given, listed))
+            if not items:
+                print(f"{args.source}: the lake holds every file the index lists")
+                return 0
+        refused = ingest.run(given, Asked(items, args.start, args.end), client)
+    if refused:
+        raise ValueError(f"{refused} load(s) were refused and have no manifest")
+    return 0
+
+
+def _build(args: argparse.Namespace) -> int:
+    from covenant.build import release
+    from covenant.build.run import BuildFailed, BuildHeld, build
+
+    if args.accept_shrink and not (args.reason or "").strip():
+        raise ValueError("--accept-shrink needs --reason")
+    project = _project(args)
+
+    def show(build_id: str) -> None:
+        path = project.lake() / "builds" / build_id / "diff.json"
+        if path.is_file():
+            print("\n".join(release.describe(json.loads(path.read_text()))))
+
+    try:
+        accept = args.reason if args.accept_shrink else None
+        manifest = build(project, rebuild=args.rebuild, accept_shrink=accept)
+    except BuildHeld as exc:
+        show(exc.build_id)
+        _say([f"Build held: {exc}"])
+        return 1
+    except BuildFailed as exc:
+        _say([f"Build failed: {exc}"])
+        return 1
+    show(manifest.build_id)
+    print(f"Built {manifest.build_id}; output digest {manifest.outputs['sha256']}")
+    warned = [r for r in manifest.quality if r.status == "warn"]
+    print(f"{len(manifest.quality)} quality rules, {len(warned)} warned")
+    print("\n".join(f"  {r.contract}.{r.rule}: {r.value} ({r.condition})" for r in warned))
+    return 0
+
+
+def _diff(args: argparse.Namespace) -> int:
+    from covenant.build import release
+    from covenant.build.run import build_diff
+    from covenant.contracts import load_tables
+
+    project = _project(args)
+    changes = build_diff(project, load_tables(project), project.lake(), args.old, args.new)
+    print("\n".join(release.describe(changes)))
+    return 0
+
+
+def _rollback(args: argparse.Namespace) -> int:
+    from covenant.build.run import rollback
+
+    rollback(_project(args).lake(), args.build_id, args.reason)
+    print(f"LATEST now names {args.build_id}")
+    return 0
+
+
+def _gate(args: argparse.Namespace) -> int:
+    from covenant.build import release
+    from covenant.contracts import load_tables
+    from covenant.quality import built, checks
+
+    project = _project(args)
+    tables = load_tables(project)
+    expected = {c.test_name for t in built(tables) for c in checks(t, tables)}
+    verdict = release.judge(args.target or project.dbt_dir / "target", expected)
+    print(f"{verdict.models_built} models built, {verdict.tests_passed} tests passed")
+    _say([f"  warning: {w['node']}: {w['message']}" for w in verdict.warnings])
+    if not verdict.passed:
+        _say([f"HOLD {verdict.reason()}"])
+    return int(not verdict.passed)
+
+
+def _status(args: argparse.Namespace) -> int:
+    from covenant.status import lines
+
+    print("\n".join(lines(_project(args), date.today())))
+    return 0
+
+
+def parser() -> argparse.ArgumentParser:
+    top = argparse.ArgumentParser(prog="covenant", description=(__doc__ or "").splitlines()[0])
+    top.add_argument("--version", action="version", version=__version__)
+    top.add_argument("--root", default=".", help="the project's folder (default: this one)")
+    top.add_argument("--config", type=Path, help="another file than <root>/covenant.yaml")
+    commands = top.add_subparsers(dest="command", required=True)
+
+    def add(name: str, run: Callable[[argparse.Namespace], int], text: str):
+        command = commands.add_parser(name, help=text, description=text)
+        command.set_defaults(run=run)
+        return command
+
+    c = add("init", _init, "Start a project: config, an example source, contracts and dbt")
+    c.add_argument("name", help="snake_case name of the project")
+    c = add("generate", _generate, "Write the dbt project's files from the contracts")
+    c.add_argument("--check", action="store_true", help="only say what is out of date; exit 1")
+    c.add_argument(
+        "--adopt", action="store_true", help="replace files an earlier generator left in place"
+    )
+    add("check", _check, "Check contracts, layers, products, generated files and skills")
+    c = add("versions", _versions, "Check that every changed contract has the bump it needs")
+    c.add_argument("--base", required=True, help="the git ref to compare with")
+    c = add("skills", _skills, "Compare .claude/skills with the packaged odcs-skills")
+    c.add_argument("--write", action="store_true", help="install or update them")
+
+    c = add("ingest", _ingest, "Bring a source's files into the lake")
+    c.add_argument("source", help="a catalog source")
+    c.add_argument("items", nargs="*", help="periods or file names (default: all not yet held)")
+    c.add_argument("--start", type=date.fromisoformat, help="first day")
+    c.add_argument("--end", type=date.fromisoformat, help="last day")
+    c.add_argument("--list", action="store_true", help="print the files the index lists")
+    c.add_argument("--new", action="store_true", help="fetch every listed file not yet held")
+    c.add_argument("--file", type=Path, help="load a file on this machine as that period")
+    c.add_argument("--reparse", metavar="LOAD", help="check a landed load again, offline")
+    c.add_argument("--accept-drop", metavar="WHY", help="with --reparse: take a smaller load")
+    c.add_argument("--reject", metavar="VERSION", help="set an accepted file aside")
+    c.add_argument("--restore", metavar="VERSION", help="take back a --reject")
+    c.add_argument("--reason", help="why, for the record")
+
+    c = add("build", _build, "Build, test and serve the warehouse")
+    c.add_argument("--rebuild", action="store_true", help="check the same inputs repeat")
+    c.add_argument("--accept-shrink", action="store_true", help="serve although rows went")
+    c.add_argument("--reason", help="why, for the serving log")
+    c = add("diff", _diff, "Compare two builds (default: the served one and the one before)")
+    c.add_argument("old", nargs="?")
+    c.add_argument("new", nargs="?")
+    c = add("rollback", _rollback, "Serve an earlier build that passed")
+    c.add_argument("build_id")
+    c.add_argument("--reason", required=True, help="why, for the serving log")
+    c = add("gate", _gate, "Judge a dbt run this project made itself")
+    c.add_argument("--target", type=Path, help="dbt's target folder")
+    add("status", _status, "What the lake holds, what is missing, and what is served")
+    return top
+
+
+def main(argv: list[str] | None = None) -> int:
+    from covenant.lake.checkpoint import TimeUp
+
+    args = parser().parse_args(argv)
+    try:
+        return args.run(args)
+    except TimeUp as exc:
+        _say([f"Stopped: {exc}. Run it again to go on."])
+    except (OSError, ValueError, RuntimeError) as exc:
+        _say([f"covenant {args.command}: {exc}"])
+    return 1
+
+
+def entry() -> None:
+    sys.exit(main())
+
+
+if __name__ == "__main__":
+    entry()

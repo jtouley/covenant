@@ -1,0 +1,85 @@
+"""The DuckDB type a contract column has.
+
+A contract may write a DuckDB type (VARCHAR, DECIMAL(18, 2), VARCHAR[], FLOAT[256], JSON) or the
+Arrow spelling of a Parquet column (string, list<item: string>, timestamp[us, tz=UTC]). Nested
+Arrow types are read from the column's own items and properties, as the contract declares them.
+
+The Arrow table is ported from coffee-data-tracker's dbt_codegen.py.
+"""
+
+import re
+from collections.abc import Mapping
+from functools import cache
+from typing import Any
+
+import duckdb
+
+ARROW = {
+    "int8": "TINYINT", "int16": "SMALLINT", "int32": "INTEGER", "int64": "BIGINT",
+    "uint8": "UTINYINT", "uint16": "USMALLINT", "uint32": "UINTEGER", "uint64": "UBIGINT",
+    "halffloat": "FLOAT", "float": "FLOAT", "double": "DOUBLE",
+    "string": "VARCHAR", "large_string": "VARCHAR", "bool": "BOOLEAN", "binary": "BLOB",
+    "date32[day]": "DATE",
+}  # fmt: skip
+_ARROW_TIMESTAMP = re.compile(r"timestamp\[(s|ms|us|ns)(, tz=[^\]]+)?\]")
+# A type's own words, so the text can be handed to DuckDB to judge: no quote-breaking, no comment.
+_TYPE_TEXT = re.compile(r"""[A-Za-z][A-Za-z0-9_ ,()\[\]"]*""")
+
+# ODCS logical types and the DuckDB types that may carry each.
+_FITS = {
+    "integer": r"(U?(TINY|SMALL|BIG|HUGE)INT|U?INTEGER)",
+    "number": r"(DOUBLE|FLOAT|DECIMAL\(.*\)|U?(TINY|SMALL|BIG|HUGE)INT|U?INTEGER)",
+    "boolean": r"BOOLEAN",
+    "date": r"(DATE|TIMESTAMP.*)",
+    "timestamp": r"TIMESTAMP.*",
+    "time": r"TIME.*",
+    "string": r"(VARCHAR|UUID|ENUM.*|BLOB)",
+    "array": r"(.*\]|JSON)",
+    "vector": r"(.*\]|JSON)",
+    "object": r"(STRUCT.*|MAP.*|JSON|VARCHAR|.*\])",
+}
+
+
+@cache
+def canonical(text: str) -> str:
+    """DuckDB's own spelling of a type, or ValueError when it is not one."""
+    if _TYPE_TEXT.fullmatch(text):
+        with duckdb.connect() as con:
+            try:
+                row = con.execute(f"SELECT typeof(CAST(NULL AS {text}))").fetchone()
+                described = con.execute(f"DESCRIBE SELECT CAST(NULL AS {text}) AS c").fetchone()
+            except duckdb.Error:
+                row = described = None
+        if row and described:
+            return str(described[1])
+    raise ValueError(f"{text!r} is not a DuckDB type")
+
+
+def duckdb_type(prop: Mapping[str, Any]) -> str:
+    """The DuckDB type of one ODCS property (canonical spelling)."""
+    physical = str(prop.get("physicalType") or "")
+    logical = prop.get("logicalType")
+    if physical in ARROW:
+        return ARROW[physical]
+    if match := _ARROW_TIMESTAMP.fullmatch(physical):
+        return "TIMESTAMP WITH TIME ZONE" if match[2] else "TIMESTAMP"
+    if physical.startswith(("list<", "large_list<")):
+        return duckdb_type(prop["items"]) + "[]"
+    if physical.startswith("struct<"):
+        fields = ", ".join(f'"{p["name"]}" {duckdb_type(p)}' for p in prop["properties"])
+        return canonical(f"STRUCT({fields})")
+    if not physical:
+        raise ValueError("no physicalType")
+    kind = canonical(physical)
+    if logical in _FITS and not re.fullmatch(_FITS[logical], kind):
+        raise ValueError(f"logicalType {logical} does not match physicalType {physical}")
+    return kind
+
+
+def is_nested(kind: str) -> bool:
+    return kind.endswith("]") or kind.startswith(("STRUCT", "MAP"))
+
+
+def dbt_spelling(kind: str) -> str:
+    """As an enforced dbt contract names the type; a struct's field names keep their case."""
+    return kind if "STRUCT" in kind.upper() else kind.lower()

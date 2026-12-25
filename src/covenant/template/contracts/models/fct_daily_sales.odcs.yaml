@@ -1,0 +1,51 @@
+apiVersion: v3.2.0
+kind: DataContract
+id: fct_daily_sales
+name: Sales by day
+version: 1.0.0
+status: active
+description:
+  purpose: Orders and money taken on each day.
+  usage: Add days up freely; a cancelled order is in neither column.
+customProperties:
+- {property: layer, value: marts}
+- {property: source, value: int_orders}
+- {property: filter, value: status <> 'cancelled'}
+- {property: grain, value: [ordered_on]}
+schema:
+- name: fct_daily_sales
+  physicalType: table
+  description: One row per day with an order that stands.
+  quality:
+  - name: sales_match_orders
+    type: sql
+    dimension: consistency
+    severity: error
+    description: The days add up to the orders that stand.
+    query: >-
+      select abs(coalesce(sum(sales), 0) - (select coalesce(sum(amount), 0) from int_orders
+      where status <> 'cancelled')) from {object}
+    mustBe: 0
+  properties:
+  - name: ordered_on
+    physicalType: DATE
+    logicalType: date
+    required: true
+    primaryKey: true
+    primaryKeyPosition: 1
+    description: The day the orders were placed.
+  - name: orders
+    physicalType: BIGINT
+    logicalType: integer
+    required: true
+    description: Orders that stand.
+    logicalTypeOptions: {minimum: 1}
+    customProperties:
+    - {property: expression, value: count(*)}
+  - name: sales
+    physicalType: DECIMAL(38, 2)
+    logicalType: number
+    required: true
+    description: What they paid, in dollars.
+    customProperties:
+    - {property: expression, value: sum(amount)}

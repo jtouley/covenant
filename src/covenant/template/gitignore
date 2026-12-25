@@ -1,0 +1,8 @@
+# Data never belongs in Git: the lake holds the publishers' files and every build.
+/lake/
+transform/target/
+transform/logs/
+.user.yml
+.env
+.venv/
+__pycache__/

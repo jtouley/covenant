@@ -1,0 +1,27 @@
+version: 1
+name: wine_registry
+contracts: ["contracts/*.odcs.yaml"]
+dbt: dbt
+raw: {dir: base, schema: null, prefix: "", read: typed, macro: staged}
+layers:
+  staging: {dir: staging, reads_lake: true}
+  intermediate: {dir: intermediate}
+  mart: {dir: marts}
+  # A shape other code reads, that dbt does not build.
+  interface: {dir: null}
+custom_properties: [default, lakePath]
+handwritten: allow
+enum_severity: error
+build: {served_layers: [mart]}
+layer_exceptions:
+  int_drink_windows: "reads ontology reference files with staged(); they have no staging model yet"
+  int_reference_words: "reads ontology reference files with staged(); they have no staging model yet"
+  int_wine_appellations: "reads ontology reference files with staged(); they have no staging model yet"
+  int_wine_grapes: "reads ontology reference files with staged(); they have no staging model yet"
+  int_wine_styles: "reads ontology reference files with staged(); they have no staging model yet"
+  dim_reference_wines: "reads ontology reference files with staged(); they have no staging model yet"
+  mart_recommendations: "reads ontology reference files with staged(); they have no staging model yet"
+  mart_review_queue: "reads ontology reference files with staged(); they have no staging model yet"
+  int_wine_enriched: "reads the mart dim_appellations, and ontology reference files with staged()"
+  int_wine_traits: "reads the mart dim_appellations, and ontology reference files with staged()"
+  mart_wine_embeddings: "reads the embeddings file with staged(); it has no staging model yet"

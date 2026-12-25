@@ -1,0 +1,26 @@
+{#
+  One quality check from a contract (covenant.quality). `measure_sql` is one SELECT returning one
+  number over {object}, the model, and over each placeholder of `reads`, which names the dbt
+  model it stands for. `condition` is true when that number, named `value`, meets the contract's
+  bound. The test returns a row when it does not.
+
+  A missing number (NULL) raises an error, so dbt records a check that could not run, never a
+  pass and never bad data. With `nothing_to_judge` (a value rule, whose NULL means the column
+  holds no value) the error starts "Not evaluated", which covenant reports apart. Both hold the
+  build, whatever the rule's severity.
+#}
+{% test odcs_check(model, measure_sql, condition, nothing_to_judge=false, reads={}) %}
+{%- set found = namespace(sql=measure_sql | replace('{object}', model | string)) -%}
+{%- for placeholder, name in reads.items() -%}
+  {%- set found.sql = found.sql | replace(placeholder, ref(name) | string) -%}
+{%- endfor -%}
+select value
+from ({{ found.sql }}) as measured(value)
+where case
+    when value is null then error(
+        {%- if nothing_to_judge %}'Not evaluated: no row has a value in this column, so there was nothing to check.'
+        {%- else %}'The check returned no number, so it could not be judged.'{% endif -%}
+    )
+    else not ({{ condition }})
+end
+{% endtest %}
