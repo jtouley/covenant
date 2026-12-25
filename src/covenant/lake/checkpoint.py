@@ -35,7 +35,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from covenant.lake.fetch import redact_url
+from covenant.lake.fetch import redact_url, requested_url
 from covenant.lake.store import RawFetch, atomic_write
 
 Getter = Callable[[str], RawFetch]
@@ -104,9 +104,9 @@ class Crawl:
     def complete(self) -> None:
         self._write(complete=True)
 
-    def saved(self, url: str) -> RawFetch | None:
+    def saved(self, name: str) -> RawFetch | None:
         """A unit's response as saved, when its bytes are here and unchanged."""
-        unit = self.units.get(url)
+        unit = self.units.get(name)
         if unit is None:
             return None
         path = self.lake / "raw" / unit["sha256"]
@@ -128,20 +128,24 @@ class Crawl:
         """`get`, answering a saved unit from disk and saving each new one."""
 
         def saving(url: str) -> RawFetch:
-            url = redact_url(url)  # a key never names a unit or an error
-            if (held := self.saved(url)) is not None:
+            # A key never names a unit or an error. Two requests that differ in nothing else are
+            # still two units.
+            url = requested_url(url)
+            shown = redact_url(url)
+            unit = shown if shown == url else f"{shown} {fingerprint(url)}"
+            if (held := self.saved(unit)) is not None:
                 return held
             self.before_request()
             self.asked += 1
             try:
                 got = get(url)
             except Exception as exc:
-                self.errors[url] = str(exc)
+                self.errors[shown] = str(exc)
                 self._write()
                 raise
             self.keep(got)  # the bytes first ...
-            self.units[url] = got.record()
-            self.errors.pop(url, None)
+            self.units[unit] = got.record()
+            self.errors.pop(shown, None)
             self._write()  # ... the checkpoint last
             return got
 

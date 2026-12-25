@@ -126,6 +126,18 @@ def test_an_error_never_names_a_key(tmp_path: Path) -> None:
     assert list(crawl(tmp_path).errors) == ["https://h.example/a?x=1"]
 
 
+def test_two_addresses_that_differ_in_a_key_are_two_responses(tmp_path: Path) -> None:
+    """What looks like a key may be the publisher's place in a list."""
+    pages = [f"https://h.example/a?token={place}" for place in ("p2", "p3")]
+    first, again = Recording(lambda url: replace(response(url), url="as shown")), Recording()
+    get = crawl(tmp_path).wrap(first)
+    got = [get(url).content for url in pages]
+    resumed = crawl(tmp_path)
+    assert [resumed.wrap(again)(url).content for url in pages] == got == [p.encode() for p in pages]
+    assert first.urls == pages and again.urls == []
+    assert "p2" not in resumed.path.read_text()
+
+
 def test_a_finished_crawl_forgets_its_responses_and_errors(tmp_path: Path) -> None:
     c = saved_then_refused(tmp_path)
     c.complete()

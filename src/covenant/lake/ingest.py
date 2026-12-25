@@ -148,12 +148,15 @@ def with_retries(
     sleep: Callable[[float], None] = time.sleep,
 ) -> Accepted:
     """`run`, tried again after each configured wait when a request failed in a
-    way that may pass. The load goes on from its checkpoint each time."""
+    way that may pass. The load goes on from its checkpoint each time. A wait
+    shorter than the publisher asked for is passed over, and without a longer
+    one the run ends."""
     waits = list(crawling.retry_waits_s)
     while True:
         try:
             return run()
         except fetch.FetchRefused as exc:
+            waits = [wait for wait in waits if wait >= exc.wait]
             if not exc.retry or not waits:
                 raise
             print(f"{exc}; trying again in {waits[0]:.0f} s", file=sys.stderr)

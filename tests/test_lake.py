@@ -1,5 +1,6 @@
 """Fetching, landing, checking and accepting. Every response is synthetic; nothing is sent."""
 
+import gzip
 import hashlib
 import io
 import json
@@ -8,6 +9,7 @@ import zlib
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
+from email.utils import format_datetime
 
 import duckdb
 import httpx
@@ -103,6 +105,19 @@ def test_only_the_catalog_host_over_https_is_asked(shop, url) -> None:
     assert seen == []
 
 
+def test_a_url_is_asked_for_as_it_was_given(shop, no_pause) -> None:
+    """`key` names a file here. It is recorded without it, as any other key would be. A key of ours
+    that the publisher repeats in a link is not sent back."""
+    seen: list[httpx.Request] = []
+    url = "https://example.com/export?key=orders-2026-01.csv"
+    for given_url in (url, f"{url}&apiKey={KEY}", f"{url}&access_token={KEY}"):
+        got = fetch.get(
+            shop.root, given(shop).source, given_url, client({url: b"x"}, seen), Request()
+        )
+        assert (got.content, got.url) == (b"x", "https://example.com/export")
+    assert [str(request.url).replace("%2E", ".") for request in seen] == [url] * 3
+
+
 @pytest.mark.parametrize(
     ("status", "retry"), [(302, False), (403, False), (503, True), (429, True)]
 )
@@ -127,32 +142,45 @@ def test_a_redirect_is_refused_not_followed(shop, no_pause) -> None:
 
 
 @pytest.mark.parametrize(
-    ("asked", "waits"),
+    ("status", "asked", "waits"),
     [
-        (None, 61.0),
-        ("5", 61.0),  # never under our own pause
-        ("120", 120.0),
-        ("Wed, 21 Oct 2026 07:28:00 GMT", 61.0),
-        ("3600", None),  # too long to sit through: the load ends and can go on
+        (429, None, 61.0),
+        (429, "5", 61.0),  # never under our own pause
+        (503, "120", 120.0),
+        (429, "Wed, 21 Oct 2015 07:28:00 GMT", 61.0),  # over already
+        (429, "a while", 61.0),
+        (429, "3600", None),  # too long to sit through: the load ends and can go on
+        (429, timedelta(seconds=200), 200.0),
+        (503, timedelta(hours=1), None),
     ],
 )
-def test_a_429_waits_as_long_as_the_publisher_asks(shop, monkeypatch, asked, waits) -> None:
+def test_a_busy_publisher_is_asked_again_when_it_says(
+    shop, monkeypatch, status, asked, waits
+) -> None:
+    if isinstance(asked, timedelta):  # as a date, which has whole seconds
+        asked = format_datetime(datetime.now(UTC) + asked + timedelta(seconds=1), usegmt=True)
     slept = []
     monkeypatch.setattr(fetch, "_wait", lambda source, started: None)
     monkeypatch.setattr(fetch.time, "sleep", slept.append)
     headers = {} if asked is None else {"Retry-After": asked}
     answers = [
-        httpx.Response(429, headers=headers, stream=httpx.ByteStream(b"x")),
+        httpx.Response(status, headers=headers, stream=httpx.ByteStream(b"x")),
         httpx.Response(200, stream=httpx.ByteStream(b"x")),
     ]
     busy = httpx.Client(transport=httpx.MockTransport(lambda _: answers.pop(0)))
     args = (shop.root, given(shop).source, "https://example.com/a", busy, Request())
     if waits is None:
-        with pytest.raises(FetchRefused, match="asked for a wait of 3600 s") as caught:
-            fetch.get(*args)
-        assert caught.value.retry and slept == []
+        # The next run does not ask sooner either.
+        for _ in range(2):
+            with pytest.raises(FetchRefused, match=r"asked for a wait of 3(599|60.) s") as caught:
+                fetch.get(*args)
+            assert caught.value.retry and caught.value.wait > 3590 and slept == []
+        assert len(answers) == 1
+        over = (datetime.now(UTC) - timedelta(seconds=1)).isoformat()
+        (shop.root / "crawl_state/quiet/example.com").write_text(over)
+        assert fetch.get(*args).content == b"x"
         return
-    assert fetch.get(*args).content == b"x" and slept == [waits]
+    assert fetch.get(*args).content == b"x" and slept == [pytest.approx(waits, abs=2)]
 
 
 def test_the_pace_is_the_slowest_of_what_the_catalog_asks(shop, monkeypatch) -> None:
@@ -193,12 +221,48 @@ def test_a_load_waits_and_goes_on_only_after_a_failure_that_may_pass() -> None:
     for outcomes in ([gone], [busy, busy, busy]):
         with pytest.raises(fetch.FetchRefused):
             ingest.with_retries(crawling, failing(*outcomes), waited.append)
+    # Never sooner than the publisher asked: the longer wait, or none and the run ends.
+    waited.clear()
+    soon, late = (fetch.FetchRefused("busy", retry=True, wait=wait) for wait in (200, 3600))
+    assert ingest.with_retries(crawling, failing(soon, "done"), waited.append) == "done"
+    with pytest.raises(fetch.FetchRefused):
+        ingest.with_retries(crawling, failing(late, "done"), waited.append)
+    assert waited == [300]
 
 
 def test_a_response_over_the_size_limit_is_refused(shop, no_pause) -> None:
     source = given(shop).source.model_copy(update={"max_bytes": 3})
     with pytest.raises(FetchRefused, match="size limit"):
         fetch.get(shop.root, source, "https://example.com/a", client({"/a": b"1234"}), Request())
+
+
+def test_a_response_that_takes_too_long_is_refused(shop, no_pause, monkeypatch) -> None:
+    clock = [0.0]
+    monkeypatch.setattr(fetch.time, "monotonic", lambda: clock[0])
+
+    class Slow(httpx.SyncByteStream):
+        def __iter__(self):
+            for part in (b"1", b"2"):
+                yield part
+                clock[0] += 61
+
+    slow = client({"/a": httpx.Response(200, stream=Slow())})
+    with pytest.raises(FetchRefused, match="download deadline"):
+        fetch.get(shop.root, given(shop).source, "https://example.com/a", slow, Request())
+
+
+def test_a_body_sent_packed_is_refused(shop, no_pause) -> None:
+    """Its bytes are not the file's, and nobody asked for them."""
+    headers = {"Content-Encoding": "gzip"}
+    packed = httpx.Response(200, headers=headers, stream=httpx.ByteStream(gzip.compress(b"x")))
+    with pytest.raises(FetchRefused, match="unexpected content encoding"):
+        fetch.get(
+            shop.root,
+            given(shop).source,
+            "https://example.com/a",
+            client({"/a": packed}),
+            Request(),
+        )
 
 
 # ----------------------------------------------------------------- a load, whole
