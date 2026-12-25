@@ -367,15 +367,17 @@ def _column_checks(table: Table, column: Column) -> list[Check]:
             continue
         name = f"{re.sub('([A-Z])', r'_\1', limit.option).lower()}_{column.name}"
         ask(name, _count_where(limit.broken), f"Every {column.name} {limit.said}.")
+    inside: Severity = "warning" if column.custom("tolerateUnreadable") else "error"
     for part in column.parts:
         name = "__".join(re.findall(r"\w+", part.path))
         if part.listed:
             query = _count_where(part.broken(part.listed))
-            ask(f"enum_{name}", query, f"Every {part.path} is {said}", severity)
+            at = "warning" if inside == "warning" else severity
+            ask(f"enum_{name}", query, f"Every {part.path} is {said}", at)
         if part.limits:
             query = _count_where(part.broken(" OR ".join(f"({x.broken})" for x in part.limits)))
             promised = " and ".join(limit.said for limit in part.limits)
-            ask(f"inside_{name}", query, f"Every {part.path} {promised}.")
+            ask(f"inside_{name}", query, f"Every {part.path} {promised}.", inside)
     return found
 
 

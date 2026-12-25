@@ -183,11 +183,27 @@ def test_a_tolerated_value_is_only_warned_of(shop) -> None:
     def tolerant(d):
         columns(d)["amount"].pop("required")
         custom(columns(d)["amount"], "tolerateUnreadable", "the shop writes n/a by hand")
+        sent = {"name": "sent_to", "physicalType": "JSON", "logicalType": "object"}
+        city = {"name": "city", "logicalType": "string", "enum": [{"value": "Lyon"}]}
+        weight = {"name": "kg", "logicalType": "number", "logicalTypeOptions": {"minimum": 0}}
+        reason = {"property": "tolerateUnreadable", "value": "from before anyone looked"}
+        for name, said in (("sent_to", [reason]), ("sent_back", [])):
+            column = sent | {"name": name, "description": "Where.", "customProperties": said}
+            d["schema"][0]["properties"].append(column | {"properties": [city, weight]})
 
     shop.edit("contracts/orders.odcs.yaml", tolerant)
+    shop.edit("covenant.yaml", lambda d: d.update(enum_severity="error"))
     tables = shop.tables
     found = {c.name: c for c in checks(tables["orders"], tables)}
     assert found["values_are_read"].severity == "error"
     assert found["values_are_read_tolerated"].severity == "warning"
     assert "amount" in found["values_are_read_tolerated"].query
     assert "amount" not in found["values_are_read"].query
+    # A part of it that breaks its promise is a value like that too.
+    inside = {name: check.severity for name, check in found.items() if "__" in name}
+    assert inside == {
+        "enum_sent_to__city": "warning",
+        "inside_sent_to__kg": "warning",
+        "enum_sent_back__city": "error",
+        "inside_sent_back__kg": "error",
+    }

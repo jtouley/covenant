@@ -54,9 +54,9 @@ schema:
 ```
 
 How the publisher's text is read is said per column: `dateFormat`, `booleanValues`, `missingCodes` (codes that mean
-"nothing"), `mayBeAbsent` and `tolerateUnreadable`, with a reason. A `sourceField` may also be a fact about the file:
-`file:last_modified` or `file:retrieved_at`. A number with more decimals than its column has is rounded to them, so give a
-`DECIMAL` as many as you need.
+"nothing") and `mayBeAbsent`. With `tolerateUnreadable` and a reason, a value that can't be read, or a part of it that breaks
+its promise, only warns. A `sourceField` may also be a fact about the file: `file:last_modified` or `file:retrieved_at`. A
+number with more decimals than its column has is rounded to them, so give a `DECIMAL` as many as you need.
 
 A contract for a later table names its `layer` and the `source` table it is built from, and optionally a `filter`, a
 `grain`, a `latest`-row rule, a join, and an SQL `expression` per column. From those covenant writes the dbt model, its
