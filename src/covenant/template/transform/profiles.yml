@@ -1,5 +1,5 @@
 # `covenant build` sets every variable. Nothing here is a secret.
-__NAME__:
+"__NAME__":
   target: local
   outputs:
     local:

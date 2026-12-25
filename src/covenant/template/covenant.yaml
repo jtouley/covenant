@@ -1,7 +1,7 @@
 # The one place this project's layers are declared. covenant reads it for every command:
 # lake (bronze) -> staging -> intermediate (silver) -> marts (gold).
 version: 1
-name: __NAME__
+name: "__NAME__"
 catalog: catalog
 products: products
 contracts: ["contracts/*.odcs.yaml", "contracts/models/*.odcs.yaml"]

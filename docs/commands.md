@@ -4,7 +4,7 @@ Run each with `uv run`; `--help` has the options.
 
 | | |
 | --- | --- |
-| `covenant init NAME` | start a project in this folder; overwrites nothing |
+| `covenant init NAME` | start a project in this folder: all of it, or nothing where a file is in the way |
 | `covenant draft` | print a first contract from a publisher's CSVW metadata, to review |
 | `covenant generate` | write the dbt files from the contracts |
 | `covenant check` | versions, contracts, catalog, layers, products, generated files and skills all agree |

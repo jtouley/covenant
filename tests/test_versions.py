@@ -1,6 +1,7 @@
 """Contract changes carry the version bump they need, products name versions that exist, and the
 packaged skills are the ones a project holds. Cases from QuantFlux's tests."""
 
+import shutil
 import subprocess
 import sys
 
@@ -9,6 +10,7 @@ from conftest import columns, git
 
 from covenant import changes, contracts, skills_sync
 from covenant.changes import ChangeConfigError, classify, load_config
+from covenant.cli import main
 from covenant.products import load_products
 from covenant.versions import GitError, _glob, check
 
@@ -206,15 +208,36 @@ def test_a_product_names_contracts_that_exist_and_feed_it(shop, change, said) ->
 
 
 def test_skills_are_the_packaged_ones_and_a_projects_own_are_left_alone(shop) -> None:
-    project = shop.project
-    assert skills_sync.sync(project, write=False) == []
+    assert skills_sync.sync(shop.root, write=False) == []
     shop.write(".claude/skills/mine/SKILL.md", "my own")
     skill = shop.root / ".claude/skills/odcs-context/SKILL.md"
     skill.write_text("edited here")
-    assert skills_sync.sync(project, write=False) == [".claude/skills/odcs-context/SKILL.md"]
-    skills_sync.sync(project, write=True)
-    assert skills_sync.sync(project, write=False) == []
+    assert skills_sync.sync(shop.root, write=False) == [".claude/skills/odcs-context/SKILL.md"]
+    skills_sync.sync(shop.root, write=True)
+    assert skills_sync.sync(shop.root, write=False) == []
     assert (shop.root / ".claude/skills/mine/SKILL.md").read_text() == "my own"
+
+
+def test_changed_skills_are_found_without_their_source_file_too(shop, capsys) -> None:
+    skills = shop.root / ".claude/skills"
+    (skills / "SOURCE.md").unlink()
+    (skills / "odcs-context/SKILL.md").write_text("edited here")
+    assert main(["--root", str(shop.root), "check"]) == 1
+    assert "odcs-context/SKILL.md is out of date" in capsys.readouterr().err
+    shutil.rmtree(skills)
+    assert main(["--root", str(shop.root), "check"]) == 0  # it goes without them
+
+
+def test_nothing_is_written_through_a_link(shop, tmp_path) -> None:
+    skill, checkout = shop.root / ".claude/skills/odcs-context", tmp_path / "checkout"
+    skill.rename(checkout)
+    skill.symlink_to(checkout)
+    (checkout / "SKILL.md").write_text("not committed yet")
+    (checkout / "draft.md").write_text("mine")
+    with pytest.raises(ValueError, match="odcs-context is a link to .*checkout"):
+        skills_sync.sync(shop.root, write=True)
+    assert (checkout / "SKILL.md").read_text() == "not committed yet"
+    assert (checkout / "draft.md").exists()
 
 
 def test_the_packaged_validator_accepts_the_scaffolds_contracts(shop) -> None:

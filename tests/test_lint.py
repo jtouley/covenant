@@ -8,7 +8,7 @@ import pytest
 import yaml
 from conftest import git
 
-from covenant import lint
+from covenant import lint, skills_sync
 from covenant.cli import main
 from covenant.lint import base, copies, sprawl
 
@@ -387,3 +387,13 @@ def test_a_new_project_gets_the_hooks_covenant_itself_runs() -> None:
     # What each leaves alone differs: covenant's skills are elsewhere, and its lake package is code.
     without = lambda held: [{k: v for k, v in h.items() if k != "exclude"} for h in held]  # noqa: E731
     assert without(ours) == without(theirs)
+
+
+def test_the_guards_read_a_projects_own_skills_and_the_copied_ones_stay_as_they_are() -> None:
+    assert "exclude" not in yaml.safe_load((REPOSITORY / TEMPLATE_HOOKS).read_text())
+    skipping = {h["id"]: h["exclude"] for h in hooks(REPOSITORY / TEMPLATE_HOOKS) if "exclude" in h}
+    assert not {"no-data-files", "detect-private-key", "check-added-large-files"} & set(skipping)
+    assert {"trailing-whitespace", "end-of-file-fixer", "mixed-line-ending"} <= set(skipping)
+    for pattern in skipping.values():
+        assert all(re.search(pattern, name) for name in skills_sync.files())
+        assert not re.search(pattern, ".claude/skills/mine/SKILL.md")

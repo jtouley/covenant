@@ -1,11 +1,14 @@
 """The commands: what each prints and the status it ends with."""
 
 import json
+import shutil
 import subprocess
+from pathlib import Path
 
 import pytest
 
 from covenant.cli import main
+from covenant.project import Project
 
 
 def run(shop, *args):
@@ -31,6 +34,57 @@ def test_init_keeps_a_repositorys_own_readme(tmp_path) -> None:
     assert (tmp_path / ".gitignore").exists() and "__NAME__" not in "".join(
         p.read_text() for p in tmp_path.rglob("*.y*ml")
     )
+
+
+def _files(root: Path) -> dict[str, bytes]:
+    return {str(p.relative_to(root)): p.read_bytes() for p in root.rglob("*") if p.is_file()}
+
+
+SKILL = ".claude/skills/odcs-context"
+IN_THE_WAY = [
+    ({f"{SKILL}/SKILL.md": "my own", f"{SKILL}/notes.md": "mine"}, "odcs-context/SKILL.md"),
+    ({"transform/models/marts/mine.sql": "select 1"}, "mine.sql is in marts and has no contract"),
+    ({"contracts/mine.odcs.yaml": "id: mine\n"}, "mine.odcs.yaml does not conform"),
+    ({"pyproject.toml": "not toml"}, "pyproject.toml is not valid TOML"),
+]
+
+
+@pytest.mark.parametrize(("there", "said"), IN_THE_WAY, ids=[said for _, said in IN_THE_WAY])
+def test_init_writes_all_of_a_project_or_nothing(tmp_path, capsys, there, said) -> None:
+    for name, text in there.items():
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text(text)
+    before = _files(tmp_path)
+    assert main(["--root", str(tmp_path), "init", "new"]) == 1
+    error = capsys.readouterr().err
+    assert said in error and "Nothing was written" in error and "covenant-init-" not in error
+    assert _files(tmp_path) == before
+    for name in there:
+        (tmp_path / name).unlink()
+    assert main(["--root", str(tmp_path), "init", "new"]) == 0
+
+
+def test_init_keeps_what_is_the_same_and_the_files_beside_it(shop, tmp_path) -> None:
+    root = tmp_path / "new"
+    shutil.copytree(shop.root / ".claude", root / ".claude")
+    (root / SKILL / "notes.md").write_text("mine")
+    assert main(["--root", str(root), "init", "new"]) == 0
+    assert (root / SKILL / "notes.md").read_text() == "mine"
+
+
+@pytest.mark.parametrize("name", ["true", "null", "on", "yes"])
+def test_a_project_may_have_a_name_that_yaml_reads_as_something_else(tmp_path, name) -> None:
+    assert main(["--root", str(tmp_path), "init", name]) == 0
+    assert Project.load(tmp_path).config.name == name
+
+
+def test_a_module_that_is_not_there_is_named_with_its_setting(shop, capsys) -> None:
+    shop.edit("covenant.yaml", lambda d: d.update(adapters=["shop.nowhere"]))
+    assert run(shop, "check") == 1
+    assert "covenant.yaml, adapters: shop.nowhere can't be loaded" in capsys.readouterr().err
+    shop.edit("covenant.yaml", lambda d: d.update(adapters=[], source_model="json:Nothing"))
+    assert run(shop, "check") == 1
+    assert "covenant.yaml, source_model: json:Nothing can't be loaded" in capsys.readouterr().err
 
 
 def test_check_finds_drift_and_generate_mends_it(shop, capsys) -> None:

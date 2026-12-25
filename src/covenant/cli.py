@@ -110,8 +110,8 @@ def _check(args: argparse.Namespace) -> int:
             f"uncontracted_sources excuses {name}, which needs no excuse"
             for name in sorted(excused - idle)
         ]
-    if (project.root / skills_sync.TARGET / "SOURCE.md").is_file():
-        stale = skills_sync.sync(project, write=False)
+    if skills_sync.installed(project.root):
+        stale = skills_sync.sync(project.root, write=False)
         problems += [f"{name} is out of date; run covenant skills --write" for name in stale]
     if none := left_out(project):
         print(f"Not checked, since these are no tables: {', '.join(none)}")
@@ -134,7 +134,7 @@ def _versions(args: argparse.Namespace) -> int:
 def _skills(args: argparse.Namespace) -> int:
     from covenant.skills_sync import sync
 
-    drift = sync(_project(args), args.write)
+    drift = sync(_project(args).root, args.write)
     print(f"{len(drift)} skill files {'written' if args.write else 'out of date'}")
     _say([f"  {name}" for name in drift])
     return int(not args.write and bool(drift))

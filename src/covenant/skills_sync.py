@@ -8,7 +8,6 @@ drift to their own. A project's own skills, under other names, are left alone.
 from pathlib import Path
 
 from covenant.files import mirror
-from covenant.project import Project
 
 COMMIT = "982d99bca70db96dbebb86f850f53e1b0f80c51a"
 REPOSITORY = "https://github.com/jtouley/odcs-skills"
@@ -24,7 +23,7 @@ Skills this list does not name are the project's own.
 
 
 def files() -> dict[str, bytes]:
-    """Path under .claude/skills to content."""
+    """Each file by its path in a project."""
     found = {
         path.relative_to(FOLDER).as_posix(): path.read_bytes()
         for path in sorted(FOLDER.rglob("*"))
@@ -32,18 +31,28 @@ def files() -> dict[str, bytes]:
     }
     names = sorted({name.split("/")[0] for name in found if "/" in name})
     found["SOURCE.md"] = (SOURCE + "".join(f"- {name}\n" for name in names)).encode()
-    return found
+    return {f"{TARGET}/{name}": content for name, content in found.items()}
 
 
-def sync(project: Project, write: bool) -> list[str]:
-    """The skill files that differ from the packaged ones. With write, make them match."""
-    root, wanted = project.root / TARGET, files()
-    # A file left in one of the packaged skills' folders, from an earlier version, is ours too.
-    skills = sorted({name.split("/")[0] for name in wanted if "/" in name})
-    ours = [
+def _ours(root: Path) -> list[Path]:
+    """The packaged skills' folders and the files beside them, as far as this project has them."""
+    depth = TARGET.count("/") + 2
+    names = {"/".join(name.split("/")[:depth]) for name in files()}
+    return [root / name for name in sorted(names) if (root / name).exists()]
+
+
+def installed(root: Path) -> bool:
+    """Whether a project took the skills. One that has none of them has chosen to go without."""
+    return bool(_ours(root))
+
+
+def sync(root: Path, write: bool) -> list[str]:
+    """The skill files that differ from the packaged ones. With write, make them match. A file left
+    in one of the packaged skills' folders, from an earlier version, is ours too."""
+    there = [
         path
-        for skill in skills
-        for path in sorted((root / skill).rglob("*"))
+        for skill in _ours(root)
+        for path in sorted(skill.rglob("*"))
         if path.is_file() and "__pycache__" not in path.parts
     ]
-    return [f"{TARGET}/{name}" for name in mirror(root, wanted, ours, write)]
+    return mirror(root, files(), there, write)

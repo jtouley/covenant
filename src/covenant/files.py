@@ -17,20 +17,32 @@ def append_record(path: Path, entry: Mapping[str, Any]) -> None:
         os.fsync(log.fileno())
 
 
+def refuse_links(root: Path, names: Iterable[str]) -> None:
+    """Nothing is written through a link: what it leads to is somebody else's, and no copy."""
+    for name in names:
+        steps = [root / name, *(root / parent for parent in Path(name).parents)]
+        for path in steps[:-1]:  # the last is `root` itself
+            if path.is_symlink():
+                raise ValueError(
+                    f"{path} is a link to {path.resolve()}, and nothing is written through one; "
+                    "take the link away, or change the files where it leads"
+                )
+
+
 def mirror(root: Path, wanted: Mapping[str, bytes], ours: Iterable[Path], write: bool) -> list[str]:
     """The paths under `root` that differ from `wanted`, or are `ours` and no longer wanted. With
     write, make them match."""
-    drift = []
-    for name, content in wanted.items():
-        path = root / name
-        if path.is_file() and path.read_bytes() == content:
-            continue
-        drift.append(name)
-        if write:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(content)
-    left = [p for p in ours if p.relative_to(root).as_posix() not in wanted]
-    for path in left:
-        if write:
-            path.unlink()
-    return drift + [p.relative_to(root).as_posix() for p in left]
+    drift = [
+        name
+        for name, content in wanted.items()
+        if not (root / name).is_file() or (root / name).read_bytes() != content
+    ]
+    left = [name for p in ours if (name := p.relative_to(root).as_posix()) not in wanted]
+    if write:
+        refuse_links(root, [*drift, *left])
+        for name in drift:
+            (root / name).parent.mkdir(parents=True, exist_ok=True)
+            (root / name).write_bytes(wanted[name])
+        for name in left:
+            (root / name).unlink()
+    return drift + left

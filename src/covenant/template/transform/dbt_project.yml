@@ -1,9 +1,9 @@
 # `covenant generate` writes macros/covenant/ and the files under models/ that say so. Each model's
 # schema and materialization come from covenant.yaml, so none is repeated here.
-name: __NAME__
+name: "__NAME__"
 version: "0.1.0"
 config-version: 2
-profile: __NAME__
+profile: "__NAME__"
 
 model-paths: [models]
 macro-paths: [macros]
