@@ -358,6 +358,13 @@ def unpinned(
     return out
 
 
+def not_as_read(target: Path, files: Mapping[str, str]) -> list[str]:
+    """Those of `files` (path in the dbt project -> text) that the dbt run in `target` did not
+    read, or read with another text."""
+    read, _ = dbt_read(target)
+    return sorted(name for name, text in files.items() if read.get(name) != text_hash(text))
+
+
 # ----------------------------------------------------------------- the outputs
 
 # The alias each row is read under; a table with a column of this name is

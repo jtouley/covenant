@@ -280,13 +280,28 @@ def _rollback(args: argparse.Namespace) -> int:
 
 def _gate(args: argparse.Namespace) -> int:
     from covenant.build import release
+    from covenant.build.manifest import not_as_read
     from covenant.contracts import load_tables
-    from covenant.quality import expected_tests
+    from covenant.generate import generate, sync
+    from covenant.project import read_yaml
+    from covenant.quality import built, expected_tests
 
     project = _project(args)
     tables = load_tables(project)
+    files = generate(project, tables)
+    if drift := sync(project, tables, files, write=False):
+        raise ValueError(
+            f"the dbt files differ from the contracts ({', '.join(drift)}), so a run of them says "
+            "nothing about these; run covenant generate, then dbt, then this again"
+        )
     target = args.target or project.dbt_dir / "target"
-    verdict = release.judge(target, expected_tests(tables))
+    name = str(read_yaml(project.dbt_dir / "dbt_project.yml").get("name"))
+    models = [t.model_name for t in built(tables)]
+    verdict = release.judge(target, expected_tests(tables), models=models, project=name)
+    if verdict.passed and (other := not_as_read(target, files)):
+        verdict.incomplete.append(
+            f"dbt ran on other files than these are now ({', '.join(other)}); run dbt again"
+        )
     print(f"{verdict.models_built} models built, {verdict.tests_passed} tests passed")
     _say([f"  warning: {w['node']}: {w['message']}" for w in verdict.warnings])
     if not verdict.passed:

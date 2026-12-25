@@ -283,6 +283,24 @@ def test_dbt_reads_by_the_config_the_build_was_given(shop, monkeypatch) -> None:
     assert plugin.project.config.catalog == "nightly"
 
 
+def test_the_gate_judges_a_run_of_the_files_and_contracts_as_they_are(built, capsys) -> None:
+    target = built.project.lake() / "builds" / served(built) / "dbt"
+
+    def gate() -> tuple[int, str]:
+        code = main(["--root", str(built.root), "gate", "--target", str(target)])
+        said = capsys.readouterr()
+        return code, said.out + said.err
+
+    assert gate()[0] == 0
+    more = {"logicalTypeOptions": {"minimum": 5}}
+    built.edit("contracts/orders.odcs.yaml", lambda d: columns(d)["amount"].update(more))
+    code, said = gate()
+    assert code == 1 and "run covenant generate, then dbt" in said
+    built.sync()
+    code, said = gate()
+    assert code == 1 and "dbt ran on other files than these are now" in said
+
+
 def row(order, day="2026-02-03", status="placed", amount="5.00"):
     return f"{order},{day},{status},{amount},{day} 10:00:00\n".encode()
 
