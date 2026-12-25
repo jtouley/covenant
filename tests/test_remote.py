@@ -5,6 +5,7 @@ From QuantFlux's test_backup.py, with a push from another machine in between fro
 
 import hashlib
 import json
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -24,12 +25,14 @@ REPO = "owner/shop-lake-orders"
 
 
 class Api:
-    """The calls huggingface.py makes, on dictionaries: one repo to its files."""
+    """The calls huggingface.py makes, on dictionaries: one repo to its files, now and at each
+    state."""
 
-    def __init__(self, private: bool = True) -> None:
-        self.private = private
+    def __init__(self) -> None:
+        self.private: Any = True
         self.repos: dict[str, dict[str, bytes]] = {}
         self.commits: list[list[str]] = []
+        self.states: dict[tuple[str, str], dict[str, bytes]] = {}
 
     def whoami(self) -> dict[str, str]:
         return {"name": "owner"}
@@ -42,10 +45,12 @@ class Api:
         self.repos[repo] = {}
 
     def repo_info(self, repo: str, repo_type: str) -> SimpleNamespace:
-        return SimpleNamespace(private=self.private, sha=str(len(self.commits)))
+        state = str(len(self.commits))
+        self.states[repo, state] = dict(self.repos[repo])
+        return SimpleNamespace(private=self.private, sha=state)
 
     def list_repo_files(self, repo: str, repo_type: str, revision: str) -> list[str]:
-        return sorted(self.repos[repo])
+        return sorted(self.states[repo, revision])
 
     def create_commit(
         self, repo: str, operations: list[Any], parent_commit: str, **more: Any
@@ -62,7 +67,7 @@ class Api:
     ) -> str:
         path = local_dir / name
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(self.repos[repo][name])
+        path.write_bytes(self.states[repo, revision][name])
         return str(path)
 
 
@@ -81,15 +86,32 @@ def _write(path: Path, text: str) -> None:
     path.write_text(text)
 
 
-def _load(lake: Path, source: str, body: str) -> str:
-    """One made-up accepted load; the name of its raw file."""
+def _raw(lake: Path, body: str) -> str:
     sha = hashlib.sha256(body.encode()).hexdigest()
     _write(lake / "raw" / sha, body)
+    return sha
+
+
+def _landing(lake: Path, load: str, accepted: bool, *raw: str) -> Path:
+    path = lake / "landing/shop-orders" / f"{load}.json"
+    fetches = [{"sha256": sha} for sha in raw]
+    _write(path, json.dumps({"fetches": fetches, "manifest": load if accepted else None}))
+    return path
+
+
+def _load(lake: Path, source: str, body: str) -> str:
+    """One made-up accepted load; the name of its raw file."""
+    sha = _raw(lake, body)
     _write(
         lake / "manifests" / source / f"{body}.json", json.dumps({"raw_sha256": sha, "pages": []})
     )
-    _write(lake / "landing" / source / f"{body}.json", json.dumps({"fetches": [{"sha256": sha}]}))
+    if source == "shop-orders":
+        _landing(lake, body, True, sha)
     return f"raw/{sha}"
+
+
+def _decision(second: int, version: str) -> str:
+    return json.dumps({"at": f"2026-12-20T06:00:{second:02}+00:00", "version": version}) + "\n"
 
 
 def test_what_is_pushed_comes_back_whole_and_only_the_new_is_sent(tmp_path, api, store) -> None:
@@ -100,7 +122,9 @@ def test_what_is_pushed_comes_back_whole_and_only_the_new_is_sent(tmp_path, api,
     assert push(store, lake, REPO, ORDERS) == 4
     held = api.repos[REPO]
     assert raw in held and other not in held  # another source's bytes stay out
-    assert api.commits[0] == [raw]  # the bytes went before the manifest that names them
+    # The bytes went first, then what is set aside, then the manifests that name either.
+    manifest, landing = (f"{kind}/shop-orders/one.json" for kind in ("manifests", "landing"))
+    assert api.commits == [[raw], ["rejected/shop-orders.jsonl"], [landing, manifest]]
 
     second = _load(lake, "shop-orders", "two")
     before = len(api.commits)
@@ -114,13 +138,23 @@ def test_what_is_pushed_comes_back_whole_and_only_the_new_is_sent(tmp_path, api,
         assert (fresh / name).read_bytes() == body
     assert sorted(p.name for p in fresh.iterdir()) == ["landing", "manifests", "raw", "rejected"]
     assert pull(store, fresh, REPO, ORDERS) == 0
-    assert pull(store, fresh, "owner/none", ORDERS) == 0
 
 
-def test_a_public_dataset_gets_and_gives_nothing(tmp_path, api, store) -> None:
+def test_a_dataset_that_is_not_there_is_refused_until_a_push_makes_it(tmp_path, store) -> None:
+    lake = tmp_path / "lake"
+    with pytest.raises(RemoteError, match=f"{REPO} is not there, or your key may not read it"):
+        pull(store, lake, REPO, ORDERS)
+    assert push(store, lake, REPO, ORDERS) == 0  # with nothing to keep yet, it makes it too
+    assert pull(store, lake, REPO, ORDERS) == 0
+
+
+@pytest.mark.parametrize("private", [False, None, "false", 1])
+def test_a_dataset_not_said_to_be_private_gets_and_gives_nothing(
+    tmp_path, api, store, private
+) -> None:
     lake = tmp_path / "lake"
     _load(lake, "shop-orders", "one")
-    api.private = False
+    api.private = private
     api.repos[REPO] = {"raw/" + "0" * 64: b"x"}
     for move in (push, pull):
         with pytest.raises(NotPrivate, match="is not private"):
@@ -128,52 +162,171 @@ def test_a_public_dataset_gets_and_gives_nothing(tmp_path, api, store) -> None:
     assert api.commits == [] and not (lake / "raw" / ("0" * 64)).exists()
 
 
-def test_nothing_is_overwritten_or_lost(tmp_path, api, store) -> None:
+def test_a_store_that_answers_private_in_words_is_not_believed(store, monkeypatch) -> None:
+    monkeypatch.setattr(store, "state", lambda name: ("false", "0"))
+    with pytest.raises(NotPrivate):
+        remote.private_state(store, REPO)
+
+
+def test_a_log_there_keeps_the_lines_of_every_machine(tmp_path, api, store) -> None:
     lake = tmp_path / "lake"
-    log = lake / "builds" / "serving_log.jsonl"
-    _write(log, "first\n")
+    log = "builds/serving_log.jsonl"
+    first, second, third = (_decision(n, f"build-{n}") for n in (1, 2, 3))
+    _write(lake / log, first)
     _write(lake / "eval" / "trials" / "s" / "a.json", "{}")
     assert push(store, lake, REPO, RECORDS) == 2
-    api.repos[REPO]["builds/serving_log.jsonl"] = b"first\nsecond\n"
-    with pytest.raises(ValueError, match=r"lines of builds/serving_log.jsonl"):
-        push(store, lake, REPO, RECORDS)
+    api.repos[REPO][log] = (first + second).encode()
+    _write(lake / log, first + third)  # as long, with another line
+    push(store, lake, REPO, RECORDS)
+    assert api.repos[REPO][log].decode() == first + second + third
+    commits = len(api.commits)
     assert pull(store, lake, REPO, RECORDS) == 0  # its own copy stays as it is
-    assert log.read_text() == "first\n"
+    assert (lake / log).read_text() == first + third
+    _write(lake / log, first)
+    push(store, lake, REPO, RECORDS)  # what it lacks is no reason to take a line away
+    assert api.repos[REPO][log].decode() == first + second + third
+    assert log not in [name for commit in api.commits[commits:] for name in commit]
 
-    lost = tmp_path / "lost"
-    _load(lost, "shop-orders", "one")
-    next((lost / "raw").iterdir()).unlink()
-    with pytest.raises(ValueError, match="raw files are missing here"):
-        push(store, lost, "owner/other", ORDERS)
+
+def test_a_damaged_or_missing_raw_file_is_never_sent(tmp_path, api, store) -> None:
+    lake = tmp_path / "lake"
+    raw = _load(lake, "shop-orders", "one")
+    for spoil, said in (
+        (lambda path: path.write_text("on"), "holds other bytes than its name says"),
+        (lambda path: path.unlink(), "is missing from the lake"),
+    ):
+        spoil(lake / raw)
+        with pytest.raises(ValueError, match=f"nothing was sent: {raw} {said}"):
+            push(store, lake, REPO, ORDERS)
+    assert api.repos[REPO] == {}
+
+
+def test_a_damaged_raw_file_there_is_not_taken_in_nor_its_manifest(tmp_path, api, store) -> None:
+    raw = _load(tmp_path / "one", "shop-orders", "one")
+    push(store, tmp_path / "one", REPO, ORDERS)
+    api.repos[REPO][raw] = b"on"
+    with pytest.raises(ValueError, match=f"other bytes under {raw} than its name says. Delete"):
+        pull(store, tmp_path / "two", REPO, ORDERS)
+    assert not (tmp_path / "two" / raw).exists() and not (tmp_path / "two/manifests").exists()
+
+
+def test_every_page_and_the_bytes_of_a_refused_load_are_kept(tmp_path, api, store) -> None:
+    lake = tmp_path / "lake"
+    pages = [_raw(lake, body) for body in ("page 1", "page 2")]
+    held = {"raw_sha256": pages[0], "pages": [{"raw_sha256": sha} for sha in pages]}
+    _write(lake / "manifests/shop-orders/paged.json", json.dumps(held))
+    refused = _raw(lake, "refused")
+    _landing(lake, "refused", False, refused)
+    push(store, lake, REPO, ORDERS)
+    assert {f"raw/{sha}" for sha in (*pages, refused)} <= api.repos[REPO].keys()
+
+
+def test_all_files_are_sent_however_many_commits_that_takes(
+    tmp_path, api, store, monkeypatch
+) -> None:
+    monkeypatch.setattr(remote, "PER_COMMIT", 2)
+    for n in range(5):
+        _load(tmp_path / "lake", "shop-orders", f"load {n}")
+    assert push(store, tmp_path / "lake", REPO, ORDERS) == len(api.repos[REPO]) == 15
+
+
+def test_an_accepted_load_stays_accepted_whoever_pushes_last(tmp_path, api, store) -> None:
+    one, two = tmp_path / "one", tmp_path / "two"
+    raw = _raw(one, "few")
+    record = _landing(one, "few", False, raw)
+    push(store, one, REPO, ORDERS)
+    pull(store, two, REPO, ORDERS)
+    refused = record.read_text()
+    accepted = _landing(one, "few", True, raw).read_text()
+    push(store, one, REPO, ORDERS)
+    name = "landing/shop-orders/few.json"
+    assert api.repos[REPO][name].decode() == accepted != refused
+    assert push(store, two, REPO, ORDERS) == 0
+    assert api.repos[REPO][name].decode() == accepted
+    assert pull(store, two, REPO, ORDERS) == 1
+    assert (two / name).read_text() == accepted
 
 
 def test_a_load_set_aside_on_one_machine_is_set_aside_on_all(tmp_path, api, store) -> None:
     one, two = tmp_path / "one", tmp_path / "two"
     _load(one, "shop-orders", "body")
     log = "rejected/shop-orders.jsonl"
-    _write(one / log, "first\n")
+    first, second, third, fourth = (_decision(n, f"load-{n}") for n in (1, 2, 3, 4))
+    _write(one / log, first)
     push(store, one, REPO, ORDERS)
     pull(store, two, REPO, ORDERS)
-    with (one / log).open("a") as more:
-        more.write("second\n")
+    _write(one / log, first + second)
     push(store, one, REPO, ORDERS)
     assert pull(store, two, REPO, ORDERS) == 1
-    assert (two / log).read_text() == "first\nsecond\n"
-    _write(two / log, "first\nsecond\nthird\n")
+    assert (two / log).read_text() == first + second
+    _write(two / log, first + second + third)
     assert pull(store, two, REPO, ORDERS) == 0  # what it alone knows stays
-    _write(two / log, "first\nanother\n")
-    with pytest.raises(ValueError, match="disagree on rejected/shop-orders.jsonl"):
+    # Each has decided something the other does not know: both keep both, by the time.
+    _write(one / log, first + second + fourth)
+    push(store, one, REPO, ORDERS)
+    assert pull(store, two, REPO, ORDERS) == 1
+    push(store, two, REPO, ORDERS)
+    pull(store, one, REPO, ORDERS)
+    whole = first + second + third + fourth
+    assert (one / log).read_text() == (two / log).read_text() == whole
+    assert api.repos[REPO][log].decode() == whole
+
+
+def test_a_pull_that_breaks_off_leaves_no_manifest_without_its_decision(
+    tmp_path, api, store, monkeypatch
+) -> None:
+    one, two, log = tmp_path / "one", tmp_path / "two", "rejected/shop-orders.jsonl"
+    _load(one, "shop-orders", "one")
+    _write(two / log, _decision(1, "older"))
+    _write(one / log, _decision(2, "one"))
+    push(store, one, REPO, ORDERS)
+    fetch = store.fetch
+
+    def until_the_manifests(dataset, name, state, folder):
+        if name.startswith("manifests/"):
+            raise RemoteError("connection lost")
+        return fetch(dataset, name, state, folder)
+
+    monkeypatch.setattr(store, "fetch", until_the_manifests)
+    with pytest.raises(RemoteError, match="connection lost"):
         pull(store, two, REPO, ORDERS)
+    assert (two / log).read_text() == _decision(1, "older") + _decision(2, "one")
 
 
-def test_a_push_from_another_machine_in_between_is_found(tmp_path, api, store, monkeypatch) -> None:
+def test_a_pull_reads_the_state_it_asked_about(tmp_path, api, store, monkeypatch) -> None:
+    lake, name = tmp_path / "lake", "eval/a.json"
+    _write(lake / name, "old")
+    push(store, lake, REPO, RECORDS)
+    files = store.files
+
+    def then_another_push(dataset, state):
+        found = files(dataset, state)
+        api.repos[REPO][name] = b"new"
+        return found
+
+    monkeypatch.setattr(store, "files", then_another_push)
+    pull(store, tmp_path / "two", REPO, RECORDS)
+    assert (tmp_path / "two" / name).read_text() == "old"
+
+
+@pytest.mark.parametrize("call", ["list_repo_files", "create_commit"])
+def test_a_push_from_another_machine_in_between_is_found(
+    tmp_path, api, store, monkeypatch, call
+) -> None:
+    """Before the first commit, or between two of one push."""
     lake = tmp_path / "lake"
     _load(lake, "shop-orders", "one")
-    state = store.state
-    monkeypatch.setattr(store, "state", lambda name: (state(name)[0], "an earlier state"))
+    does = getattr(api, call)
+
+    def then_another_push(*args, **more):
+        done = does(*args, **more)
+        api.commits.append(["from another machine"])
+        return done
+
+    monkeypatch.setattr(api, call, then_another_push)
     with pytest.raises(RemoteError, match="412: the branch moved on$"):
         push(store, lake, REPO, ORDERS)
-    assert api.repos[REPO] == {}
+    assert not [name for name in api.repos[REPO] if name.startswith("manifests/")]
 
 
 @pytest.mark.parametrize(
@@ -192,6 +345,38 @@ def test_a_push_from_another_machine_in_between_is_found(tmp_path, api, store, m
 def test_a_file_that_does_not_belong_is_not_pulled(tmp_path, api, store, name) -> None:
     api.repos[REPO] = {name: b"x"}
     assert pull(store, tmp_path / "lake", REPO, ORDERS) == 0
+
+
+@pytest.mark.parametrize(
+    ("pattern", "said"),
+    [
+        ("raw/*", "reaches the files of sources"),
+        ("**/*", "reaches the files of sources"),
+        ("*/shop-orders/*.json", "reaches the files of sources"),
+        ("[l]anding/**/*", "reaches the files of sources"),
+        ("builds/../raw/*", "is not a path inside the lake"),
+        ("/etc/*", "is not a path inside the lake"),
+    ],
+)
+def test_files_of_a_source_go_by_its_terms_and_not_by_a_pattern(shop, pattern, said) -> None:
+    held = {"store": "huggingface", "datasets": {"all": {"files": ["eval/**/*", pattern]}}}
+    shop.edit("covenant.yaml", lambda d: d.update(remote=held))
+    with pytest.raises(ValueError, match=said):
+        remote.configured(shop.project)
+
+
+def test_a_source_whose_terms_bar_a_copy_is_not_sent(shop) -> None:
+    held = {"store": "huggingface", "datasets": {"all": {"sources": ["shop-orders"]}}}
+    shop.edit("covenant.yaml", lambda d: d.update(remote=held))
+    assert remote.configured(shop.project)
+    terms = {
+        "read_on": "2026-12-20",
+        "may_store": False,
+        "basis": ["https://example.com/terms: no"],
+    }
+    shop.edit("catalog/shop-orders.yaml", lambda d: d.update(terms=terms))
+    with pytest.raises(ValueError, match="do not allow a stored copy"):
+        remote.configured(shop.project)
 
 
 def test_the_config_names_each_source_once() -> None:
@@ -228,3 +413,15 @@ def test_a_project_may_bring_a_store_of_its_own() -> None:
     held = {"a": {"files": ["x"]}}
     own = Remote.model_validate({"store": f"{__name__}:Api", "datasets": held})
     assert isinstance(remote.open_store(own), Api)
+    for store in ("nowhere.at_all:Api", f"{__name__}:Apy"):
+        wrong = Remote.model_validate({"store": store, "datasets": held})
+        with pytest.raises(ValueError, match=f"covenant.yaml, remote: {store} can't be loaded"):
+            remote.open_store(wrong)
+
+
+def test_without_the_extra_it_says_which_to_install(monkeypatch) -> None:
+    monkeypatch.setitem(sys.modules, "httpx2", None)
+    monkeypatch.delitem(sys.modules, "covenant.lake.huggingface")
+    own = Remote.model_validate({"store": "huggingface", "datasets": {"a": {"files": ["x"]}}})
+    with pytest.raises(RemoteError, match="install the extra first"):
+        remote.open_store(own)

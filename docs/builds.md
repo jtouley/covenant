@@ -44,10 +44,14 @@ remote:
 `covenant push` sends what a dataset lacks and `covenant pull` adds what this lake lacks. They use `HF_TOKEN` or a saved
 `hf auth login`.
 
-- A public dataset is refused, both ways.
-- A pull overwrites nothing. It adds the lines a log of files set aside lacks, so a file rejected on one machine is rejected on all.
-- A log is never replaced by a shorter one, and a push is refused if another machine pushed in between.
-- Builds stay here unless `files:` lists them.
+- A public dataset is refused, both ways. A missing one is made private by the first push; a pull of it is refused.
+- Every raw file is hashed before it goes and after it comes. A damaged one is refused by name.
+- Files set aside on one machine are set aside on all: the logs of two machines are put together by the time of each line.
+  A push does the same for any `.jsonl` there, such as the serving log; this lake's own serving log stays as it is.
+- A load that was refused and later accepted stays accepted, whichever machine pushes last. A pull changes nothing else here.
+- A push is refused if another machine pushed in between; run it again.
+- Builds stay here unless `files:` lists them. `files:` can't reach `raw/`, `landing/`, `manifests/` or `rejected/`: name
+  the source under `sources:`, so its [terms](sources.md) are asked first.
 
 Another store is a class of your own with seven short methods ([`remote.py`](../src/covenant/lake/remote.py)), named as
 `store: package.module:Class`.

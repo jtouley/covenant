@@ -6,14 +6,17 @@ dataset there holds what: some sources, or some files.
 
 - Every read and write first asks the store whether the dataset is private. A public one is
   refused, and a missing one is created private.
-- Push sends the raw bytes first and the manifests that name them after, so a dataset never lists
-  a file it does not hold. Raw files and manifests never change, so only missing ones are sent.
+- Raw bytes go first, then the logs of files set aside, then the manifests that name either. So
+  whatever stops a push or a pull, no manifest is there without its bytes, or without the decision
+  that sets it aside. Raw files and manifests never change, so only missing ones are sent.
+- A raw file is hashed before it is sent and after it is fetched: a damaged one never becomes the
+  copy, nor comes back from it.
 - Every commit names the state it was worked out from, so a push from another machine in between
   is found by the store and nothing of either is lost.
-- Pull adds what this lake lacks and overwrites nothing. A log of files set aside takes in the
-  lines it lacks, so a load one machine set aside is read by none. A build checks each raw file
-  against its manifest's hash, wherever the file came from.
-- A log that only grows is refused when the copy there holds lines this one lacks.
+- A log keeps every line of both sides, by the time each was written. A pull does that to this
+  lake's logs of files set aside, so a load one machine set aside is read by none.
+- The record of a load changes once more, when a refused load is accepted. The further one stands.
+- Anything else a pull finds here stays as it is.
 
 `store` is `huggingface` (huggingface.py), or `package.module:Class` for a store of the project's
 own with the methods of Store.
@@ -22,20 +25,25 @@ From QuantFlux's backup.py, ported from health-data-registry; the state of a com
 wine-registry's lake.py.
 """
 
+import hashlib
 import json
 import os
-from collections.abc import Iterable, Iterator, Mapping
+from collections import Counter
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from fnmatch import fnmatch
-from importlib import import_module
-from pathlib import Path
+from functools import partial
+from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
-from typing import Protocol
+from typing import Any, Protocol
 
 from covenant.lake.sources import load_catalog, refuse_barred
-from covenant.project import Dataset, Project, Remote
+from covenant.lake.store import atomic_write, raw_problem
+from covenant.project import Dataset, Project, Remote, load_named
 
 PER_COMMIT = 500
+# The folders a source's files are in. They go to the dataset that lists the source.
+OF_SOURCES = ("raw", "landing", "manifests", "rejected")
 STORES = {"huggingface": "covenant.lake.huggingface:HuggingFace"}
 
 
@@ -70,8 +78,7 @@ class Store(Protocol):
 
 
 def open_store(config: Remote) -> Store:
-    module, _, name = STORES.get(config.store, config.store).partition(":")
-    store: Store = getattr(import_module(module), name)()
+    store: Store = load_named(STORES.get(config.store, config.store), "remote")()
     return store
 
 
@@ -122,97 +129,168 @@ def _belongs(name: str, dataset: Dataset) -> bool:
     """Whether a file there is one this dataset keeps, so nothing else lands here."""
     if Path(name).is_absolute() or ".." in Path(name).parts:
         return False
+    folder, _, rest = name.partition("/")
     if dataset.files:
         # fnmatch's * also crosses folders, as ** does for Path.glob.
-        return any(fnmatch(name, p.replace("**/", "")) for p in dataset.files)
-    folder, _, rest = name.partition("/")
+        listed = any(fnmatch(name, p.replace("**/", "")) for p in dataset.files)
+        return listed and folder not in OF_SOURCES
     if folder == "raw":
         return len(rest) == 64 and rest.isalnum()
     owned = rest.removesuffix(".jsonl") if folder == "rejected" else rest.split("/")[0]
-    return folder in ("manifests", "landing", "rejected") and owned in dataset.sources
+    return folder in OF_SOURCES and owned in dataset.sources
 
 
 # ---------------------------------------------------------------- push and pull
 
 
-def _refuse_lost_lines(
-    store: Store, name: str, state: str, lake: Path, growing: Iterable[str]
-) -> None:
-    with TemporaryDirectory(prefix="covenant-push-") as folder:
-        for log in sorted(growing):
-            copy = store.fetch(name, log, state, Path(folder)).read_bytes()
-            if not (lake / log).read_bytes().startswith(copy):
-                raise ValueError(f"{name} holds lines of {log} this lake lacks; nothing was sent")
+def _merged(own: bytes, copy: bytes) -> bytes:
+    """A log with the lines of its copy that it lacks. After the lines both begin with, they stand
+    by the time each was written, as the last decision on a file is the one that holds."""
+    lines, others = own.splitlines(), copy.splitlines()
+    lacking = Counter(others) - Counter(lines)
+    if not lacking:
+        return own
+    shared = 0
+    while lines[shared : shared + 1] == others[shared : shared + 1]:
+        shared += 1
+    # The later ones of a line that is there several times: the copy's first ones are shared.
+    added: list[bytes] = []
+    for line in reversed(others):
+        if lacking[line]:
+            lacking[line] -= 1
+            added.insert(0, line)
+    rest = sorted([*lines[shared:], *added], key=_written_at)
+    return b"".join(line + b"\n" for line in [*lines[:shared], *rest])
 
 
-def _batches(names: set[str]) -> Iterator[list[str]]:
-    """Raw bytes first, then the files that name them."""
-    raw = {name for name in names if name.startswith("raw/")}
-    for group in (sorted(raw), sorted(names - raw)):
+def _written_at(line: bytes) -> str:
+    try:
+        return str(json.loads(line)["at"])
+    except (ValueError, KeyError, TypeError):
+        return ""  # no log of covenant's own; such lines keep their order
+
+
+def _progress(landed: Path) -> tuple[bool, int]:
+    """How far a load's record says it got: accepted or not, then the responses it holds."""
+    record: dict[str, Any] = json.loads(landed.read_text(encoding="utf-8"))
+    return record.get("manifest") is not None, len(record["fetches"])
+
+
+def _batches(names: Iterable[str]) -> Iterator[list[str]]:
+    """Raw bytes, then the logs of files set aside, then all that names either."""
+    first = {"raw": 0, "rejected": 1}
+    groups: dict[int, list[str]] = {0: [], 1: [], 2: []}
+    for name in sorted(names):
+        groups[first.get(name.partition("/")[0], 2)].append(name)
+    for group in groups.values():
         for start in range(0, len(group), PER_COMMIT):
             yield group[start : start + PER_COMMIT]
 
 
+def _fetched(store: Store, dataset: str, state: str, folder: Path, file: str) -> Path:
+    return store.fetch(dataset, file, state, folder)
+
+
+def _changed(lake: Path, file: str, there: set[str], fetch: Callable[[str], Path]) -> Path | None:
+    """What to send for a file that may change and is there already; None when that one stands."""
+    if file.endswith(".jsonl"):
+        got = fetch(file)
+        copy = got.read_bytes()
+        merged = _merged(copy, (lake / file).read_bytes())
+        got.write_bytes(merged)
+        return got if merged != copy else None
+    if file.startswith("landing/"):
+        record = json.loads((lake / file).read_text(encoding="utf-8"))
+        accepted = f"manifests/{file.split('/')[1]}/{record.get('manifest')}.json"
+        # A load's record goes before its manifest, so with that one there, so is the record.
+        further = accepted not in there and _progress(lake / file) > _progress(fetch(file))
+        return lake / file if further else None
+    return lake / file
+
+
 def push(store: Store, lake: Path, name: str, dataset: Dataset) -> int:
-    """Send what the dataset lacks; how many files were sent."""
+    """Send what the dataset lacks; how many files were sent. A missing dataset is made even when
+    this lake has nothing for it yet, so that a pull finds one."""
     fixed, growing = kept(lake, dataset)
-    if not fixed | growing:
-        return 0
     if not store.exists(name):
         store.create_private(name)
     state = private_state(store, name)
     there = store.files(name, state)
-    gone = sorted(file for file in fixed - there if not (lake / file).is_file())
-    if gone:
-        raise ValueError(f"{len(gone)} raw files are missing here, such as {gone[0]}")
-    logs = {file for file in growing & there if file.endswith(".jsonl")}
-    _refuse_lost_lines(store, name, state, lake, logs)
-    sending = (fixed - there) | growing
-    for batch in _batches(sending):
-        files = {file: lake / file for file in batch}
-        state = store.commit(name, files, f"Lake: {len(batch)} files", state)
+    raw = sorted(file.removeprefix("raw/") for file in fixed - there if file.startswith("raw/"))
+    if bad := [why for sha in raw if (why := raw_problem(lake, sha))]:
+        raise ValueError(
+            f"{len(bad)} raw file(s) can't be kept, so nothing was sent: {bad[0]}. Put it back "
+            "from another copy, or delete what is there and load the same file again"
+        )
+    with TemporaryDirectory(prefix="covenant-push-") as folder:
+        fetch = partial(_fetched, store, name, state, Path(folder))
+        sending = {file: lake / file for file in (fixed | growing) - there}
+        for file in sorted(growing & there):
+            if path := _changed(lake, file, there, fetch):
+                sending[file] = path
+        for batch in _batches(sending):
+            files = {file: sending[file] for file in batch}
+            state = store.commit(name, files, f"Lake: {len(batch)} files", state)
     return len(sending)
 
 
 def pull(store: Store, lake: Path, name: str, dataset: Dataset) -> int:
-    """Add the dataset's files this lake lacks, and the lines its logs of files set aside lack;
-    how many files changed. Nothing here is overwritten."""
+    """Add what this lake lacks of the dataset's files, and of the lines of its logs of files set
+    aside; how many files changed."""
     if not store.exists(name):
-        return 0
+        raise RemoteError(
+            f"{name} is not there, or your key may not read it; nothing was fetched. "
+            "covenant push makes the dataset"
+        )
     state = private_state(store, name)
-    there = store.files(name, state)
-    names = {n for n in there if _belongs(n, dataset) and not (lake / n).exists()}
+    ours = {file for file in store.files(name, state) if _belongs(file, dataset)}
+    logs = {file for file in ours if file.startswith("rejected/")}
+    new = {file for file in ours - logs if not (lake / file).exists()}
     lake.mkdir(parents=True, exist_ok=True)
     with (
         TemporaryDirectory(dir=lake, prefix=".pull-") as staging,
         ThreadPoolExecutor(8) as pool,
     ):
+        fetch = partial(_fetched, store, name, state, Path(staging))
 
-        def fetch(file: str) -> None:
-            got = store.fetch(name, file, state, Path(staging))
+        def take(file: str) -> None:
+            got = fetch(file)
+            if file.startswith("raw/"):
+                _refuse_damaged(name, file, got)
             (lake / file).parent.mkdir(parents=True, exist_ok=True)
             os.replace(got, lake / file)
 
-        for batch in _batches(names):  # a manifest lands only after its bytes
-            list(pool.map(fetch, batch))
-        logs = {f"rejected/{source}.jsonl" for source in dataset.sources} & there - names
-        return len(names) + sum(
-            _grow(lake / log, store.fetch(name, log, state, Path(staging)).read_bytes())
-            for log in sorted(logs)
+        # The decisions come first: one about a file that is not here yet does no harm.
+        grown = [log for log in sorted(logs) if _grow(lake / log, fetch(log).read_bytes())]
+        for batch in _batches(new):
+            list(pool.map(take, batch))
+        refused = [f for f in sorted(ours - logs - new) if _may_go_on(lake, f)]
+        further = [f for f in refused if _progress(fetch(f)) > _progress(lake / f)]
+        list(pool.map(take, further))
+    return len(new) + len(grown) + len(further)
+
+
+def _may_go_on(lake: Path, file: str) -> bool:
+    """Whether a file is the record of a load that was not accepted here."""
+    return file.startswith("landing/") and not _progress(lake / file)[0]
+
+
+def _refuse_damaged(dataset: str, file: str, got: Path) -> None:
+    if hashlib.sha256(got.read_bytes()).hexdigest() != file.removeprefix("raw/"):
+        raise ValueError(
+            f"{dataset} holds other bytes under {file} than its name says. Delete that file there, "
+            "then covenant push from a machine that has the good one"
         )
 
 
 def _grow(log: Path, copy: bytes) -> bool:
     """Add the lines a dataset's log of files set aside has and this one lacks, so that a load
-    one machine set aside is read by none. A log with more lines of its own stays."""
-    own = log.read_bytes()
-    if own.startswith(copy):
-        return False
-    if not copy.startswith(own):
-        raise ValueError(f"the dataset and this lake disagree on {log.parent.name}/{log.name}")
-    with log.open("ab") as held:
-        held.write(copy[len(own) :])
-    return True
+    one machine set aside is read by none."""
+    own = log.read_bytes() if log.is_file() else b""
+    merged = _merged(own, copy)
+    if merged != own:
+        atomic_write(log, merged.decode("utf-8"))
+    return merged != own
 
 
 # ---------------------------------------------------------------- the commands
@@ -227,8 +305,23 @@ def configured(project: Project) -> Remote:
     catalog = load_catalog(project)
     if unknown := listed - catalog.keys():
         raise ValueError(f"remote: the catalog has no source {', '.join(sorted(unknown))}")
+    for name, held in config.datasets.items():
+        if reached := [pattern for pattern in held.files if _reaches_sources(pattern)]:
+            raise ValueError(
+                f"remote: {name} lists {', '.join(reached)} under files:, which reaches the files "
+                f"of sources ({', '.join(f'{folder}/' for folder in OF_SOURCES)}). List those "
+                "sources under sources:, so that each one's terms are asked first"
+            )
     refuse_barred(catalog[source] for source in sorted(listed))
     return config
+
+
+def _reaches_sources(pattern: str) -> bool:
+    path = PurePosixPath(pattern)
+    if path.is_absolute() or ".." in path.parts or not path.parts:
+        raise ValueError(f"remote: {pattern!r} under files: is not a path inside the lake")
+    first, more = path.parts[0], len(path.parts) > 1
+    return first == "**" or (more and any(fnmatch(folder, first) for folder in OF_SOURCES))
 
 
 def left_out(lake: Path, config: Remote) -> list[str]:

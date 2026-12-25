@@ -8,11 +8,10 @@ from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
 
-import httpx2
-
 from covenant.lake.remote import RemoteError
 
 try:
+    import httpx2
     from huggingface_hub import CommitOperationAdd, HfApi
 except ImportError as exc:
     raise RemoteError("install the extra first: odcs-covenant[huggingface]") from exc

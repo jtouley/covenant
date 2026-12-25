@@ -30,7 +30,7 @@ dependencies = [
 
 # The store `remote:` in covenant.yaml may name.
 [project.optional-dependencies]
-huggingface = ["huggingface-hub==2.8.0"]
+huggingface = ["httpx2==2.18.2", "huggingface-hub==2.8.0"]
 # The development tools, at one version everywhere: a repository's dev group names odcs-covenant[dev].
 dev = [
     "actionlint-py==1.7.12.25",

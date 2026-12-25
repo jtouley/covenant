@@ -14,5 +14,5 @@ Run each with `uv run`; `--help` has the options.
 | `covenant ingest SOURCE` | fetch what is missing; `PERIOD --file F` for one fetched by hand |
 | `covenant build`, `diff`, `rollback` | build and serve, compare two builds, go back |
 | `covenant gate --target DIR` | judge a dbt run you made yourself; it serves nothing and logs nothing |
-| `covenant push`, `pull` | keep the lake in private datasets off this machine |
+| `covenant push`, `pull` | keep the lake in [private datasets](builds.md#a-private-copy) off this machine |
 | `covenant status` | what is held, missing and served |
