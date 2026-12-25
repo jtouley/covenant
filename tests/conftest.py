@@ -91,7 +91,7 @@ def custom(holder: dict[str, Any], key: str, value: Any) -> None:
     holder.setdefault("customProperties", []).append({"property": key, "value": value})
 
 
-Answer = bytes | int
+Answer = bytes | int | httpx.Response
 
 
 def client(answers: dict[str, Answer], seen: list[httpx.Request] | None = None) -> httpx.Client:
@@ -102,6 +102,8 @@ def client(answers: dict[str, Answer], seen: list[httpx.Request] | None = None) 
             seen.append(request)
         url = str(request.url)
         found = answers.get(url, answers.get(request.url.path, 404))
+        if isinstance(found, httpx.Response):
+            return found
         if isinstance(found, int):
             return httpx.Response(found)
         return httpx.Response(200, stream=httpx.ByteStream(found))

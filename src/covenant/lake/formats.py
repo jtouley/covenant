@@ -18,10 +18,12 @@ The archive and page readers are ported from QuantFlux's dbt_raw.py and sec_data
 
 import io
 import json
+import re
 import shutil
 import zipfile
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal
 
@@ -51,15 +53,35 @@ class Format(Strict):
     encoding: str = "utf-8"
     # Lines before the header row.
     skip_lines: int = Field(default=0, ge=0, le=100)
+    # The archive holds one file, which is the contracted member whatever its name.
+    one_table: bool = False
+    # csv and tsv without quoting. A pattern for the line under the rows that says how many there
+    # are, its first group the number: what follows it is no row, and another count is refused.
+    row_count_line: str | None = None
+    # The one field of free text. A row with more delimiters than the header has the surplus ones
+    # in it, and they are read as spaces.
+    text_field: str | None = None
 
     @model_validator(mode="after")
     def text_settings(self) -> "Format":
-        given = {"delimiter", "quoted", "encoding", "skip_lines"} & self.model_fields_set
+        plain = {k for k in ("row_count_line", "text_field") if getattr(self, k) is not None}
+        given = plain | {"delimiter", "quoted", "encoding", "skip_lines"} & self.model_fields_set
         if given and self.format not in ("csv", "tsv"):
             raise ValueError(f"{', '.join(sorted(given))}: only for csv and tsv")
         if self.zip and self.format == "json":
             raise ValueError("json pages are not read from an archive; use jsonl")
+        if self.one_table and not self.zip:
+            raise ValueError("one_table: only for an archive (zip: true)")
+        if plain and self.quoting:
+            raise ValueError(f"{', '.join(sorted(plain))}: only with quoted: false")
+        if self.row_count_line and re.compile(self.row_count_line).groups < 1:
+            raise ValueError("row_count_line has no group for the number")
         return self
+
+    @property
+    def rewritten(self) -> bool:
+        """Whether the text is put in order before DuckDB reads it (tidy)."""
+        return bool(self.row_count_line or self.text_field)
 
     @property
     def separator(self) -> str:
@@ -77,12 +99,25 @@ class Wanted:
     member: str
     fields: Mapping[str, str]
     may_be_absent: frozenset[str] = frozenset()
+    # What a column with the sourceField `file:<fact>` reads: a fact about the response, not a
+    # field of its rows.
+    facts: Mapping[str, str | None] = field(default_factory=dict)
+
+    def about(self, retrieved_at: datetime, last_modified: datetime | None) -> "Wanted":
+        """The same, with the facts of one response."""
+        said = {"retrieved_at": retrieved_at, "last_modified": last_modified}
+        facts = {f"file:{k}": None if v is None else v.isoformat() for k, v in said.items()}
+        return replace(self, facts=facts)
 
 
-def member_name(names: Iterable[str], member: str) -> str:
+def member_name(names: Iterable[str], member: str, one_table: bool = False) -> str:
     """The archive entry for a contracted member: at the top, or the one with that file name in
-    a folder, as publishers now and then ship it."""
+    a folder, as publishers now and then ship it. With one_table, the archive's only file."""
     listed = list(names)
+    if one_table:
+        if len(listed) != 1:
+            raise Unreadable(f"the archive holds {len(listed)} files, not one")
+        return listed[0]
     if member in listed:
         return member
     found = [name for name in listed if name.rsplit("/", 1)[-1] == member]
@@ -151,9 +186,13 @@ def _json_columns(body: Any, listed: list[Any], wanted: Wanted) -> tuple[Columns
     columns: Columns = {name: [] for name in wanted.fields}
     seen: set[str] = set()
     for record in listed:
-        for name, field in wanted.fields.items():
-            on_page = field.startswith("page:")
-            value = dig(body, field[5:]) if on_page else dig(record, field)
+        for name, key in wanted.fields.items():
+            if key in wanted.facts:
+                value = wanted.facts[key]
+            elif key.startswith("page:"):
+                value = dig(body, key[5:])
+            else:
+                value = dig(record, key)
             if value is _ABSENT:
                 value = None
             else:
@@ -165,32 +204,84 @@ def _json_columns(body: Any, listed: list[Any], wanted: Wanted) -> tuple[Columns
 # ------------------------------------------------------------- files, with DuckDB
 
 
+def tidy(raw: bytes, fmt: Format) -> bytes:
+    """A table's header and rows, one record a line, for a publisher whose files are not quite
+    a table. Refuses one whose row count is not the one the publisher wrote under it: it was cut
+    short, or a line was broken in two. The raw file stays as sent."""
+    try:
+        text = raw.decode(fmt.encoding).replace("\0", "")  # some publishers pad with NUL
+    except UnicodeDecodeError:
+        raise Unreadable(f"it is not {fmt.encoding} text") from None
+    text = text.split("\n", fmt.skip_lines)[-1]
+    if fmt.row_count_line is not None:
+        text = _counted(text, fmt.row_count_line)
+    if fmt.text_field is not None:
+        text = _one_field(text, fmt.separator, fmt.text_field)
+    return text.encode()
+
+
+def _counted(text: str, pattern: str) -> str:
+    """The text above the line that counts its rows, when it counts them right."""
+    said = list(re.finditer(rf"(?m)^{pattern}\r?$", text))
+    if len(said) != 1:
+        raise Unreadable("it does not say how many rows it has")
+    kept = text[: said[0].start()]
+    rows = sum(bool(line.strip()) for line in kept.split("\n")) - 1
+    if rows != int(said[0][1]):
+        raise Unreadable(f"it has {rows} rows and says it has {said[0][1]}")
+    return kept
+
+
+def _one_field(text: str, mark: str, name: str) -> str:
+    """The text with the surplus delimiters of each row, which are inside `name`, as spaces."""
+    header, *rows = text.split("\n")
+    fields = header.rstrip("\r").split(mark)
+    if name not in fields:
+        raise Unreadable(f"it lacks the field {name}")
+    before = fields.index(name)
+    after = len(fields) - before - 1
+    for number, row in enumerate(rows):
+        if row.count(mark) >= len(fields):
+            parts = row.split(mark)
+            inside = " ".join(parts[before : len(parts) - after])
+            rows[number] = mark.join([*parts[:before], inside, *parts[len(parts) - after :]])
+    return "\n".join([header, *rows])
+
+
 def extract(raw: bytes, fmt: Format, member: str, target: Path) -> Path:
-    """The member's bytes as a file: DuckDB reads the very bytes that were hash-checked."""
+    """The member's bytes as a file: DuckDB reads the very bytes that were hash-checked, or for
+    a source that needs it, those bytes put in order."""
+    _unpack(raw, fmt, member, target)
+    if fmt.rewritten:
+        target.write_bytes(tidy(target.read_bytes(), fmt))
+    return target
+
+
+def _unpack(raw: bytes, fmt: Format, member: str, target: Path) -> None:
     if not fmt.zip:
         if member != WHOLE_FILE:
             raise Unreadable(f"the source is one table: its member is {WHOLE_FILE}, not {member}")
         target.write_bytes(raw)
-        return target
-    name = member_name(member_sizes(raw), member)
+        return
+    name = member_name(member_sizes(raw), member, fmt.one_table)
     with (
         zipfile.ZipFile(io.BytesIO(raw)) as archive,
         archive.open(name) as src,
         target.open("wb") as out,
     ):
         shutil.copyfileobj(src, out)
-    return target
 
 
-def _scan(path: Path, fmt: Format) -> str:
+def _scan(path: Path, fmt: Format, header: str = "true") -> str:
     where = literal(str(path))
     if fmt.format == "parquet":
         return f"read_parquet({where})"
     mark = literal('"' if fmt.quoting else "")
+    skip, encoding = (0, "utf-8") if fmt.rewritten else (fmt.skip_lines, fmt.encoding)
     return (
-        f"read_csv({where}, delim={literal(fmt.separator)}, header=true, all_varchar=true, "
-        f"quote={mark}, escape={mark}, skip={fmt.skip_lines}, "
-        f"encoding={literal(fmt.encoding)}, null_padding=false, strict_mode=true)"
+        f"read_csv({where}, delim={literal(fmt.separator)}, header={header}, all_varchar=true, "
+        f"quote={mark}, escape={mark}, skip={skip}, "
+        f"encoding={literal(encoding)}, null_padding=false, strict_mode=true)"
     )
 
 
@@ -202,14 +293,19 @@ def file_sql(con: duckdb.DuckDBPyConnection, path: Path, fmt: Format, wanted: Wa
     except duckdb.Error as exc:
         raise Unreadable(f"it does not read as {fmt.format}: {_first_line(exc)}") from None
     columns = []
-    for name, field in wanted.fields.items():
-        if field not in header:
+    for name, key in wanted.fields.items():
+        if key in wanted.facts:
+            fact = wanted.facts[key]
+            value = "NULL" if fact is None else literal(fact)
+            columns.append(f"CAST({value} AS VARCHAR) AS {quote(name)}")
+            continue
+        if key not in header:
             if name not in wanted.may_be_absent:
-                raise Unreadable(f"{wanted.member} lacks the field {field}")
+                raise Unreadable(f"{wanted.member} lacks the field {key}")
             columns.append(f"CAST(NULL AS VARCHAR) AS {quote(name)}")
             continue
-        value = quote(field)
-        if header[field].endswith("]") or header[field].startswith(("STRUCT", "MAP")):
+        value = quote(key)
+        if header[key].endswith("]") or header[key].startswith(("STRUCT", "MAP")):
             value = f"to_json({value})"
         columns.append(f"CAST({value} AS VARCHAR) AS {quote(name)}")
     return f"SELECT {', '.join(columns)} FROM {scan}"

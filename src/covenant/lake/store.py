@@ -13,11 +13,12 @@ import hashlib
 import json
 import os
 import re
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+from typing import Any
 from uuid import uuid4
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, HttpUrl
@@ -33,6 +34,9 @@ class RawPayload(BaseModel):
     source_url: HttpUrl
     retrieved_at: AwareDatetime
     raw_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    # When the publisher's server says it last changed the file, where it says so. Evidence, not
+    # a fact: a file moved to another server carries the day of the move.
+    last_modified: AwareDatetime | None = None
 
 
 class Accepted(RawPayload):
@@ -69,6 +73,27 @@ class RawFetch:
     content: bytes
     sha256: str
     retrieved_at: datetime
+    last_modified: datetime | None = None
+
+    def record(self) -> dict[str, str]:
+        """What is written down about it, beside its bytes."""
+        said = {"url": self.url, "sha256": self.sha256}
+        said["retrieved_at"] = self.retrieved_at.astimezone(UTC).isoformat()
+        if self.last_modified is not None:
+            said["last_modified"] = self.last_modified.astimezone(UTC).isoformat()
+        return said
+
+    @classmethod
+    def recorded(cls, said: Mapping[str, Any], content: bytes) -> "RawFetch":
+        """The response a record tells of, with its bytes."""
+        changed = said.get("last_modified")
+        return cls(
+            url=said["url"],
+            content=content,
+            sha256=said["sha256"],
+            retrieved_at=datetime.fromisoformat(said["retrieved_at"]),
+            last_modified=None if changed is None else datetime.fromisoformat(changed),
+        )
 
 
 class RawObjectCorrupt(ValueError):
@@ -166,9 +191,14 @@ def decisions(root: Path, source_id: str) -> list[dict[str, str]]:
     return [json.loads(line) for line in path.read_text().splitlines() if line]
 
 
-def rejected(root: Path, source_id: str) -> dict[str, str]:
-    """The versions set aside and why. The last decision on a version stands."""
-    last = {entry["version"]: entry for entry in decisions(root, source_id)}
+def rejected(root: Path, source_id: str, by: datetime | None = None) -> dict[str, str]:
+    """The versions set aside and why, as decided `by` a moment. The last decision on a version
+    stands."""
+    last = {
+        entry["version"]: entry
+        for entry in decisions(root, source_id)
+        if by is None or datetime.fromisoformat(entry["at"]) <= by
+    }
     return {v: e["reason"] for v, e in last.items() if e["action"] == "reject"}
 
 
@@ -205,14 +235,27 @@ def manifests[M: Accepted = Load](
     model: type[M] = Load,  # type: ignore[assignment]  # M's own default
     *,
     newest_first: bool = False,
+    decided_by: datetime | None = None,
 ) -> Iterator[M]:
-    """Every accepted manifest of a source that was not set aside, oldest first
-    unless asked otherwise."""
+    """Every accepted manifest of a source that was not set aside (`decided_by` a moment, or by
+    now), oldest first unless asked otherwise."""
     paths = (root / "manifests" / source_id).glob("*.json")
-    aside = rejected(root, source_id)
+    aside = rejected(root, source_id, decided_by)
     for path in sorted(paths, reverse=newest_first):
         if path.stem not in aside:
             yield _read_manifest(path, model)
+
+
+def held_at[M: Accepted = Load](
+    root: Path,
+    source_id: str,
+    moment: datetime,
+    model: type[M] = Load,  # type: ignore[assignment]  # M's own default
+) -> M | None:
+    """The newest load fetched by a moment, leaving out what had been set aside by then: what a
+    reader at that moment would have been given."""
+    held = manifests(root, source_id, model, newest_first=True, decided_by=moment)
+    return next((entry for entry in held if entry.retrieved_at <= moment), None)
 
 
 def newest_per_period(root: Path, source_id: str) -> list[Load]:

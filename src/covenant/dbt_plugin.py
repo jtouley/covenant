@@ -6,10 +6,9 @@ to the files the build pin names (COVENANT_BUILD_PIN, written by `covenant build
 runs), or, without a pin, the newest file of each period with a warning that such a run is never
 served.
 
-Each file is read from the raw store into memory and its SHA-256 checked, and the member taken
-from those same bytes: the bytes dbt reads are the bytes that were hashed. Every field arrives as
-the publisher's text; typing happens in staging. Every row carries its file's dataset version,
-raw SHA-256 and period, so every model built on it can name its source.
+covenant.lake.reading reads the files. Every field arrives as the publisher's text; typing
+happens in staging. Every row carries its file's dataset version, raw SHA-256 and period, so every
+model built on it can name its source.
 
 From QuantFlux's dbt_raw.py.
 """
@@ -19,7 +18,6 @@ import json
 import shutil
 import sys
 import tempfile
-from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -28,17 +26,11 @@ import pyarrow
 from dbt.adapters.duckdb.plugins import BasePlugin
 from dbt.adapters.duckdb.utils import SourceConfig
 
-from covenant.lake.formats import Columns, Format, Wanted, read
-from covenant.lake.sources import Source, load_catalog
-from covenant.lake.store import Load, newest_per_period, read_raw
+from covenant.lake.formats import Wanted
+from covenant.lake.reading import PinnedLoadRefused, batches, schema
+from covenant.lake.sources import load_catalog
+from covenant.lake.store import Load, newest_per_period
 from covenant.project import Project
-from covenant.sqltext import literal, quote
-
-PROVENANCE = ("_snapshot_id", "_raw_sha256", "_period")
-
-
-class PinnedLoadRefused(RuntimeError):
-    """A pinned file is missing, or no longer holds the pinned bytes."""
 
 
 def read_pin(path: Path) -> dict[str, list[Load]]:
@@ -47,14 +39,6 @@ def read_pin(path: Path) -> dict[str, list[Load]]:
         source: [Load.model_validate(entry) for entry in entries]
         for source, entries in data["inputs"].items()
     }
-
-
-def source_format(source: Source) -> Format:
-    """How the source's files are read. A source whose settings hold no format sends JSON."""
-    settings = source.source
-    if isinstance(settings, Format):
-        return Format.model_validate(settings.model_dump(include=set(Format.model_fields)))
-    return Format(format="json")
 
 
 class Plugin(BasePlugin):
@@ -102,46 +86,8 @@ class Plugin(BasePlugin):
         entries = self._entries(source)
         if not entries:
             print(f"WARNING: {source} has no files in the lake", file=sys.stderr)
-        names = [*wanted.fields, *PROVENANCE]
-        schema = pyarrow.schema([(name, pyarrow.string()) for name in names])
-        batches = self._batches(source_config.identifier, source, entries, wanted, schema)
-        return pyarrow.RecordBatchReader.from_batches(schema, batches)
-
-    def _batches(
-        self,
-        table: str,
-        source: str,
-        entries: list[Load],
-        wanted: Wanted,
-        schema: pyarrow.Schema,
-    ) -> Iterator[pyarrow.RecordBatch]:
-        """The rows of every response of every load, one response in memory at a time."""
-        fmt = source_format(self.catalog[source])
-        con = self._con.cursor()
-        for entry in entries:
-            for payload in entry.payloads:
-                sha256 = payload.raw_sha256
-                target = self.copies / f"{table}.{sha256}"
-                raw = read_raw(self.lake, sha256)
-                try:
-                    got = read(con, raw, fmt, wanted, target)
-                except ValueError as exc:
-                    raise PinnedLoadRefused(f"{table}, {entry.period}: {exc}") from exc
-                stamp = (entry.dataset_version, sha256, entry.period)
-                if isinstance(got, dict):
-                    yield _json_batch(got, stamp, schema)
-                else:
-                    stamped = ", ".join(
-                        f"{literal(v)} AS {quote(n)}"
-                        for n, v in zip(PROVENANCE, stamp, strict=True)
-                    )
-                    sql = f"SELECT *, {stamped} FROM ({got})"
-                    for batch in con.sql(sql).fetch_arrow_reader():
-                        yield batch.cast(schema)
-                target.unlink(missing_ok=True)
-
-
-def _json_batch(got: Columns, stamp: tuple[str, ...], schema: pyarrow.Schema) -> Any:
-    rows = len(next(iter(got.values()), []))
-    columns = got | {n: [v] * rows for n, v in zip(PROVENANCE, stamp, strict=True)}
-    return pyarrow.RecordBatch.from_pydict(columns, schema=schema)
+        # dbt may load two tables at once, so each has a folder and a cursor of its own.
+        folder = self.copies / source_config.identifier
+        folder.mkdir(exist_ok=True)
+        rows = batches(self._con.cursor(), self.lake, self.catalog[source], entries, wanted, folder)
+        return pyarrow.RecordBatchReader.from_batches(schema(wanted), rows)

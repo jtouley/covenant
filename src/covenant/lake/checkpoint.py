@@ -115,12 +115,7 @@ class Crawl:
         content = path.read_bytes()
         if hashlib.sha256(content).hexdigest() != unit["sha256"]:
             return None
-        return RawFetch(
-            url=unit["url"],
-            content=content,
-            sha256=unit["sha256"],
-            retrieved_at=datetime.fromisoformat(unit["retrieved_at"]),
-        )
+        return RawFetch.recorded(unit, content)
 
     def before_request(self) -> None:
         """Stop when the time is spent: every earlier unit is whole on disk."""
@@ -145,11 +140,7 @@ class Crawl:
                 self._write()
                 raise
             self.keep(got)  # the bytes first ...
-            self.units[url] = {
-                "url": got.url,
-                "sha256": got.sha256,
-                "retrieved_at": got.retrieved_at.isoformat(),
-            }
+            self.units[url] = got.record()
             self.errors.pop(url, None)
             self._write()  # ... the checkpoint last
             return got

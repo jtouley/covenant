@@ -17,7 +17,7 @@ From QuantFlux's registry.py; the registration is health-data-registry's.
 """
 
 import os
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import date
 from importlib import import_module
@@ -130,6 +130,17 @@ def _types() -> dict[str, AdapterType]:
     return TYPES
 
 
+class Terms(Strict):
+    """What the publisher's own terms let the project do, as read on a day."""
+
+    read_on: date
+    # Whether a copy may be kept at all. Without that nothing is fetched, taken in or backed up,
+    # and only a new reading of the terms changes it.
+    may_store: bool
+    # Each page read, and the sentence the answer rests on.
+    basis: tuple[str, ...] = Field(min_length=1)
+
+
 class Source(Strict):
     id: str = Field(pattern=r"^[a-z][a-z0-9_-]+$")
     title: str = Field(min_length=1)
@@ -142,6 +153,8 @@ class Source(Strict):
     source_url: HttpUrl | None = None
     license_url: HttpUrl | None = None
     access: Literal["public", "private"] = "public"
+    # Left out where nobody has written down a reading; the caveats may then say what is known.
+    terms: Terms | None = None
     max_bytes: int = Field(default=32 * 1024 * 1024, gt=0, le=2 * 1024 * 1024 * 1024)
     max_seconds: int = Field(default=60, gt=0, le=3600)
     requests_per_second: float = Field(default=1, gt=0, le=10)
@@ -149,6 +162,9 @@ class Source(Strict):
     min_interval_seconds: float = Field(default=0, ge=0, le=120)
     # A period that is loaded again at least this often, in days (`covenant status`).
     refresh_days: int | None = Field(default=None, gt=0)
+    # A tool reads this source straight from the lake, with no build in between. So a load is only
+    # accepted when it passes every error rule of its contracts (covenant.lake.typed).
+    judged: bool = False
     caveats: tuple[str, ...] = ()
     # Whatever else the project records about the source. The library does not read it.
     meta: dict[str, Any] = {}
@@ -180,6 +196,21 @@ class Source(Strict):
         if endpoint.username or endpoint.password or endpoint.port != 443:
             raise ValueError("Endpoint must use standard HTTPS without credentials")
         return self
+
+
+def barred(source: Source) -> str | None:
+    """Why no copy of the source may be kept, or None."""
+    if source.terms is None or source.terms.may_store:
+        return None
+    return (
+        f"{source.id}: its publisher's terms, read {source.terms.read_on}, do not allow a stored "
+        "copy; see terms in its catalog entry"
+    )
+
+
+def refuse_barred(sources: Iterable[Source]) -> None:
+    if refused := [why for source in sources if (why := barred(source))]:
+        raise ValueError("; ".join(refused))
 
 
 def adapter_type(source: Source) -> AdapterType:

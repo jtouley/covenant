@@ -51,6 +51,7 @@ PUBLIC = {
     "covenant.lake.remote",
     "covenant.lake.sources",
     "covenant.lake.store",
+    "covenant.lake.typed",
 }
 _PACKAGES = {name.rpartition(".")[0] for name in PUBLIC}
 _CONTRACT_FILE = ".odcs.y"

@@ -14,7 +14,7 @@ from covenant.build.run import latest_build
 from covenant.contracts import Tables, load_tables, raw_sources, stale
 from covenant.lake import store
 from covenant.lake.landing import landings
-from covenant.lake.sources import Source, adapter_type, context, load_catalog
+from covenant.lake.sources import Source, adapter_type, barred, context, load_catalog
 from covenant.project import Project
 
 SHOWN = 5
@@ -72,6 +72,12 @@ def build_problems(tables: Tables, lake: Path) -> list[str]:
     return problems
 
 
+def _barred_line(lake: Path, source: Source, why: str) -> str:
+    """Never late: it is not to be loaded again."""
+    held = (lake / "manifests" / source.id).is_dir()
+    return f"{why}{'; a copy is in this lake, delete it' if held else ''}"
+
+
 def _source_line(project: Project, tables: Tables, lake: Path, source: Source, today: date) -> str:
     kind = adapter_type(source)
     held = list(store.manifests(lake, source.id, kind.manifest))
@@ -98,6 +104,9 @@ def lines(project: Project, today: date) -> list[str]:
     tables, lake, out = load_tables(project), project.lake(), []
     catalog = load_catalog(project) if project.config.catalog else {}
     for source in catalog.values():
+        if why := barred(source):
+            out.append(_barred_line(lake, source, why))
+            continue
         out.append(_source_line(project, tables, lake, source, today))
         out += [f"  PROBLEM {problem}" for problem in load_problems(lake, source)]
     found = latest_build(lake)

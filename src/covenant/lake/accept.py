@@ -3,6 +3,7 @@
 - Every contracted field is in every table the raw contracts read, and the files read as their
   declared format.
 - The load has rows.
+- A source that says `judged: true` keeps every error rule of its contracts (typed.py).
 - It has not lost most of the rows the accepted copy of its period holds (covenant.yaml,
   ingest.row_drop_refuse_fraction). When the drop is right, the owner takes the load with
   `covenant ingest --reparse <source> <load> --accept-drop WHY`.
@@ -46,8 +47,9 @@ def _table_rows(
     want, rows, seen = wanted(table), 0, set[str]()
     for number, fetch in enumerate(fetches):
         target = folder / f"{number}.{fmt.format}"
+        about = want.about(fetch.retrieved_at, fetch.last_modified)
         try:
-            here, fields = count(con, fetch.content, fmt, want, target)
+            here, fields = count(con, fetch.content, fmt, about, target)
         except Unreadable as exc:
             raise ValueError(f"{table.id}: {exc}") from exc
         rows, seen = rows + here, seen | fields
@@ -77,8 +79,14 @@ def accept_load(context: Context, scope: Scope, data: list[RawFetch], fmt: Forma
     records = _rows(context, fmt, data)
     if "accept_drop" not in scope:
         check_drop(context, scope["period"], records)
-    members = member_sizes(data[0].content) if fmt.zip else {}
-    return save_load(context, scope["period"], data, records=records, members=members)
+    return save_load(
+        context,
+        scope["period"],
+        data,
+        records=records,
+        members=member_sizes(data[0].content) if fmt.zip else {},
+        accept_drop="accept_drop" in scope,
+    )
 
 
 def save_load(
@@ -88,10 +96,17 @@ def save_load(
     *,
     records: int | None = None,
     members: dict[str, int] | None = None,
+    accept_drop: bool = False,
 ) -> Load:
-    """Write the manifest of a load that passed its adapter type's own checks."""
+    """Write the manifest of a load that passed its adapter type's own checks, and for a judged
+    source those of its contracts."""
     payloads = tuple(
-        RawPayload(source_url=HttpUrl(f.url), retrieved_at=f.retrieved_at, raw_sha256=f.sha256)
+        RawPayload(
+            source_url=HttpUrl(f.url),
+            retrieved_at=f.retrieved_at,
+            raw_sha256=f.sha256,
+            last_modified=f.last_modified,
+        )
         for f in data
     )
     for fetch in data:
@@ -101,10 +116,15 @@ def save_load(
         source_url=first.source_url,
         retrieved_at=first.retrieved_at,
         raw_sha256=first.raw_sha256,
+        last_modified=first.last_modified,
         period=period,
         dataset_version=store.new_version(first.retrieved_at),
         pages=() if members else payloads,
         records=records,
         members=members or {},
     )
+    if context.source.judged:
+        from covenant.lake.typed import judge  # it reads contracts as this module does
+
+        judge(context, entry, accept_drop)
     return store.save_manifest(context.lake, context.source.id, entry)

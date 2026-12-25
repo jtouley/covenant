@@ -1,0 +1,139 @@
+"""One load as the typed tables a build makes of it, in memory.
+
+For a source a tool reads straight from the lake, with no build in between: an index asked for
+the moment it is published, say. Its catalog entry sets `judged: true`, and then a load is
+accepted only when it passes every error rule of its contracts, measured here as a build
+measures them. The tool reads with `typed` too, so what it reads is what was judged.
+
+    with typed(context, entry) as con:
+        con.execute(f"select day, value from {relation(context.tables[0])} order by day")
+
+From QuantFlux's csv_file.py.
+"""
+
+import tempfile
+from collections.abc import Iterator
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Any
+
+import duckdb
+import pyarrow
+
+from covenant.contracts import Table
+from covenant.generate import raw_sql
+from covenant.lake.accept import wanted
+from covenant.lake.reading import batches, schema
+from covenant.lake.sources import Context
+from covenant.lake.store import Load, held_at
+from covenant.project import Project, Reference
+from covenant.quality import TABLE, Check, checks, relation, relations
+from covenant.sqltext import literal, quote
+from covenant.staging import raw_relation
+
+
+@contextmanager
+def typed(context: Context, entry: Load) -> Iterator[duckdb.DuckDBPyConnection]:
+    """A database in memory with each table the contracts read from the load, typed, under the
+    name covenant.quality.relation gives it."""
+    if not context.tables:
+        raise ValueError(f"no raw contract reads {context.source.id}")
+    with (
+        tempfile.TemporaryDirectory(prefix="covenant-typed-") as folder,
+        duckdb.connect() as con,
+    ):
+        con.execute("create schema raw")
+        for table in context.tables:
+            _load(con, context, table, entry, Path(folder))
+        yield con
+
+
+def _load(
+    con: duckdb.DuckDBPyConnection, context: Context, table: Table, entry: Load, folder: Path
+) -> None:
+    want = wanted(table)
+    rows = batches(con.cursor(), context.lake, context.source, [entry], want, folder)
+    con.register("sent", pyarrow.Table.from_batches(rows, schema(want)))
+    con.execute(f"create table {raw_relation(table)} as from sent")
+    con.unregister("sent")
+    read = raw_sql(table).replace(f"{{{{ source('raw', '{table.id}') }}}}", raw_relation(table))
+    con.execute(f"create schema if not exists {quote(table.schema)}")
+    con.execute(f"create table {relation(table)} as {read}")
+
+
+def broken_rules(context: Context, entry: Load) -> list[str]:
+    """The error rules of its contracts that a load breaks. Names only: a log may be public."""
+    tables = {table.id: table for table in context.tables}
+    known = relations(tables)
+    asked = [
+        (table, check)
+        for table in context.tables
+        for check in checks(table, tables, promises=True)
+        if check.severity == "error"
+    ]
+    with typed(context, entry) as con:
+        con.execute(
+            "create table raw.pinned_files as select $1 as source, 1 as files",
+            [context.source.id],
+        )
+        _references(con, context.tables[0].project)
+        return [
+            f"{table.id}.{check.name}"
+            for table, check in asked
+            if _outcome(con, check, {**known, TABLE: relation(table)}) != "pass"
+        ]
+
+
+def _outcome(con: duckdb.DuckDBPyConnection, check: Check, known: dict[str, str]) -> str:
+    try:
+        row = con.execute(check.sql(known)).fetchone()
+    except duckdb.Error as exc:
+        raise ValueError(
+            f"{check.table}.{check.name} cannot be asked of one load by itself: a rule of a judged "
+            f"source reads its own tables and the project's seeds ({type(exc).__name__})"
+        ) from None
+    return check.judged(None if row is None or row[0] is None else float(row[0]))
+
+
+def _references(con: duckdb.DuckDBPyConnection, project: Project) -> None:
+    """The project's reference seeds, such as a calendar, which its rules may read."""
+    for ref in project.config.references.values():
+        found = sorted((project.root / project.config.dbt / "seeds").rglob(f"{ref.model}.csv"))
+        if found:
+            name = f"{quote(ref.schema_)}.{quote(ref.model)}"
+            con.execute(f"create schema if not exists {quote(ref.schema_)}")
+            con.execute(f"create table {name} as {_seed_sql(ref, found[0])}")
+
+
+def _seed_sql(ref: Reference, path: Path) -> str:
+    types = ", ".join(f"{literal(name)}: {literal(kind)}" for name, kind in ref.columns.items())
+    return f"from read_csv({literal(str(path))}, header=true, types={{{types}}})"
+
+
+def _last(context: Context, entry: Load) -> list[Any]:
+    """The last day or moment each table holds, for those whose key is one."""
+    dated = [
+        t for t in context.tables if len(t.key) == 1 and t.key[0].kind.startswith(("DATE", "TIME"))
+    ]
+    if not dated:
+        return []
+    with typed(context, entry) as con:
+        return [
+            con.execute(f"select max({quote(t.key[0].name)}) from {relation(t)}").fetchall()[0][0]
+            for t in dated
+        ]
+
+
+def judge(context: Context, entry: Load, accept_drop: bool = False) -> None:
+    """Refuse a load that breaks its contracts, or ends before the one held: a publisher, or a
+    cache in front of it, sent an old copy, and it would take a newer reading back."""
+    if broken := broken_rules(context, entry):
+        raise ValueError(f"it breaks its contract: {', '.join(broken)}")
+    held = held_at(context.lake, context.source.id, entry.retrieved_at)
+    if accept_drop or held is None or held.period != entry.period:
+        return
+    if any(new < old for new, old in zip(_last(context, entry), _last(context, held), strict=True)):
+        raise ValueError(
+            f"{context.source.id} ends before the accepted copy does. If that is right, take it "
+            "with --reparse and --accept-drop WHY"
+        )

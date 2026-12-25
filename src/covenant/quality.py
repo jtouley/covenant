@@ -426,10 +426,11 @@ def _references(table: Table, column: Column, tables: Tables) -> list[Check]:
     return found
 
 
-def checks(table: Table, tables: Tables) -> list[Check]:
-    """The generated checks and the contract's own rules, names unique."""
+def checks(table: Table, tables: Tables, promises: bool | None = None) -> list[Check]:
+    """The generated checks and the contract's own rules, names unique. The promises of the
+    columns are among them unless dbt's own tests ask for them (tests_per: rule)."""
     found = _load_checks(table) if table.reads_text else []
-    if table.project.config.tests_per == "table":
+    if table.project.config.tests_per == "table" if promises is None else promises:
         found += _promises(table, tables)
     found += own_checks(table, tables)
     for column in table.columns:

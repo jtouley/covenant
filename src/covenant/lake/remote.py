@@ -10,8 +10,9 @@ dataset there holds what: some sources, or some files.
   a file it does not hold. Raw files and manifests never change, so only missing ones are sent.
 - Every commit names the state it was worked out from, so a push from another machine in between
   is found by the store and nothing of either is lost.
-- Pull adds what this lake lacks and overwrites nothing. A build checks each raw file against its
-  manifest's hash, wherever the file came from.
+- Pull adds what this lake lacks and overwrites nothing. A log of files set aside takes in the
+  lines it lacks, so a load one machine set aside is read by none. A build checks each raw file
+  against its manifest's hash, wherever the file came from.
 - A log that only grows is refused when the copy there holds lines this one lacks.
 
 `store` is `huggingface` (huggingface.py), or `package.module:Class` for a store of the project's
@@ -31,7 +32,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Protocol
 
-from covenant.lake.sources import load_catalog
+from covenant.lake.sources import load_catalog, refuse_barred
 from covenant.project import Dataset, Project, Remote
 
 PER_COMMIT = 500
@@ -174,7 +175,8 @@ def push(store: Store, lake: Path, name: str, dataset: Dataset) -> int:
 
 
 def pull(store: Store, lake: Path, name: str, dataset: Dataset) -> int:
-    """Add the dataset's files this lake lacks; how many were added."""
+    """Add the dataset's files this lake lacks, and the lines its logs of files set aside lack;
+    how many files changed. Nothing here is overwritten."""
     if not store.exists(name):
         return 0
     state = private_state(store, name)
@@ -193,7 +195,24 @@ def pull(store: Store, lake: Path, name: str, dataset: Dataset) -> int:
 
         for batch in _batches(names):  # a manifest lands only after its bytes
             list(pool.map(fetch, batch))
-    return len(names)
+        logs = {f"rejected/{source}.jsonl" for source in dataset.sources} & there - names
+        return len(names) + sum(
+            _grow(lake / log, store.fetch(name, log, state, Path(staging)).read_bytes())
+            for log in sorted(logs)
+        )
+
+
+def _grow(log: Path, copy: bytes) -> bool:
+    """Add the lines a dataset's log of files set aside has and this one lacks, so that a load
+    one machine set aside is read by none. A log with more lines of its own stays."""
+    own = log.read_bytes()
+    if own.startswith(copy):
+        return False
+    if not copy.startswith(own):
+        raise ValueError(f"the dataset and this lake disagree on {log.parent.name}/{log.name}")
+    with log.open("ab") as held:
+        held.write(copy[len(own) :])
+    return True
 
 
 # ---------------------------------------------------------------- the commands
@@ -205,8 +224,10 @@ def configured(project: Project) -> Remote:
     if config is None:
         raise ValueError("covenant.yaml has no remote:, so there is nowhere to keep the lake")
     listed = {source for held in config.datasets.values() for source in held.sources}
-    if unknown := listed - load_catalog(project).keys():
+    catalog = load_catalog(project)
+    if unknown := listed - catalog.keys():
         raise ValueError(f"remote: the catalog has no source {', '.join(sorted(unknown))}")
+    refuse_barred(catalog[source] for source in sorted(listed))
     return config
 
 

@@ -147,6 +147,25 @@ def test_nothing_is_overwritten_or_lost(tmp_path, api, store) -> None:
         push(store, lost, "owner/other", ORDERS)
 
 
+def test_a_load_set_aside_on_one_machine_is_set_aside_on_all(tmp_path, api, store) -> None:
+    one, two = tmp_path / "one", tmp_path / "two"
+    _load(one, "shop-orders", "body")
+    log = "rejected/shop-orders.jsonl"
+    _write(one / log, "first\n")
+    push(store, one, REPO, ORDERS)
+    pull(store, two, REPO, ORDERS)
+    with (one / log).open("a") as more:
+        more.write("second\n")
+    push(store, one, REPO, ORDERS)
+    assert pull(store, two, REPO, ORDERS) == 1
+    assert (two / log).read_text() == "first\nsecond\n"
+    _write(two / log, "first\nsecond\nthird\n")
+    assert pull(store, two, REPO, ORDERS) == 0  # what it alone knows stays
+    _write(two / log, "first\nanother\n")
+    with pytest.raises(ValueError, match="disagree on rejected/shop-orders.jsonl"):
+        pull(store, two, REPO, ORDERS)
+
+
 def test_a_push_from_another_machine_in_between_is_found(tmp_path, api, store, monkeypatch) -> None:
     lake = tmp_path / "lake"
     _load(lake, "shop-orders", "one")

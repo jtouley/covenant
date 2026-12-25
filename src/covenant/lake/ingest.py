@@ -33,7 +33,7 @@ import httpx
 from covenant.lake import fetch, store
 from covenant.lake.checkpoint import Crawl, TimeUp, fingerprint
 from covenant.lake.landing import Landing
-from covenant.lake.sources import Asked, Context, Scope, adapter_type
+from covenant.lake.sources import Asked, Context, Scope, adapter_type, refuse_barred
 from covenant.lake.store import Accepted, Load, RawFetch, verify_raw, write_raw
 from covenant.project import Crawl as CrawlConfig
 
@@ -106,6 +106,7 @@ def reparse(context: Context, name: str, accept_drop: str | None = None) -> Acce
     passes. No network. The manifest is dated by when the bytes were fetched,
     so an old load never becomes the newest of its period. `accept_drop` is the
     owner's reason to take a load that lost most of its period's rows."""
+    refuse_barred([context.source])
     lake = context.lake
     landing = Landing.reopen(lake, context.source, name)
     doc = landing.doc
@@ -115,13 +116,7 @@ def reparse(context: Context, name: str, accept_drop: str | None = None) -> Acce
         raise ValueError(f"load {name} did not fetch everything; run the load again")
     verify_raw(lake, [f["sha256"] for f in doc["fetches"]])
     fetches = [
-        RawFetch(
-            url=f["url"],
-            content=(lake / "raw" / f["sha256"]).read_bytes(),
-            sha256=f["sha256"],
-            retrieved_at=datetime.fromisoformat(f["retrieved_at"]),
-        )
-        for f in doc["fetches"]
+        RawFetch.recorded(f, (lake / "raw" / f["sha256"]).read_bytes()) for f in doc["fetches"]
     ]
     doc["was_refused_for"] = doc["problem"]
     if accept_drop is not None:
@@ -149,6 +144,7 @@ def with_retries(
 
 def listed(context: Context, client: httpx.Client) -> list[str]:
     """The files the publisher's index lists."""
+    refuse_barred([context.source])
     source, kind = context.source, adapter_type(context.source)
     if kind.listing is None:
         raise ValueError(f"{source.id} has no index to list")
@@ -169,6 +165,7 @@ def not_held(context: Context, names: list[str]) -> list[str]:
 
 def run(context: Context, asked: Asked, client: httpx.Client) -> int:
     """Every load asked for. Returns how many were refused; prints one line a load."""
+    refuse_barred([context.source])
     started, refused = time.monotonic(), 0
     for scope in adapter_type(context.source).jobs(context, asked):
         try:
@@ -198,6 +195,7 @@ def summary(manifest: Accepted) -> str:
 def load_file(context: Context, period: str, path: Path) -> Accepted:
     """A file already on this machine, landed and checked as a download of its period would be:
     one fetched by hand, where the publisher has no address a program can use."""
+    refuse_barred([context.source])
     source, kind = context.source, adapter_type(context.source)
     content = path.read_bytes()
     if len(content) > source.max_bytes:
