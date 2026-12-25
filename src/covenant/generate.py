@@ -98,9 +98,11 @@ def _taken(column: Column, cast: bool) -> str:
         return name
     read = f"CAST({name} AS {column.type})"
     wider = "TIMESTAMP" if column.kind == "DATE" else "DOUBLE"
-    if column.logical == "integer" or column.kind == "DATE":
+    if column.logical == "integer" or column.kind in ("DATE", "BOOLEAN"):
         said = literal(f"{column.name}: the file holds a value that is no {column.type}")
-        same = f"{read} = {name} AND {read} = CAST({name} AS {wider})"
+        same = f"{read} = {name}"
+        if column.kind != "BOOLEAN":  # the word true is a flag, and no number
+            same += f" AND {read} = CAST({name} AS {wider})"
         read = f"CASE WHEN {name} IS NULL OR ({same}) THEN {read} ELSE error({said}) END"
     return f"{read} AS {name}"
 

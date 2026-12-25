@@ -278,6 +278,9 @@ def typed_orders(shop, kind: str, logical: str) -> str:
         ("BIGINT", "integer", "9007199254740993", "9007199254740993.5"),
         ("DATE", "date", "timestamp '2026-01-01'", "timestamp '2026-01-01 10:00'"),
         ("DATE", "date", "'2026-01-01'", "'2026-01-01 10:00:00'"),
+        ("BOOLEAN", "boolean", "true", "2"),
+        ("BOOLEAN", "boolean", "1", "0.5"),
+        ("BOOLEAN", "boolean", "'false'", "-1"),
     ],
 )
 def test_a_typed_file_holds_what_its_contract_says_or_stops(shop, kind, logical, good, bad) -> None:
