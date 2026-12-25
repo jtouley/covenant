@@ -16,11 +16,11 @@ model tables (`layer` names a layer of covenant.yaml)
                             on it or after. With `after`, a source row that has none is kept and
                             those columns are empty; with `on_or_after` it is left out until the
                             model holds a later row. equal and key are that model's whole key
-    derivedOutput           {reason, reviewed, minimumRows}: every figure pools at least minimumRows
-                            rows, and is empty where fewer have a value. A figure is count(*); a
-                            count, sum or avg of one column; its sum of squares; or the last of
-                            its days or times. One row far larger than the rest, or two tables
-                            that differ by a row, can still tell it: `reviewed` is the day a
+    derivedOutput           {reason, reviewed, minimumRows}: every row pools at least minimumRows
+                            rows. A figure is count(*); a count, sum or avg of one column or its sum
+                            of squares, empty where fewer rows have a value; or the last of its days
+                            or times, which is one row's. One row far larger than the rest, or two
+                            tables that differ by a row, can still tell it: `reviewed` is the day a
                             person looked at that
 
 Columns:
@@ -778,14 +778,13 @@ class Table:
 
 
 def pooled(column: Column) -> str | None:
-    """The column whose values a figure of a derived output pools, or None where it counts rows."""
+    """The column whose values a figure of a derived output pools, or None where that says nothing:
+    it counts rows, or gives the last of the days or times, one row's however many have one."""
     text = str(column.custom("expression") or "").strip()
-    if text.lower() == "count(*)":
+    last = column.logical in ("date", "timestamp") and _LAST.fullmatch(text)
+    if last or text.lower() == "count(*)":
         return None
-    forms = [_POOLED, _SQUARES]
-    if column.logical in ("date", "timestamp"):
-        forms.append(_LAST)
-    found = next((match for form in forms if (match := form.fullmatch(text))), None)
+    found = _POOLED.fullmatch(text) or _SQUARES.fullmatch(text)
     if found is None:
         raise ContractError(
             f"{column.name}: {text or 'a column taken as it is'} may be a single row's. A figure "

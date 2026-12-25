@@ -208,18 +208,21 @@ def test_a_derived_output_gives_nothing_that_may_be_one_rows(shop, sales) -> Non
         _ = derived(shop, sales).tables
 
 
-@pytest.mark.parametrize(
-    ("sales", "kind"),
-    [
-        ("avg(amount)", {}),
-        ("COUNT(src.amount)", {}),
-        ("sum(amount * amount)", {}),
-        ("max(updated_at)", {"physicalType": "TIMESTAMP", "logicalType": "timestamp"}),
-    ],
-)
-def test_a_derived_output_may_give_a_mean_a_spread_and_the_last_day(shop, sales, kind) -> None:
-    sql = built(derived(shop, sales, **kind), "fct_daily_sales")
-    assert re.search(r"CASE WHEN count\((src\.)?(amount|updated_at)\) >= 10 THEN ", sql)
+@pytest.mark.parametrize("sales", ["avg(amount)", "COUNT(src.amount)", "sum(amount * amount)"])
+def test_a_derived_output_may_give_a_mean_a_count_and_a_spread(shop, sales) -> None:
+    sql = built(derived(shop, sales), "fct_daily_sales")
+    assert re.search(r"CASE WHEN count\((src\.)?amount\) >= 10 THEN ", sql)
+
+
+def test_the_last_time_of_a_derived_output_is_there_when_a_row_lacks_one(shop) -> None:
+    """The last of ten is one row's as much as the last of nine."""
+    shop = derived(
+        shop, "max(updated_at)", physicalType="TIMESTAMP", logicalType="timestamp", required=True
+    )
+    times = ["timestamp '2026-01-05'"] * 9 + ["null"]
+    values = ", ".join(f"(date '2026-01-02', 'placed', {time})" for time in times)
+    rows = {"int_orders": f"{values}) t(ordered_on, status, updated_at)"}
+    assert [last.day for *_, last in run(built(shop, "fct_daily_sales"), rows)] == [5]
 
 
 TIED = """('k', timestamp '2026-01-02', '{}', 1), ('k', timestamp '2026-01-02', '{}', 1),
