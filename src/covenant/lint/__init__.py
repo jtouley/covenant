@@ -11,11 +11,15 @@ sprawl          no new test-to-test imports, duplicate fixtures or dead code
 copies          no new copy-pasted blocks
 workflows       actionlint, with shellcheck on every `run:` block, and zizmor: actions pinned to a
                 commit, least permissions, no untrusted input in a script
-openssf         the files OpenSSF Scorecard looks for: security policy, updates, static analysis
+openssf         the files OpenSSF Scorecard looks for: security policy, updates, static analysis,
+                in a repository on GitHub
 boundary        nothing built here that belongs in covenant, unless an issue there asks for it
 contracts       `covenant check`, where there is a covenant.yaml
 versions        every changed contract carries the version bump it needs
 dead-fixtures   every fixture is used. It collects the whole test suite, so only when named
+
+A gate with nothing to judge is `skipped`, with the reason, and not `ok`. What a gate lets through
+because someone said so (an ignore comment, a finding added to a baseline) is noted under its `ok`.
 """
 
 import os
@@ -23,18 +27,20 @@ import subprocess
 import sys
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from pathlib import Path
 
 from covenant.lint import boundary, complexity, copies, openssf, sprawl
-from covenant.lint.base import merge_base_or_none, program
+from covenant.lint.base import NOTE, SKIPPED, merge_base_or_none, program, skip
 from covenant.project import CONFIG_FILE
 from covenant.skills_sync import TARGET as SKILLS
-from covenant.versions import git
+from covenant.versions import listed
 
 WORKFLOWS = ".github/workflows"
+Gate = Callable[[Path], int]
 
 
-def _module(*command: str) -> Callable[[Path], int]:
+def _module(*command: str) -> Gate:
     """A tool of the dev environment, by module, so the one in uv.lock is the one that runs."""
 
     def run(root: Path) -> int:
@@ -48,10 +54,20 @@ def _lock(root: Path) -> int:
     return subprocess.run([uv, "lock", "--check"], cwd=root, check=False).returncode
 
 
+def _types(root: Path) -> int:
+    """mypy, which fails when its settings leave it no file: where the only Python is tests, say."""
+    command = [sys.executable, "-m", "mypy"]
+    done = subprocess.run(command, cwd=root, capture_output=True, text=True, check=False)
+    said = done.stdout + done.stderr
+    if done.returncode and "There are no .py[i] files" in said:
+        return skip("[tool.mypy] leaves no file to check")
+    print(said, end="")
+    return done.returncode
+
+
 def _workflows(root: Path) -> int:
     if not (root / WORKFLOWS).is_dir():
-        print(f"no {WORKFLOWS}")
-        return 0
+        return skip(f"no {WORKFLOWS}")
     # actionlint skips its shell checks without a word when it cannot find shellcheck, so that is
     # looked for here, and a missing one fails.
     correct = [program("actionlint"), "-shellcheck", program("shellcheck")]
@@ -66,12 +82,9 @@ def _workflows(root: Path) -> int:
     return max(map(abs, done))
 
 
-def _on_covenant(gate: Callable[[Path], int]) -> Callable[[Path], int]:
+def _on_covenant(gate: Gate) -> Gate:
     def run(root: Path) -> int:
-        if (root / CONFIG_FILE).is_file():
-            return gate(root)
-        print(f"no {CONFIG_FILE}")
-        return 0
+        return gate(root) if (root / CONFIG_FILE).is_file() else skip(f"no {CONFIG_FILE}")
 
     return run
 
@@ -79,34 +92,30 @@ def _on_covenant(gate: Callable[[Path], int]) -> Callable[[Path], int]:
 def _versions(root: Path) -> int:
     base = merge_base_or_none(root)
     if base is None:
-        print("no earlier commit to compare with")
-        return 0
+        return skip("no earlier commit to compare with")
     return _module("covenant", "versions", "--base", base)(root)
 
 
 def _holds_python(root: Path) -> bool:
     """Whether Git has any Python here that is the project's own."""
-    listed = git(root, "ls-files", "--cached", "--others", "--exclude-standard", "*.py")
-    return any(not name.startswith(SKILLS) for name in listed.decode().splitlines())
+    found = listed(root, "ls-files", "--cached", "--others", "--exclude-standard", "*.py")
+    return any(not name.startswith(SKILLS) for name in found)
 
 
-def _python(gate: Callable[[Path], int]) -> Callable[[Path], int]:
+def _python(gate: Gate) -> Gate:
     """A project can be contracts alone; mypy and jscpd fail on having nothing to read."""
 
     def run(root: Path) -> int:
-        if _holds_python(root):
-            return gate(root)
-        print("no Python")
-        return 0
+        return gate(root) if _holds_python(root) else skip("no Python")
 
     return run
 
 
-GATES: dict[str, Callable[[Path], int]] = {
+GATES: dict[str, Gate] = {
     "lock": _lock,
     "ruff": _module("ruff", "check", "."),
     "format": _module("ruff", "format", "--check", "."),
-    "types": _python(_module("mypy")),
+    "types": _python(_types),
     "complexity": _python(complexity.run),
     "sprawl": _python(sprawl.run),
     "copies": _python(copies.run),
@@ -120,26 +129,70 @@ GATES: dict[str, Callable[[Path], int]] = {
 ON_REQUEST = {"dead-fixtures"}
 
 
-def fix(root: Path) -> None:
-    """What needs no thought: ruff's own fixes, and baseline entries that are fixed already."""
-    for command in (("check", "--fix", "--quiet", "."), ("format", "--quiet", ".")):
+def _ruff(*command: str) -> Callable[[Path], None]:
+    def run(root: Path) -> None:
         subprocess.run([sys.executable, "-m", "ruff", *command], cwd=root, check=False)
-    sprawl.update(root, accept_new=False)
-    copies.update(root, accept_new=False)
+
+    return run
 
 
-def accept_new(root: Path) -> None:
-    """Add today's findings to the baselines, printing each: say why in the pull request."""
-    sprawl.update(root, accept_new=True)
-    copies.update(root, accept_new=True)
+# What --fix does for a gate and needs no thought: ruff's own fixes, and baseline entries that are
+# fixed already.
+FIXES: dict[str, Callable[[Path], None]] = {
+    "ruff": _ruff("check", "--fix", "--quiet", "."),
+    "format": _ruff("format", "--quiet", "."),
+    "sprawl": partial(sprawl.update, accept_new=False, only=sprawl.FAST),
+    "dead-fixtures": partial(sprawl.update, accept_new=False, only=sprawl.SLOW),
+    "copies": partial(copies.update, accept_new=False),
+}
+# What --accept-new does: add today's findings to a baseline, printing each. Say why in the pull
+# request.
+ACCEPTS: dict[str, Callable[[Path], None]] = {
+    "sprawl": partial(sprawl.update, accept_new=True, only=sprawl.FAST),
+    "dead-fixtures": partial(sprawl.update, accept_new=True, only=sprawl.SLOW),
+    "copies": partial(copies.update, accept_new=True),
+}
 
 
-def run(root: Path, names: list[str]) -> int:
-    """Run the gates side by side, each in a process of its own, and print them in order."""
+def prepare(root: Path, names: list[str], fix: bool, accept_new: bool) -> None:
+    """--fix and --accept-new, for the gates named or for all. The fixes go first, so what is
+    accepted is only what they leave."""
+    _known(names)
+    asked = {"--fix": FIXES} if fix else {}
+    asked |= {"--accept-new": ACCEPTS} if accept_new else {}
+    for option, does in asked.items():
+        if names and not set(names) & set(does):
+            raise ValueError(
+                f"{option} does nothing for {', '.join(names)}; it is for {', '.join(does)}"
+            )
+    for does in asked.values():
+        for name in names or does:
+            if name in does:
+                does[name](root)
+
+
+def _known(names: list[str]) -> None:
     if unknown := set(names) - set(GATES):
         raise ValueError(
             f"no gate is named {', '.join(sorted(unknown))}; there are {', '.join(GATES)}"
         )
+
+
+def _said(name: str, result: subprocess.CompletedProcess[str]) -> str:
+    """A gate's lines in a full run: all it said when it failed, else its reason or its notes."""
+    if result.returncode:
+        return f"FAIL {name}\n{(result.stdout + result.stderr).rstrip()}"
+    lines = result.stdout.splitlines()
+    for line in lines:
+        if line.startswith(SKIPPED):
+            return f"skipped {name}: {line.removeprefix(SKIPPED)}"
+    notes = [f"     {line}" for line in lines if line.startswith(NOTE)]
+    return "\n".join([f"ok   {name}", *notes])
+
+
+def run(root: Path, names: list[str]) -> int:
+    """Run the gates side by side, each in a process of its own, and print them in order."""
+    _known(names)
     if len(names) == 1:
         return GATES[names[0]](root)
     chosen = names or [name for name in GATES if name not in ON_REQUEST]
@@ -150,10 +203,7 @@ def run(root: Path, names: list[str]) -> int:
 
     with ThreadPoolExecutor(max_workers=os.cpu_count()) as pool:
         done = dict(zip(chosen, pool.map(one, chosen), strict=True))
-    for name, result in done.items():
-        print(f"{'ok  ' if result.returncode == 0 else 'FAIL'} {name}")
-        if result.returncode:
-            print((result.stdout + result.stderr).rstrip())
+    print("\n".join(_said(name, result) for name, result in done.items()))
     failed = [name for name, result in done.items() if result.returncode]
     if failed:
         print(f"\n{len(failed)} of {len(done)} gates failed: {', '.join(failed)}")

@@ -15,19 +15,22 @@ A finding is excused only under `workarounds:` in covenant.yaml, by file, with t
 number of the issue in covenant that asks for the general form. One that excuses nothing is refused,
 so an entry goes when the issue is done. Tests may do all of this.
 
-It reads the code and does not run it, so code set on getting round it can. It is there to make the
-central issue the easy way, not to guard against its own author.
+It reads the Python and SQL and does not run it, so code set on getting round it can, and a Makefile
+or a shell script is not read. It is there to make the central issue the easy way, not to guard
+against its own author.
 """
 
 import ast
 import re
 from collections import defaultdict
 from collections.abc import Iterator
+from itertools import pairwise
 from pathlib import Path
 
+from covenant.generate import is_generated
 from covenant.project import WORKAROUND_KINDS, Project
 from covenant.skills_sync import TARGET as SKILLS
-from covenant.versions import git
+from covenant.versions import listed
 
 ISSUES = "https://github.com/jtouley/covenant/issues"
 # The modules a repository may import. Anything else may change without notice.
@@ -55,9 +58,32 @@ PUBLIC = {
     "covenant.lake.typed",
 }
 _PACKAGES = {name.rpartition(".")[0] for name in PUBLIC}
-_CONTRACT_FILE = ".odcs.y"
+# A contract file by its name or a pattern. With a space in it, a text only talks about one.
+_CONTRACT_FILE = re.compile(r"\S*\.odcs\.y\S*")
+_LISTS_FILES = {"glob", "iglob", "iterdir", "listdir", "rglob", "scandir", "walk"}
+_STARTS_PROGRAMS = {
+    "call",
+    "check_call",
+    "check_output",
+    "create_subprocess_exec",
+    "create_subprocess_shell",
+    "getoutput",
+    "getstatusoutput",
+    "popen",
+    "run",
+    "system",
+    "which",
+}
+# dbt as a word of a shell command, by its name or a path to it.
+_DBT_COMMAND = re.compile(r"(?:^|[\s;&|(/])dbt(?:\s|$)")
+# Without `docs` and `source`, which stand beside `dbt` in a list of folders too.
+_DBT_VERBS = set(
+    "build clean clone compile debug deps init list ls parse retry run run-operation seed show "
+    "snapshot test".split()
+)
 _HTTP_CLIENTS = {"aiohttp", "httpx", "requests", "urllib3", "urllib.request"}
-_GENERIC_TEST = re.compile(r"\{%-?\s*(?:test|data_test)\s+(\w+)")
+# `{% macro test_x(...) %}` is the older way to write `{% test x(...) %}`, and dbt still takes it.
+_GENERIC_TEST = re.compile(r"\{%[-+]?\s*(?:(?:data_)?test\s+|macro\s+test_)(\w+)")
 
 Finding = tuple[str, str]  # its kind, and what was found where
 
@@ -101,15 +127,60 @@ def _set_attributes(tree: ast.AST) -> Iterator[tuple[int, ast.expr]]:
             yield node.lineno, node.args[0]
 
 
-def _texts(tree: ast.AST) -> Iterator[tuple[int, str]]:
-    """The strings the code uses. Docstrings only talk, and `root / "dbt"` is a folder."""
+def _names_contracts(tree: ast.AST) -> Iterator[int]:
+    """Where the code names a contract file, or lists the files of a folder of contracts. A
+    docstring only talks."""
     talk = {id(node.value) for node in ast.walk(tree) if isinstance(node, ast.Expr)}
     for node in ast.walk(tree):
-        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
-            talk.add(id(node.right))
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            if id(node) not in talk and _CONTRACT_FILE.fullmatch(node.value):
+                yield node.lineno
+        elif isinstance(node, ast.Call) and _last_name(node.func) in _LISTS_FILES:
+            said = ast.unparse(node)
+            if "contracts" in said.lower() and not _CONTRACT_FILE.search(said):
+                yield node.lineno
+
+
+def _last_name(node: ast.expr) -> str:
+    return ast.unparse(node).rpartition(".")[2]
+
+
+def _is_dbt(node: ast.AST | None) -> bool:
+    """`dbt`, a path to it, or the module that `python -m` runs."""
+    said = node.value if isinstance(node, ast.Constant) else None
+    if not isinstance(said, str):
+        return False
+    return said.rpartition("/")[2] == "dbt" or said == "dbt.cli.main"
+
+
+def _in_a_list(node: ast.List | ast.Tuple) -> Iterator[int]:
+    """dbt as a list of arguments has it: first, or with an argument of dbt's or no plain text after
+    it. In any other list it is a folder."""
+    for item, after in pairwise([*node.elts, None]):
+        if item is None or not _is_dbt(item):
+            continue
+        said = str(after.value) if isinstance(after, ast.Constant) else ""
+        folder = said if after else item is not node.elts[0]
+        if not folder or said in _DBT_VERBS or said.startswith("-"):
+            yield item.lineno
+
+
+def _in_a_shell(call: ast.Call) -> Iterator[int]:
+    """dbt in the text given to what starts a program."""
+    given = call.args[0] if call.args else None
+    if _last_name(call.func) not in _STARTS_PROGRAMS or isinstance(given, ast.List | ast.Tuple):
+        return
+    parts = [n.value for n in ast.walk(given) if isinstance(n, ast.Constant)] if given else []
+    if _DBT_COMMAND.search(" ".join(map(str, parts))):
+        yield call.lineno
+
+
+def _names_dbt(tree: ast.AST) -> Iterator[int]:
     for node in ast.walk(tree):
-        if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in talk:
-            yield node.lineno, node.value
+        if isinstance(node, ast.List | ast.Tuple):
+            yield from _in_a_list(node)
+        elif isinstance(node, ast.Call):
+            yield from _in_a_shell(node)
 
 
 def in_python(text: str) -> Iterator[Finding]:
@@ -123,13 +194,10 @@ def in_python(text: str) -> Iterator[Finding]:
     yield from _patches(tree, {called for _, module, _, called in imports if _inside(module)})
     if any(_is_client(module, name) for _, module, name, _ in imports):
         yield from _fingerprints(tree)
-    for line, said in _texts(tree):
-        if _CONTRACT_FILE in said:
-            yield "contracts", f"line {line} looks for contract files"
-        elif said == "dbt" or said.startswith(
-            "dbt.cli"
-        ):  # the command, or `python -m dbt.cli.main`
-            yield "dbt", f"line {line} names the dbt command"
+    for line in _names_contracts(tree):
+        yield "contracts", f"line {line} looks for contract files"
+    for line in _names_dbt(tree):
+        yield "dbt", f"line {line} names the dbt command"
 
 
 def _patches(tree: ast.AST, ours: set[str]) -> Iterator[Finding]:
@@ -162,23 +230,33 @@ def in_sql(text: str) -> Iterator[Finding]:
 
 
 def _files(project: Project) -> Iterator[str]:
-    listed = git(project.root, "ls-files", "--cached", "--others", "--exclude-standard")
-    theirs = (SKILLS, f"{project.config.dbt}/macros/covenant/")
-    for name in listed.decode().splitlines():
+    """The project's own files: no test, no skill, and nothing covenant generated."""
+    for name in listed(
+        project.root, "ls-files", "--cached", "--others", "--exclude-standard", "*.py", "*.sql"
+    ):
+        path = project.root / name
         tests = {"tests", "test"} & set(Path(name).parts[:-1]) and name.endswith(".py")
-        if not tests and not name.startswith(theirs) and (project.root / name).is_file():
+        if not tests and not name.startswith(SKILLS) and path.is_file() and not is_generated(path):
             yield name
+
+
+def _found(path: Path, name: str) -> list[Finding]:
+    reader = in_python if path.suffix == ".py" else in_sql
+    try:
+        return list(reader(path.read_text(encoding="utf-8")))
+    except SyntaxError as exc:
+        raise ValueError(f"{name}, line {exc.lineno}: {exc.msg}") from None
+    except UnicodeDecodeError as exc:
+        raise ValueError(f"{name} is not UTF-8 text: {exc.reason} at byte {exc.start}") from None
 
 
 def problems(project: Project) -> list[str]:
     found: dict[tuple[str, str], list[str]] = defaultdict(list)
-    readers = {".py": in_python, ".sql": in_sql}
     for name in _files(project):
-        if reader := readers.get(Path(name).suffix):
-            for kind, said in reader((project.root / name).read_text(encoding="utf-8")):
-                found[name, kind].append(said)
-    listed = project.config.workarounds
-    excused = {(name, kind) for name, entry in listed.items() for kind in entry.kinds}
+        for kind, said in _found(project.root / name, name):
+            found[name, kind].append(said)
+    entries = project.config.workarounds
+    excused = {(name, kind) for name, entry in entries.items() for kind in entry.kinds}
     unexcused = [
         f"{name}: {kind}: {what}"
         for (name, kind), whats in sorted(found.items())

@@ -155,6 +155,13 @@ def test_taking_the_settings_out_of_the_baseline_does_not_get_round_it(scratch):
     assert sprawl.run(root) == 1
 
 
+@pytest.mark.parametrize("text", ["[]", "{"])
+def test_a_baseline_that_is_no_object_is_refused_by_name(scratch, text):
+    scratch(".sprawl-baseline.json", text)
+    with pytest.raises(ValueError, match=r"^\.sprawl-baseline\.json "):
+        sprawl.run(scratch.root)
+
+
 def test_a_check_that_does_not_exist_is_an_error(scratch):
     scratch("pyproject.toml", '[tool.check_sprawl]\nchecks = ["test-imports", "dead-cod"]\n')
     with pytest.raises(ValueError, match="no check is named"):

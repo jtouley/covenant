@@ -1,15 +1,17 @@
 # Install once: `uv run pre-commit install`. CI runs the same hooks on every file.
 default_install_hook_types: [pre-commit]
-# Copied unchanged from jtouley/odcs-skills and from Bitol.
-exclude: ^src/covenant/(skills|standards)/
 repos:
   - repo: https://github.com/pre-commit/pre-commit-hooks
     rev: 3e8a8703264a2f4a69428a0aa4dcb512790b2c8c  # frozen: v6.0.0
     hooks:
       - id: trailing-whitespace
+        # Copied unchanged from jtouley/odcs-skills and from Bitol. Every other hook reads them too.
+        exclude: &copied ^src/covenant/(skills|standards)/
       - id: end-of-file-fixer
+        exclude: *copied
       - id: mixed-line-ending
         args: [--fix=lf]
+        exclude: *copied
       - id: check-yaml
       - id: check-toml
       - id: check-json
@@ -18,6 +20,7 @@ repos:
       - id: check-case-conflict
       - id: check-executables-have-shebangs
       - id: check-shebang-scripts-are-executable
+        exclude: *copied
       # Without their flags the next two look only during a merge and only at staged files: at
       # nothing, in CI.
       - id: check-merge-conflict
@@ -47,3 +50,4 @@ repos:
         language: system
         always_run: true
         pass_filenames: false
+        verbose: true  # what a gate skipped, and what it let through

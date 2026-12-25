@@ -8,13 +8,15 @@ pins every package by sha512, into the user's cache; no install script runs. It 
 """
 
 import hashlib
-import json
 import os
 import shutil
 import subprocess
 import sys
 import tempfile
+from collections import Counter
 from pathlib import Path
+
+from covenant.lint.base import json_object, note_accepted
 
 LOCKED = Path(__file__).parent / "jscpd"
 CONFIG = ".jscpd.json"
@@ -54,9 +56,13 @@ def _jscpd(root: Path, baseline: Path, *more: str) -> subprocess.CompletedProces
     return subprocess.run(command, cwd=root, capture_output=True, text=True, check=False)
 
 
-def fingerprints(path: Path) -> dict[str, int]:
-    document = json.loads(path.read_text(encoding="utf-8"))
-    return {str(k): int(v) for k, v in dict(document.get("fingerprints", {})).items()}
+def _fingerprints(text: str) -> Counter[str]:
+    found = json_object(text, BASELINE).get("fingerprints", {})
+    return Counter({str(k): int(v) for k, v in dict(found).items()})
+
+
+def fingerprints(path: Path) -> Counter[str]:
+    return _fingerprints(path.read_text(encoding="utf-8"))
 
 
 def _fixed(root: Path) -> list[str]:
@@ -68,8 +74,7 @@ def _fixed(root: Path) -> list[str]:
         done = _jscpd(root, fresh, "--update-baseline", "--silent")
         if done.returncode:
             raise ValueError(f"jscpd failed: {done.stdout}{done.stderr}")
-        found = fingerprints(fresh)
-    return sorted(k for k, n in fingerprints(known).items() if n > found.get(k, 0))
+        return sorted(fingerprints(known) - fingerprints(fresh))
 
 
 def _new(root: Path) -> str:
@@ -90,6 +95,7 @@ def run(root: Path) -> int:
         print("\n".join(f"  - {name}" for name in fixed))
         return 1
     print(f"{len(fingerprints(root / BASELINE))} clones baselined, none new and none fixed")
+    note_accepted(root, root / BASELINE, _fingerprints)
     return 0
 
 

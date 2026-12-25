@@ -6,15 +6,22 @@ from pathlib import Path
 
 import pytest
 import yaml
+from conftest import git
 
 from covenant import lint
+from covenant.cli import main
 from covenant.lint import base, copies, sprawl
 
 REPOSITORY = Path(__file__).parents[1]
-TANGLED = "def tangled(a):\n" + "".join(
-    f"{'    ' * depth}if a > {depth}:\n" for depth in range(1, 7)
-)
-TANGLED += "    " * 7 + "return a\n    return None\n"
+
+
+def _nested(depth: int) -> str:
+    """A function of cognitive complexity 1 + 2 + ... + depth."""
+    lines = [f"{'    ' * level}if a > {level}:\n" for level in range(1, depth + 1)]
+    return f"def tangled(a):\n{''.join(lines)}{'    ' * (depth + 1)}return a\n    return None\n"
+
+
+TANGLED = _nested(6)
 PYPROJECT = """
 [tool.pytest.ini_options]
 pythonpath = ["src"]
@@ -71,6 +78,14 @@ def test_a_new_tangled_function_fails_and_an_old_one_is_let_be(repo, capfd) -> N
     assert "new.py" in capfd.readouterr().out
 
 
+def test_the_limit_is_15(repo) -> None:
+    at_the_limit = _nested(5)
+    repo.write("src/new.py", at_the_limit)
+    assert lint.run(repo.root, ["complexity"]) == 0
+    repo.write("src/new.py", at_the_limit.replace("return None", "return None if a else 1"))
+    assert lint.run(repo.root, ["complexity"]) != 0
+
+
 def test_a_push_to_main_is_compared_with_the_commit_before_it(repo, monkeypatch) -> None:
     before = subprocess.check_output(["git", "-C", str(repo.root), "rev-parse", "HEAD"], text=True)
     repo.write("src/new.py", TANGLED)
@@ -88,10 +103,90 @@ def test_a_base_that_is_not_there_fails(repo, monkeypatch, name) -> None:
         lint.run(repo.root, ["complexity"])
 
 
-def test_a_checkout_with_no_origin_compares_with_its_last_commit(repo) -> None:
+@pytest.mark.parametrize(
+    "ref",
+    [
+        "refs/remotes/origin/HEAD",
+        "refs/remotes/origin/master",
+        "refs/heads/main",
+        "refs/heads/master",
+    ],
+)
+def test_without_origin_main_another_main_line_is_the_base(repo, ref) -> None:
+    repo.git("checkout", "-q", "-b", "work")
+    repo.git("branch", "-D", "main")
     repo.git("update-ref", "-d", "refs/remotes/origin/main")
-    assert base.merge_base_or_none(repo.root) is None
-    assert lint.run(repo.root, ["complexity"]) == 0
+    repo.git("update-ref", ref, "HEAD")
+    repo.write("src/new.py", TANGLED)
+    repo.commit()
+    assert lint.run(repo.root, ["complexity"]) != 0
+
+
+def test_no_base_among_earlier_commits_is_refused_and_no_commit_is_skipped(repo, capsys) -> None:
+    repo.git("checkout", "-q", "-b", "work")
+    repo.git("branch", "-D", "main")
+    repo.git("update-ref", "-d", "refs/remotes/origin/main")
+    with pytest.raises(ValueError, match="no commit to compare with.*Set COVENANT_BASE"):
+        lint.run(repo.root, ["complexity"])
+    repo.write("covenant.yaml", "")
+    repo.git("checkout", "-q", "--orphan", "first")
+    assert lint.run(repo.root, ["versions", "workflows"]) == 0
+    said = capsys.readouterr().out
+    assert "skipped versions: no earlier commit to compare with" in said
+    assert "skipped workflows: no .github/workflows" in said
+
+
+def test_what_an_ignore_comment_or_a_baseline_lets_through_is_said(repo, capsys) -> None:
+    repo.write("src/new.py", TANGLED.replace("(a):", "(a):  # complexipy: ignore"))
+    repo.write("src/more.py", "def unused():\n    return 1\n")
+    sprawl.update(repo.root, accept_new=True)
+    capsys.readouterr()
+    assert lint.run(repo.root, ["complexity", "sprawl"]) == 0
+    said = capsys.readouterr().out
+    assert "ok   complexity\n     note: not judged, for this change adds an ignore comment" in said
+    assert "src/new.py" in said
+    assert (
+        "note: this change adds 1 to .sprawl-baseline.json, such as dead-code: src/more.py" in said
+    )
+
+
+def test_an_option_is_for_the_gates_named(repo, capsys) -> None:
+    unformatted, unused = "import os\nx  =  1\n", "def unused():\n    return 1\n"
+    repo.write("src/loose.py", unformatted)
+    repo.write("src/more.py", unused)
+    baseline = (repo.root / ".sprawl-baseline.json").read_text()
+    for fix, accept_new in ((True, False), (False, True)):
+        with pytest.raises(ValueError, match="does nothing for openssf; it is for "):
+            lint.prepare(repo.root, ["openssf"], fix, accept_new)
+    lint.prepare(repo.root, ["copies"], fix=True, accept_new=False)
+    lint.prepare(repo.root, ["copies"], fix=False, accept_new=True)
+    assert (repo.root / "src/loose.py").read_text() == unformatted
+    assert (repo.root / ".sprawl-baseline.json").read_text() == baseline
+    lint.prepare(repo.root, ["ruff", "sprawl"], fix=True, accept_new=True)  # the fixes go first
+    assert "import os" not in (repo.root / "src/loose.py").read_text()
+    accepted = (repo.root / ".sprawl-baseline.json").read_text()
+    assert "unused function 'unused'" in accepted and "import 'os'" not in accepted
+
+
+def test_a_stale_lock_fails(repo) -> None:
+    project = '[project]\nname = "shop"\nversion = "{}"\nrequires-python = ">=3.13"\n'
+    repo.write("pyproject.toml", project.format("1.0"))
+    subprocess.run(["uv", "lock", "--quiet"], cwd=repo.root, check=True)
+    assert lint.run(repo.root, ["lock"]) == 0
+    repo.write("pyproject.toml", project.format("1.1"))
+    assert lint.run(repo.root, ["lock"]) != 0
+
+
+def test_a_contract_changed_without_its_bump_fails(shop, monkeypatch, capfd) -> None:
+    monkeypatch.delenv("GITHUB_BASE_REF", raising=False)
+    git(shop.root, "init", "-q", "-b", "main")
+    git(shop.root, "add", ".")
+    git(shop.root, "commit", "-q", "-m", "base")
+    commands = (["lint", "versions"], ["versions", "--base", "main"])
+    assert [main(["--root", str(shop.root), *c]) for c in commands] == [0, 0]
+    shop.edit("contracts/orders.odcs.yaml", lambda d: d["description"].update(usage="Other words."))
+    assert [main(["--root", str(shop.root), *c]) for c in commands] == [1, 1]
+    assert capfd.readouterr().err.count("bump it to 1.0.1 or higher") == 2
 
 
 SPRAWL = [
@@ -208,6 +303,24 @@ def test_the_files_scorecard_looks_for_are_asked_of_every_repository(repo, capsy
     for name in ("codeql.yml", "scorecard.yml"):
         repo.write(f".github/workflows/{name}", (template / name).read_text())
     assert lint.run(repo.root, ["openssf"]) == 0
+    # Switched off, or emptied, is as good as gone.
+    for name, said in (
+        (".github/workflows/codeql.yml", "CodeQL"),
+        (".github/workflows/scorecard.yml", "Scorecard itself"),
+        (".github/dependabot.yml", "dependabot"),
+        ("SECURITY.md", "SECURITY.md"),
+    ):
+        path = repo.root / name
+        text = path.read_text()
+        path.write_text("".join(f"# {x}" for x in text.splitlines(True)) if ".y" in name else "\n")
+        assert lint.run(repo.root, ["openssf"]) == 1
+        assert said in capsys.readouterr().out
+        path.write_text(text)
+
+
+def test_a_repository_on_github_without_a_workflow_is_asked_too(repo) -> None:
+    repo.git("remote", "add", "origin", "https://github.com/example/shop")
+    assert lint.run(repo.root, ["openssf"]) == 1
 
 
 @pytest.mark.parametrize("name", ["codeql.yml", "scorecard.yml"])
@@ -220,7 +333,7 @@ def test_every_gate_runs_and_the_failed_ones_are_named(repo, capsys) -> None:
     repo.write("src/new.py", TANGLED.replace("tangled", "other"))
     assert lint.run(repo.root, ["complexity", "workflows", "contracts", "versions"]) == 1
     said = capsys.readouterr().out
-    assert "FAIL complexity" in said and "ok   contracts" in said
+    assert "FAIL complexity" in said and "skipped contracts: no covenant.yaml" in said
     assert "1 of 4 gates failed: complexity" in said
     with pytest.raises(ValueError, match="no gate is named complexty"):
         lint.run(repo.root, ["complexty"])
@@ -232,6 +345,18 @@ def test_a_project_of_contracts_alone_has_no_python_to_judge(shop, capsys) -> No
         assert lint.run(shop.root, [gate]) == 0
         assert "no Python" in capsys.readouterr().out
     assert lint.run(shop.root, ["contracts"]) == 0
+
+
+def test_a_new_projects_first_test_passes_the_gates_and_ci_runs_it(shop, capsys) -> None:
+    subprocess.run(["git", "init", "-q", str(shop.root)], check=True)
+    shop.write("tests/test_sample.py", "def test_nothing() -> None:\n    pass\n")
+    assert lint.run(shop.root, ["types"]) == 0
+    assert "leaves no file to check" in capsys.readouterr().out
+    shop.write("shop/own.py", "x: int = 'text'\n")
+    assert lint.run(shop.root, ["types"]) != 0
+    flow = yaml.safe_load((shop.root / ".github/workflows/covenant.yml").read_text())
+    (step,) = [s for s in flow["jobs"]["build"]["steps"] if "pytest" in s.get("run", "")]
+    assert "tests/**/test_*.py" in step["if"]
 
 
 def uses(path: Path) -> list[str]:
@@ -248,13 +373,17 @@ def test_every_action_is_pinned_to_a_commit() -> None:
     assert [use for use in named if not re.search(r"@[0-9a-f]{40}$", use)] == []
 
 
+TEMPLATE_HOOKS = "src/covenant/template/pre-commit-config.yaml"
+
+
+def hooks(path: Path) -> list[dict]:
+    return [hook for repo in yaml.safe_load(path.read_text())["repos"] for hook in repo["hooks"]]
+
+
 def test_a_new_project_gets_the_hooks_covenant_itself_runs() -> None:
     ours, theirs = (
-        yaml.safe_load(path.read_text())["repos"]
-        for path in (
-            REPOSITORY / ".pre-commit-config.yaml",
-            REPOSITORY / "src/covenant/template/pre-commit-config.yaml",
-        )
+        hooks(REPOSITORY / name) for name in (".pre-commit-config.yaml", TEMPLATE_HOOKS)
     )
-    del ours[1]["hooks"][0]["exclude"]  # covenant's own lake package is code
-    assert ours == theirs
+    # What each leaves alone differs: covenant's skills are elsewhere, and its lake package is code.
+    without = lambda held: [{k: v for k, v in h.items() if k != "exclude"} for h in held]  # noqa: E731
+    assert without(ours) == without(theirs)

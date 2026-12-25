@@ -38,6 +38,8 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from covenant.lint.base import json_object, note_accepted
+
 SETTINGS_KEY = "_settings_sha256"
 JSCPD = ".jscpd.json"
 VULTURE_LINE = re.compile(r"^(?P<file>[^:]+):\d+: (?P<what>.+?) \(\d+% confidence")
@@ -47,7 +49,10 @@ FIXTURE_LINE = re.compile(r"^Fixture name: (?P<name>\w+), location: (?P<file>[^:
 
 def _tools(root: Path) -> dict[str, Any]:
     path = root / "pyproject.toml"
-    document = tomllib.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+    try:
+        document = tomllib.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+    except tomllib.TOMLDecodeError as exc:
+        raise ValueError(f"{path} is not valid TOML: {exc}") from None
     return dict(document.get("tool", {}))
 
 
@@ -92,7 +97,7 @@ class Tree:
         counts = {
             "check_sprawl": self.settings,
             "vulture": self.tools.get("vulture", {}),
-            "jscpd": json.loads(jscpd.read_text(encoding="utf-8")) if jscpd.is_file() else None,
+            "jscpd": json_object(jscpd.read_text("utf-8"), JSCPD) if jscpd.is_file() else None,
         }
         text = json.dumps(counts, sort_keys=True, default=str)
         return hashlib.sha256(text.encode()).hexdigest()
@@ -212,6 +217,9 @@ CHECKS: dict[str, Callable[[Tree], set[str]]] = {
     "dead-code": _dead_code,
     "dead-fixtures": _dead_fixtures,
 }
+# dead-fixtures collects the whole suite, so it is a gate of its own, on the same baseline.
+SLOW = ("dead-fixtures",)
+FAST = tuple(name for name in CHECKS if name not in SLOW)
 HINTS = {
     "test-imports": "move the shared names into conftest.py or a helper module under tests/",
     "fixture-dupes": "reuse or extend the existing fixture instead of a copy",
@@ -226,8 +234,13 @@ HINTS = {
 def _read(tree: Tree) -> dict[str, Any]:
     if not tree.baseline.is_file():
         return {}
-    document: dict[str, Any] = json.loads(tree.baseline.read_text(encoding="utf-8"))
-    return document
+    return json_object(tree.baseline.read_text(encoding="utf-8"), tree.baseline.name)
+
+
+def _listed(text: str) -> Counter[str]:
+    """Every finding a baseline holds, with the check it is for."""
+    held = json_object(text, "the baseline")
+    return Counter(f"{name}: {key}" for name in CHECKS for key in _strings(held.get(name)))
 
 
 def _judge(tree: Tree, names: list[str]) -> int:
@@ -249,37 +262,40 @@ def _judge(tree: Tree, names: list[str]) -> int:
             "record it with covenant lint --accept-new"
         )
         failed = True
+    if tree.baseline.is_file():
+        note_accepted(tree.root, tree.baseline, _listed)
     return int(failed)
 
 
 def run(root: Path) -> int:
     tree = Tree(root)
-    return _judge(tree, [name for name in tree.checks() if name != "dead-fixtures"])
+    return _judge(tree, [name for name in tree.checks() if name in FAST])
 
 
 def run_dead_fixtures(root: Path) -> int:
-    return _judge(Tree(root), ["dead-fixtures"])
+    return _judge(Tree(root), list(SLOW))
 
 
-def write_empty_baseline(root: Path) -> None:
-    """A new project's: no debt, and today's settings."""
+def write_empty_baseline(root: Path) -> str:
+    """A new project's: no debt, and today's settings. Gives its name."""
     tree = Tree(root)
     if not tree.baseline.exists():
         _write(tree, {name: [] for name in tree.checks()} | {SETTINGS_KEY: tree.digest()})
+    return tree.name(tree.baseline)
 
 
 def _write(tree: Tree, baseline: dict[str, Any]) -> None:
     tree.baseline.write_text(json.dumps(baseline, indent=2) + "\n", encoding="utf-8")
 
 
-def update(root: Path, accept_new: bool) -> None:
+def update(root: Path, accept_new: bool, only: tuple[str, ...] = (*FAST, *SLOW)) -> None:
     """Drop fixed keys from the baseline; with accept_new, add new ones and today's settings."""
     tree = Tree(root)
     baseline = _read(tree)
     if not baseline and not accept_new:
         return
     # Nothing to drop is no reason to collect the whole test suite.
-    names = [name for name in tree.checks() if accept_new or baseline.get(name)]
+    names = [n for n in tree.checks() if n in only and (accept_new or baseline.get(n))]
     written = dict(baseline)
     for name in names:
         known, found = set(_strings(baseline.get(name))), CHECKS[name](tree)

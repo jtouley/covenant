@@ -37,18 +37,38 @@ command, so they cannot disagree. The hook adds `--fix`, which lets ruff correct
 | --- | --- |
 | `lock` | a `uv.lock` that does not match `pyproject.toml` |
 | `ruff`, `format`, `types` | what ruff and mypy find |
-| `complexity` | a new or worsened function over 15 in cognitive complexity, compared with the merge base |
+| `complexity` | a new or worsened function over 15 in cognitive complexity |
 | `sprawl` | new dead code, a test importing another test, a fixture defined twice |
 | `copies` | a new copied block (jscpd; needs Node) |
 | `workflows` | what actionlint, shellcheck and zizmor find: errors, an action not pinned to a commit, too many permissions |
-| `openssf` | a missing security policy, dependency updates, CodeQL or OpenSSF Scorecard workflow |
+| `openssf` | a missing or empty security policy or `dependabot.yml`, and no workflow that runs CodeQL or OpenSSF Scorecard |
 | `boundary` | something built here that belongs in covenant (below) |
-| `contracts`, `versions` | `covenant check`, and a changed contract without its version bump |
+| `contracts`, `versions` | `covenant check`, and a changed contract without its [version bump](#version-bumps) |
 | `dead-fixtures` | a fixture no test uses. Runs only when named, because it collects every test |
 
 Settings stay in each repository's `pyproject.toml` and `.jscpd.json`. Old findings can sit in `.sprawl-baseline.json` and
 `.jscpd-baseline.json`, which only shrink: `covenant lint --fix` drops what is fixed, and adding to them takes
-`--accept-new`. covenant's own are empty.
+`--accept-new`. Both options act on the gates named, as in `covenant lint --fix sprawl copies`, and on all without a name.
+covenant's own baselines are empty.
+
+`complexity` and `versions` compare with the commit a change started from: the pull request's base, else `origin/HEAD`,
+`origin/main`, `origin/master`, or a local `main` or `master`. Where none of these is there, they fail, and `COVENANT_BASE`
+names the branch or commit to use.
+
+A gate with nothing to judge says `skipped` and why. One that passes over something says so under its `ok`: a function an
+ignore comment hides, or a finding this change adds to a baseline.
+
+### Version bumps
+
+A changed contract needs a higher version. [`change_classes.yaml`](../src/covenant/change_classes.yaml) says how much higher:
+
+- **patch** for words;
+- **minor** for a rule, a new column or anything else that needs a new build;
+- **major** for what a reader loses: a table or column taken out or renamed, another type, a column no longer required, a key
+  or uniqueness dropped. Before 1.0.0 a minor bump does.
+
+A larger bump always passes and a lower version never does. A project's own classes, in `contracts/_change_classes.yaml`,
+count from the change after the one that adds them.
 
 ## Build with it, not onto it
 
@@ -69,6 +89,6 @@ workarounds:
   transform/macros/primes.sql: {issue: 7, reason: no contract rule for primes yet, kinds: [rules]}
 ```
 
-An entry without an issue number is refused, and so is one that no longer excuses anything. The gate reads code and doesn't
-run it, so it catches drift, not someone set on getting round it. Tests are left alone. It blocks a merge only where the
-repository's CI check is a required one.
+An entry without an issue number is refused, and so is one that no longer excuses anything. The gate reads Python and SQL and
+doesn't run it, so it catches drift, not someone set on getting round it; a Makefile, shell script or workflow that runs dbt
+passes. Tests are left alone. It blocks a merge only where the repository's CI check is a required one.

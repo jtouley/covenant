@@ -290,11 +290,13 @@ def _gate(args: argparse.Namespace) -> int:
 def _lint(args: argparse.Namespace) -> int:
     from covenant import lint
 
+    if args.config:
+        raise ValueError(
+            "lint reads covenant.yaml in the project's folder, as the commit hook and CI do; "
+            "--config is not for it"
+        )
     root = Path(args.root).resolve()
-    if args.accept_new:
-        lint.accept_new(root)
-    elif args.fix:
-        lint.fix(root)
+    lint.prepare(root, args.gates, args.fix, args.accept_new)
     return lint.run(root, args.gates)
 
 
@@ -388,9 +390,15 @@ def parser() -> argparse.ArgumentParser:
         c.add_argument("datasets", nargs="*", help="only these (default: all)")
     c = add("lint", _lint, "Run the code gates every repository passes (default: all)")
     c.add_argument("gates", nargs="*", help="only these, such as complexity or types")
-    c.add_argument("--fix", action="store_true", help="first let ruff fix, and drop fixed debt")
     c.add_argument(
-        "--accept-new", action="store_true", help="first add new findings to the baselines"
+        "--fix",
+        action="store_true",
+        help="first let ruff fix, and drop fixed debt, for these gates",
+    )
+    c.add_argument(
+        "--accept-new",
+        action="store_true",
+        help="first add new findings to the baselines of these gates",
     )
     add("status", _status, "What the lake holds, what is missing, and what is served")
     return top

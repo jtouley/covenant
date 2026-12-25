@@ -37,3 +37,6 @@ jobs:
       - uses: jtouley/covenant/.github/actions/setup@__COVENANT__
       - run: uv run --no-sync covenant ingest shop-orders 2026-01 --file sample/2026-01.csv
       - run: uv run --no-sync covenant build
+      # The project's own tests, once it has some.
+      - if: hashFiles('tests/**/test_*.py') != ''
+        run: uv run --no-sync pytest -q
