@@ -64,7 +64,7 @@ uv run covenant ingest shop-orders 2026-01 --file bad.csv
 uv run covenant build
 ```
 
-Then replace the shop's three files with [your own](docs/contracts.md).
+Then replace the shop's files with [your own](docs/contracts.md).
 
 ## What it does
 

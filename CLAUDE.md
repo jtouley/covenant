@@ -39,5 +39,5 @@ The README is the front door: under 600 words, one idea, one real refusal, a sta
     uv run pytest -n auto --ignore tests/test_build.py    # seconds
     uv run pytest -n auto tests/test_build.py             # real dbt builds, half a minute
 
-A change to generation also needs `uv run python compat/check.py --checkouts DIR`, with the four
-repositories checked out in DIR. A difference there is a change to every one of them: explain it or undo it.
+A change to generation also needs `covenant generate --check` in QuantFlux and wine-registry, and for the two that have not
+moved `uv run python compat/check.py --checkouts DIR`. A difference is a change to every one of them: explain it or undo it.

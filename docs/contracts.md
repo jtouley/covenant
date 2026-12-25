@@ -1,8 +1,17 @@
 # Contracts, the catalog and layers
 
-You write three kinds of file, and covenant does the rest. `covenant init` writes a full example of each.
+You write four kinds of file, and covenant does the rest. `covenant init` writes a working example of each, six files in all:
+`catalog/shop-orders.yaml`, `contracts/orders.odcs.yaml`, the two under `contracts/models/`, `products/sales.odps.yaml` and
+`covenant.yaml`. To start on your own data, delete the first five and write yours. Then, after any change:
 
-## A catalog entry
+```bash
+covenant generate        # writes the dbt files
+covenant check           # says what does not hold
+covenant ingest SOURCE   # fetches, or takes --file F
+covenant build
+```
+
+## 1. A catalog entry
 
 It says where a source is and how to read it (`catalog/shop-orders.yaml`). [Sources](sources.md) has the rest.
 
@@ -14,36 +23,65 @@ adapter: file            # or json_api: pages by link, cursor or offset
 source: {format: csv, period: month, since: 2026-01-01}
 ```
 
-## A contract
+## 2. A contract
 
-It says what a table holds. This one is read from that source, one column shown:
+It says what a table holds. This is a whole one (`contracts/visits.odcs.yaml`). Every column needs a description:
 
 ```yaml
+apiVersion: v3.2.0
+kind: DataContract
+id: visits
+version: 1.0.0
+status: active
 customProperties:
-- {property: catalogSource, value: shop-orders}
-- {property: member, value: file}
+- {property: catalogSource, value: clinic-visits}
+- {property: member, value: file}        # or a file's name inside the zip
 schema:
-- name: orders
+- name: visits
+  physicalType: table
+  description: One row per visit.
   properties:
-  - name: ordered_on
+  - {name: visit_id, physicalType: VARCHAR, logicalType: string, required: true, primaryKey: true, primaryKeyPosition: 1,
+     description: The clinic's number for the visit.}
+  - name: seen_on
     physicalType: DATE
+    logicalType: date
     required: true
+    description: The day of the visit.
     customProperties:
-    - {property: sourceField, value: order_date}   # the publisher's own name for it
+    - {property: sourceField, value: Visit Date}   # the publisher's own name for it
+    - {property: dateFormat, value: "%d/%m/%Y"}    # how it writes a day; 2026-01-31 needs none
 ```
+
+How the publisher's text is read is said per column: `dateFormat`, `booleanValues`, `missingCodes` (codes that mean
+"nothing"), `mayBeAbsent` and `tolerateUnreadable`, with a reason. A `sourceField` may also be a fact about the file:
+`file:last_modified` or `file:retrieved_at`. A number with more decimals than its column has is rounded to them, so give a
+`DECIMAL` as many as you need.
 
 A contract for a later table names its `layer` and the `source` table it is built from, and optionally a `filter`, a
 `grain`, a `latest`-row rule, a join, and an SQL `expression` per column. From those covenant writes the dbt model, its
 enforced types, its tests and its documentation. Leave out `source` and you write the SQL yourself, with the contract
-still enforced on it. The top of [`contracts.py`](../src/covenant/contracts.py) lists every property. One it does not
-know is refused.
+still enforced on it.
 
-A `sourceField` may also be a fact about the file instead of a field in it: `file:last_modified`, when the publisher's
-server says it last changed the file, and `file:retrieved_at`.
+An `asofJoin` takes the first row after a date (`after`), or on it or after (`on_or_after`). The second leaves a row out until
+there is one to take, so the newest days are missing until the next file comes.
 
-ODCS rules of type `text` and `custom` are counted by `covenant generate` and never run.
+The top of [`contracts.py`](../src/covenant/contracts.py) lists every property. One it does not know is refused, and so is a
+limit of the standard that covenant would not check, such as a text's `format`.
 
-## `covenant.yaml`
+## 3. A product
+
+Every table of the last layer is the output of exactly one product, whose inputs are the tables it is built from
+(`products/sales.odps.yaml`):
+
+```yaml
+inputPorts:
+- {name: orders, version: 1.0.0, contractId: orders}
+outputPorts:
+- {name: daily-sales, version: 1.0.0, contractId: fct_daily_sales}
+```
+
+## 4. `covenant.yaml`
 
 It says how the tables are layered, once:
 
@@ -63,18 +101,33 @@ layers:
 
 The names, order and number of layers are yours. `covenant check` holds every model to them, hand-written SQL included:
 no model reads a later layer, only the first reads the lake (`reads_lake: true` allows another), and each sits in its
-layer's folder. An exception goes under `layer_exceptions:` with its reason, and is refused once it excuses nothing.
+layer's folder. SQL reads another table with `ref()`, never by its schema. An exception goes under `layer_exceptions:` with its
+reason, and is refused once it excuses nothing.
 
-## SQL in a contract
+## What is checked without a rule of yours
 
-It is parsed before it runs. An expression or a filter reads only declared columns: no files, no settings, and unless you
-add them under `sql_functions:`, neither the clock nor `random()`. A quality rule may also read the project's other tables
-and today's date.
+| The contract says | Every build checks |
+| --- | --- |
+| nothing; the table reads files | `has_rows`, `rows_raw_to_staging`, `columns_have_values`, and `values_are_read`: no value was lost on the way in |
+| `primaryKey`, `unique`, `required` | one row per key, no repeats, no gaps |
+| `relationships`, on a column or on the table | each row's parent is there |
+| `logicalTypeOptions` | lengths, bounds, patterns, sizes, `multipleOf`, `uniqueItems` |
+| the same, or an `enum`, on a field inside a list or an object | each of its values, at any depth |
+| `latestBy`, `latest` | no two rows are equally late and differ |
 
-## Rules that only warn
+Each of these holds the build. A value outside a column's `enum` only warns, because publishers add codes; `enum_severity: error`
+makes it hold too. Rules of your own go under `quality:`. Those of type `text` and `custom` are counted by `covenant generate` and
+never run. A rule that measures nothing (no row, NULL or NaN) is an error, never a pass.
 
-A value outside a column's `enum` warns by default, because publishers add codes. `enum_severity: error` makes it fail the
-build.
+Two gaps. With `read: typed` your own macro reads the files, so ties in `latestBy` are decided alike in every build but not
+reported. And `unique`, a foreign key or a rule on a field inside an object is refused, since nothing would check it.
 
 Each rule is a dbt test of its own. dbt is slow to start one, so `tests_per: table` runs a table's rules in one query and
 still names each that breaks: a project with 361 rules went from 12 to 3 seconds in dbt.
+
+## SQL in a contract
+
+It is parsed before it runs. An expression or a filter reads only declared columns, and calls only functions on a
+[list](../src/covenant/guard.py) of those that compute and nothing more: no files, no settings, neither the clock nor
+`random()`. Add one that is missing under `sql_functions:`. A quality rule may also read the project's other tables and
+today's date.

@@ -1,17 +1,19 @@
 # Moving a repository to covenant
 
-`compat/` holds a `covenant.yaml` for each of the four repositories, and `compat/check.py` compares what
-covenant generates with what each has committed. On each one's `main` of 25 December 2026:
+QuantFlux and wine-registry are moved in [QuantFlux#7](https://github.com/jtouley/QuantFlux/pull/7) and
+[wine-registry#52](https://github.com/jtouley/wine-registry/pull/52), each of which says what was compared and how.
 
-| Repository | Result |
-| --- | --- |
-| QuantFlux | 34 tables; all 69 generated files the same, apart from the header line, the plugin's name and one test argument |
-| wine-registry | 22 tables; 10 base models the same; all 394 enforced column types the same |
-| coffee-data-tracker | 18 tables; 18 base and 9 staging models the same; 62 `text` and `custom` rules not run |
-| health-data-registry | 281 contracts load and their SQL passes the guard; **models not generated**; 160 dbt-expectations rules not run |
+For the two that have not moved, `compat/` holds a `covenant.yaml`, and `compat/check.py --checkouts DIR` compares what
+covenant generates with what each has committed:
 
-"The same" compares parsed SQL. It is not a build on the real lake, which has not been tried for any of
-them. Do that on a copy before the pull request merges.
+| Repository | Commit | Result |
+| --- | --- | --- |
+| coffee-data-tracker | `7958800` | 18 tables; 18 base and 9 staging models the same; 62 `text` and `custom` rules not run |
+| health-data-registry | `5969ff8` | 279 contracts load and their SQL passes the guard; **models not generated**; 160 dbt-expectations rules not run |
+
+"The same" compares parsed SQL, less two things: a model's `config()`, and the columns covenant adds to an order so that
+rows that tie come out alike in every build. It is not a build on the real lake. Do that on a copy before the pull
+request merges.
 
 ## The steps
 
@@ -21,8 +23,9 @@ them. Do that on a copy before the pull request merges.
    Add `[tool.uv] exclude-dependencies = ["dbt-core-experimental-parser"]`, which uv reads from the root project only.
 1. Start `covenant.yaml` from `compat/<repository>.yaml`. That file holds only what `compat/check.py` needs, so add what
    the repository also has: its adapters, source model, `remote:`, `ingest:` and `build:` settings.
-2. `covenant generate --adopt` replaces the files the old generator wrote. Read the diff: it should be
-   headers and tests, not SQL.
+2. `covenant generate --adopt` replaces the files the old generator wrote. Read the diff. Beside headers and tests, SQL
+   changes in three places: a date with a year of two digits is no longer read, rows that tie in a `latest` are decided by
+   their other columns, and with `read: typed` a cast that would change a whole number or a day stops the build.
 3. Replace the repository's own lint scripts with `covenant lint`: one local hook in
    `.pre-commit-config.yaml` (copy covenant's), and covenant's lint action in CI. It needs a `.jscpd.json` and the two
    baselines, `.sprawl-baseline.json` and `.jscpd-baseline.json`; copy the template's where there are none, then

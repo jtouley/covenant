@@ -2,7 +2,7 @@
 # (see docs/migrating.md), and its models are not generated here.
 version: 1
 name: health_data_registry
-contracts: ["contracts/*.odcs.yaml", "contracts/models/*.odcs.yaml"]
+contracts: ["contracts/*.odcs.yaml", "contracts/*/*.odcs.yaml"]
 raw: {dir: null}
 layering: "off"
 layers:

@@ -1,10 +1,12 @@
-"""Compare what covenant generates from the four source repositories with what each has committed.
+"""Compare what covenant generates with what a repository that has not moved to it has committed.
 
-    uv run python compat/check.py [--checkouts DIR] [REPO ...]
+    uv run python compat/check.py --checkouts DIR [REPO ...]
 
-DIR holds a checkout of each repository; nothing in them is written. SQL is compared as parsed
-syntax, so layout, quoting and letter case do not count, and nothing else is forgiven. Prints one
-line per repository and every difference, and exits 1 when there is one.
+DIR holds a checkout of each repository at the commit docs/migrating.md names; nothing in them is
+written. SQL is compared as parsed syntax, so layout, quoting and letter case do not count. Two more
+things are not compared: a model's config(), and the columns covenant adds to an order so that rows
+that tie are decided alike in every build. Prints one line per repository and every difference, and
+exits 1 when there is one.
 """
 
 import argparse
@@ -23,12 +25,13 @@ from covenant.generate import generate
 from covenant.project import Project
 
 HERE = Path(__file__).parent
-REPOS = ("quantflux", "wine-registry", "coffee-data-tracker", "health-data-registry")
+REPOS = ("coffee-data-tracker", "health-data-registry")
 
 
 def parsed(sql: str) -> str:
     """The query in one spelling: jinja calls as table names, no quotes, lower case."""
     sql = re.sub(r"\{\{\s*config\(.*?\)\s*\}\}", "", sql)
+    sql = re.sub(r"\n  , .* -- where those tie", "", sql)
     sql = re.sub(r"'\{\{ var\(\"(\w+)\"\) \}\}'", r"'__var_\1'", sql)
     sql = re.sub(
         r"\{\{\s*(\w+)\(([^)]*)\)\s*\}\}",
@@ -59,53 +62,6 @@ def compare_sql(project: Project, files: dict[str, str], folder: str) -> tuple[i
     return len(both), found
 
 
-def quantflux(project: Project, tables: Tables, files: dict[str, str]) -> tuple[str, list[str]]:
-    """Text for text, the header, the plugin's name and a test's `reads` aside."""
-    found, same = [], 0
-    ours = {k: v for k, v in files.items() if k.startswith("models/")}
-    for path in sorted(project.models_dir.rglob("*")):
-        name = path.relative_to(project.dbt_dir).as_posix()
-        if path.is_dir() or name.startswith("models/calendar/"):
-            continue  # the calendar seed is QuantFlux's own, a `references:` entry here
-        if name not in ours:
-            found.append(f"covenant does not write {name}")
-            continue
-        a = path.read_text(encoding="utf-8").replace("qf_raw", "covenant_raw").split("\n", 1)[1]
-        b = ours.pop(name).split("\n", 1)[1]
-        # QuantFlux's odcs_check macro knows its calendar; here the test names what it reads.
-        b = b.replace("        reads:\n          '{calendar}': nyse_sessions\n", "")
-        same += a == b
-        found += [] if a == b else [f"{name} differs"]
-    found += [f"only covenant writes {name}" for name in sorted(ours)]
-    return f"{same} generated files identical", found
-
-
-def wine(project: Project, tables: Tables, files: dict[str, str]) -> tuple[str, list[str]]:
-    count, found = compare_sql(project, files, "models/base")
-    columns = 0
-    for folder in ("base", "marts"):
-        committed = yaml.safe_load((project.models_dir / folder / "_contracts.yml").read_text())
-        for model in committed["models"]:
-            text = files.get(f"models/{folder}/{model['name']}.yml")
-            if text is None:
-                found.append(f"no schema for {model['name']}")
-                continue
-            ours = yaml.safe_load(text)["models"][0]["columns"]
-            a = [(c["name"], c["data_type"].lower()) for c in model["columns"]]
-            b = [(c["name"], c["data_type"].lower()) for c in ours]
-            columns += len(a)
-            found += [] if a == b else [f"{model['name']}: columns or types differ"]
-    # Every sql rule of the contracts is a test here.
-    for table in tables.values():
-        text = files.get(f"models/{table.folder}/{table.id}.yml", "")
-        found += [
-            f"{table.id}.{rule.name} is not tested"
-            for _, rule in table.rules()
-            if table.folder and f"odcs__{table.id}__{rule.name}\n" not in text
-        ]
-    return f"{count} base models equal, {columns} enforced column types equal", found
-
-
 def coffee(project: Project, tables: Tables, files: dict[str, str]) -> tuple[str, list[str]]:
     count, found = compare_sql(project, files, "models/base")
     views, more = compare_sql(project, files, "models/staging/generated")
@@ -133,7 +89,7 @@ def health(project: Project, tables: Tables, files: dict[str, str]) -> tuple[str
     return "contracts read and rules guarded only", []
 
 
-CHECKS = dict(zip(REPOS, (quantflux, wine, coffee, health), strict=True))
+CHECKS = dict(zip(REPOS, (coffee, health), strict=True))
 
 
 def check(repo: str, checkouts: Path) -> tuple[str, list[str]]:
