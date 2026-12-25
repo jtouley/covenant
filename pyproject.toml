@@ -61,6 +61,24 @@ required-version = ">=0.11.32"
 # dbt's opt-in preview parser is a compiled binary that nothing here runs. uv reads this from the root
 # project only, so each repository says it too; the template does.
 exclude-dependencies = ["dbt-core-experimental-parser"]
+# What builds covenant and actionlint-py, which come without a wheel: uv.lock would leave it at the
+# newest of the day. uv reads this from the root project only, too.
+build-constraint-dependencies = [
+    "certifi==2026.11.20",
+    "charset-normalizer==3.5.3",
+    "hatchling==1.33.0",
+    "idna==3.22",
+    "packaging==26.4",
+    "pathspec==1.1.1",
+    "pluggy==1.7.0",
+    "requests==2.34.2",
+    "semver==3.2.2",
+    "setuptools==84.2.1",
+    "tomlkit==0.15.3",
+    "trove-classifiers==2026.9.21.13",
+    "urllib3==2.8.1",
+    "wheel==0.48.0",
+]
 
 [tool.uv.sources]
 odcs-covenant = { workspace = true }

@@ -30,10 +30,20 @@ def test_a_new_project_is_in_the_shared_environment(shop) -> None:
     ours = tomllib.loads((ROOT / "pyproject.toml").read_text())
     theirs = tomllib.loads((shop.root / "pyproject.toml").read_text())
     assert theirs["project"]["requires-python"] == ours["project"]["requires-python"]
-    for key in ("required-version", "exclude-dependencies"):
+    for key in ("required-version", "exclude-dependencies", "build-constraint-dependencies"):
         assert theirs["tool"]["uv"][key] == ours["tool"]["uv"][key]
     action = (ROOT / ".github/actions/setup/action.yml").read_text()
     assert f'python-version: "{environment.python()}"' in action
+
+
+def test_what_builds_a_package_is_held_at_one_version_too() -> None:
+    """uv.lock holds a package without a wheel, and not what its setup code runs with."""
+    ours = tomllib.loads((ROOT / "pyproject.toml").read_text())
+    held = dict(line.split("==") for line in ours["tool"]["uv"]["build-constraint-dependencies"])
+    assert {"hatchling", "setuptools"} <= held.keys()
+    packages = tomllib.loads((ROOT / "uv.lock").read_text())["package"]
+    built = {p["name"] for p in packages if "registry" in p["source"] and not p.get("wheels")}
+    assert built == {"actionlint-py"}  # another one needs its build requirements held as well
 
 
 def test_another_version_fails_the_check(shop, monkeypatch, capsys) -> None:

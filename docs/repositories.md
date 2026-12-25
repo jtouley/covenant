@@ -23,10 +23,14 @@ dependencies = ["odcs-covenant"]
 
 [tool.uv]
 exclude-dependencies = ["dbt-core-experimental-parser"]
+build-constraint-dependencies = [...]  # copy the list from covenant's pyproject.toml
 
 [tool.uv.sources]
 odcs-covenant = { git = "https://github.com/jtouley/covenant" }
 ```
+
+The last list holds what builds covenant and actionlint-py, which come without a wheel. `uv.lock` doesn't hold it, and uv
+reads both lists from the root project only.
 
 ## The same checks
 
