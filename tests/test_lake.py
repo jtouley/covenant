@@ -63,9 +63,15 @@ def page(numbers, **more):
     ("url", "want"),
     [
         ("https://h.gov/a?$$app_token=SECRET&x=1", "https://h.gov/a?x=1"),
-        ("https://h.gov/a?api-key=S&x=1", "https://h.gov/a?x=1"),
+        ("https://h.gov/a?api_key=k&Token=t&y=2", "https://h.gov/a?y=2"),
+        ("https://h.gov/a?x=1", "https://h.gov/a?x=1"),
+        ("https://h.gov/a", "https://h.gov/a"),
+        ("https://h.gov/a?api-key=S&x=1", "https://h.gov/a?x=1"),  # names folded
+        ("https://h.gov/a?accessToken=S", "https://h.gov/a"),
+        ("https://h.gov/a?cursor=c&apiKey=K", "https://h.gov/a?cursor=c"),
         ("https://h.gov/a?page_token=t", "https://h.gov/a?page_token=t"),
         ("https://h.gov/f?X-Amz-Signature=S&X-Amz-Credential=C&v=2", "https://h.gov/f?v=2"),
+        ("https://h.gov/f?sig=S&sv=2024", "https://h.gov/f?sv=2024"),
         ("https://u:p@h.gov/a?x=1#frag", "https://h.gov/a?x=1"),
         ("not a url", "not a url"),
     ],

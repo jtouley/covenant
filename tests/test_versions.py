@@ -66,6 +66,17 @@ def test_a_deleted_or_renamed_contract_is_found(tracked) -> None:
     assert any("was deleted" in line for line in check(tracked.project, "main"))
 
 
+def test_a_contract_new_since_the_base_needs_no_bump(tracked) -> None:
+    text = (tracked.root / "contracts/orders.odcs.yaml").read_text()
+    (tracked.root / "contracts/returns.odcs.yaml").write_text(
+        text.replace("id: orders", "id: returns")
+        .replace("name: orders\n", "name: returns\n")
+        .replace("physicalName: orders", "physicalName: returns")
+    )
+    assert "returns" in tracked.tables
+    assert check(tracked.project, "main") == []
+
+
 def test_the_change_classes_fail_safe(shop) -> None:
     config = load_config(shop.root)
     assert not config.get(config.default).compatible
