@@ -1,6 +1,6 @@
 """A draft raw contract from a publisher's CSVW table metadata (`covenant draft`).
 
-CSVW is the W3C's way to describe a CSV file's columns; the SEC, for one, ships it in its data sets.
+CSVW is the W3C's way to describe a CSV file's columns; some publishers ship it with their files.
 The draft is a starting point: review every type, description and key against real files, and write
 the purpose, usage and limitations, before marking it active.
 
@@ -14,7 +14,7 @@ from typing import Any
 TYPES = {
     "string": ("VARCHAR", "string"),
     "NMTOKEN": ("VARCHAR", "string"),
-    "NUMBER": ("DECIMAL(38, 6)", "number"),  # the SEC's own word
+    "NUMBER": ("DECIMAL(38, 6)", "number"),  # not CSVW's own word, but used
     "decimal": ("DECIMAL(38, 10)", "number"),
     "double": ("DOUBLE", "number"),
     "integer": ("BIGINT", "integer"),

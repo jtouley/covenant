@@ -24,7 +24,7 @@ One library for contract-driven ELT, used by several repositories. A change here
 
 ## Before a push
 
-    uv run pre-commit run --all-files                     # every gate; `covenant lint` alone is quicker
+    uv run pre-commit run --all-files                     # every gate but dead-fixtures, which CI runs
     uv run pytest -n auto --ignore tests/test_build.py    # seconds
     uv run pytest -n auto tests/test_build.py             # real dbt builds, half a minute
 

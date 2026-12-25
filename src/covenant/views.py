@@ -3,17 +3,17 @@
 The file covenant.yaml names under `views:` lists models over one contract table each:
 
     models:
-      stg_shots:
-        table: shots              the contract table; the view reads its generated raw model
+      stg_orders:
+        table: orders             the contract table; the view reads its generated raw model
         description: ...
         columns:                  a contract column by name, or {name, from: <contract column>} for
                                   a rename, or {name, default: <literal> | {var: <dbt var>}} for
                                   coalesce; each may add a description and data_tests
         drop: [deleted]           columns left out. Every contract column is output or dropped,
                                   so a new one fails generation until this file decides about it
-        not_null: [shot_id]       rows with a null in any of these are left out
+        not_null: [order_id]       rows with a null in any of these are left out
         match_vars: {run_date: run_date}   only rows whose column equals the build's dbt var
-        latest: {key: [shot_id], order: ["logged_at desc"]}   the first row per key by that order
+        latest: {key: [order_id], order: ["updated_at desc"]}   the first row per key by that order
         retracted: deleted        with latest: true on the latest row drops the key
         materialized, materialized_why     a table instead of a view, and the reason
         data_tests: [...]         more dbt tests

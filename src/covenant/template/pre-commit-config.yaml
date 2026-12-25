@@ -1,6 +1,6 @@
 # Install once: `uv run pre-commit install`. CI runs the same hooks on every file.
 default_install_hook_types: [pre-commit]
-# Copied unchanged by `covenant skills`.
+# The skills are kept as covenant copies them.
 exclude: ^\.claude/skills/
 repos:
   - repo: https://github.com/pre-commit/pre-commit-hooks

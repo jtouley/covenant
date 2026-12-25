@@ -95,9 +95,11 @@ def project_files(project: Project) -> dict[str, str]:
     found = {}
     if project.config_path is not None:
         found[project.config_path.name] = sha256_file(project.config_path)
+    # The catalog says how a source's files are read, so another delimiter is another build.
+    catalog = [project.config.catalog] if project.config.catalog else []
     folders = [
         (project.config.dbt, DBT_SKIP),
-        *((f, frozenset()) for f in project.config.build.pinned),
+        *((f, frozenset()) for f in dict.fromkeys([*catalog, *project.config.build.pinned])),
     ]
     for folder, skip in folders:
         if not (project.root / folder).is_dir():

@@ -47,13 +47,18 @@ def test_the_pin_covers_each_input_and_holds_no_clock(shop: Any) -> None:
     assert not any("target" in name for name in first["files"])
     assert bm.build_id_of(pin()) == bm.build_id_of(first)  # nothing of the moment
     ids = {bm.build_id_of(first)}
-    for name in ("contracts/orders.odcs.yaml", "covenant.yaml", "transform/dbt_project.yml"):
+    for name in (
+        "contracts/orders.odcs.yaml",
+        "covenant.yaml",
+        "transform/dbt_project.yml",
+        "catalog/shop-orders.yaml",  # how a file is read
+    ):
         path = shop.root / name
         path.write_text(path.read_text() + "# reworded\n")
         ids.add(bm.build_id_of(pin()))
     code = {"commit": "d" * 40}
     ids.add(bm.build_id_of(pin()))
-    assert len(ids) == 5  # each input alone changes the id
+    assert len(ids) == 6  # each input alone changes the id
 
 
 def test_the_code_state_is_the_commit_lock_and_any_uncommitted_change(

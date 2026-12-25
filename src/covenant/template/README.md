@@ -18,8 +18,13 @@ uv run covenant status
 | `contracts/models/*.odcs.yaml` | each model: its layer, its source, its SQL expressions, its rules |
 | `products/*.odps.yaml` | which tables are promised to whom |
 
-`covenant generate` writes `transform/models/` and `transform/macros/covenant/`; never edit those.
+`uv run covenant generate` writes `transform/macros/covenant/` and the files under `transform/models/` that say
+so in their first line; never edit those. A model whose contract names no `source` is yours to write there.
 `lake/` holds the publishers' files and every build, and stays out of Git.
 
-To add a source: a catalog file, a contract for it, then `covenant generate` and `covenant ingest`.
-Before a pull request: `covenant check` and `covenant versions --base origin/main`.
+To add a source: a catalog file, a contract for it, then `uv run covenant generate` and
+`uv run covenant ingest`. Before a pull request: `uv run covenant lint`. `uv run pre-commit install` runs it on
+every commit; the copy-paste check needs Node 18 or later.
+
+Move to a newer covenant with `uv lock --upgrade-package odcs-covenant`, and change the commit of its two actions in
+`.github/workflows/covenant.yml` to match.

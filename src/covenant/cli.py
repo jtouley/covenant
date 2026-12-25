@@ -6,9 +6,12 @@ covenant generate              write the dbt models, tests and macros from the c
 covenant check                 contracts, layers, products, generated files and skills
 covenant ingest SOURCE         bring a source's files into the lake
 covenant build                 build, test and serve the warehouse
+covenant diff | rollback       compare two builds, serve an earlier one
+covenant gate                  judge a dbt run made without `covenant build`
 covenant push | pull           keep the lake in private datasets off this machine
 covenant status                what the lake holds, what is missing, what is served
 covenant versions --base REF   every changed contract carries the version bump it needs
+covenant skills                the odcs-skills for coding agents are here and current
 covenant lint                  the code gates: complexity, types, sprawl, copies and the rest
 """
 
@@ -22,6 +25,8 @@ from typing import TYPE_CHECKING
 
 from covenant import __version__
 from covenant.project import Project
+
+DESCRIPTION = "Data contracts in, a tested DuckDB warehouse out."
 
 if TYPE_CHECKING:
     from covenant.lake.sources import Context
@@ -42,7 +47,9 @@ def _init(args: argparse.Namespace) -> int:
     written = scaffold(Path(args.root), args.name)
     print("\n".join(f"wrote {name}" for name in written))
     print(
-        "Next:\n  covenant ingest shop-orders 2026-01 --file sample/2026-01.csv\n  covenant build\n"
+        "Next:\n  uv sync\n"
+        "  uv run covenant ingest shop-orders 2026-01 --file sample/2026-01.csv\n"
+        "  uv run covenant build\n"
         "Keep lake/, transform/target/ and transform/logs/ out of Git."
     )
     return 0
@@ -281,7 +288,7 @@ def _status(args: argparse.Namespace) -> int:
 
 
 def parser() -> argparse.ArgumentParser:
-    top = argparse.ArgumentParser(prog="covenant", description=(__doc__ or "").splitlines()[0])
+    top = argparse.ArgumentParser(prog="covenant", description=DESCRIPTION)
     top.add_argument("--version", action="version", version=__version__)
     top.add_argument("--root", default=".", help="the project's folder (default: this one)")
     top.add_argument("--config", type=Path, help="another file than <root>/covenant.yaml")
@@ -294,7 +301,11 @@ def parser() -> argparse.ArgumentParser:
         command.set_defaults(run=run)
         return command
 
-    c = add("init", _init, "Start a project: config, an example source, contracts and dbt")
+    c = add(
+        "init",
+        _init,
+        "Start a project in this folder: config, an example source, contracts and dbt",
+    )
     c.add_argument("name", help="snake_case name of the project")
     c = add("draft", _draft, "Print a draft raw contract from a publisher's CSVW metadata")
     c.add_argument("metadata", type=Path, help="the CSVW metadata, a JSON file")
