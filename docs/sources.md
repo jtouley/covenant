@@ -17,8 +17,7 @@ response is stored as sent, so a publisher that repeats your key in one puts it 
 any parameter that looks like a key. It is requested without those that can only be one, such as `api_key` or
 `password`: name yours under `query_env` or `headers_env`, which is known however a link spells it. `key`, `token` and a
 signature are sent as they stand, since they may name a file, a place in a list or a link the publisher signed. covenant
-quiets the loggers `httpx` and `httpcore`, which write whole addresses: a program that turns them up again logs its
-keys.
+quiets the loggers `httpx` and `httpcore`. A program that turns them up again gets each address without its query.
 
 covenant does not read a site's `robots.txt`: whoever adds a source checks it, with the terms.
 

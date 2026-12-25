@@ -19,7 +19,7 @@ from typing import Any
 
 import duckdb
 
-from covenant.contracts import Table, Tables
+from covenant.contracts import Column, Table, Tables, pooled
 from covenant.quality import TABLE, own_checks
 from covenant.sqltext import quote
 
@@ -55,6 +55,15 @@ FUNCTIONS = frozenset(
 # In a model these would give another table from the same rows on another day, or in
 # another row order. A quality rule may still ask how old the data is.
 UNSTABLE = frozenset("current_date any_value first last arg_max arg_min mode".split())
+# The ways to ask whether a value is one of a few, and what leaves two values as far apart as they
+# were: a key inside one of these still names its row.
+EQUALS = frozenset(
+    "compare_equal compare_notequal compare_distinct_from compare_not_distinct_from compare_in "
+    "compare_not_in nullif list_contains contains".split()
+)
+AS_FAR_APART = frozenset(
+    "operator_cast operator_coalesce lower upper trim ltrim rtrim concat list_value || + -".split()
+)
 # DuckDB reads these, written with no brackets, as columns and only then as the clock.
 CLOCK = frozenset("current_date current_time current_timestamp localtime localtimestamp".split())
 # A LAMBDA is what list_filter runs on each value. Its body is held to all of this too.
@@ -242,6 +251,131 @@ def _expressions(table: Table, source: Table) -> Iterator[tuple[dict[str, str], 
         yield _columns(source), [("filter", table.custom("filter"), _Sandbox.expression)]
 
 
+def _does(node: dict[str, Any]) -> str:
+    """The function a node calls, or the operator it is."""
+    return str(node.get("function_name") or node.get("type")).lower()
+
+
+def _asked_of(node: dict[str, Any]) -> list[dict[str, Any]]:
+    """What an operator or a function is given."""
+    given = [node.get("left"), node.get("right"), node.get("child"), *(node.get("children") or [])]
+    given += [argument["expression"] for argument in node.get("arguments") or []]
+    return [part for part in given if part]
+
+
+def _as_they_stand(node: dict[str, Any]) -> tuple[set[str], int] | None:
+    """The columns an operand holds and how many fixed values, if it does no more than hold them."""
+    if node["class"] == "COLUMN_REF":
+        return {str(node["column_names"][-1]).lower()}, 0
+    if node["class"] == "CONSTANT":
+        return set(), 1
+    if _does(node) not in AS_FAR_APART:
+        return None
+    parts = [_as_they_stand(part) for part in _asked_of(node)]
+    if None in parts:
+        return None
+    held = [part for part in parts if part]
+    return {c for columns, _ in held for c in columns}, sum(fixed for _, fixed in held)
+
+
+def _picked(node: dict[str, Any], least: int) -> set[str]:
+    """The columns this node compares with fixed values, fewer than `least`."""
+    if _does(node) not in EQUALS:
+        return set()
+    sides = [side for part in _asked_of(node) if (side := _as_they_stand(part))]
+    if _does(node) == "contains" and sides and sides[0][0]:
+        return set()  # a text looked for inside a column's, not a column looked for in a list
+    fixed = sum(count for columns, count in sides if not columns)
+    return {c for columns, _ in sides for c in columns} if 0 < fixed < least else set()
+
+
+class _Origins:
+    """Where the columns of a derived output come from, up through the models that contracts
+    generate. `least` is how many rows a figure pools."""
+
+    def __init__(
+        self, table: Table, tables: Tables, least: int, connection: duckdb.DuckDBPyConnection
+    ) -> None:
+        self.least, self.connection = least, connection
+        models = {**tables, **{t.model_name: t for t in tables.values()}}
+        self.levels = [table]
+        while level := models.get(str(self.levels[-1].source)):
+            self.levels.append(level)
+
+    def above(self, table: Table) -> Table | None:
+        at = next(n for n, level in enumerate(self.levels) if level is table)
+        return self.levels[at + 1] if at + 1 < len(self.levels) else None
+
+    def of(self, table: Table, name: str) -> tuple[str, str]:
+        """The table and column where a column that is only handed on was first given."""
+        above, column = self.above(table), _named(table, name)
+        if above and column and not column.custom("expression") and not column.custom("from"):
+            return self.of(above, column.source_field)
+        return table.id, name.lower()
+
+    def read(self, table: Table, by: Column, name: str) -> tuple[Table, str] | None:
+        """Where the expression of the column `by` finds a name: DuckDB's order, as _expressions
+        gives it. Nowhere for one that no rule of the contract allows, which guard() refuses."""
+        above = self.above(table)
+        if above and _named(above, name):
+            return above, name
+        higher = {c.name.lower() for c in table.columns[: table.columns.index(by)]}
+        return (table, name) if name.lower() in higher else None
+
+    def picked(self, table: Table, name: str) -> set[tuple[str, str]]:
+        """Each column that is compared with fixed values on the way to this one."""
+        above, column = self.above(table), _named(table, name)
+        if not above or not column or column.custom("from"):
+            return set()
+        if not (text := column.custom("expression")):
+            return self.picked(above, column.source_field)
+        found: set[tuple[str, str]] = set()
+        for node, _ in _nodes(_tree(self.connection, f"select {text}"), frozenset()):
+            compared = [self.read(table, column, read) for read in _picked(node, self.least)]
+            found |= {self.of(*at) for at in compared if at}
+            taken = node["column_names"][-1] if node.get("class") == "COLUMN_REF" else ""
+            if at := self.read(table, column, str(taken)):
+                found |= self.picked(*at)
+        return found
+
+    def names_a_row(self) -> Iterator[tuple[Table, set[tuple[str, str]]]]:
+        """Each key of each model above, without the columns a group already holds alike."""
+        table, *above = self.levels
+        grain = {self.of(table, name) for name in table.custom("grain")}
+        for level in above:
+            for key in [level.key, *((c,) for c in level.columns if c.unique)]:
+                if left := {self.of(level, c.name) for c in key} - grain:
+                    yield level, left
+
+
+def _named(table: Table, name: str) -> Column | None:
+    return next((c for c in table.columns if c.name.lower() == name.lower()), None)
+
+
+def _pools_one(table: Table, tables: Tables) -> None:
+    """Refuse a figure of a derived output that says what one row holds: it is worked out from a
+    comparison of what names a row with a fixed value, as in CASE WHEN order_id = 'A1' THEN amount
+    ELSE 0 END. Every other row of the group adds nothing that is not known."""
+    derived, grain = table.custom("derivedOutput"), table.custom("grain")
+    if not derived:
+        return
+    figures = {c.name: of for c in table.columns if c.name not in grain and (of := pooled(c))}
+    least = int(derived["minimumRows"])
+    with _database().cursor() as connection:
+        origins = _Origins(table, tables, least, connection)
+        names, source = list(origins.names_a_row()), origins.levels[1]
+        for figure, of in figures.items():
+            picked = origins.picked(source, of.rpartition(".")[2].strip('"'))
+            for level, key in names:
+                if key <= picked:
+                    raise ContractSqlRefused(
+                        f"{table.id}.{figure}: {of} is worked out by comparing "
+                        f"{', '.join(sorted(name for _, name in key))}, which names one row of "
+                        f"{level.id}, with fewer than {least} fixed values, so this figure of a "
+                        "derived output may be that row's"
+                    )
+
+
 def _with_tables(query: str, reads: Mapping[str, str]) -> str:
     query = query.replace(TABLE, ROWS)
     for placeholder, model in reads.items():
@@ -281,3 +415,4 @@ def guard(table: Table, tables: Tables, source: Table | None) -> None:
                 raise _refused(table, name, exc) from exc
             finally:
                 sandbox.connection.close()
+    _pools_one(table, tables)

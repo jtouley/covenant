@@ -4,9 +4,9 @@ A lost disk would take what no publisher sends again: files as they were on the 
 record of which build was served when. `remote:` in covenant.yaml says which store, and which
 dataset there holds what: some sources, or some files.
 
-- Every read and every commit first asks the store whether the dataset is private, and a push asks
-  once more when it is done. A public one is refused, and a missing one is created private. What a
-  person makes public while a commit is under way is public until the next question.
+- Every read and every commit first asks the store whether the dataset is private, and a push or a
+  pull asks once more when it is done. A public one is refused, and a missing one is created
+  private. What a person makes public while a commit is under way is public until the next question.
 - Raw bytes go first, then the logs of files set aside, then the manifests that name either. So
   whatever stops a push or a pull, no manifest is there without its bytes, or without the decision
   that sets it aside. Raw files and manifests never change, so only missing ones are sent.
@@ -327,6 +327,8 @@ def pull(store: Store, lake: Path, name: str, dataset: Dataset) -> int:
         refused = [f for f in sorted(ours - logs - new) if _may_go_on(lake, f)]
         further = [f for f in refused if _progress(fetch(f)) > _progress(lake / f)]
         list(pool.map(take, further))
+        if logs or new or refused:
+            _still_private(store, name, len(logs) + got + len(further), "the pull")
     return len(new) + len(grown) + len(further)
 
 

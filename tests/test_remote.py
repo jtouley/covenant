@@ -218,6 +218,30 @@ def test_a_push_says_when_the_dataset_was_public_at_its_end(
         push(store, lake, REPO, ORDERS)
 
 
+def test_a_pull_says_when_the_dataset_was_public_at_its_end(
+    tmp_path, api, store, monkeypatch
+) -> None:
+    full, lake = tmp_path / "full", tmp_path / "lake"
+    _load(full, "shop-orders", "one")
+    push(store, full, REPO, ORDERS)
+    fetch = store.fetch
+
+    def public_at_the_last(*given):
+        if given[1].startswith("manifests/"):
+            api.private = False
+        return fetch(*given)
+
+    monkeypatch.setattr(store, "fetch", public_at_the_last)
+    with pytest.raises(NotPrivate, match="the pull stopped after [1-9] file"):
+        pull(store, lake, REPO, ORDERS)
+    # With nothing to take, nothing was read of it, so there is nothing to ask again about.
+    api.private, asked = True, []
+    monkeypatch.setattr(store, "fetch", fetch)
+    state = store.state
+    monkeypatch.setattr(store, "state", lambda name: asked.append(name) or state(name))
+    assert pull(store, lake, REPO, ORDERS) == 0 and asked == [REPO]
+
+
 def test_a_key_with_a_stray_character_is_not_printed(api, store, monkeypatch) -> None:
     def refused(**_: object) -> None:
         raise httpx2.LocalProtocolError("Illegal header value b'Bearer hf_madeUp\\n'")

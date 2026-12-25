@@ -2,15 +2,18 @@
 
 import gzip
 import hashlib
+import importlib.util
 import io
 import json
 import logging
+import re
 import zipfile
 import zlib
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta, timezone
 from decimal import Decimal
 from email.utils import format_datetime
+from pathlib import Path
 from urllib.parse import quote
 
 import duckdb
@@ -1048,6 +1051,34 @@ def test_a_key_is_sent_and_never_recorded(shop, no_pause, capsys, told_all, name
     assert all(r.url.params[name] == KEY for r in seen) and len(seen) == 2
     holds_no_key(ctx.lake, capsys.readouterr(), first)
     assert KEY not in told_all.text
+
+
+def test_a_program_that_turns_every_logger_up_still_logs_no_key(shop, no_pause, caplog) -> None:
+    api(shop, query_env={"appid": "SHOP_KEY"})
+    before = {name: logging.getLogger(name).level for name in fetch.WRITE_ADDRESSES}
+    try:
+        for name in before:
+            logging.getLogger(name).setLevel(logging.DEBUG)
+        with caplog.at_level(logging.DEBUG):
+            answers = {f"{URL}?appid={KEY}": page([1])}
+            ingest.load(given(shop, SHOP_KEY=KEY), {"period": "snapshot"}, client(answers))
+            # What the layer below says of an answer that sends the reader on.
+            logging.getLogger("httpcore.http11").debug("%r", [(b"Location", f"{URL}?k={KEY}")])
+    finally:
+        for name, level in before.items():
+            logging.getLogger(name).setLevel(level)
+    assert f"GET {URL}?... " in caplog.text and f"'{URL}?...'" in caplog.text
+    assert KEY not in caplog.text
+
+
+def test_every_logger_that_writes_addresses_is_known() -> None:
+    """A new version of these packages may name another."""
+    found = set()
+    for package in ("httpx", "httpcore", "httpx2", "httpcore2"):
+        folder = Path(importlib.util.find_spec(package).origin).parent
+        for path in folder.rglob("*.py"):
+            found |= set(re.findall(r"""getLogger\(["']([\w.]+)""", path.read_text()))
+    assert found and found <= set(fetch.WRITE_ADDRESSES)
 
 
 @pytest.mark.parametrize(("header", "sent"), [("X-Client", KEY), ("Authorization", f"Token {KEY}")])

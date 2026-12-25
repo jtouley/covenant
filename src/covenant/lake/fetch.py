@@ -62,9 +62,31 @@ SHORT_KEY: Final = 4
 # How often a link may be encoded inside another.
 ENCODED: Final = 5
 
-# At INFO they log every URL as it is sent, with the key in its query.
-for _logger in ("httpx", "httpcore"):
-    logging.getLogger(_logger).setLevel(logging.WARNING)
+# The loggers that write whole addresses as they are sent, each by its own name, since a filter is
+# not handed down. The two that end in 2 are what the private copy's store asks with.
+WRITE_ADDRESSES: Final = (
+    "httpx",
+    "httpx2",
+    *(
+        f"{package}.{part}"
+        for package in ("httpcore", "httpcore2")
+        for part in ("connection", "http11", "http2", "proxy", "socks")
+    ),
+)
+QUERY: Final = re.compile(r"\?[^\s'\"<>]+")
+
+
+def _no_query(record: logging.LogRecord) -> bool:
+    """Take the query out of each address in a line, since a key may stand in it."""
+    record.msg, record.args = QUERY.sub("?...", record.getMessage()), ()
+    return True
+
+
+# Quiet, unless a program turns them up. The filter stays when it does.
+for _name in WRITE_ADDRESSES:
+    logging.getLogger(_name).addFilter(_no_query)
+for _name in ("httpx", "httpcore"):
+    logging.getLogger(_name).setLevel(logging.WARNING)
 
 
 class FetchRefused(ValueError):

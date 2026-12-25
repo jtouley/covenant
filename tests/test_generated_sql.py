@@ -214,6 +214,105 @@ def test_a_derived_output_may_give_a_mean_a_count_and_a_spread(shop, sales) -> N
     assert re.search(r"CASE WHEN count\((src\.)?amount\) >= 10 THEN ", sql)
 
 
+def given_theirs(shop, *expressions: str) -> None:
+    """int_orders with a column for each expression. The last is `theirs`, the others `part0`..."""
+
+    def change(d):
+        for n, text in enumerate(expressions):
+            last = n == len(expressions) - 1
+            column = {**columns(d)["amount"], "name": "theirs" if last else f"part{n}"}
+            column |= {"customProperties": [], "description": "Whose."}
+            if not last:
+                column |= {"physicalType": "BOOLEAN", "logicalType": "boolean"}
+                column.pop("logicalTypeOptions", None)
+            custom(column, "expression", text)
+            d["schema"][0]["properties"].append(column)
+
+    shop.edit("contracts/models/int_orders.odcs.yaml", change)
+
+
+MANY = ", ".join(f"'A{n}'" for n in range(10))
+ONE_ORDER = [
+    ["CASE WHEN order_id = 'A1' THEN amount ELSE 0 END"],
+    ["CASE order_id WHEN 'A1' THEN amount ELSE 0 END"],
+    ["CASE WHEN 'a1' <> lower(src.ORDER_ID) THEN 0 ELSE amount END"],
+    ["amount * (order_id IN ('A1', 'A2'))::INTEGER"],
+    ["CASE WHEN list_contains(['A1'], order_id) THEN amount ELSE 0 END"],
+    ["CASE WHEN order_id IN ['A1'] THEN amount ELSE 0 END"],
+    ["CASE WHEN NULLIF(Lower(order_id), 'a1') IS NULL THEN amount ELSE 0 END"],
+    ["CASE WHEN order_id || 'x' = 'A1x' THEN amount ELSE 0 END"],
+    ["order_id = 'A1'", "CASE WHEN part0 THEN amount ELSE 0 END"],
+]
+
+
+@pytest.mark.parametrize("expressions", ONE_ORDER)
+@pytest.mark.parametrize("figure", ["sum(theirs)", 'avg(src."theirs")', "sum(theirs * theirs)"])
+def test_a_figure_worked_out_for_one_row_is_no_derived_output(shop, expressions, figure) -> None:
+    given_theirs(shop, *expressions)
+    shop.generate()  # as any other table it may stand
+    derived(shop, figure)
+    with pytest.raises(ContractSqlRefused, match=r"sales: .*theirs.* comparing order_id, which"):
+        shop.generate()
+
+
+def test_it_is_found_further_up_too_and_within_the_group(shop) -> None:
+    given_theirs(shop, "CASE WHEN order_id = 'A1' THEN amount ELSE 0 END")
+    fields = ["id VARCHAR sourceField=order_id", "ordered_on DATE", "status VARCHAR"]
+    fields.append("own INTEGER sourceField=theirs")
+    int_model(shop, "int_more", INT, fields)
+    derived(shop, "sum(own)")
+    mart = "contracts/models/fct_daily_sales.odcs.yaml"
+
+    def from_more(d):
+        source = next(p for p in d["customProperties"] if p["property"] == "source")
+        source["value"] = "int_more"
+
+    shop.edit(mart, from_more)
+    with pytest.raises(ContractSqlRefused, match="own is worked out by comparing order_id"):
+        shop.generate()
+
+
+@pytest.mark.parametrize(
+    ("status", "key", "refused"),
+    [
+        # With a row for each day and status, one status is one row of a day.
+        ("status = 'placed'", ("ordered_on", "status"), True),
+        ("status = 'placed'", ("order_id",), False),
+        ("status = 'placed'", ("order_id", "status"), False),
+        ("status = 'placed' AND order_id = 'A1'", ("order_id", "status"), True),
+    ],
+)
+def test_a_key_of_several_columns_names_a_row_by_those_the_group_leaves(
+    shop, status, key, refused
+) -> None:
+    given_theirs(shop, f"CASE WHEN {status} THEN amount ELSE 0 END")
+    shop.edit("contracts/models/int_orders.odcs.yaml", keyed(*key))
+    shop.edit(ORDERS, keyed(*key, *({"order_id"} - set(key)), "updated_at"))
+    derived(shop, "sum(theirs)")
+    if refused:
+        with pytest.raises(ContractSqlRefused, match="so this figure of a derived output may be"):
+            shop.generate()
+    else:
+        shop.generate()
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "CASE WHEN ordered_on = DATE '2026-01-01' THEN amount ELSE 0 END",
+        "CASE WHEN length(order_id) = 5 THEN amount ELSE 0 END",
+        "CASE WHEN contains(order_id, 'A') THEN amount ELSE 0 END",
+        "CASE WHEN order_id = status THEN amount ELSE 0 END",
+        f"CASE WHEN order_id IN ({MANY}) THEN amount ELSE 0 END",
+        "amount * 2",
+    ],
+)
+def test_a_figure_worked_out_for_many_rows_may_stand_in_a_derived_output(shop, expression) -> None:
+    given_theirs(shop, expression)
+    derived(shop, "sum(theirs)")
+    shop.generate()
+
+
 def test_the_last_time_of_a_derived_output_is_there_when_a_row_lacks_one(shop) -> None:
     """The last of ten is one row's as much as the last of nine."""
     shop = derived(

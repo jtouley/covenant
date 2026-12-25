@@ -131,6 +131,16 @@ A macro of yours that has the name of one dbt runs tests with holds the build, s
 the test macros themselves these are dbt's helpers, such as `cast` and `create_table_as`, also with `duckdb__` or `default__`
 before the name. The message names the file.
 
+## A table that may leave the lake because it pools rows
+
+`derivedOutput`, with a reason, a review date and `minimumRows`, says that a mart is meant to show no single source row. Smaller
+groups are left out, and a figure is empty where too few rows have a value. A figure is a count, a sum, a mean or a sum of squares
+of one column. It is refused if a generated model above worked that column out by comparing a key with a few fixed values, as in
+`CASE WHEN order_id = 'A1' THEN amount ELSE 0 END`.
+
+The rest is for the person who reviews it: one row far larger than the rest, two tables that differ by a row, a range or a
+pattern so narrow that it fits one key, a column joined from another table, and any model whose SQL you wrote yourself.
+
 ## SQL in a contract
 
 It is parsed before it runs. An expression or a filter reads only declared columns, and calls only functions on a

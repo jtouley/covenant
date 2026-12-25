@@ -19,9 +19,11 @@ model tables (`layer` names a layer of covenant.yaml)
     derivedOutput           {reason, reviewed, minimumRows}: every row pools at least minimumRows
                             rows. A figure is count(*); a count, sum or avg of one column or its sum
                             of squares, empty where fewer rows have a value; or the last of its days
-                            or times, which is one row's. One row far larger than the rest, or two
-                            tables that differ by a row, can still tell it: `reviewed` is the day a
-                            person looked at that
+                            or times, which is one row's. A column that a generated model works out
+                            by comparing a key with a few fixed values is not pooled. One row far
+                            larger than the rest, two tables that differ by a row, a joined column
+                            or SQL of your own can still tell it: `reviewed` is the day a person
+                            looked at that
 
 Columns:
     sourceField             the publisher's field, or the source model's column (default: the
