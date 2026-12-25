@@ -41,3 +41,10 @@ The README is the front door: under 600 words, one idea, one real refusal, a sta
 
 A change to generation also needs `covenant generate --check` in QuantFlux and wine-registry, and for the two that have not
 moved `uv run python compat/check.py --checkouts DIR`. A difference is a change to every one of them: explain it or undo it.
+
+## How a change lands
+
+The owner lets changes go straight to `main` until coffee-data-tracker, health-data-registry, QuantFlux and wine-registry all
+depend on covenant on their own `main`. From then on every change is a pull request that passes "CI result". Whoever moves the
+last one takes this exception out in the same round, and asks the owner to require "CI result" on `main`. Never a force-push,
+before or after.
