@@ -176,8 +176,9 @@ remote:
 - A push is refused if another machine pushed in between; run it again.
 - Files under `fixed:` are written once, such as a ledger's. What is new goes in one commit, and a push is refused when the
   dataset holds one this lake lacks or has with other bytes: two machines then kept two ledgers, and one has to stay.
-- Builds stay here unless `files:` lists them. Neither it nor `fixed:` can reach `raw/`, `landing/`, `manifests/` or `rejected/`: name
-  the source under `sources:`, so its [terms](sources.md) are asked first.
+- Builds stay here, except [the served tables](#on-a-machine-without-earlier-builds) with `served: true`, and what `files:` lists.
+  Neither `files:` nor `fixed:` can reach `raw/`, `landing/`, `manifests/` or `rejected/`: name the source under `sources:`, so
+  its [terms](sources.md) are asked first.
 
 Another store is a class of your own with eight short methods ([`remote.py`](../src/covenant/lake/remote.py)), named as
 `store: package.module:Class`.

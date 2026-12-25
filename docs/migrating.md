@@ -46,8 +46,9 @@ of their own (`AdapterType.manifest`).
 `quantflux_exec` is not touched.
 
 **wine-registry** and **coffee-data-tracker** load their own files, so they take contracts, generation,
-layers, versions and skills now, and keep their dbt run with `covenant gate` after it. Moving their
-fetching to `covenant ingest` is a later, separate step. coffee-data-tracker's marts have no contracts yet;
+layers, versions and skills first, and keep their dbt run with `covenant gate` after it. Next, covenant can
+[build the files they name](builds.md#a-project-that-loads-its-own-data). Moving their fetching to `covenant ingest` is a
+later, separate step. coffee-data-tracker's marts have no contracts yet;
 once they do, add `marts` and `public` to `contracted_layers`.
 
 **health-data-registry** last. It can use the version check and the skills today, and the contract checks once
