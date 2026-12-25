@@ -69,6 +69,19 @@ def test_a_source_no_contract_reads_yet_needs_a_reason(shop, capsys) -> None:
     assert run(shop, "check") == 1 and "excuses shop-orders" in str(capsys.readouterr())
 
 
+def test_a_member_its_source_never_holds_is_named(shop, capsys) -> None:
+    """Each load would be refused for it, so it is found before there is one."""
+
+    def rename(contract: dict) -> None:
+        said = contract["customProperties"]
+        next(p for p in said if p["property"] == "member")["value"] = "orders.csv"
+
+    shop.edit("contracts/orders.odcs.yaml", rename)
+    assert run(shop, "generate") == 0
+    assert run(shop, "check") == 1
+    assert "its member is file, not orders.csv" in capsys.readouterr().err
+
+
 def test_lint_runs_the_gates_and_names_a_wrong_one(shop, capsys) -> None:
     subprocess.run(["git", "init", "-q", str(shop.root)], check=True)
     assert run(shop, "lint", "contracts") == 0

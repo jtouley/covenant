@@ -251,6 +251,13 @@ def _one_field(text: str, mark: str, name: str) -> str:
     return "\n".join([header, *rows])
 
 
+def wrong_member(fmt: Format, member: str) -> str | None:
+    """Why no file of this format holds the member, where the format alone says so."""
+    if fmt.zip or fmt.format == "json" or member == WHOLE_FILE:
+        return None
+    return f"the source is one table: its member is {WHOLE_FILE}, not {member}"
+
+
 def extract(raw: bytes, fmt: Format, member: str, target: Path) -> Path:
     """The member's bytes as a file: DuckDB reads the very bytes that were hash-checked, or for
     a source that needs it, those bytes put in order."""
@@ -261,9 +268,9 @@ def extract(raw: bytes, fmt: Format, member: str, target: Path) -> Path:
 
 
 def _unpack(raw: bytes, fmt: Format, member: str, target: Path) -> None:
+    if wrong := wrong_member(fmt, member):
+        raise Unreadable(wrong)
     if not fmt.zip:
-        if member != WHOLE_FILE:
-            raise Unreadable(f"the source is one table: its member is {WHOLE_FILE}, not {member}")
         target.write_bytes(raw)
         return
     name = member_name(member_sizes(raw), member, fmt.one_table)

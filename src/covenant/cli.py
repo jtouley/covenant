@@ -85,6 +85,7 @@ def _check(args: argparse.Namespace) -> int:
     from covenant import environment, skills_sync
     from covenant.contracts import load_tables
     from covenant.generate import generate, sync
+    from covenant.lake.reading import never_read
     from covenant.lake.remote import configured
     from covenant.lake.sources import adapter_type, load_catalog
     from covenant.products import load_products
@@ -99,6 +100,7 @@ def _check(args: argparse.Namespace) -> int:
         catalog = load_catalog(project)
         wanted = {t.custom("catalogSource") for t in tables.values() if t.reads_text}
         problems += [f"no catalog source is named {name}" for name in sorted(wanted - set(catalog))]
+        problems += never_read(catalog, tables)
         if project.config.remote:
             configured(project)
         excused = set(project.config.uncontracted_sources)

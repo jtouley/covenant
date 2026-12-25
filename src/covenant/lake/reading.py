@@ -5,13 +5,14 @@ a build (typed.py). Each file is read into memory, its SHA-256 checked, and its 
 those same bytes: what is read is what was hashed. One response is in memory at a time.
 """
 
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Mapping
 from pathlib import Path
 
 import duckdb
 import pyarrow
 
-from covenant.lake.formats import Columns, Format, Wanted, read
+from covenant.contracts import Tables
+from covenant.lake.formats import Columns, Format, Wanted, read, wrong_member
 from covenant.lake.sources import Source
 from covenant.lake.store import Load, read_raw
 from covenant.sqltext import literal, quote
@@ -28,6 +29,17 @@ def source_format(source: Source) -> Format:
     whose settings hold no format sends JSON."""
     settings = source.source
     return settings if isinstance(settings, Format) else Format(format="json")
+
+
+def never_read(catalog: Mapping[str, Source], tables: Tables) -> list[str]:
+    """The raw contracts whose member their source never holds, so that every load is refused."""
+    found = []
+    for table in tables.values():
+        source = catalog.get(table.custom("catalogSource") or "") if table.reads_text else None
+        wrong = source and wrong_member(source_format(source), table.custom("member") or "")
+        if wrong:
+            found.append(f"{table.id}: {wrong}")
+    return found
 
 
 def schema(wanted: Wanted) -> pyarrow.Schema:
