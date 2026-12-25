@@ -58,9 +58,14 @@ def git(root: Path, *args: str) -> bytes:
 
 
 def merge_base(root: Path, ref: str) -> str:
+    """Where this tree and `ref` parted. During a merge, where the merge commit will have:
+    else a branch that takes in main is blamed for what main changed."""
     # The ^{commit} suffix means no ref, whatever it starts with, reads as an option.
     commit = git(root, "rev-parse", "--verify", f"{ref}^{{commit}}").decode().strip()
-    return git(root, "merge-base", "HEAD", commit).decode().strip()
+    merging = Path(git(root, "rev-parse", "--absolute-git-dir").decode().strip()) / "MERGE_HEAD"
+    taken_in = merging.read_text().split() if merging.is_file() else []
+    # With more than two commits, git takes the base of the first and a merge of all the others.
+    return git(root, "merge-base", commit, "HEAD", *taken_in).decode().strip()
 
 
 def show(root: Path, commit: str, path: str) -> bytes | None:

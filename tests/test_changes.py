@@ -123,6 +123,24 @@ def test_the_check_compares_with_the_merge_base_not_the_tip(shop) -> None:
     assert check(shop.project, "side") == []
 
 
+def test_taking_in_main_is_not_blamed_for_what_main_changed(shop) -> None:
+    git(shop.root, "init", "-q", "-b", "main")
+    git(shop.root, "add", ".")
+    git(shop.root, "commit", "-q", "-m", "base")
+    git(shop.root, "branch", "side")
+    shop.edit(RAW, lambda d: d["description"].update(purpose="Reworded."))
+    git(shop.root, "commit", "-q", "-am", "reworded on main, as nothing stopped it")
+    git(shop.root, "checkout", "-q", "side")
+    (shop.root / "note.txt").write_text("unrelated\n")
+    git(shop.root, "add", "-A")
+    git(shop.root, "commit", "-q", "-m", "a change of its own")
+    git(shop.root, "merge", "-q", "--no-commit", "--no-ff", "main")
+    assert check(shop.project, "main") == []
+    shop.edit("contracts/models/int_orders.odcs.yaml", lambda d: d.update(name="Renamed"))
+    (told,) = check(shop.project, "main")  # what the merge itself changes still counts
+    assert told.startswith("int_orders")
+
+
 def test_a_contract_new_since_the_base_needs_no_bump(shop) -> None:
     git(shop.root, "init", "-q", "-b", "main")
     git(shop.root, "add", "covenant.yaml")
