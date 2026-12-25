@@ -7,7 +7,7 @@ import json
 import zipfile
 import zlib
 from dataclasses import replace
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta, timezone
 from decimal import Decimal
 from email.utils import format_datetime
 
@@ -699,6 +699,29 @@ def test_a_file_fetched_by_hand_passes_the_same_check(shop, tmp_path) -> None:
             way_in()
 
 
+@pytest.mark.parametrize(
+    ("kind", "period", "said"),
+    [
+        ("month", "2026-1", "not a month"),
+        ("month", "2026-13", "not a month"),
+        ("month", "January", "not a month"),
+        ("day", "2026-01", "not a day"),
+        ("snapshot", "2026-01", "held as snapshot"),
+        ("item", "../x", "not a period"),
+    ],
+)
+def test_a_name_that_is_no_period_is_refused_both_ways_in(shop, tmp_path, kind, period, said):
+    settings = {"format": "csv", "period": kind, "since": "2026-01-01"}
+    shop.edit("catalog/shop-orders.yaml", lambda d: d.update(source=settings))
+    ctx, file, seen = given(shop), tmp_path / "orders.csv", []
+    file.write_bytes(shop.sample)
+    with pytest.raises(ValueError, match=said):
+        ingest.load_file(ctx, period, file)
+    with pytest.raises(ValueError, match=said):
+        ingest.run(ctx, Asked((period,)), client({}, seen))
+    assert seen == [] and list(landings(ctx.lake, "shop-orders")) == []
+
+
 # ------------------------------------------------------------------- the formats
 
 
@@ -878,16 +901,74 @@ URL = "https://example.com/v1/orders"
         ),
         (
             {"next": {"offset": "skip", "limit": "top", "size": 2}},
-            {f"{URL}?skip=0&top=2": page([1, 2]), f"{URL}?skip=2&top=2": page([3])},
+            {f"{URL}?skip=0&top=2": page([1, 2]), f"{URL}?skip=2&top=2": page([3]),
+             f"{URL}?skip=3&top=2": page([])},
+        ),
+        (  # the publisher gives two at most, whatever is asked, and says how many there are
+            {"next": {"offset": "skip", "limit": "top", "size": 9},
+             "total": "n", "total_of": "load"},
+            {f"{URL}?skip=0&top=9": page([1, 2], n=3), f"{URL}?skip=2&top=9": page([3], n=3)},
+        ),
+        (  # a cursor by a name that keys have too
+            {"next": {"cursor": "then", "parameter": "token"}},
+            {URL: page([1], then="b"), f"{URL}?token=b": page([2], then="c"),
+             f"{URL}?token=c": page([3])},
         ),
     ],
-    ids=["link", "cursor", "offset"],
-)
+    ids=["link", "cursor", "offset", "offset_capped", "cursor_like_a_key"],
+)  # fmt: skip
 def test_every_page_is_read_and_kept(shop, no_pause, settings, answers) -> None:
     ctx = given(api(shop, **settings))
     entry = ingest.load(ctx, {"period": "snapshot"}, client(answers))
-    assert (entry.records, len(entry.pages)) == (3, 2)
+    assert (entry.records, len(entry.pages)) == (3, len(answers))
     assert all((ctx.lake / "raw" / p.raw_sha256).is_file() for p in entry.pages)
+
+
+@pytest.mark.parametrize("body", [{"error": "timeout"}, {"data": {"items": None}}])
+@pytest.mark.parametrize(
+    ("following", "second"),
+    [({"link": "next"}, "?p=2"), ({"offset": "skip", "limit": "top", "size": 1}, "?skip=1&top=1")],
+    ids=["link", "offset"],
+)
+def test_a_page_without_its_list_is_no_last_page(shop, no_pause, body, following, second) -> None:
+    api(shop, next=following)
+    first = page([1], next=second)
+    answers = {f"{URL}{second}": json.dumps(body).encode(), "/v1/orders": first}
+    with pytest.raises(ingest.Refused, match=r"page 2 of 2 has no list at data\.items"):
+        ingest.load(given(shop), {"period": "snapshot"}, client(answers))
+    # Unless its source says that the last one may be so.
+    api(shop, next=following, last_page_may_lack_list=True)
+    assert ingest.load(given(shop), {"period": "snapshot"}, client(answers)).records == 1
+
+
+@pytest.mark.parametrize(
+    ("body", "member", "said"),
+    [
+        ([], "data.items", "not an object, so it has no data.items"),
+        ("busy", "data.items", "not an object, so it has no data.items"),
+        (None, "data.items", "not an object, so it has no data.items"),
+        (None, ".", "not a list of objects"),
+        ({}, ".", "not a list of objects"),
+        ({"data": 3}, "data", "not a list of objects"),
+    ],
+)
+def test_a_page_of_another_shape_is_not_read_as_empty(body, member, said) -> None:
+    with pytest.raises(formats.Unreadable, match=said):
+        formats.records(body, member)
+
+
+@pytest.mark.parametrize(
+    ("answer", "said"),
+    [
+        (b"[" * 200_000, "nested too deep"),
+        (page([1], next="?p=\x00"), "InvalidURL"),
+    ],
+)
+def test_an_answer_no_check_foresaw_is_a_load_refused(shop, no_pause, answer, said) -> None:
+    ctx = given(api(shop, next={"link": "next"}))
+    assert ingest.run(ctx, Asked(), client({"/v1/orders": answer})) == 1
+    ((_, landed),) = landings(ctx.lake, "shop-orders")
+    assert said in landed["problem"]
 
 
 def test_a_next_page_already_read_ends_the_load(shop, no_pause) -> None:
@@ -905,6 +986,24 @@ def test_the_publishers_own_count_is_checked(shop, no_pause, said, fails) -> Non
         return
     with pytest.raises(ingest.Refused, match="count says"):
         ingest.load(ctx, {"period": "snapshot"}, answer)
+
+
+@pytest.mark.parametrize(
+    ("counts", "said"),
+    [((3, 3), None), ((3, None), None), ((9, 3), "says 9"), ((3, 9), "says 9"),
+     ((None, None), "says nothing")],
+)  # fmt: skip
+def test_the_count_of_a_whole_load_is_checked_wherever_it_stands(
+    shop, no_pause, counts, said
+) -> None:
+    ctx = given(api(shop, next={"link": "next"}, total="count", total_of="load"))
+    first, last = counts
+    pages = {URL: page([1, 2], count=first, next="?p=2"), f"{URL}?p=2": page([3], count=last)}
+    if said is None:
+        assert ingest.load(ctx, {"period": "snapshot"}, client(pages)).records == 3
+        return
+    with pytest.raises(ingest.Refused, match=f"count {said} and the load has 3"):
+        ingest.load(ctx, {"period": "snapshot"}, client(pages))
 
 
 def test_a_key_is_sent_and_never_recorded(shop, no_pause, capsys) -> None:
@@ -939,9 +1038,19 @@ def test_an_index_page_lists_the_files(shop, no_pause) -> None:
     assert names == ["o-1.csv", "o-2.csv"]
     ingest.load(ctx, {"period": "o-1.csv"}, client(answers))
     assert ingest.not_held(ctx, names) == ["o-2.csv"]
+    # A link may stand without quotes, twice, or with a query.
+    more = b"<a href=/d/o-3.csv?v=2>3</a> <a href='/d/o-3.csv?v=2#top'>3</a>"
+    assert ingest.listed(ctx, client({"/files": html + more})) == [*names, "o-3.csv"]
     off = html.replace(b"/d/o-1", b"https://elsewhere.example/o-1")
-    with pytest.raises(ValueError, match="off the catalog host"):
-        ingest.listed(ctx, client({"/files": off}))
+    for page_sent, said in (
+        (off, "off the catalog host"),
+        (html + b"<a href='/e/o-2.csv'>", "o-2.csv twice"),
+        # Another layout, or a page that says the site is down, is not a list of no files.
+        (html.replace(b"o-", b"orders-"), "has 3 links and none to a file"),
+        (b"Back soon.", "has 0 links and none to a file"),
+    ):
+        with pytest.raises(ValueError, match=said):
+            ingest.listed(ctx, client({"/files": page_sent}))
 
 
 # ---------------------------------------------------------------------- periods
@@ -968,6 +1077,44 @@ def test_a_run_asks_for_what_is_missing_only(shop, no_pause) -> None:
     assert periods.missing(ctx, date(2026, 4, 2)) == ["2026-02", "2026-03"]
     asked = Asked(start=date(2026, 1, 15), end=date(2026, 2, 3))
     assert periods.jobs(ctx, asked) == [{"period": "2026-01"}, {"period": "2026-02"}]
+
+
+def test_a_period_loaded_before_it_was_over_is_asked_for_again(shop, no_pause) -> None:
+    ctx = given(shop)
+    entry = ingest.load(ctx, SCOPE, client({PATH: shop.sample}))
+    (ctx.lake / f"manifests/shop-orders/{entry.dataset_version}.json").unlink()
+    for fetched, want in (
+        (datetime(2026, 1, 31, 23, 59, tzinfo=UTC), ["2026-01"]),
+        # Over by UTC, whatever day it is on the machine.
+        (datetime(2026, 1, 31, 20, tzinfo=timezone(timedelta(hours=-4))), []),
+    ):
+        moved = {"retrieved_at": fetched, "dataset_version": store.new_version(fetched)}
+        store.save_manifest(ctx.lake, "shop-orders", entry.model_copy(update=moved))
+        assert periods.missing(ctx, date(2026, 2, 10)) == want
+
+
+def test_since_looks_no_further_back(shop, no_pause, monkeypatch, capsys) -> None:
+    monkeypatch.setattr(periods, "today", lambda: date(2026, 4, 2))
+    ctx, march = given(shop), {"/exports/orders-2026-03.csv": shop.sample}
+    assert periods.jobs(ctx, Asked(since=date(2026, 3, 20))) == [{"period": "2026-03"}]
+    ingest.run(ctx, Asked(since=date(2026, 3, 20)), client(march))
+    monkeypatch.setattr(periods, "held", lambda _: {"2026-03"})
+    seen: list[httpx.Request] = []
+    assert ingest.run(ctx, Asked(since=date(2026, 3, 20)), client(march, seen)) == 0
+    assert "shop-orders: nothing to load" in capsys.readouterr().err and seen == []
+
+
+@pytest.mark.parametrize(
+    ("asked", "said"),
+    [
+        ({"items": ("2026-01",), "start": date(2026, 3, 1)}, "a period is named"),
+        ({"since": date(2026, 1, 1), "end": date(2026, 3, 1)}, "looks for what is not held"),
+        ({"start": date(2026, 6, 1), "end": date(2026, 2, 1)}, "is after the last"),
+    ],
+)
+def test_dates_nothing_would_act_on_are_refused(shop, asked, said) -> None:
+    with pytest.raises(ValueError, match=said):
+        periods.jobs(given(shop), Asked(**asked))
 
 
 # ------------------------------------------------------------- resuming a crawl

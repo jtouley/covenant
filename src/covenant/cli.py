@@ -149,10 +149,11 @@ def _ingest(args: argparse.Namespace) -> int:
     catalog = load_catalog(project)
     if args.source not in catalog:
         raise ValueError(f"unknown source; the catalog has {', '.join(catalog)}")
+    _refuse_unused(args)
     given = context(project, catalog[args.source], load_tables(project))
-    if args.reject or args.restore:
+    if args.reject is not None or args.restore is not None:
         _decide(given, args)
-    elif args.reparse:
+    elif args.reparse is not None:
         print(ingest.summary(ingest.reparse(given, args.reparse, args.accept_drop)))
     elif args.file:
         if len(args.items) != 1:
@@ -163,13 +164,35 @@ def _ingest(args: argparse.Namespace) -> int:
     return 0
 
 
+# What each way of `covenant ingest` reads beside the source; the last is a plain load.
+_READS = {
+    "reject": {"reason"},
+    "restore": {"reason"},
+    "reparse": {"accept_drop"},
+    "file": {"items"},
+    "list": set(),
+    "new": {"start", "end", "since"},
+    "": {"items", "start", "end", "since"},
+}
+
+
+def _refuse_unused(args: argparse.Namespace) -> None:
+    """An option nothing would act on is refused, not dropped."""
+    said = {name for name, value in vars(args).items() if value not in (None, False, [])}
+    way = next((name for name in _READS if name in said), "")
+    if unused := sorted(set().union(*_READS.values()) & said - _READS[way]):
+        names = ", ".join(f"--{name.replace('_', '-')}" for name in unused)
+        named = names.replace("--items", "a named period")
+        raise ValueError(f"{named} does nothing {f'with --{way}' if way else 'by itself'}")
+
+
 def _decide(given: "Context", args: argparse.Namespace) -> None:
     """Set an accepted file aside, or take it back."""
     from covenant.lake import store
     from covenant.lake.sources import adapter_type
 
-    action = "reject" if args.reject else "restore"
-    version, reason = args.reject or args.restore, args.reason or ""
+    action = "restore" if args.reject is None else "reject"
+    version, reason = args.reject or args.restore or "", args.reason or ""
     model = adapter_type(given.source).manifest
     entry = store.decide(given.lake, args.source, version, action, reason, model)
     print(json.dumps(entry, sort_keys=True))
@@ -285,9 +308,10 @@ def _remote(args: argparse.Namespace) -> int:
 
 
 def _status(args: argparse.Namespace) -> int:
+    from covenant.adapters.periods import today
     from covenant.status import lines
 
-    print("\n".join(lines(_project(args), date.today())))
+    print("\n".join(lines(_project(args), today())))
     return 0
 
 
@@ -333,15 +357,16 @@ def parser() -> argparse.ArgumentParser:
     c.add_argument("items", nargs="*", help="periods or file names (default: all not yet held)")
     c.add_argument("--start", type=date.fromisoformat, help="first day")
     c.add_argument("--end", type=date.fromisoformat, help="last day")
-    c.add_argument("--since", type=date.fromisoformat, help="first period to look at")
-    c.add_argument("--list", action="store_true", help="print the files the index lists")
-    c.add_argument("--new", action="store_true", help="fetch every listed file not yet held")
-    c.add_argument("--file", type=Path, help="load a file on this machine as that period")
-    c.add_argument("--reparse", metavar="LOAD", help="check a landed load again, offline")
+    c.add_argument("--since", type=date.fromisoformat, help="first day to look for what is missing")
+    way = c.add_mutually_exclusive_group()
+    way.add_argument("--list", action="store_true", help="print the files the index lists")
+    way.add_argument("--new", action="store_true", help="fetch every listed file not yet held")
+    way.add_argument("--file", type=Path, help="load a file on this machine as that period")
+    way.add_argument("--reparse", metavar="LOAD", help="check a landed load again, offline")
+    way.add_argument("--reject", metavar="VERSION", help="set an accepted file aside")
+    way.add_argument("--restore", metavar="VERSION", help="take back a --reject")
     c.add_argument("--accept-drop", metavar="WHY", help="with --reparse: take a smaller load")
-    c.add_argument("--reject", metavar="VERSION", help="set an accepted file aside")
-    c.add_argument("--restore", metavar="VERSION", help="take back a --reject")
-    c.add_argument("--reason", help="why, for the record")
+    c.add_argument("--reason", help="with --reject or --restore: why, for the record")
 
     c = add("build", _build, "Build, test and serve the warehouse")
     c.add_argument("--rebuild", action="store_true", help="check the same inputs repeat")

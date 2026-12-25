@@ -12,7 +12,7 @@ From QuantFlux's sec_datasets.py, with the SEC's own rules left out.
 
 import re
 from html import unescape
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import urldefrag, urljoin, urlsplit
 
 from pydantic import model_validator
 
@@ -22,7 +22,7 @@ from covenant.lake.formats import Format
 from covenant.lake.sources import AdapterType, Context, Get, Scope, Source, register
 from covenant.lake.store import Load, RawFetch
 
-_HREF = re.compile(r"""href\s*=\s*["']([^"']+)["']""", re.IGNORECASE)
+_HREF = re.compile(r"""href\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s"'>]+))""", re.IGNORECASE)
 
 
 class FileConfig(periods.Periodic, Format):
@@ -39,18 +39,25 @@ class FileConfig(periods.Periodic, Format):
 
 
 def links(source: Source, page: bytes) -> dict[str, str]:
-    """File name to URL for every matching file the index page links, on the source's host."""
+    """File name to URL for every matching file the index page links, on the source's host. A page
+    that links none is refused: it is an error page, or the publisher names its files otherwise."""
     found: dict[str, str] = {}
-    for href in _HREF.findall(page.decode("utf-8", "replace")):
-        url = urljoin(source.endpoint_template, unescape(href))
+    hrefs = ["".join(ways) for ways in _HREF.findall(page.decode("utf-8", "replace"))]
+    for href in hrefs:
+        url = urldefrag(urljoin(source.endpoint_template, unescape(href))).url
         parts = urlsplit(url)
         name = parts.path.rsplit("/", 1)[-1]
         if not re.fullmatch(source.config.index_pattern, name):
             continue
-        if parts.scheme != "https" or parts.hostname != source.host or parts.query:
+        if parts.scheme != "https" or parts.hostname != source.host:
             raise ValueError(f"the index links {name} off the catalog host {source.host}")
         if found.setdefault(name, url) != url:
             raise ValueError(f"the index links {name} twice with different URLs")
+    if not found:
+        raise ValueError(
+            f"the index page of {source.id} has {len(hrefs)} links and none to a file that "
+            f"index_pattern matches ({source.config.index_pattern})"
+        )
     return found
 
 
@@ -85,6 +92,7 @@ register(
         accept=_accept,
         expected=lambda source: 1 if source.config.index_pattern is None else 2,
         missing=periods.missing,
+        check_period=periods.check_period,
         listing=_listing,
     )
 )

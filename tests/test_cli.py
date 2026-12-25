@@ -53,6 +53,27 @@ def test_a_file_by_hand_then_status(shop, capsys) -> None:
     assert "1 period(s) held" in out and "no build" in out.lower()
 
 
+@pytest.mark.parametrize(
+    ("args", "said"),
+    [
+        (["--accept-drop", "it closed"], "--accept-drop does nothing by itself"),
+        (["--reason", "why", "--new"], "--reason does nothing with --new"),
+        (["2026-01", "--reparse", "x"], "a named period does nothing with --reparse"),
+        (["--list", "--since", "2026-01-01"], "--since does nothing with --list"),
+        (["--reject", "", "--reason", "why"], "Not a dataset version"),  # an unset variable
+    ],
+)
+def test_an_option_nothing_acts_on_is_refused(shop, capsys, args, said) -> None:
+    assert run(shop, "ingest", "shop-orders", *args) == 1
+    assert said in capsys.readouterr().err
+
+
+def test_a_file_is_set_aside_or_taken_back_not_both(shop, capsys) -> None:
+    with pytest.raises(SystemExit):
+        run(shop, "ingest", "shop-orders", "--reject", "a", "--restore", "b")
+    assert "not allowed with argument" in capsys.readouterr().err
+
+
 def test_a_project_that_runs_dbt_itself_is_judged_by_the_gate(shop, tmp_path, capsys) -> None:
     assert run(shop, "gate", "--target", str(tmp_path / "none")) == 1
 

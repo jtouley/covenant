@@ -6,9 +6,12 @@
       headers_env: {X-Api-Key: MY_KEY}      names of environment variables, never a key
       next: {link: next_url}      the page's field that holds the next page's URL, or
             {cursor: next_page_token, parameter: page_token}    that holds a token, or
-            {offset: offset, limit: limit, size: 1000}          count pages by offset
+            {offset: offset, limit: limit, size: 1000}          go on by the records received,
+                                  until a page has none or total_of: load is reached
       total: count                a field that says how many records one page (or, with
                                   total_of: load, the whole load) holds; checked
+      last_page_may_lack_list: true     the publisher leaves the list out of an empty last page.
+                                  Any other page without one is an error message, and refused
 
 From QuantFlux's vendor_json.py, with each vendor's own rules left out.
 """
@@ -51,6 +54,7 @@ class JsonApiConfig(periods.Periodic):
     max_pages: int = Field(default=500, gt=0, le=10_000)
     total: str | None = None
     total_of: Literal["page", "load"] = "page"
+    last_page_may_lack_list: bool = False
 
 
 def with_query(url: str, **values: Any) -> str:
@@ -68,15 +72,19 @@ def _member(context: Context) -> str:
     return members.pop()
 
 
-def _following(context: Context, first: str, url: str, body: Any, pages: int) -> str | None:
+def _following(context: Context, first: str, url: str, body: Any) -> str | None:
     """The next page's URL, or None after the last."""
     step = context.config.next
     if step is None:
         return None
     if step.offset:
-        if len(records(body, _member(context))) < step.size:
+        # From what was received, not from what was asked for: a publisher may give smaller pages.
+        here = len(records(body, _member(context)))
+        got = int(dict(parse_qsl(urlsplit(url).query))[step.offset]) + here
+        whole = context.config.total_of == "load" and _said(context, body) == str(got)
+        if whole or not here:
             return None
-        return with_query(first, **{step.offset: pages * step.size, step.limit: step.size})
+        return with_query(first, **{step.offset: got, step.limit: step.size})
     value = dig(body, step.link or step.cursor)
     if not found(value) or not value:
         return None
@@ -101,30 +109,51 @@ def _pages(context: Context, scope: Scope, get: Get) -> list[RawFetch]:
             raise ValueError("the publisher's next page is one already read")
         seen.add(url)
         fetched.append(get(url))
-        url = _following(context, first, url, parse_json(fetched[-1].content), len(fetched))
+        url = _following(context, first, url, parse_json(fetched[-1].content))
     return fetched
 
 
+def _said(context: Context, body: Any) -> str | None:
+    """The publisher's own count on a page, or None."""
+    said = dig(body, context.config.total) if context.config.total else None
+    return said if found(said) else None
+
+
+def _check_lists(context: Context, fetches: list[RawFetch]) -> None:
+    """Every page holds a list that a contract reads. One that holds none is an error message sent
+    as an answer, and the load is short of what should have been there."""
+    members = sorted({str(t.custom("member")) for t in context.tables} - {"."})
+    last_may = context.config.last_page_may_lack_list and len(fetches) > 1
+    for number, fetch in enumerate(fetches[:-1] if last_may else fetches, 1):
+        body = parse_json(fetch.content)
+        if members and not any(found(v) and v is not None for v in (dig(body, m) for m in members)):
+            raise ValueError(
+                f"page {number} of {len(fetches)} has no list at {', '.join(members)}. If the "
+                "publisher leaves it out of an empty last page, say last_page_may_lack_list: true"
+            )
+
+
 def _check_totals(context: Context, fetches: list[RawFetch]) -> None:
-    """The publisher's own count, where it gives one, is what it sent."""
+    """The publisher's own count, where it gives one, is what it sent. The count of a load stands
+    on some page, and wherever it stands it is the same: the list may change while it is read."""
     config = context.config
     if config.total is None:
         return
-    member, got = _member(context), 0
-    for number, fetch in enumerate(fetches, 1):
+    member, counted = _member(context), []
+    for fetch in fetches:
         body = parse_json(fetch.content)
-        here = len(records(body, member))
-        got += here
-        said = dig(body, config.total)
-        if config.total_of == "load" and number < len(fetches):
-            continue
-        have = here if config.total_of == "page" else got
-        if not found(said) or said != str(have):
-            told = said if found(said) else "nothing"
+        counted.append((_said(context, body), len(records(body, member))))
+    if config.total_of == "load":
+        got = sum(here for _, here in counted)
+        counted = [(said, got) for said, _ in counted if said is not None] or [(None, got)]
+    for said, have in counted:
+        if said != str(have):
+            told = "nothing" if said is None else said
             raise ValueError(f"{config.total} says {told} and the {config.total_of} has {have}")
 
 
 def _accept(context: Context, scope: Scope, fetches: list[RawFetch]) -> Load:
+    _check_lists(context, fetches)
     _check_totals(context, fetches)
     return accept_load(context, scope, fetches, FORMAT)
 
@@ -139,5 +168,6 @@ register(
         accept=_accept,
         expected=lambda source: 1 if source.config.next is None else None,
         missing=periods.missing,
+        check_period=periods.check_period,
     )
 )
