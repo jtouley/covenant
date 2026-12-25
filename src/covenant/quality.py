@@ -12,7 +12,9 @@ Three outcomes other than a pass are kept apart:
 - error: the rule could not run, or returned no number.
 - not_evaluated: a value rule found no value in its column to judge.
 
-The last two hold the build whatever the rule's severity.
+The last two hold the build whatever the rule's severity. With `tests_per: table` one dbt test
+runs all of a table's checks, those of its columns' promises too; where it does not pass, each
+check's outcome is told from its measured value.
 
 Beside the contract's own rules, some checks are generated. Every raw table read from the lake
 gets has_rows, rows_raw_to_staging, columns_have_values and values_are_read (staging.py). A
@@ -27,9 +29,10 @@ rules over other tables are wine-registry's.
 """
 
 import json
+import operator
 import re
-from collections.abc import Mapping
-from dataclasses import dataclass, field
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Literal, get_args
 
@@ -43,6 +46,16 @@ TABLE = "{object}"
 Status = Literal["pass", "warn", "fail", "error", "not_evaluated", "skipped", "not_run"]
 STATUS: dict[str, Status] = {status: status for status in get_args(Status)}
 HELD = ("fail", "error", "not_evaluated")
+# Outcomes of one dbt test that hold for every check in it.
+TOLD_AS_ONE = ("pass", "skipped", "not_run")
+COMPARE: dict[str, Callable[[float, float], bool]] = {
+    "mustBe": operator.eq,
+    "mustNotBe": operator.ne,
+    "mustBeGreaterThan": operator.gt,
+    "mustBeGreaterOrEqualTo": operator.ge,
+    "mustBeLessThan": operator.lt,
+    "mustBeLessOrEqualTo": operator.le,
+}
 EXAMPLES = 3
 # A file this small says nothing by a column it leaves empty.
 EMPTY_COLUMN_ROWS = 20
@@ -79,6 +92,27 @@ class Check:
         if self.name.startswith("values_are_read"):
             return f"{self.table}_{self.name}"
         return f"odcs__{self.table}__{self.name}"
+
+    def judged(self, value: float | None) -> Status:
+        """The outcome of one measured value, as the odcs_check macro decides it."""
+        if value is None:
+            return "not_evaluated" if self.judges_values else "error"
+        if len(self.threshold) == 2:
+            low, high = self.threshold
+            holds = (low < value < high) == (self.operator == "mustBeBetween")
+        else:
+            holds = COMPARE[self.operator](value, self.threshold[0])
+        return "pass" if holds else "fail" if self.severity == "error" else "warn"
+
+    def broken_sql(self) -> str:
+        """The check's name and value where it is broken, as the odcs_check macro asks one."""
+        missing = "Not evaluated: no row has a value" if self.judges_values else "no number"
+        return (
+            f"select {literal(self.name)} as rule, cast(value as double) as value\n"
+            f"from ({self.query}) as measured(value)\n"
+            f"where case when value is null then error({literal(f'{missing} ({self.name})')}) "
+            f"else not ({self.condition}) end"
+        )
 
     def sql(self, relations: Mapping[str, str]) -> str:
         """The measured value as one row; `relations` gives each model's relation."""
@@ -340,9 +374,63 @@ def _column_checks(table: Table, column: Column) -> list[Check]:
     return found
 
 
+def _promises(table: Table, tables: Tables) -> list[Check]:
+    """The key, and each column's nulls, bounds and references: what dbt's generic tests ask."""
+    found = []
+
+    def ask(name: str, query: str, description: str, column: str | None = None) -> None:
+        found.append(_none(table, name, query, "conformity", description, column=column))
+
+    if table.key:
+        key = ", ".join(quote(c.name) for c in table.key)
+        repeated = f"select 1 from {TABLE} group by {key} having count(*) > 1"
+        ask("unique_key", f"select count(*) from ({repeated})", f"One row per {key}.")
+    for column in table.columns:
+        name, col = column.name, quote(column.name)
+        if column.required:
+            query = f"select count(*) from {TABLE} where {col} is null"
+            ask(f"not_null_{name}", query, f"Every row has a {name}.", name)
+        if column.unique and list(table.key) != [column]:
+            query = f"select count({col}) - count(distinct {col}) from {TABLE}"
+            ask(f"unique_{name}", query, f"No two rows share a {name}.", name)
+        low, high = (column.options.get(k) for k in ("minimum", "maximum"))
+        outside = [
+            f"{col} {sign} {float(at)!r}"
+            for sign, at in (("<", low), (">", high))
+            if at is not None
+        ]
+        if column.logical in ("integer", "number") and outside:
+            query = f"select count(*) from {TABLE} where {' or '.join(outside)}"
+            ask(f"between_{name}", query, f"Every {name} is inside the contract's bounds.", name)
+        found += _references(table, column, tables)
+    return found
+
+
+def _references(table: Table, column: Column, tables: Tables) -> list[Check]:
+    found = []
+    for to in column.parents:
+        parent, _, named = to.partition(".")
+        other = tables[parent]
+        if other.folder is None:
+            continue
+        query = (
+            f"select count(*) from {TABLE} as child where child.{quote(column.name)} is not null "
+            f"and not exists (select 1 from {{{parent}}} as parent "
+            f"where parent.{quote(named)} = child.{quote(column.name)})"
+        )
+        said = f"Every {column.name} is a {named} of {parent}."
+        check = _none(
+            table, f"{column.name}_in_{parent}", query, "consistency", said, column=column.name
+        )
+        found.append(replace(check, reads={f"{{{parent}}}": other.model_name}))
+    return found
+
+
 def checks(table: Table, tables: Tables) -> list[Check]:
     """The generated checks and the contract's own rules, names unique."""
     found = _load_checks(table) if table.reads_text else []
+    if table.project.config.tests_per == "table":
+        found += _promises(table, tables)
     found += own_checks(table, tables)
     for column in table.columns:
         found += _column_checks(table, column)
@@ -350,6 +438,24 @@ def checks(table: Table, tables: Tables) -> list[Check]:
     if len(set(names)) != len(names):
         raise ContractError(f"{table.id}: a rule takes a generated check's name")
     return found
+
+
+def dbt_tests(table: Table, tables: Tables) -> dict[str, list[Check]]:
+    """The dbt tests that run a table's checks, by name: one each, or one for those that fail a
+    build and one for those that only warn."""
+    found = checks(table, tables)
+    if table.project.config.tests_per == "rule":
+        return {check.test_name: [check] for check in found}
+    bundles: dict[str, list[Check]] = {}
+    for check in found:
+        name = f"odcs__{table.id}" + ("" if check.severity == "error" else "__warnings")
+        bundles.setdefault(name, []).append(check)
+    return bundles
+
+
+def expected_tests(tables: Tables) -> set[str]:
+    """Every dbt test a build must have run for its contracts."""
+    return {name for table in built(tables) for name in dbt_tests(table, tables)}
 
 
 # ------------------------------------------------------------- after a dbt build
@@ -419,19 +525,23 @@ def results(
 ) -> list[QualityResult]:
     out = []
     for table in built(tables):
-        for check in checks(table, tables):
-            out.append(
-                QualityResult(
-                    contract=table.id,
-                    rule=check.name,
-                    column=check.column,
-                    dimension=check.dimension,
-                    severity=check.severity,
-                    condition=check.condition,
-                    status=statuses.get(check.test_name, "not_run"),
-                    value=values.get(check.test_name),
+        for name, bundle in dbt_tests(table, tables).items():
+            said = statuses.get(name, "not_run")
+            alone = table.project.config.tests_per == "rule" or said in TOLD_AS_ONE
+            for check in bundle:
+                value = values.get(check.test_name)
+                out.append(
+                    QualityResult(
+                        contract=table.id,
+                        rule=check.name,
+                        column=check.column,
+                        dimension=check.dimension,
+                        severity=check.severity,
+                        condition=check.condition,
+                        status=said if alone else check.judged(value),
+                        value=value,
+                    )
                 )
-            )
     return out
 
 

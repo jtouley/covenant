@@ -247,12 +247,12 @@ def _rollback(args: argparse.Namespace) -> int:
 def _gate(args: argparse.Namespace) -> int:
     from covenant.build import release
     from covenant.contracts import load_tables
-    from covenant.quality import built, checks
+    from covenant.quality import expected_tests
 
     project = _project(args)
     tables = load_tables(project)
-    expected = {c.test_name for t in built(tables) for c in checks(t, tables)}
-    verdict = release.judge(args.target or project.dbt_dir / "target", expected)
+    target = args.target or project.dbt_dir / "target"
+    verdict = release.judge(target, expected_tests(tables))
     print(f"{verdict.models_built} models built, {verdict.tests_passed} tests passed")
     _say([f"  warning: {w['node']}: {w['message']}" for w in verdict.warnings])
     if not verdict.passed:

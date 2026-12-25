@@ -195,6 +195,9 @@ class Config(Strict):
     sql_functions: list[str] = []
     # Severity of the generated check that a column holds only its enum's values.
     enum_severity: Literal["error", "warning"] = "warning"
+    # One dbt test per rule, or one that runs all of a table's rules in one query: dbt spends far
+    # longer on each test than DuckDB does, so a project that builds while someone waits wants that.
+    tests_per: Literal["rule", "table"] = "rule"
     # A catalog source that no contract reads for now, and why. One that is read is refused.
     uncontracted_sources: dict[str, Annotated[str, Field(min_length=10)]] = {}
     # Modules that register this project's own adapter types when imported.

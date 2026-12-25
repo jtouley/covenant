@@ -126,7 +126,8 @@ build means moving that name. These hold for `covenant build`:
   come back by itself.
 
 A value outside a column's `enum` only warns by default, because publishers add codes. `enum_severity: error` makes it
-fail the build.
+fail the build. Each rule is a dbt test of its own. dbt is slow to start one, so `tests_per: table` runs a table's rules in
+one query and still names each that breaks: a project with 361 rules went from 12 to 3 seconds in dbt.
 
 ## When a file is bad
 

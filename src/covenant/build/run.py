@@ -50,7 +50,7 @@ from covenant.project import Project
 from covenant.quality import (
     QualityResult,
     built,
-    checks,
+    expected_tests,
     failures,
     measure,
     read_run_results,
@@ -178,8 +178,7 @@ def _run(directory: Path, given: _Inputs) -> BuildManifest:
     directory.mkdir(parents=True)
     _write_json(directory / "pin.json", {"build_id": build_id, **pinned})
     status = _run_dbt(given.project, directory, given.lake, build_id)
-    expected = {c.test_name for table in built(tables) for c in checks(table, tables)}
-    verdict = release.judge(directory / "dbt", expected, build_id)
+    verdict = release.judge(directory / "dbt", expected_tests(tables), build_id)
     if status != 0 and verdict.passed:
         verdict.incomplete.append(f"dbt exited with status {status}")
     warehouse = directory / "warehouse.duckdb"

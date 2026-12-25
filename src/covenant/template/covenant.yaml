@@ -14,5 +14,7 @@ layers:
 # A value no enum lists: `warning` serves the build and records it, since publishers add codes;
 # `error` holds the build until the contract lists the value.
 enum_severity: warning
+# `table` runs each table's rules as one dbt test, for a project with hundreds of rules.
+tests_per: rule
 build:
   served_layers: [marts]

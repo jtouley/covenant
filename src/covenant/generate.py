@@ -345,9 +345,29 @@ def _column(table: Table, column: Column, resolver: Resolver) -> dict[str, Any]:
         "data_type": column.dbt_type,
         "description": _described(column),
     }
-    if tests:
+    if tests and table.project.config.tests_per == "rule":
         entry["data_tests"] = tests
     return entry
+
+
+def _table_test(name: str, checks: list[quality.Check]) -> dict[str, Any]:
+    """The dbt test that runs all of a table's checks of one severity."""
+    arguments: dict[str, Any] = {
+        "sql": "\nunion all\n".join(check.broken_sql() for check in checks) + "\n"
+    }
+    if reads := {k: v for check in checks for k, v in check.reads.items()}:
+        arguments["reads"] = reads
+    severity = "error" if checks[0].severity == "error" else "warn"
+    config = {"severity": severity, "meta": {"contract": checks[0].table}}
+    said = f"{checks[0].table} keeps its contract: every rule below."
+    return {
+        "odcs_checks": {
+            "name": name,
+            "description": said,
+            "arguments": arguments,
+            "config": config,
+        }
+    }
 
 
 def _check_test(check: quality.Check) -> dict[str, Any]:
@@ -404,9 +424,13 @@ def schema_yaml(table: Table, resolver: Resolver) -> str:
         "columns": columns,
     }
     tests: list[dict[str, Any]] = []
-    if table.key:
-        tests.append({"unique_key": {"arguments": {"columns": [c.name for c in table.key]}}})
-    tests += [_check_test(check) for check in quality.checks(table, resolver.tables)]
+    asked = quality.dbt_tests(table, resolver.tables)
+    if table.project.config.tests_per == "table":
+        tests += [_table_test(name, checks) for name, checks in asked.items()]
+    else:
+        if table.key:
+            tests.append({"unique_key": {"arguments": {"columns": [c.name for c in table.key]}}})
+        tests += [_check_test(check) for (check,) in asked.values()]
     if tests:
         model["data_tests"] = tests
     return dump({"version": 2, "models": [model]}, table.relative_path)

@@ -24,3 +24,16 @@ where case
     else not ({{ condition }})
 end
 {% endtest %}
+
+{#
+  All of a table's checks in one query, for a project with `tests_per: table`. covenant.quality
+  writes it, with a row for each check that is broken and the same errors as above: dbt takes
+  longer to render forty small arguments than DuckDB takes to answer them.
+#}
+{% test odcs_checks(model, sql, reads={}) %}
+{%- set found = namespace(sql=sql | replace('{object}', model | string)) -%}
+{%- for placeholder, name in reads.items() -%}
+  {%- set found.sql = found.sql | replace(placeholder, ref(name) | string) -%}
+{%- endfor -%}
+{{ found.sql }}
+{% endtest %}

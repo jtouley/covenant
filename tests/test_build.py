@@ -136,6 +136,33 @@ def test_a_value_the_enum_does_not_list_warns_or_holds_as_the_project_says(built
     assert [(r.status, r.value) for r in manifest.quality_for({"orders"})] == [("warn", 1)]
 
 
+def test_one_dbt_test_for_a_table_still_names_each_broken_rule(built) -> None:
+    before = served(built)
+    built.edit("covenant.yaml", lambda d: d.update(tests_per="table"))
+    built.sync()
+    land(built, HEADER + row("B1", status="lost"), "2026-02")
+    manifest = run.build(built.project)
+    found = {(r.contract, r.rule): (r.status, r.value) for r in manifest.quality}
+    assert found["orders", "enum_status"] == ("warn", 1)
+    assert {status for status, _ in found.values()} == {"pass", "warn"}
+    # The same promises as the generic tests, and dbt ran one test for the lot.
+    assert found["orders", "unique_key"] == found["orders", "not_null_amount"] == ("pass", 0)
+    ran = json.loads(
+        (run.latest_build(built.project.lake())[1].parent / "dbt/run_results.json").read_text()
+    )
+    assert sum(r["unique_id"].startswith("test.") for r in ran["results"]) == 4
+
+    bad = row("B1", amount="-5.00") * 2 + row("") + row("B2", day="03/02/2026")
+    land(built, HEADER + bad, "2026-03")
+    with pytest.raises(BuildFailed) as failed:
+        run.build(built.project)
+    said = str(failed.value)
+    for rule in ("unique_key", "not_null_order_id", "between_amount", "values_are_read"):
+        assert f"orders.{rule} " in said
+    assert "orders.unique_updated_at" not in said and "orders.not_null_amount" not in said
+    assert served(built) == manifest.build_id != before
+
+
 def test_a_new_file_is_served_and_a_rollback_takes_it_back(built) -> None:
     lake, first = built.project.lake(), served(built)
     land(built, HEADER + row("B1"), "2026-02")
