@@ -24,11 +24,10 @@ class PinnedLoadRefused(ValueError):
 
 
 def source_format(source: Source) -> Format:
-    """How the source's files are read. A source whose settings hold no format sends JSON."""
+    """How the source's files are read: by the very settings its loads were accepted with. A source
+    whose settings hold no format sends JSON."""
     settings = source.source
-    if isinstance(settings, Format):
-        return Format.model_validate(settings.model_dump(include=set(Format.model_fields)))
-    return Format(format="json")
+    return settings if isinstance(settings, Format) else Format(format="json")
 
 
 def schema(wanted: Wanted) -> pyarrow.Schema:

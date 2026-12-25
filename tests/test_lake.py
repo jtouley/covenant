@@ -5,6 +5,7 @@ import io
 import json
 import zipfile
 from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
 
 import duckdb
 import httpx
@@ -469,7 +470,7 @@ def as_format(shop, member="file", **settings):
     return shop
 
 
-@pytest.mark.parametrize("kind", ["tsv", "zip", "jsonl", "parquet"])
+@pytest.mark.parametrize("kind", ["tsv", "zip", "json", "jsonl", "parquet"])
 def test_every_format_gives_the_same_rows(shop, no_pause, tmp_path, kind) -> None:
     sample = shop.sample
     if kind == "tsv":
@@ -479,13 +480,23 @@ def test_every_format_gives_the_same_rows(shop, no_pause, tmp_path, kind) -> Non
         as_format(shop, member="orders.csv", zip=True)
         raw = zipped("export/orders.csv", sample)
     else:
-        as_format(shop, format=kind)
+        as_format(shop, member="." if kind == "json" else "file", format=kind)
         path, out = tmp_path / "in.csv", tmp_path / "out"
         path.write_bytes(sample)
-        how = "FORMAT json" if kind == "jsonl" else "FORMAT parquet"
-        duckdb.sql(f"COPY (FROM read_csv('{path}')) TO '{out}' ({how})")
+        how = {"json": "FORMAT json, ARRAY true", "jsonl": "FORMAT json"}
+        copy = how.get(kind, "FORMAT parquet")
+        duckdb.sql(f"COPY (FROM read_csv('{path}')) TO '{out}' ({copy})")
         raw = out.read_bytes()
-    assert ingest.load(given(shop), SCOPE, client({PATH: raw})).records == 73
+    ctx = given(shop)
+    entry = ingest.load(ctx, SCOPE, client({PATH: raw}))
+    assert entry.records == 73
+    # A build and a tool read it back by the settings it was accepted with.
+    with typed(ctx, entry) as con:
+        (rows,) = con.execute("select count(*), sum(amount) from staging.stg_orders").fetchall()
+    assert rows == (
+        73,
+        sum(Decimal(line.split(b",")[3].decode()) for line in sample.splitlines()[1:]),
+    )
 
 
 def test_a_file_that_is_not_quite_a_table_is_put_in_order(shop, no_pause) -> None:

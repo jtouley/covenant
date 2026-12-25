@@ -77,6 +77,19 @@ def test_each_layer_lands_in_its_schema_with_the_right_numbers(built) -> None:
     assert found == [(entry.dataset_version, entry.raw_sha256, "2026-01")]
 
 
+def test_a_source_in_parquet_is_built(shop) -> None:
+    def parquet(entry) -> None:
+        entry["source"]["format"] = "parquet"
+
+    shop.edit("catalog/shop-orders.yaml", parquet)
+    sample, sent = shop.root / "sample/2026-01.csv", shop.root / "sent.parquet"
+    duckdb.sql(f"COPY (FROM read_csv('{sample}')) TO '{sent}' (FORMAT parquet)")
+    land(shop, sent.read_bytes())
+    run.build(shop.project)
+    (rows,) = ask(shop, "select count(*), count(amount) from staging.stg_orders")
+    assert rows == (73, 73)
+
+
 def test_every_rule_ran_and_the_manifest_holds_its_result(built) -> None:
     manifest, _ = run.latest_build(built.project.lake())
     assert {r.status for r in manifest.quality} == {"pass"}
