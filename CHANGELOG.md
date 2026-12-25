@@ -2,6 +2,17 @@
 
 What each release asks of a repository on covenant. [Releases](docs/repositories.md#releases) says what the numbers promise.
 
+## v0.3.0
+
+A half cent now goes the same way on every DuckDB version ([#33](https://github.com/jtouley/covenant/issues/33)). To take it,
+run `covenant generate` once: it adds `macros/covenant/round.sql`.
+
+- **`{{ covenant_round(value, 2) }}`** rounds as a decimal and gives a `DOUBLE` back. DuckDB's own `round` of the `DOUBLE`
+  6.795 is 6.80 in 2.0.0 and 6.79 in 2.0.1. [Why](docs/contracts.md#rounding)
+- **A contract's `expression` that rounds a `DOUBLE`** to a number of decimals is refused. The message says how to write it.
+- **`covenant check` names the lines** of SQL written by hand that do so. It warns and refuses nothing, since it can't know
+  the types there.
+
 ## v0.2.0
 
 For a repository that writes its own lake, and for jobs that start on an empty machine. Nothing has to change to take it. The

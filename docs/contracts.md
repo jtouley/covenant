@@ -147,3 +147,14 @@ It is parsed before it runs. An expression or a filter reads only declared colum
 [list](../src/covenant/guard.py) of those that compute and nothing more: no files, no settings, neither the clock nor
 `random()`. Add one that is missing under `sql_functions:`. A quality rule may also read the project's other tables and
 today's date.
+
+## Rounding
+
+A `DOUBLE` can't hold most half cents: 6.795, the median of 6.79 and 6.80, is stored as 6.79499999… DuckDB 2.0.0 rounded it to
+6.80 and 2.0.1 to 6.79, so an upgrade moved published prices by a cent. Rounded as a decimal it is 6.80 on both.
+
+- **In SQL you write yourself**, `{{ covenant_round('median(price)', 2) }}` does that. The result is a `DOUBLE` again, so the
+  column keeps its type. `covenant check` names each line that calls `round(value, places)` without a decimal in it.
+- **In a contract's `expression`**, write `round(cast(median(price) as decimal(38, 8)), 2)`. A `DOUBLE` there is refused.
+
+Rounding to a whole number is left alone, since a `DOUBLE` holds every half that matters there.

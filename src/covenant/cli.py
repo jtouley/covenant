@@ -83,7 +83,7 @@ def _generate(args: argparse.Namespace) -> int:
 
 
 def _check(args: argparse.Namespace) -> int:
-    from covenant import environment, skills_sync
+    from covenant import environment, rounding, skills_sync
     from covenant.contracts import left_out, load_tables
     from covenant.generate import generate, sync
     from covenant.lake.reading import never_read
@@ -116,6 +116,7 @@ def _check(args: argparse.Namespace) -> int:
         problems += [f"{name} is out of date; run covenant skills --write" for name in stale]
     if none := left_out(project):
         print(f"Not checked, since these are no tables: {', '.join(none)}")
+    _say([f"WARN {line}" for line in rounding.by_hand(project)])
     _say([f"FAIL {line}" for line in problems])
     if not problems:
         print(f"{len(tables)} tables and {len(products)} products hold")

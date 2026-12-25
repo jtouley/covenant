@@ -18,7 +18,10 @@ MACRO = """
 read_parquet('{{ env_var("COVENANT_STAGED") }}/' || '{{ table }}' || '/**/*.parquet')
 {% endmacro %}
 """
-RATES = "select ordered_on, {{ var('rate') }} as rate from {{ ref('int_orders') }}"
+RATES = """
+select ordered_on, {{ covenant_round(var('rate') ~ '.005::double', 2) }} as rate
+from {{ ref('int_orders') }}
+"""
 
 
 @pytest.fixture
@@ -110,7 +113,7 @@ def test_what_dbt_is_told_beside_its_project_is_part_of_the_build(typed, tmp_pat
     assert made(1, folder="b") == first  # another folder, the same content
     assert len({first, made(2), made(1, "[]")}) == 3
     with duckdb.connect(str(run.latest_build(typed.project.lake())[1]), read_only=True) as con:
-        assert con.execute("select distinct rate from rates").fetchall() == [(1,)]
+        assert con.execute("select distinct rate from rates").fetchall() == [(1.01,)]
 
 
 def test_a_model_is_left_out_by_name_and_never_one_a_contract_promises(typed) -> None:

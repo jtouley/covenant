@@ -1,0 +1,11 @@
+{#
+  A value rounded to `places` decimals, half away from zero, alike on every DuckDB version.
+
+  A DOUBLE can't hold most halves: 6.795 is stored as 6.79499999..., which DuckDB 2.0.0 rounded to
+  6.80 and 2.0.1 to 6.79. Six decimals beyond `places` are enough to read it as the 6.795 it stands
+  for. The result is a DOUBLE again, so a column keeps its type. A value that is not finite or has
+  over 30 digits before the point stops the build.
+#}
+{% macro covenant_round(value, places=2) -%}
+round(cast({{ value }} as decimal(38, {{ places + 6 }})), {{ places }})::double
+{%- endmacro %}

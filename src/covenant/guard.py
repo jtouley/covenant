@@ -212,12 +212,44 @@ class _Sandbox:
                 name = column[0]
             if name in UNSTABLE | CLOCK:
                 raise ContractSqlRefused(f"{name} can differ between two builds")
+        by = f" group by {', '.join(map(quote, grouped))}" if grouped else ""
         try:
             self.run(sql)
         except ContractSqlRefused:
-            if not grouped:
+            if not by:
                 raise
-            self.run(f"{sql} group by {', '.join(map(quote, grouped))}")
+            self.run(sql + by)
+        self._rounds_exactly(sql, by)
+
+    def _rounds_exactly(self, sql: str, by: str) -> None:
+        """Refuse a DOUBLE rounded to decimals: it can't hold most halves, so which way one goes
+        depends on DuckDB's version (macros/round.sql)."""
+        for node, _ in _nodes(_tree(self.connection, sql), self.names):
+            if str(node.get("function_name", "")).lower() != "round":
+                continue
+            value, *places = (given["expression"] for given in node["arguments"])
+            if places and self._type(value, sql, by) in ("DOUBLE", "FLOAT"):
+                raise ContractSqlRefused(
+                    "it rounds a DOUBLE, where a half goes up or down by its last bit and by "
+                    "DuckDB's version. Round a decimal: round(cast(... as decimal(38, 8)), 2)"
+                )
+
+    def _type(self, value: dict[str, Any], sql: str, by: str) -> str | None:
+        """The type of one part of an expression, or None where it can't stand alone, as in what
+        list_transform runs on each value."""
+        tree = json.loads(self._one("SELECT json_serialize_sql(?)", sql))
+        tree["statements"][0]["node"]["select_list"] = [value]
+        alone = self._one("SELECT json_deserialize_sql(?::JSON)", json.dumps(tree))
+        for text in (alone, alone + by):
+            try:
+                return str(self.connection.execute(text).description[0][1])
+            except duckdb.Error:
+                continue
+        return None
+
+    def _one(self, sql: str, given: str) -> str:
+        ((found,),) = self.connection.execute(sql, [given]).fetchall()
+        return str(found)
 
 
 def _columns(table: Table) -> dict[str, str]:
