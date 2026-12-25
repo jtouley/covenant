@@ -5,6 +5,7 @@ and build folders made by hand. test_build.py runs the same with real dbt.
 """
 
 import json
+import os
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -14,6 +15,7 @@ import pytest
 import yaml
 from conftest import Shop, columns
 
+from covenant import files
 from covenant.build import release, rows, run
 from covenant.build.manifest import output_digest, sha256_file
 from covenant.build.release import judge, serve, serving_log
@@ -220,6 +222,35 @@ def test_latest_moves_only_with_a_log_entry_and_the_log_only_grows(
         with pytest.raises(ValueError):
             refused()
     assert release.latest_id(builds) == NEW and len(serving_log(builds)) == 2
+
+
+def test_an_account_with_no_name_serves_a_build_that_others_can_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def nameless() -> str:
+        raise OSError("No username set in the environment")
+
+    monkeypatch.setattr(files.getpass, "getuser", nameless)
+    old_build(tmp_path, OLD, 3)
+    builds = tmp_path / "builds"
+    before = os.umask(0o022)
+    try:
+        serve(builds, OLD, reason="the first build that passed")
+    finally:
+        os.umask(before)
+    assert serving_log(builds)[0]["who"] == f"uid {os.getuid()}"
+    assert (builds / release.LATEST).stat().st_mode & 0o777 == 0o644
+
+
+def test_a_log_line_cut_short_is_named_and_spoils_no_later_one(tmp_path: Path) -> None:
+    log = tmp_path / release.SERVING_LOG
+    log.write_text('{"build_id": "a"}\n{"build_id": "b')
+    files.append_record(log, {"build_id": "c"})
+    with pytest.raises(ValueError, match=r"serving_log.jsonl, line 2 is not a whole record"):
+        serving_log(tmp_path)
+    first, _, last = log.read_text().splitlines(keepends=True)
+    log.write_text(first + last)
+    assert [entry["build_id"] for entry in serving_log(tmp_path)] == ["a", "c"]
 
 
 def test_builds_from_before_the_pinned_id_are_still_read(tmp_path: Path) -> None:

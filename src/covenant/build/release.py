@@ -24,18 +24,16 @@ From QuantFlux's release.py: the gate is health-data-registry's release_gate.py;
 log, rollback and build diff are coffee-data-tracker's quality.py.
 """
 
-import getpass
 import json
-import os
 from collections.abc import Collection, Iterable, Mapping
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from tempfile import NamedTemporaryFile
 from typing import Any
 
 from covenant.build.manifest import BUILD_ID_ENV
-from covenant.files import append_record
+from covenant.files import append_record, read_records, who
+from covenant.lake.store import atomic_write
 
 LATEST = "LATEST"
 SERVING_LOG = "serving_log.jsonl"
@@ -198,10 +196,7 @@ def latest_id(builds: Path) -> str | None:
 
 
 def serving_log(builds: Path) -> list[dict[str, Any]]:
-    path = builds / SERVING_LOG
-    if not path.is_file():
-        return []
-    return [json.loads(line) for line in path.read_text().splitlines() if line]
+    return read_records(builds / SERVING_LOG)
 
 
 def _entry(builds: Path, build_id: str, action: str, reason: str, to: str | None) -> dict[str, Any]:
@@ -211,7 +206,7 @@ def _entry(builds: Path, build_id: str, action: str, reason: str, to: str | None
         raise ValueError("a serving log entry needs a reason")
     return {
         "at": datetime.now(UTC).isoformat(timespec="seconds"),
-        "who": getpass.getuser(),
+        "who": who(),
         "action": action,
         "build_id": build_id,
         "from": latest_id(builds),
@@ -227,11 +222,7 @@ def serve(builds: Path, build_id: str, *, action: str = "serve", reason: str) ->
     if not (builds / build_id / "manifest.json").is_file():
         raise ValueError(f"no build {build_id} that passed its tests")
     append_record(builds / SERVING_LOG, _entry(builds, build_id, action, reason, build_id))
-    with NamedTemporaryFile("w", dir=builds, delete=False) as temporary:
-        temporary.write(build_id + "\n")
-        temporary.flush()
-        os.fsync(temporary.fileno())
-    os.replace(temporary.name, builds / LATEST)
+    atomic_write(builds / LATEST, build_id + "\n")
 
 
 def hold(builds: Path, build_id: str, reason: str) -> None:

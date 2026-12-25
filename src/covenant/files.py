@@ -1,6 +1,7 @@
 """The two ways this library writes files it is trusted with: kept equal to something else, as
 generated files and packaged skills are, or only ever added to, as the owner's decisions are."""
 
+import getpass
 import json
 import os
 from collections.abc import Iterable, Mapping
@@ -8,11 +9,25 @@ from pathlib import Path
 from typing import Any
 
 
+def who() -> str:
+    """The account this runs as, for a record: by its number where it has no name, as in a
+    container started with a user id of its own."""
+    try:
+        return getpass.getuser()
+    except OSError:
+        return f"uid {os.getuid()}"
+
+
 def append_record(path: Path, entry: Mapping[str, Any]) -> None:
-    """Add one JSON line, on disk before this returns."""
+    """Add one JSON line, on disk before this returns. A line that was cut short keeps to itself."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("a", encoding="utf-8") as log:
-        log.write(json.dumps(entry, sort_keys=True) + "\n")
+    line = json.dumps(entry, sort_keys=True).encode() + b"\n"
+    with path.open("a+b") as log:
+        if log.seek(0, os.SEEK_END):
+            log.seek(-1, os.SEEK_END)
+            if log.read(1) != b"\n":
+                line = b"\n" + line
+        log.write(line)
         log.flush()
         os.fsync(log.fileno())
 
@@ -27,6 +42,22 @@ def refuse_links(root: Path, names: Iterable[str]) -> None:
                     f"{path} is a link to {path.resolve()}, and nothing is written through one; "
                     "take the link away, or change the files where it leads"
                 )
+
+
+def read_records(path: Path) -> list[dict[str, Any]]:
+    """Every line append_record added, oldest first."""
+    if not path.is_file():
+        return []
+    found = []
+    for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        try:
+            found += [json.loads(line)] if line else []
+        except ValueError:
+            raise ValueError(
+                f"{path}, line {number} is not a whole record, as a full disk leaves one. Take "
+                "that line out by hand; the others stand"
+            ) from None
+    return found
 
 
 def mirror(root: Path, wanted: Mapping[str, bytes], ours: Iterable[Path], write: bool) -> list[str]:

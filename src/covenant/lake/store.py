@@ -8,7 +8,6 @@
 From QuantFlux's store.py, in part after health-data-registry's store.py and access.py.
 """
 
-import getpass
 import hashlib
 import json
 import os
@@ -25,7 +24,7 @@ from uuid import uuid4
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, HttpUrl
 
-from covenant.files import append_record
+from covenant.files import append_record, read_records, who
 
 VERSION_PATTERN = r"^[0-9]{20}-[0-9a-f]{32}$"
 
@@ -231,10 +230,7 @@ def _read_manifest[M: Accepted](path: Path, model: type[M]) -> M:
 
 def decisions(root: Path, source_id: str) -> list[dict[str, str]]:
     """Every reject and restore of a source's files, oldest first."""
-    path = root / "rejected" / f"{source_id}.jsonl"
-    if not path.is_file():
-        return []
-    return [json.loads(line) for line in path.read_text().splitlines() if line]
+    return read_records(root / "rejected" / f"{source_id}.jsonl")
 
 
 def rejected(root: Path, source_id: str, by: datetime | None = None) -> dict[str, str]:
@@ -266,7 +262,7 @@ def decide(
         raise ValueError(f"{version} is {state} set aside")
     entry = {
         "at": datetime.now(UTC).isoformat(timespec="seconds"),
-        "who": getpass.getuser(),
+        "who": who(),
         "action": action,
         "version": version,
         "reason": reason.strip(),
