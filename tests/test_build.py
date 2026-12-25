@@ -135,7 +135,8 @@ def test_the_rules_of_a_source_without_a_file_are_no_pass(shop, capsys) -> None:
         t: {r.status for r in manifest.quality if r.contract == t} for t in ("orders", "members")
     }
     assert said == {"orders": {"pass"}, "members": {"no_data"}}
-    rules = len(manifest.quality_for({"members"}))
+    assert manifest.quality_for({"members"}) == []
+    rules = sum(r.contract == "members" for r in manifest.quality)
     err = capsys.readouterr().err
     assert f"members: no file in the lake, so {rules} rules judged nothing" in err
     (told,) = [line for line in lines(shop.project, date.today()) if "members" in line]

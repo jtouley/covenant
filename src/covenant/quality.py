@@ -528,6 +528,11 @@ class QualityResult(BaseModel):
     status: Status
     value: float | None
 
+    @property
+    def broken(self) -> bool:
+        """Whether it did not hold, or could not be asked. One that judged nothing is neither."""
+        return self.status not in ("pass", "no_data")
+
 
 def _status(result: dict[str, Any]) -> Status:
     # The odcs_check macro raises this text when a value rule had nothing to judge.

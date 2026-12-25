@@ -99,8 +99,8 @@ class BuildManifest(BaseModel):
     outputs: dict[str, Any] | None = None
 
     def quality_for(self, contract_ids: set[str]) -> list[QualityResult]:
-        """The rules of these tables that did not pass in this build."""
-        return [r for r in self.quality if r.contract in contract_ids and r.status != "pass"]
+        """The rules of these tables that did not hold in this build."""
+        return [r for r in self.quality if r.contract in contract_ids and r.broken]
 
 
 def served_tables(tables: Tables) -> dict[str, Table]:
