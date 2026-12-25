@@ -22,7 +22,7 @@ from typing import Any
 import yaml
 
 from covenant import quality
-from covenant.contracts import Column, ContractError, Table, Tables
+from covenant.contracts import Column, ContractError, Table, Tables, pooled
 from covenant.files import mirror
 from covenant.guard import ContractSqlRefused, guard
 from covenant.layers import Medallion
@@ -91,14 +91,17 @@ def raw_sql(table: Table) -> str:
 
 
 def _taken(column: Column, cast: bool) -> str:
-    """A column of a file that carries types. A cast that changes the value stops the build."""
+    """A column of a file that carries types. A cast that changes the value stops the build, and
+    so does text that is no such value: compared as text it would be rounded on both sides."""
     name = quote(column.name)
     if not cast:
         return name
     read = f"CAST({name} AS {column.type})"
+    wider = "TIMESTAMP" if column.kind == "DATE" else "DOUBLE"
     if column.logical == "integer" or column.kind == "DATE":
         said = literal(f"{column.name}: the file holds a value that is no {column.type}")
-        read = f"CASE WHEN {name} IS NULL OR {read} = {name} THEN {read} ELSE error({said}) END"
+        same = f"{read} = {name} AND {read} = CAST({name} AS {wider})"
+        read = f"CASE WHEN {name} IS NULL OR ({same}) THEN {read} ELSE error({said}) END"
     return f"{read} AS {name}"
 
 
@@ -290,6 +293,10 @@ def _value(column: Column, source: Table, joins: _Joins) -> str:
     if taken := column.custom("from"):
         return joins.take(str(taken), column.custom("via"))
     if expression := column.custom("expression"):
+        derived = joins.table.custom("derivedOutput")
+        if derived and column.name not in joins.table.custom("grain") and (of := pooled(column)):
+            least = int(derived["minimumRows"])
+            return f"CASE WHEN count({of}) >= {least} THEN {expression} END"
         return f"({expression})"
     return f"src.{quote(source.column(column.source_field).name)}"
 
@@ -320,7 +327,7 @@ def _rows(table: Table, source: Table) -> list[str]:
         positions = [str(i) for i, c in enumerate(table.columns, 1) if c.name in grain]
         lines.append("group by " + ", ".join(positions))
     if derived := table.custom("derivedOutput"):
-        # Each row pools enough source rows that none can be recovered from it.
+        # A group of fewer rows is left out; _value does the same for a figure of fewer values.
         lines.append(f"having count(*) >= {int(derived['minimumRows'])}")
     if latest := table.custom("latest"):
         if empty := [name for name in latest["key"] if not source.column(name).required]:

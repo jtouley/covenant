@@ -80,6 +80,38 @@ BROKEN_RAW = [
 ]  # fmt: skip
 
 
+@pytest.mark.parametrize(
+    ("change", "said"),
+    [
+        (lambda d, text: custom(columns(d)["status"], "missingCodes", [text]), "missingCodes"),
+        (lambda d, text: d["customProperties"][1].update(value=text), "customProperties[member]"),
+        (lambda d, text: columns(d)["status"].update(description=text), "properties[status]"),
+        (lambda d, text: d["schema"][0].update(description=text), "schema[orders].description"),
+        (lambda d, text: d["description"].update(purpose=text), "description.purpose"),
+        (lambda d, text: columns(d)["status"].update(enum=[{"value": text}]), "enum"),
+        (
+            lambda d, text: columns(d)["status"].update(logicalTypeOptions={"pattern": text}),
+            "logicalTypeOptions.pattern",
+        ),
+        (lambda d, text: ruled(d, metric="rowCount", description=text), "quality[asked]"),
+        (lambda d, text: columns(d)["status"].update(name=text), "properties"),
+    ],
+)
+@pytest.mark.parametrize("text", ["{{ env_var('HOME') }}", "x {% set y = 1 %}", "{#", "a{{2}"])
+def test_no_text_of_a_contract_is_a_template_to_dbt(shop, change, text, said) -> None:
+    with pytest.raises(ContractError, match=re.escape(said)) as refused:
+        _ = shop.edit("contracts/orders.odcs.yaml", lambda d: change(d, text)).tables
+    assert "dbt would run it as a template" in str(refused.value)
+
+
+def test_no_column_name_is_a_call_to_dbt(shop) -> None:
+    def change(d):
+        columns(d)["order_id"].update(name="env_var('HOME')")
+
+    with pytest.raises(ContractError, match="dbt would call the column name"):
+        _ = shop.edit("contracts/orders.odcs.yaml", change).tables
+
+
 @pytest.mark.parametrize(("change", "said"), BROKEN_RAW, ids=[s for _, s in BROKEN_RAW])
 def test_a_mistake_in_a_raw_contract_is_refused_by_name(shop, change, said) -> None:
     shop.edit("contracts/orders.odcs.yaml", change)

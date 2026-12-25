@@ -163,17 +163,63 @@ def test_a_column_of_the_grain_stands_beside_an_aggregate(shop) -> None:
         shop.generate()
 
 
-def test_a_small_group_is_left_out_of_a_derived_output(shop) -> None:
-    def derived(d):
+def derived(shop, sales="sum(amount)", **column):
+    """The mart as one whose rows no single order can be read from."""
+
+    def change(d):
         reviewed = {"reason": "sums only", "reviewed": "2026-01-01", "minimumRows": 10}
         custom(d, "derivedOutput", reviewed)
+        columns(d)["sales"].update(customProperties=[], **column)
+        custom(columns(d)["sales"], "expression", sales)
 
-    shop.edit("contracts/models/fct_daily_sales.odcs.yaml", derived)
-    day = "date '2026-01-0{}', 'placed', 1)"
-    values = ", ".join(["(" + day.format(1)] * 9 + ["(" + day.format(2)] * 10)
+    return shop.edit("contracts/models/fct_daily_sales.odcs.yaml", change)
+
+
+def test_a_small_group_is_left_out_of_a_derived_output(shop) -> None:
+    day = "date '2026-01-0{}', 'placed', {})"
+    # Nine orders; ten, one of them without its amount; and ten.
+    sold = [(1, 1)] * 9 + [(2, 1)] * 9 + [(2, "null")] + [(3, 1)] * 10
+    values = ", ".join("(" + day.format(*one) for one in sold)
     rows = {"int_orders": f"{values}) t(ordered_on, status, amount)"}
-    found = run(built(shop, "fct_daily_sales"), rows)
-    assert [(str(day), orders) for day, orders, _ in found] == [("2026-01-02", 10)]
+    found = run(built(derived(shop), "fct_daily_sales"), rows)
+    assert [(str(day), *more) for day, *more in found] == [
+        ("2026-01-02", 10, None),
+        ("2026-01-03", 10, 10),
+    ]
+
+
+@pytest.mark.parametrize(
+    "sales",
+    [
+        "max(amount)",
+        "min(amount)",
+        "quantile_disc(amount, 0.5)",
+        "sum(amount) FILTER (WHERE order_id = 'A1')",
+        "sum(CASE WHEN order_id = 'A1' THEN amount END)",
+        "sum(DISTINCT amount)",
+        "sum(amount * (1 // (1 + abs(quantity - 5))))",
+        "sum(amount * quantity)",
+        "sum(amount) - sum(quantity)",
+        "avg(amount) OVER ()",
+    ],
+)
+def test_a_derived_output_gives_nothing_that_may_be_one_rows(shop, sales) -> None:
+    with pytest.raises(ContractError, match="sales: .* may be a single row's"):
+        _ = derived(shop, sales).tables
+
+
+@pytest.mark.parametrize(
+    ("sales", "kind"),
+    [
+        ("avg(amount)", {}),
+        ("COUNT(src.amount)", {}),
+        ("sum(amount * amount)", {}),
+        ("max(updated_at)", {"physicalType": "TIMESTAMP", "logicalType": "timestamp"}),
+    ],
+)
+def test_a_derived_output_may_give_a_mean_a_spread_and_the_last_day(shop, sales, kind) -> None:
+    sql = built(derived(shop, sales, **kind), "fct_daily_sales")
+    assert re.search(r"CASE WHEN count\((src\.)?(amount|updated_at)\) >= 10 THEN ", sql)
 
 
 TIED = """('k', timestamp '2026-01-02', '{}', 1), ('k', timestamp '2026-01-02', '{}', 1),
@@ -225,7 +271,10 @@ def typed_orders(shop, kind: str, logical: str) -> str:
     ("kind", "logical", "good", "bad"),
     [
         ("INTEGER", "integer", "2.0", "1.6"),
+        ("INTEGER", "integer", "'2'", "'1.6'"),
+        ("BIGINT", "integer", "9007199254740993", "9007199254740993.5"),
         ("DATE", "date", "timestamp '2026-01-01'", "timestamp '2026-01-01 10:00'"),
+        ("DATE", "date", "'2026-01-01'", "'2026-01-01 10:00:00'"),
     ],
 )
 def test_a_typed_file_holds_what_its_contract_says_or_stops(shop, kind, logical, good, bad) -> None:

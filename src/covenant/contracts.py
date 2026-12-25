@@ -16,8 +16,12 @@ model tables (`layer` names a layer of covenant.yaml)
                             on it or after. With `after`, a source row that has none is kept and
                             those columns are empty; with `on_or_after` it is left out until the
                             model holds a later row. equal and key are that model's whole key
-    derivedOutput           {reason, reviewed, minimumRows}: an aggregate from which no source
-                            row can be recovered; every row pools at least minimumRows
+    derivedOutput           {reason, reviewed, minimumRows}: every figure pools at least minimumRows
+                            rows, and is empty where fewer have a value. A figure is count(*); a
+                            count, sum or avg of one column; its sum of squares; or the last of
+                            its days or times. One row far larger than the rest, or two tables
+                            that differ by a row, can still tell it: `reviewed` is the day a
+                            person looked at that
 
 Columns:
     sourceField             the publisher's field, or the source model's column (default: the
@@ -42,6 +46,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from covenant import promises
+from covenant.changes import flatten
 from covenant.column_types import dbt_spelling, duckdb_type, is_nested
 from covenant.project import NAME, Project, read_yaml
 from covenant.sqltext import quote
@@ -80,6 +85,15 @@ COLUMN_PROPERTIES = frozenset(("sourceField", "from", "via", "expression", *READ
 # strptime's year, month, day and time of day only, with plain separators between them.
 _DATE_LAYOUT = re.compile(r"(%[YmbdByHMSpI]|[-/., :T])+")
 ORDER = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)( (asc|desc))?( nulls (first|last))?")
+# The figures a derived output may give, each over the column it pools.
+_ONE = r"((?:src[.])?(?:[A-Za-z_][A-Za-z0-9_]*|\"[^\"]+\"))"
+_POOLED = re.compile(rf"(?:count|sum|avg)\({_ONE}\)", re.IGNORECASE)
+_SQUARES = re.compile(rf"sum\({_ONE} ?\* ?\1\)", re.IGNORECASE)
+_LAST = re.compile(rf"max\({_ONE}\)", re.IGNORECASE)
+# What dbt runs in any text of a file it reads, a description and a comment too, and what it calls
+# without any brackets where the text is all that a test is given (its _convert_function).
+_TEMPLATE = re.compile(r"\{[{%#]")
+_CALL = re.compile(r"\s*(env_var|ref|var|source|doc)\s*\(.+\)\s*")
 
 
 class ContractError(ValueError):
@@ -555,6 +569,20 @@ class Table:
                 if column.custom(name) is None and not column.doc.get(name):
                     raise ContractError(f"{column.name}: no {name}")
 
+    def _check_texts(self) -> None:
+        """No text of the contract is code to dbt, which would run it with the environment and the
+        files of whoever builds."""
+        document = {**self.contract, "schema": [self.doc], "file": self.relative_path}
+        # The names of fields are in the path of each value.
+        for at, value in flatten(document).items():
+            if _TEMPLATE.search(f"{at} {value}"):
+                raise ContractError(
+                    f"{at}: {str(value)[:60]!r} holds {{{{, {{% or {{#, and dbt would run it as a "
+                    "template. In a pattern write [{] for a bracket that stands before another"
+                )
+        if called := [c.name for c in self.columns if _CALL.fullmatch(c.name)]:
+            raise ContractError(f"dbt would call the column name {called[0]!r}; rename it")
+
     def _check_one_table(self) -> None:
         names = {self.id, self.contract_id, self.path.name.removesuffix(".odcs.yaml")}
         if len(self.contract["schema"]) != 1 or len(names) != 1:
@@ -568,6 +596,7 @@ class Table:
         config = self.project.config
         if not re.fullmatch(NAME, self.id):
             raise ContractError("a table name is snake_case")
+        self._check_texts()
         if not self.columns:
             raise ContractError("the table lists no properties")
         names = [c.name for c in self.columns]
@@ -744,8 +773,26 @@ class Table:
             if column.name in grain:
                 if column.logical == "number":
                     raise ContractError(f"{column.name}: derived output is not grouped by a number")
-            elif column.custom("expression") is None:
-                raise ContractError(f"{column.name}: every value of derived output is an aggregate")
+            else:
+                pooled(column)
+
+
+def pooled(column: Column) -> str | None:
+    """The column whose values a figure of a derived output pools, or None where it counts rows."""
+    text = str(column.custom("expression") or "").strip()
+    if text.lower() == "count(*)":
+        return None
+    forms = [_POOLED, _SQUARES]
+    if column.logical in ("date", "timestamp"):
+        forms.append(_LAST)
+    found = next((match for form in forms if (match := form.fullmatch(text))), None)
+    if found is None:
+        raise ContractError(
+            f"{column.name}: {text or 'a column taken as it is'} may be a single row's. A figure "
+            "of derived output is count(*), a count, sum or avg of one column, its sum of squares "
+            "sum(x * x), or the max of a day or a time"
+        )
+    return found[1]
 
 
 Tables = dict[str, Table]

@@ -54,7 +54,7 @@ schema:
 ```
 
 How the publisher's text is read is said per column: `dateFormat`, `booleanValues`, `missingCodes` (codes that mean
-"nothing") and `mayBeAbsent`. With `tolerateUnreadable` and a reason, a value that can't be read, or a part of it that breaks
+"nothing", each as the publisher spells it: `-999` is not `-999.0`) and `mayBeAbsent`. With `tolerateUnreadable` and a reason, a value that can't be read, or a part of it that breaks
 its promise, only warns. A `sourceField` may also be a fact about the file: `file:last_modified` or `file:retrieved_at`. A
 number with more decimals than its column has is rounded to them, so give a `DECIMAL` as many as you need.
 

@@ -76,6 +76,14 @@ def duckdb_type(prop: Mapping[str, Any]) -> str:
     return kind
 
 
+def agrees(prop: Mapping[str, Any], kind: str) -> bool:
+    """Whether what a contract says of a field inside a column is the type the column gives it."""
+    if prop.get("physicalType"):
+        return duckdb_type(prop) == kind
+    fits = _FITS.get(str(prop.get("logicalType")))
+    return fits is None or re.fullmatch(fits, kind) is not None
+
+
 def is_nested(kind: str) -> bool:
     return kind.endswith("]") or kind.startswith(("STRUCT", "MAP"))
 

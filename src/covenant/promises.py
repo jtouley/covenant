@@ -14,7 +14,7 @@ from typing import Any
 import duckdb
 from duckdb.sqltypes import DuckDBPyType
 
-from covenant.column_types import is_nested
+from covenant.column_types import agrees, is_nested
 from covenant.sqltext import literal, quote
 
 Doc = Mapping[str, Any]
@@ -203,6 +203,9 @@ def _in_type(doc: Doc, path: str, kind: str) -> Iterator[_Step]:
     for name, step, part, took in steps:
         if name not in of:
             raise ValueError(f"{path}{step}: {kind} has no such part")
+        if not agrees(part, of[name]):
+            said = part.get("physicalType") or part.get("logicalType")
+            raise ValueError(f"{path}{step}: said to be {said}, and {kind} holds {of[name]} there")
         yield step, part, took, not step.startswith("."), of[name]
 
 

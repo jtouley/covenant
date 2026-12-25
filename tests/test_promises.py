@@ -178,6 +178,12 @@ def test_the_values_and_keys_of_a_map_are_asked_too() -> None:
     ("field", "kind", "said"),
     [
         ({"name": "b"}, "STRUCT(a INTEGER)", r"c\.b: STRUCT\(a INTEGER\) has no such part"),
+        (
+            {"name": "a", "physicalType": "INTEGER"},
+            "STRUCT(a VARCHAR)",
+            r"c\.a: said to be INTEGER, and STRUCT\(a VARCHAR\) holds VARCHAR there",
+        ),
+        ({"name": "a", "logicalType": "integer"}, "STRUCT(a VARCHAR)", r"c\.a: said to be integer"),
         ({"name": "a", "unique": True}, "JSON", r"c\.a: unique is checked on a column"),
         (
             {"name": "a", "logicalType": "string", "logicalTypeOptions": {"format": "uuid"}},
