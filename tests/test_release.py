@@ -148,14 +148,14 @@ def test_a_clean_build_passes_and_a_warning_is_recorded(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     ("result", "sorted_to", "reason"),
     [
-        (("model.shop.stg_b", "error"), "model_errors", "failed to build"),
+        (("model.shop.stg_b", "error"), "model_errors", "not built"),
         (("model.shop.stg_b", "skipped"), "skipped", "skipped after a failure"),
         (("test.shop.t.3", "error"), "rule_errors", "could not run"),
         (("test.shop.t.3", "skipped"), "skipped", "skipped after a failure"),
         (("test.shop.t.3", "runtime error"), "rule_errors", "could not run"),
         (("test.shop.t.3", "fail"), "rule_failures", "rule(s) failed"),
         # a resource type the gate does not know fails closed
-        (("mystery.shop.x", "error"), "model_errors", "failed to build"),
+        (("mystery.shop.x", "error"), "model_errors", "not built"),
     ],
 )
 def test_each_failure_is_sorted_under_its_own_label(

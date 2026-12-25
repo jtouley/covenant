@@ -92,7 +92,7 @@ class Verdict:
         """Why the build is held, in plain words; empty when it passed."""
         parts = list(self.incomplete)
         for items, what in (
-            (self.model_errors, "model(s) failed to build"),
+            (self.model_errors, "model(s) not built"),
             (self.rule_errors, "rule(s) could not run"),
             (self.rule_failures, "rule(s) failed"),
             (self.skipped, "model(s) or rule(s) skipped after a failure"),
@@ -158,7 +158,7 @@ def _unreached(verdict: Verdict, nodes: Mapping[str, Any], seen: set[str]) -> No
         if uid in seen:
             continue
         if kind in BUILT_TYPES:
-            verdict.model_errors.append(_no_result(_name(uid, node), "not built"))
+            verdict.model_errors.append(_no_result(_name(uid, node), "no part of dbt's last run"))
         elif kind in TEST_TYPES:
             verdict.rule_errors.append(_no_result(_name(uid, node), "never ran"))
 

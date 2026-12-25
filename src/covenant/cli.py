@@ -207,17 +207,11 @@ def _fetch(given: "Context", args: argparse.Namespace) -> None:
     from covenant.lake.sources import Asked
 
     with httpx.Client(timeout=60) as client:
-        items = tuple(args.items)
-        if args.list or args.new:
-            listed = ingest.listed(given, client)
-            if args.list:
-                print("\n".join(listed))
-                return
-            items = tuple(ingest.not_held(given, listed))
-            if not items:
-                print(f"{args.source}: the lake holds every file the index lists")
-                return
-        refused = ingest.run(given, Asked(items, args.start, args.end, args.since), client)
+        if args.list:
+            print("\n".join(ingest.listed(given, client)))
+            return
+        load = ingest.run_new if args.new else ingest.run
+        refused = load(given, Asked(tuple(args.items), args.start, args.end, args.since), client)
     if refused:
         raise ValueError(f"{refused} load(s) were refused and have no manifest")
 

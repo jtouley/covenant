@@ -88,7 +88,8 @@ Files are saved before they are checked, so nothing is lost when a check is wron
   mends the file. Given by hand with `--file`, or with `--reparse`, they are refused and the command ends with 1.
 
 A run that finds an index page with no link `index_pattern` matches fails too: the publisher has renamed its files, or sent
-another page.
+another page. A name with anything but letters, digits, `.`, `_` and `-`, or with more than 64 of them, cannot be held: `--new` reports
+it, loads the others and ends with 1 until `index_pattern` leaves it out.
 
 ## A source read without a build
 

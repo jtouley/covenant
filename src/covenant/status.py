@@ -29,8 +29,9 @@ def load_problems(lake: Path, source: Source) -> list[str]:
     for name, doc in landings(lake, source.id):
         if "list" in doc["scope"]:  # the publisher's index, fetched to be read
             continue
-        # An item asked for over another range is the same thing to load.
-        asked = {k: v for k, v in doc["scope"].items() if k not in ("start", "end")}
+        # An item asked for over another range, or given in another file, is the same to load.
+        same = ("start", "end", "by_hand")
+        asked = {k: v for k, v in doc["scope"].items() if k not in same}
         newest[json.dumps(asked, sort_keys=True)] = {**doc, "load": name}
     return [
         f"{' '.join(doc['scope'].values())}: {doc['problem'] or 'never finished'} "

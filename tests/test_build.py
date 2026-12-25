@@ -455,6 +455,24 @@ def test_settings_under_which_a_test_judges_the_same_hold_nothing(built) -> None
     assert run.build(built.project).build_id == served(built) != before
 
 
+def test_a_column_may_be_named_as_its_publisher_names_it(built) -> None:
+    said = ["order status", "order_status", "status / now", "état (100%)", "it's"]
+
+    def name_them(d):
+        listed = d["schema"][0]["properties"]
+        status = next(p for p in listed if p["name"] == "status")
+        for name in said:
+            custom = [{"property": "sourceField", "value": "status"}]
+            listed.append({**status, "name": name, "customProperties": custom})
+
+    built.edit("contracts/orders.odcs.yaml", name_them)
+    built.sync()
+    land(built, HEADER + row("B1", status="lost"), "2026-02")
+    manifest = run.build(built.project)
+    found = {r.rule: r.status for r in manifest.quality_for({"orders"})}
+    assert {found[f"enum_{name}"] for name in said} == {"warn"}
+
+
 NEVER_FAILS = "select 0 as failures, false as should_warn, false as should_error"
 
 

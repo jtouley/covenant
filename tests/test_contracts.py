@@ -319,6 +319,8 @@ CSVW = {
                     {"name": "ORDER_ID", "datatype": "string", "required": True, "titles": "Id."},
                     {"name": "SOLD", "datatype": {"base": "date"}, "dc:description": "When."},
                     {"name": "PRICE", "datatype": {"base": "decimal"}},
+                    {"name": "PAID", "datatype": "dateTime"},
+                    {"name": "RATE", "datatype": "number"},
                 ],
             },
         }
@@ -337,6 +339,8 @@ def test_a_draft_from_a_publishers_metadata_is_a_contract_that_loads(shop, capsy
         ("order_id", "VARCHAR", "ORDER_ID"),
         ("sold", "DATE", "SOLD"),
         ("price", "DECIMAL(38, 10)", "PRICE"),
+        ("paid", "TIMESTAMP", "PAID"),
+        ("rate", "DOUBLE", "RATE"),
     ]
     assert table.column("sold").custom("dateFormat") == "%d-%b-%Y"
     assert main(["draft", str(path), "NONE.tsv", "none", "shop-orders"]) == 1

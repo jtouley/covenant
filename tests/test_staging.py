@@ -25,6 +25,12 @@ READS = [
     ("JSON", "object", {}, '{"a": 1}', '{"a": 1}'),
     ("DOUBLE", None, {}, "nan", None),
     ("DOUBLE", None, {}, "1_000", None),
+    ("DOUBLE", "number", {}, "2e+120", 2e120),
+    ("DOUBLE", "number", {}, "1.5e+005", 150000.0),
+    ("DOUBLE", "number", {}, "9e308", None),
+    ("DOUBLE", "number", {}, "1e-400", None),
+    ("HUGEINT", "integer", {}, str(2**126), 2**126),
+    ("DECIMAL(38, 0)", "number", {}, "9" * 38, Decimal("9" * 38)),
     ("FLOAT", "number", {}, "1e39", None),
     ("FLOAT", "number", {}, "1.5", 1.5),
     # A year has four digits where its layout says %Y, and no word is a date.

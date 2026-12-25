@@ -21,14 +21,17 @@ from covenant.sqltext import literal, quote
 # Numbers as a publisher writes them. DuckDB's own casts also read 'nan', 'inf', '1e999' (as
 # infinity) and '1_000', which no publisher means as a number, and round "1.5" to 2 as a whole
 # number.
-_NUMBER = "[-+]?([0-9]{1,30}([.][0-9]*)?|[.][0-9]+)([eE][-+]?[0-9]{1,2})?"
-_WHOLE = "[-+]?[0-9]{1,30}([.]0*)?"
+_POWER = "([eE][-+]?([0-9]{1,2}|[0-2][0-9]{2}|30[0-8]))?"  # what a DOUBLE holds
+_NUMBER = f"[-+]?([0-9]{{1,40}}([.][0-9]*)?|[.][0-9]+){_POWER}"
+_WHOLE = "[-+]?[0-9]{1,40}([.]0*)?"
 _ISO_DATE = "%Y-%m-%d"
 # Dates and times likewise. DuckDB's casts read 'epoch', '26-01-02' as the year 26, and 10:00 out
 # of '10:00 PM'. A type without a zone also drops the one it is sent, and with it the moment: only
 # UTC, which changes nothing, is let through.
 _DAY, _CLOCK = "[0-9]{4}[-/][0-9]{1,2}[-/][0-9]{1,2}", "[0-9]{1,2}:[0-9]{2}(:[0-9]{2}([.][0-9]*)?)?"
-_MOMENT = f"{_DAY}([T ]{_CLOCK}( ?(Z|UTC|[-+]00(:?00)?))?)?"
+_UTC = "( ?(Z|UTC|[-+]00(:?00)?))"
+_MOMENT = f"{_DAY}([T ]{_CLOCK}{_UTC}?)?"
+_ZONED = ":[0-9.]+ ?([-+][0-9:]+|[A-Za-z].*)$"
 _WRITTEN = (
     (re.compile(r"U?(TINY|SMALL|BIG|HUGE)INT|U?INTEGER"), _WHOLE),
     (re.compile(r"FLOAT|DOUBLE|DECIMAL.*"), _NUMBER),
@@ -104,6 +107,15 @@ def _date(raw: str, layout: str) -> str:
     )
 
 
+def keeps_the_moment(name: str, kind: str) -> str:
+    """Whether a value reads as the same moment, or time of day, in a type that holds no zone."""
+    sent = f"CAST({name} AS VARCHAR)"
+    if kind.startswith("TIMESTAMP"):
+        zoned, utc = literal(_ZONED), literal(f"{_UTC}$")
+        return f"(NOT regexp_matches({sent}, {zoned}) OR regexp_matches({sent}, {utc}))"
+    return f"regexp_full_match({sent}, {literal(f'{_CLOCK}{_UTC}?')})"
+
+
 def _with_a_whole_year(layout: str) -> str:
     """A pattern of text laid out so whose %Y has four digits, which are its group."""
     parts = re.split(r"(%.)", layout)
@@ -121,8 +133,9 @@ def _scalar(raw: str, kind: str, spelled: str = "") -> str:
     if written:
         raw = f"CASE WHEN regexp_full_match({raw}, {literal(written)}) THEN {raw} END"
     read = f"TRY_CAST({raw} AS {spelled or kind})"
-    # 1e39 is a number, and infinity as a FLOAT.
-    return f"CASE WHEN isfinite({read}) THEN {read} END" if kind == "FLOAT" else read
+    # 1e39 is a number, and infinity as a FLOAT, as 9e308 is as a DOUBLE.
+    finite = kind in ("FLOAT", "DOUBLE")
+    return f"CASE WHEN isfinite({read}) THEN {read} END" if finite else read
 
 
 _SHAPE = {"list": "ARRAY", "array": "ARRAY", "map": "OBJECT", "struct": "OBJECT"}

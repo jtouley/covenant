@@ -29,6 +29,7 @@ From QuantFlux's quality.py (after health-data-registry's); the pattern and arra
 rules over other tables are wine-registry's.
 """
 
+import hashlib
 import json
 import math
 import operator
@@ -62,6 +63,7 @@ COMPARE: dict[str, Callable[[float, float], bool]] = {
     "mustBeLessOrEqualTo": operator.le,
 }
 EXAMPLES = 3
+NO_NAME = re.compile(r"[^\w.:-]+")
 # A file this small says nothing by a column it leaves empty.
 EMPTY_COLUMN_ROWS = 20
 
@@ -94,9 +96,13 @@ class Check:
 
     @property
     def test_name(self) -> str:
+        """The dbt test's name. dbt takes no space in one, and a rule can bear a column's name."""
+        name = NO_NAME.sub("_", self.name)
+        if name != self.name:  # `visit type` and `visit_type` are two columns
+            name += f"_{hashlib.sha256(self.name.encode()).hexdigest()[:8]}"
         if self.name.startswith("values_are_read"):
-            return f"{self.table}_{self.name}"
-        return f"odcs__{self.table}__{self.name}"
+            return f"{self.table}_{name}"
+        return f"odcs__{self.table}__{name}"
 
     def judged(self, value: float | None) -> Status:
         """The outcome of one measured value, as the odcs_check macro decides it."""

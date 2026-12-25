@@ -1114,7 +1114,7 @@ def test_a_header_that_is_no_key_takes_nothing_from_a_link(shop, no_pause, asked
     assert ingest.load(ctx, {"period": "snapshot"}, client(answers)).records == 2
 
 
-def test_an_index_page_lists_the_files(shop, no_pause) -> None:
+def test_an_index_page_lists_the_files(shop, no_pause, capsys) -> None:
     def index(d):
         d["endpoint_template"] = "https://example.com/files"
         d["source"] = {"format": "csv", "period": "item", "index_pattern": r"o-\d+\.csv"}
@@ -1127,6 +1127,16 @@ def test_an_index_page_lists_the_files(shop, no_pause) -> None:
     assert names == ["o-1.csv", "o-2.csv"]
     ingest.load(ctx, {"period": "o-1.csv"}, client(answers))
     assert ingest.not_held(ctx, names) == ["o-2.csv"]
+    # A name no load can be held under is refused, and the files beside it are not.
+    odd = {**answers, "/files": html + b"<a href='/d/o-3%20.csv'>", "/d/o-2.csv": shop.sample}
+    shop.edit("catalog/shop-orders.yaml", lambda d: d["source"].update(index_pattern="o-.*[.]csv"))
+    ctx = given(shop)
+    assert ingest.run_new(ctx, Asked(), client(odd)) == 1
+    assert "'o-3%20.csv' is not a period" in capsys.readouterr().err
+    assert ingest.not_held(ctx, names) == []
+    assert ingest.run_new(ctx, Asked(), client(odd)) == 1
+    assert ingest.run_new(ctx, Asked(), client(answers)) == 0
+    assert "holds every file" in capsys.readouterr().out
     # A link may stand without quotes, twice, or with a query.
     more = b"<a href=/d/o-3.csv?v=2>3</a> <a href='/d/o-3.csv?v=2#top'>3</a>"
     assert ingest.listed(ctx, client({"/files": html + more})) == [*names, "o-3.csv"]

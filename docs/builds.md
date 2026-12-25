@@ -49,8 +49,9 @@ A served view is run again each time it is compared, so serve a costly one as a 
 
 ## A project that loads its own data
 
-`covenant build` needs files covenant ingested. A project that loads its own runs dbt itself, then `covenant gate --target
-DIR`, which judges the rules and promises nothing else above. It holds a run whose files are not the ones the contracts give
+`covenant build` needs files covenant ingested. A project that loads its own runs `dbt build`, then `covenant gate
+--target DIR`, which judges the rules and promises nothing else above. The gate reads the record of dbt's last command, so `dbt run`
+and then `dbt test` leaves it no model built. It holds a run whose files are not the ones the contracts give
 now, one without a model or a test the contracts ask for, and one made with `--empty` or `--sample`.
 
 If you run dbt by hand on another file than covenant.yaml, name its full path in `COVENANT_CONFIG`.

@@ -17,9 +17,13 @@ TYPES = {
     "NUMBER": ("DECIMAL(38, 6)", "number"),  # not CSVW's own word, but used
     "decimal": ("DECIMAL(38, 10)", "number"),
     "double": ("DOUBLE", "number"),
+    "number": ("DOUBLE", "number"),  # CSVW's name for a double
     "integer": ("BIGINT", "integer"),
     "nonNegativeInteger": ("BIGINT", "integer"),
     "boolean": ("BOOLEAN", "boolean"),
+    "datetime": ("TIMESTAMP", "timestamp"),
+    "dateTime": ("TIMESTAMP", "timestamp"),
+    "dateTimeStamp": ("TIMESTAMP WITH TIME ZONE", "timestamp"),
 }
 TODO = "TODO"
 
@@ -29,7 +33,7 @@ def _column(column: Mapping[str, Any], key: list[str], date_format: str) -> dict
     datatype = column.get("datatype") or "string"
     base = str(datatype["base"] if isinstance(datatype, Mapping) else datatype)
     custom = [{"property": "sourceField", "value": name}]
-    if base.startswith("date"):
+    if base == "date":
         physical, logical = "DATE", "date"
         custom.append({"property": "dateFormat", "value": date_format})
     elif base in TYPES:

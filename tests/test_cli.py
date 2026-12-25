@@ -107,6 +107,18 @@ def test_a_file_by_hand_then_status(shop, capsys) -> None:
     assert "1 period(s) held" in out and "no build" in out.lower()
 
 
+def test_a_file_put_right_under_another_name_settles_the_one_refused(shop, capsys) -> None:
+    good, bad = shop.root / "sample/2026-01.csv", shop.root / "bad.csv"
+    bad.write_text(good.read_text().splitlines()[0] + "\n")
+    assert run(shop, "ingest", "shop-orders", "2026-01", "--file", str(bad)) == 1
+    run(shop, "status")
+    assert "PROBLEM 2026-01 bad.csv" in capsys.readouterr().out
+    assert run(shop, "ingest", "shop-orders", "2026-01", "--file", str(good)) == 0
+    capsys.readouterr()
+    run(shop, "status")
+    assert "bad.csv" not in capsys.readouterr().out
+
+
 @pytest.mark.parametrize(
     ("args", "said"),
     [

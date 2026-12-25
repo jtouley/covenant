@@ -28,6 +28,7 @@ import re
 import sys
 import time
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
@@ -183,6 +184,24 @@ def listed(context: Context, client: httpx.Client) -> list[str]:
 def not_held(context: Context, names: list[str]) -> list[str]:
     held = store.newest_per_period(context.lake, context.source.id)
     return sorted(set(names) - {entry.period for entry in held})
+
+
+def run_new(context: Context, asked: Asked, client: httpx.Client) -> int:
+    """Every file the index lists and the lake lacks. Returns how many were refused: a name no load
+    can be held under is one, and stops no other file."""
+    source, usable, refused = context.source, [], 0
+    for name in listed(context, client):
+        try:
+            adapter_type(source).check_period(context, name)
+            usable.append(name)
+        except ValueError as exc:
+            print(f"{source.id}: refused: {exc}; index_pattern can leave it out", file=sys.stderr)
+            refused += 1
+    if items := not_held(context, usable):
+        return refused + run(context, replace(asked, items=tuple(items)), client)
+    if not refused:
+        print(f"{source.id}: the lake holds every file the index lists")
+    return refused
 
 
 def run(context: Context, asked: Asked, client: httpx.Client) -> int:

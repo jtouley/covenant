@@ -127,6 +127,10 @@ reported. And `unique`, a foreign key or a rule on a field inside an object is r
 Each rule is a dbt test of its own. dbt is slow to start one, so `tests_per: table` runs a table's rules in one query and
 still names each that breaks: a project with 361 rules went from 12 to 3 seconds in dbt.
 
+A macro of yours that has the name of one dbt runs tests with holds the build, since the rules would judge what it says. Beside
+the test macros themselves these are dbt's helpers, such as `cast` and `create_table_as`, also with `duckdb__` or `default__`
+before the name. The message names the file.
+
 ## SQL in a contract
 
 It is parsed before it runs. An expression or a filter reads only declared columns, and calls only functions on a

@@ -25,7 +25,7 @@ request merges.
    the repository also has: its adapters, source model, `remote:`, `ingest:` and `build:` settings.
 2. `covenant generate --adopt` replaces the files the old generator wrote. Read the diff. Beside headers and tests, SQL
    changes in three places: a date with a year of two digits is no longer read, rows that tie in a `latest` are decided by
-   their other columns, and with `read: typed` a cast that would change a whole number or a day stops the build.
+   their other columns, and with `read: typed` a cast that would change a whole number, a day, a flag, a time or its zone stops the build.
 3. Replace the repository's own lint scripts with `covenant lint`: one local hook in
    `.pre-commit-config.yaml` (copy covenant's), and covenant's lint action in CI. It needs a `.jscpd.json` and the two
    baselines, `.sprawl-baseline.json` and `.jscpd-baseline.json`; copy the template's where there are none, then
