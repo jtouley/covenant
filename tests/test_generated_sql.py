@@ -242,7 +242,13 @@ def test_the_latest_typed_row_is_decided_by_its_value_and_not_its_text(shop) -> 
 
 
 @pytest.mark.parametrize(
-    ("name", "value"), [("sourceField", "x"), ("missingCodes", ["-"]), ("mayBeAbsent", True)]
+    ("name", "value"),
+    [
+        ("sourceField", "x"),
+        ("missingCodes", ["-"]),
+        ("mayBeAbsent", True),
+        ("tolerateUnreadable", "Why."),
+    ],
 )
 def test_what_reads_a_publishers_text_is_refused_of_a_typed_file(shop, name, value) -> None:
     typed_orders(shop, "INTEGER", "integer")
@@ -250,6 +256,20 @@ def test_what_reads_a_publishers_text_is_refused_of_a_typed_file(shop, name, val
     shop.edit(ORDERS, lambda d: columns(d)["amount"].pop("required"))
     with pytest.raises(ContractError, match=f"amount: {name} reads a publisher's text"):
         _ = shop.tables
+
+
+def test_the_parts_of_a_typed_column_may_be_tolerated(shop) -> None:
+    typed_orders(shop, "JSON", "object")
+    part = {"name": "kg", "logicalType": "number", "logicalTypeOptions": {"minimum": 0}}
+
+    def tolerant(d):
+        columns(d)["amount"].pop("required")
+        columns(d)["amount"]["properties"] = [part]
+        custom(columns(d)["amount"], "tolerateUnreadable", "Lines from before the check.")
+
+    shop.edit(ORDERS, tolerant)
+    found = {c.name: c.severity for c in checks(shop.tables["orders"], shop.tables)}
+    assert found["inside_amount__kg"] == "warning"
 
 
 def test_a_name_sql_keeps_for_itself_is_quoted_for_dbt(shop) -> None:

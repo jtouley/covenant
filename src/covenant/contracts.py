@@ -655,7 +655,9 @@ class Table:
     def _check_typed(self) -> None:
         for column in self.columns:
             for name in ("sourceField", *READING):
-                if column.custom(name) is not None:
+                # What a list or an object holds is still judged, so leniency means something.
+                judged = name == "tolerateUnreadable" and column.parts
+                if column.custom(name) is not None and not judged:
                     raise ContractError(
                         f"{column.name}: {name} reads a publisher's text, and with raw.read: typed "
                         "the files carry their own names and types"
