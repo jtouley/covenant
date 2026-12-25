@@ -4,10 +4,13 @@ Everything that differs between two repositories using this library is here or i
 contracts, never a branch in the library. Unknown keys are refused, so a typo is an error.
 """
 
+import json
 import os
-from importlib import import_module
+from importlib import import_module, metadata
+from importlib.resources import files
 from pathlib import Path
 from typing import Annotated, Any, Literal, get_args
+from urllib.parse import unquote, urlsplit
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -86,6 +89,8 @@ class Required(Strict):
     contract: list[str] = []
     table: list[str] = []
     rule: list[str] = []
+    # Of each column of a raw table; a customProperty by its name, such as sourceField.
+    raw_column: list[str] = []
 
 
 class Ingest(Strict):
@@ -103,6 +108,36 @@ class Build(Strict):
     memory_limit: str = Field(default="6GB", pattern=r"^[0-9]+(MB|GB)$")
     # Other folders whose files decide what a build is, such as a semantic layer.
     pinned: list[str] = []
+
+
+class Dataset(Strict):
+    """What one dataset of the remote keeps: all there is of some sources, or some files."""
+
+    sources: list[str] = []
+    files: list[str] = []
+
+    @model_validator(mode="after")
+    def one_kind(self) -> "Dataset":
+        if bool(self.sources) == bool(self.files):
+            raise ValueError("a dataset holds sources or files, one of the two")
+        return self
+
+
+class Remote(Strict):
+    """Where the lake is kept off this machine (lake/remote.py). Always private."""
+
+    # `huggingface`, or a store of the project's own: `package.module:Class`.
+    store: str = Field(pattern=r"^(huggingface|[\w.]+:\w+)$")
+    # The account that holds the datasets; unset, the one the key belongs to.
+    owner: str | None = Field(default=None, pattern=r"^[\w.-]+$")
+    datasets: dict[Annotated[str, Field(pattern=r"^[\w.-]+$")], Dataset] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def each_source_once(self) -> "Remote":
+        listed = [source for held in self.datasets.values() for source in held.sources]
+        if len(set(listed)) != len(listed):
+            raise ValueError("a source is in one dataset only")
+        return self
 
 
 WorkaroundKind = Literal["internals", "patches", "contracts", "dbt", "rules"]
@@ -170,6 +205,7 @@ class Config(Strict):
     workarounds: dict[str, Workaround] = {}
     ingest: Ingest = Ingest()
     build: Build = Build()
+    remote: Remote | None = None
 
     @model_validator(mode="after")
     def layers_named(self) -> "Config":
@@ -204,6 +240,26 @@ class Project:
         document = read_yaml(path)
         project = cls(base, Config.model_validate(document))
         project.config_path = path
+        return project
+
+    @classmethod
+    def of_package(cls, package: str, distribution: str | None = None) -> "Project":
+        """The project an installed package belongs to, for a repository whose code runs away from
+        its checkout. Its files are the checkout's when the package runs from one (src/<package>),
+        else the copies its wheel carries inside the package. The checkout is then the folder the
+        wheel was built from, where uv recorded one, so a build can name its commit."""
+        home = Path(str(files(package)))
+        if (home.parents[1] / CONFIG_FILE).is_file():
+            return cls.load(home.parents[1])
+        project = cls.load(home)
+        try:
+            record = metadata.distribution(distribution or package).read_text("direct_url.json")
+        except metadata.PackageNotFoundError:
+            return project
+        url = urlsplit(str(json.loads(record or "{}").get("url") or ""))
+        folder = Path(unquote(url.path))
+        if url.scheme == "file" and folder.is_dir():
+            project.checkout = folder
         return project
 
     config_path: Path | None = None

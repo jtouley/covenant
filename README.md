@@ -141,6 +141,23 @@ the same answer twice: no files, no other tables, no `random()`, no `current_dat
 A value outside a column's `enum` only warns by default, because publishers add codes. Set
 `enum_severity: error` to hold the build instead.
 
+## Keep the lake off this machine
+
+A publisher may never send yesterday's file again, so `remote:` names where copies go:
+
+```yaml
+remote:
+  store: huggingface            # needs the extra odcs-covenant[huggingface]; the key is HF_TOKEN
+  datasets:
+    shop-lake-orders: {sources: [shop-orders]}
+    shop-lake-records: {files: ["builds/serving_log.jsonl"]}
+```
+
+`covenant push` sends what a dataset lacks and `covenant pull` adds what this lake lacks. Every dataset must be
+private: a public one is refused, both ways. Nothing is overwritten by a pull, no log is replaced by a shorter one,
+and a push from another machine in between is refused. Another store is a class of your own with seven short
+methods, `store: package.module:Class` (`covenant/lake/remote.py`).
+
 ## Commands
 
 | | |
@@ -151,9 +168,11 @@ A value outside a column's `enum` only warns by default, because publishers add 
 | `covenant versions --base REF` | every changed contract has the version bump its change needs |
 | `covenant skills --write` | install or update the odcs-skills |
 | `covenant lint` | the code gates above |
+| `covenant draft` | a first contract from a publisher's CSVW metadata, to review |
 | `covenant ingest SOURCE` | fetch what is missing; `--file` for one fetched by hand |
 | `covenant build`, `diff`, `rollback` | build and serve, compare, go back |
 | `covenant gate --target DIR` | judge a dbt run you made yourself |
+| `covenant push`, `pull` | keep the lake in private datasets off this machine |
 | `covenant status` | what is held, missing and served |
 
 Two kinds of source are built in: `file` (CSV, TSV, JSON, JSON lines, Parquet, zipped or not, by period

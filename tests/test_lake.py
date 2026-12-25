@@ -101,6 +101,67 @@ def test_only_a_failure_that_may_pass_is_tried_again(shop, no_pause, status, ret
     assert refused.value.retry is retry
 
 
+def test_a_redirect_is_refused_not_followed(shop, no_pause) -> None:
+    seen = []
+
+    def handler(request):
+        seen.append(request)
+        return httpx.Response(302, headers={"Location": "https://elsewhere.example/"})
+
+    moved = httpx.Client(transport=httpx.MockTransport(handler), follow_redirects=True)
+    with pytest.raises(FetchRefused, match="answered 302") as caught:
+        fetch.get(shop.root, given(shop).source, "https://example.com/a", moved, Request())
+    assert len(seen) == 1 and caught.value.retry is False
+
+
+@pytest.mark.parametrize(
+    ("asked", "waits"),
+    [
+        (None, 61.0),
+        ("5", 61.0),  # never under our own pause
+        ("120", 120.0),
+        ("Wed, 21 Oct 2026 07:28:00 GMT", 61.0),
+        ("3600", None),  # too long to sit through: the load ends and can go on
+    ],
+)
+def test_a_429_waits_as_long_as_the_publisher_asks(shop, monkeypatch, asked, waits) -> None:
+    slept = []
+    monkeypatch.setattr(fetch, "_wait", lambda source, started: None)
+    monkeypatch.setattr(fetch.time, "sleep", slept.append)
+    headers = {} if asked is None else {"Retry-After": asked}
+    answers = [
+        httpx.Response(429, headers=headers, stream=httpx.ByteStream(b"x")),
+        httpx.Response(200, stream=httpx.ByteStream(b"x")),
+    ]
+    busy = httpx.Client(transport=httpx.MockTransport(lambda _: answers.pop(0)))
+    args = (shop.root, given(shop).source, "https://example.com/a", busy, Request())
+    if waits is None:
+        with pytest.raises(FetchRefused, match="asked for a wait of 3600 s") as caught:
+            fetch.get(*args)
+        assert caught.value.retry and slept == []
+        return
+    assert fetch.get(*args).content == b"x" and slept == [waits]
+
+
+def test_the_pace_is_the_slowest_of_what_the_catalog_asks(shop, monkeypatch) -> None:
+    slept = []
+    monkeypatch.setattr(fetch.time, "sleep", slept.append)
+    monkeypatch.setattr(fetch.time, "monotonic", lambda: 100.0)
+    for asks in (
+        {"requests_per_second": 10, "min_interval_seconds": 12},
+        {"requests_per_second": 10, "min_interval_seconds": 0},
+        # never faster than the fetcher's own ceiling
+        {"requests_per_second": 99, "min_interval_seconds": 0},
+    ):
+        fetch._wait(given(shop).source.model_copy(update=asks), 100.0)
+    assert slept == [12.0, 0.1, 0.1]
+
+
+def test_hosts_of_one_site_share_one_lock() -> None:
+    assert fetch._site("data.sec.gov") == fetch._site("www.sec.gov") == "sec.gov"
+    assert fetch._site("api.massive.com") != fetch._site("data.alpaca.markets")
+
+
 def test_a_load_waits_and_goes_on_only_after_a_failure_that_may_pass() -> None:
     def failing(*outcomes):
         left = iter(outcomes)

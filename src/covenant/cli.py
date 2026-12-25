@@ -1,10 +1,12 @@
 """The `covenant` command.
 
 covenant init NAME             start a project here: config, a source, contracts, dbt
+covenant draft                 a first contract from a publisher's CSVW metadata
 covenant generate              write the dbt models, tests and macros from the contracts
 covenant check                 contracts, layers, products, generated files and skills
 covenant ingest SOURCE         bring a source's files into the lake
 covenant build                 build, test and serve the warehouse
+covenant push | pull           keep the lake in private datasets off this machine
 covenant status                what the lake holds, what is missing, what is served
 covenant versions --base REF   every changed contract carries the version bump it needs
 covenant lint                  the code gates: complexity, types, sprawl, copies and the rest
@@ -46,6 +48,17 @@ def _init(args: argparse.Namespace) -> int:
     return 0
 
 
+def _draft(args: argparse.Namespace) -> int:
+    import yaml
+
+    from covenant.csvw import draft
+
+    metadata = json.loads(args.metadata.read_text(encoding="utf-8"))
+    drafted = draft(metadata, args.member, args.contract, args.source, args.date_format)
+    print(yaml.safe_dump(drafted, sort_keys=False, width=100, allow_unicode=True), end="")
+    return 0
+
+
 def _generate(args: argparse.Namespace) -> int:
     from covenant.contracts import load_tables, not_run
     from covenant.generate import generate, sync
@@ -65,6 +78,7 @@ def _check(args: argparse.Namespace) -> int:
     from covenant import environment, skills_sync
     from covenant.contracts import load_tables
     from covenant.generate import generate, sync
+    from covenant.lake.remote import configured
     from covenant.lake.sources import adapter_type, load_catalog
     from covenant.products import load_products
 
@@ -78,6 +92,8 @@ def _check(args: argparse.Namespace) -> int:
         catalog = load_catalog(project)
         wanted = {t.custom("catalogSource") for t in tables.values() if t.reads_text}
         problems += [f"no catalog source is named {name}" for name in sorted(wanted - set(catalog))]
+        if project.config.remote:
+            configured(project)
         excused = set(project.config.uncontracted_sources)
         idle = {name for name in catalog if adapter_type(catalog[name]).read_by_builds} - wanted
         problems += [f"no raw contract reads {name}" for name in sorted(idle - excused)]
@@ -248,6 +264,15 @@ def _lint(args: argparse.Namespace) -> int:
     return lint.run(root, args.gates)
 
 
+def _remote(args: argparse.Namespace) -> int:
+    from covenant.lake.remote import run
+
+    project = _project(args)
+    for line in run(project, project.lake(), args.command, args.datasets):
+        print(line)
+    return 0
+
+
 def _status(args: argparse.Namespace) -> int:
     from covenant.status import lines
 
@@ -271,6 +296,12 @@ def parser() -> argparse.ArgumentParser:
 
     c = add("init", _init, "Start a project: config, an example source, contracts and dbt")
     c.add_argument("name", help="snake_case name of the project")
+    c = add("draft", _draft, "Print a draft raw contract from a publisher's CSVW metadata")
+    c.add_argument("metadata", type=Path, help="the CSVW metadata, a JSON file")
+    c.add_argument("member", help="the table, by the file name the metadata lists it under")
+    c.add_argument("contract", help="the contract's id, in snake_case")
+    c.add_argument("source", help="the catalog source it reads")
+    c.add_argument("--date-format", default="%Y-%m-%d", help="how its dates are written")
     c = add("generate", _generate, "Write the dbt project's files from the contracts")
     c.add_argument("--check", action="store_true", help="only say what is out of date; exit 1")
     c.add_argument(
@@ -309,6 +340,12 @@ def parser() -> argparse.ArgumentParser:
     c.add_argument("--reason", required=True, help="why, for the serving log")
     c = add("gate", _gate, "Judge a dbt run this project made itself")
     c.add_argument("--target", type=Path, help="dbt's target folder")
+    for name, text in (
+        ("push", "Send what the private datasets under remote: lack"),
+        ("pull", "Add what this lake lacks from the datasets; overwrites nothing"),
+    ):
+        c = add(name, _remote, text)
+        c.add_argument("datasets", nargs="*", help="only these (default: all)")
     c = add("lint", _lint, "Run the code gates every repository passes (default: all)")
     c.add_argument("gates", nargs="*", help="only these, such as complexity or types")
     c.add_argument("--fix", action="store_true", help="first let ruff fix, and drop fixed debt")

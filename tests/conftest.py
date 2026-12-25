@@ -1,6 +1,7 @@
 """The scaffold is the fixture: what `covenant init` writes is what the tests run on."""
 
 import shutil
+import subprocess
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
@@ -106,3 +107,12 @@ def client(answers: dict[str, Answer], seen: list[httpx.Request] | None = None) 
         return httpx.Response(200, stream=httpx.ByteStream(found))
 
     return httpx.Client(transport=httpx.MockTransport(handler))
+
+
+def git(root: Path, *args: str) -> str:
+    """git as a made-up author, whatever this machine is set up with."""
+    who = ("-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false")
+    done = subprocess.run(
+        ["git", "-C", str(root), *who, *args], check=True, capture_output=True, text=True
+    )
+    return done.stdout.strip()

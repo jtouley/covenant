@@ -25,7 +25,7 @@ mine.kind = __version__
 
 FOUND = [
     ("from covenant import guard", "internals", "imports covenant.guard"),
-    ("import covenant.generate as g", "internals", "imports covenant.generate"),
+    ("import covenant.guard as g", "internals", "imports covenant.generate"),
     (
         "from covenant.build.release import _entry",
         "internals",

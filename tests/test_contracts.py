@@ -1,10 +1,12 @@
 """What a contract may say, and that a mistake in one is an error that names it."""
 
+import json
 import re
 
 import pytest
 from conftest import columns, custom
 
+from covenant.cli import main
 from covenant.column_types import canonical, duckdb_type
 from covenant.contracts import ContractError
 
@@ -163,3 +165,53 @@ def test_duckdb_and_arrow_spellings_are_read(prop, kind) -> None:
 def test_a_type_is_never_more_than_a_type(text) -> None:
     with pytest.raises(ValueError):
         canonical(text)
+
+
+def test_a_raw_column_may_have_to_name_its_field(shop) -> None:
+    shop.edit("covenant.yaml", lambda d: d.update(required={"raw_column": ["sourceField"]}))
+    with pytest.raises(ContractError, match="no sourceField"):
+        _ = shop.tables
+
+    def name_them(d):
+        for name, column in columns(d).items():
+            if not any(p["property"] == "sourceField" for p in column.get("customProperties", [])):
+                custom(column, "sourceField", name)
+
+    shop.edit("contracts/orders.odcs.yaml", name_them)
+    assert shop.tables["orders"].column("amount").source_field == "amount"
+
+
+CSVW = {
+    "tables": [
+        {
+            "url": "LINES.tsv",
+            "tableSchema": {
+                "primaryKey": ["ORDER_ID"],
+                "columns": [
+                    {"name": "ORDER_ID", "datatype": "string", "required": True, "titles": "Id."},
+                    {"name": "SOLD", "datatype": {"base": "date"}, "dc:description": "When."},
+                    {"name": "PRICE", "datatype": {"base": "decimal"}},
+                ],
+            },
+        }
+    ]
+}
+
+
+def test_a_draft_from_a_publishers_metadata_is_a_contract_that_loads(shop, capsys) -> None:
+    path = shop.root / "metadata.json"
+    path.write_text(json.dumps(CSVW))
+    asked = ["draft", str(path), "LINES.tsv", "lines", "shop-orders", "--date-format", "%d-%b-%Y"]
+    assert main(asked) == 0
+    (shop.root / "contracts/lines.odcs.yaml").write_text(capsys.readouterr().out)
+    table = shop.tables["lines"]
+    assert [(c.name, c.type, c.source_field) for c in table.columns] == [
+        ("order_id", "VARCHAR", "ORDER_ID"),
+        ("sold", "DATE", "SOLD"),
+        ("price", "DECIMAL(38, 10)", "PRICE"),
+    ]
+    assert table.column("sold").custom("dateFormat") == "%d-%b-%Y"
+    assert main(["draft", str(path), "NONE.tsv", "none", "shop-orders"]) == 1
+    CSVW["tables"][0]["tableSchema"]["columns"][2]["datatype"] = "anyURI"
+    path.write_text(json.dumps(CSVW))
+    assert main(asked) == 1 and "PRICE: no type is known" in capsys.readouterr().err

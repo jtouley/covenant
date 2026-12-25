@@ -1,5 +1,5 @@
 """Builds with real dbt: what is served, what is held, and that the same inputs give the same
-build. The gate's own cases, on run records made by hand, are at the end."""
+build. test_release.py has the gate's own cases, on run records made by hand."""
 
 import json
 import shutil
@@ -252,87 +252,3 @@ def test_a_failed_rule_at_warning_is_served_and_recorded(built) -> None:
     assert served(built) == manifest.build_id
     (warned,) = manifest.quality_for({"orders"})
     assert (warned.rule, warned.status) == ("few_cancelled", "warn") and warned.value > 0
-
-
-# --------------------------------------------------- the gate, on records made by hand
-
-
-GOOD = [
-    ("model.shop.stg_a", "success"),
-    ("test.shop.odcs__a__key.1", "pass"),
-    ("test.shop.odcs__a__fill.2", "warn"),
-]
-EXPECTED = {"odcs__a__key", "odcs__a__fill"}
-
-
-def target(folder, results, declared=(), invocation="i", other=None):
-    folder.mkdir(exist_ok=True)
-    nodes = {
-        uid: {"resource_type": uid.split(".")[0], "name": uid.split(".")[2], "config": {}}
-        for uid in [r[0] for r in results] + list(declared)
-    }
-    record = [{"unique_id": u, "status": s, "message": None, "failures": 0} for u, s in results]
-    meta = {"invocation_id": invocation}
-    (folder / "run_results.json").write_text(json.dumps({"metadata": meta, "results": record}))
-    meta = {"invocation_id": other or invocation}
-    (folder / "manifest.json").write_text(json.dumps({"metadata": meta, "nodes": nodes}))
-    return folder
-
-
-def test_a_clean_run_passes_with_its_warnings(tmp_path) -> None:
-    verdict = release.judge(target(tmp_path, GOOD), EXPECTED)
-    assert verdict.passed and (verdict.models_built, verdict.tests_passed) == (1, 1)
-    assert [w["node"] for w in verdict.warnings] == ["odcs__a__fill"]
-
-
-@pytest.mark.parametrize(
-    ("result", "label"),
-    [
-        (("model.shop.b", "error"), "model_errors"),
-        (("model.shop.b", "skipped"), "skipped"),
-        (("test.shop.t.3", "error"), "rule_errors"),
-        (("test.shop.t.3", "fail"), "rule_failures"),
-        (("mystery.shop.x", "error"), "model_errors"),  # a kind it does not know fails closed
-    ],
-)
-def test_each_failure_is_sorted_under_its_own_label(tmp_path, result, label) -> None:
-    verdict = release.judge(target(tmp_path, [*GOOD, result]), EXPECTED)
-    assert not verdict.passed
-    assert [i["node"] for i in getattr(verdict, label)] == [result[0].split(".")[2]]
-
-
-def test_what_never_ran_is_never_a_pass(tmp_path) -> None:
-    declared = ("test.shop.has_rows.9", "model.shop.fct_b")
-    verdict = release.judge(target(tmp_path, GOOD, declared), {*EXPECTED, "odcs__a__gone"})
-    assert {i["node"] for i in verdict.rule_errors} == {"has_rows", "odcs__a__gone"}
-    assert [i["node"] for i in verdict.model_errors] == ["fct_b"]
-    assert not release.judge(tmp_path / "none", EXPECTED).passed
-    assert not release.judge(target(tmp_path, []), set()).passed
-    mixed = release.judge(target(tmp_path, GOOD, other="another run"), EXPECTED)
-    assert "different runs" in mixed.reason()
-
-
-@pytest.mark.parametrize(("rows", "held"), [(1000, 0), (990, 0), (989, 1), (0, 1)])
-def test_only_a_served_table_that_lost_over_the_limit_is_a_shrink(rows, held) -> None:
-    table = {"rows": {"old": 1000, "new": rows}}
-    changes = {
-        "contracts": {"removed": {}, "changed": {}},
-        "tables": {"marts.a": table, "staging.a": table},
-    }
-    assert len(release.shrunk(changes, 0.01, {"marts.a"})) == held
-
-
-def test_latest_moves_only_with_a_reason_in_the_log(tmp_path) -> None:
-    build_id = "build-" + "a" * 64
-    with pytest.raises(ValueError):
-        release.serve(tmp_path, build_id, reason=" ")
-    assert release.latest_id(tmp_path) is None and release.serving_log(tmp_path) == []
-
-
-def test_two_builds_of_one_lake_never_run_together(tmp_path) -> None:
-    with (
-        run._one_at_a_time(tmp_path),
-        pytest.raises(BuildFailed, match="another build"),
-        run._one_at_a_time(tmp_path),
-    ):
-        pass

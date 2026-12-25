@@ -5,7 +5,7 @@ import subprocess
 import sys
 
 import pytest
-from conftest import columns
+from conftest import columns, git
 
 from covenant import changes, contracts, skills_sync
 from covenant.changes import ChangeConfigError, classify, load_config
@@ -13,11 +13,6 @@ from covenant.products import load_products
 from covenant.versions import _glob, check
 
 RAW, MART = "contracts/orders.odcs.yaml", "contracts/models/fct_daily_sales.odcs.yaml"
-
-
-def git(root, *args):
-    who = ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"]
-    subprocess.run(["git", *who, *args], cwd=root, check=True, capture_output=True)
 
 
 @pytest.fixture

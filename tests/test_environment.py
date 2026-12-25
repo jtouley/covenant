@@ -1,5 +1,7 @@
 """Every repository runs one environment, and covenant's pyproject.toml is where it is chosen."""
 
+import json
+import shutil
 import tomllib
 from pathlib import Path
 
@@ -7,6 +9,7 @@ import pytest
 
 from covenant import environment
 from covenant.cli import main
+from covenant.project import Project
 
 ROOT = Path(__file__).parents[1]
 
@@ -54,3 +57,25 @@ def test_a_missing_or_different_file_is_named(shop, change, says) -> None:
     change(shop.root)
     (problem,) = environment.problems(shop.root)
     assert says in problem
+
+
+def test_an_installed_package_finds_its_checkout_or_the_copies_in_its_wheel(
+    shop, tmp_path, monkeypatch
+) -> None:
+    code = shop.root / "src/shop_code"
+    code.mkdir(parents=True)
+    (code / "__init__.py").write_text("")
+    monkeypatch.syspath_prepend(str(code.parent))
+    assert Project.of_package("shop_code").root == shop.root
+
+    installed = tmp_path / "site-packages"
+    shutil.copytree(shop.root, installed / "shop_wheel")
+    (installed / "shop_wheel/__init__.py").write_text("")
+    record = installed / "shop_wheel-1.dist-info"
+    record.mkdir()
+    (record / "METADATA").write_text("Metadata-Version: 2.1\nName: shop-wheel\nVersion: 1\n")
+    monkeypatch.syspath_prepend(str(installed))
+    found = Project.of_package("shop_wheel", "shop-wheel")
+    assert (found.root, found.checkout) == ((installed / "shop_wheel").resolve(), None)
+    (record / "direct_url.json").write_text(json.dumps({"url": shop.root.as_uri()}))
+    assert Project.of_package("shop_wheel", "shop-wheel").checkout == shop.root

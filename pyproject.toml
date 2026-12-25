@@ -28,8 +28,10 @@ dependencies = [
     "pyyaml>=6,<7",
 ]
 
-# The development tools, at one version everywhere: a repository's dev group names odcs-covenant[dev].
+# The store `remote:` in covenant.yaml may name.
 [project.optional-dependencies]
+huggingface = ["huggingface-hub==2.8.0"]
+# The development tools, at one version everywhere: a repository's dev group names odcs-covenant[dev].
 dev = [
     "actionlint-py==1.7.12.25",
     "complexipy==9.0.0",
@@ -51,7 +53,7 @@ Repository = "https://github.com/jtouley/covenant"
 covenant = "covenant.cli:entry"
 
 [dependency-groups]
-dev = ["odcs-covenant[dev]", "sqlglot>=26"]
+dev = ["odcs-covenant[dev,huggingface]", "sqlglot>=26"]
 
 [tool.uv]
 required-version = ">=0.11.32"

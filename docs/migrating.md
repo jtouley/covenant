@@ -30,10 +30,10 @@ them. Do that on a copy before the pull request merges.
 
 ## Each repository
 
-**QuantFlux** first; it is the closest. covenant replaces its contract, generation, quality, guard, lake
-and build modules, about 4,800 lines. Its catalog files do not load yet: its adapter types (`massive`,
-`alpaca`, `fred`, `sec_dataset`, `https_json`) need registering with covenant, and fields covenant does not
-know move under `meta:`. covenant reads its load manifests, and its builds from before a build's
+**QuantFlux** first; it is the closest. covenant replaces its contract, generation, quality, guard, lake,
+backup and build modules, about 4,800 lines. Its catalog files stay as they are: its adapter types
+(`massive`, `alpaca`, `fred`, `sec_dataset`, `https_json`) are registered with covenant, and its own catalog
+fields are a `source_model`. covenant reads its load manifests, and its builds from before a build's
 id was a hash. The SEC documents and FRED series, which its own code reads and no contract does, keep manifests
 of their own (`AdapterType.manifest`).
 `quantflux_exec` is not touched.

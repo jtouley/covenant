@@ -459,6 +459,10 @@ class Table:
         _check_fields("the table", self.doc, required.table)
         for _, rule in self.rules():
             _check_fields(rule.name, rule.doc, required.rule)
+        for column in self.columns if self.is_raw else ():
+            for name in required.raw_column:
+                if column.custom(name) is None and not column.doc.get(name):
+                    raise ContractError(f"{column.name}: no {name}")
 
     def _check_one_table(self) -> None:
         names = {self.id, self.contract_id, self.path.name.removesuffix(".odcs.yaml")}

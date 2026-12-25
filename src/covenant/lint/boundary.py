@@ -32,17 +32,23 @@ ISSUES = "https://github.com/jtouley/covenant/issues"
 # The modules a repository may import. Anything else may change without notice.
 PUBLIC = {
     "covenant.contracts",
+    "covenant.files",
+    "covenant.generate",
+    "covenant.products",
     "covenant.project",
     "covenant.quality",
     "covenant.status",
+    "covenant.versions",
     "covenant.build.manifest",
     "covenant.build.release",
     "covenant.build.run",
     "covenant.lake.accept",
+    "covenant.lake.checkpoint",
     "covenant.lake.fetch",
     "covenant.lake.formats",
     "covenant.lake.ingest",
     "covenant.lake.landing",
+    "covenant.lake.remote",
     "covenant.lake.sources",
     "covenant.lake.store",
 }
