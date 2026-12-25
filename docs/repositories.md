@@ -59,7 +59,8 @@ repository that
 
 - imports a covenant module that isn't public (the list is in [`boundary.py`](../src/covenant/lint/boundary.py)), or patches
   one;
-- finds contract files, runs dbt, or defines a generic dbt test itself.
+- finds contract files, runs dbt, or defines a generic dbt test itself;
+- downloads files and fingerprints them itself, instead of naming them in a [catalog entry](sources.md).
 
 Where the work can't wait, `covenant.yaml` lists the file with the issue that will replace it:
 

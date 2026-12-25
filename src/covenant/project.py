@@ -140,7 +140,7 @@ class Remote(Strict):
         return self
 
 
-WorkaroundKind = Literal["internals", "patches", "contracts", "dbt", "rules"]
+WorkaroundKind = Literal["internals", "patches", "contracts", "dbt", "rules", "downloads"]
 WORKAROUND_KINDS: tuple[str, ...] = get_args(WorkaroundKind)
 
 

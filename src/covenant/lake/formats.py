@@ -16,14 +16,17 @@ objects stay JSON. Parquet has types, so its values are written as DuckDB writes
 The archive and page readers are ported from QuantFlux's dbt_raw.py and sec_datasets.py.
 """
 
+import csv
 import io
 import json
 import re
 import shutil
 import zipfile
+from collections import Counter
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import datetime
+from itertools import islice
 from pathlib import Path
 from typing import Any, Literal
 
@@ -272,14 +275,14 @@ def _unpack(raw: bytes, fmt: Format, member: str, target: Path) -> None:
         shutil.copyfileobj(src, out)
 
 
-def _scan(path: Path, fmt: Format, header: str = "true") -> str:
+def _scan(path: Path, fmt: Format) -> str:
     where = literal(str(path))
     if fmt.format == "parquet":
         return f"read_parquet({where})"
     mark = literal('"' if fmt.quoting else "")
     skip, encoding = (0, "utf-8") if fmt.rewritten else (fmt.skip_lines, fmt.encoding)
     return (
-        f"read_csv({where}, delim={literal(fmt.separator)}, header={header}, all_varchar=true, "
+        f"read_csv({where}, delim={literal(fmt.separator)}, header=true, all_varchar=true, "
         f"quote={mark}, escape={mark}, skip={skip}, "
         f"encoding={literal(encoding)}, null_padding=false, strict_mode=true)"
     )
@@ -287,6 +290,7 @@ def _scan(path: Path, fmt: Format, header: str = "true") -> str:
 
 def file_sql(con: duckdb.DuckDBPyConnection, path: Path, fmt: Format, wanted: Wanted) -> str:
     """A SELECT of each contracted column as text, over one extracted file."""
+    _one_column_each(path, fmt, wanted)
     scan = _scan(path, fmt)
     try:
         header = {row[0]: str(row[1]) for row in con.execute(f"DESCRIBE FROM {scan}").fetchall()}
@@ -309,6 +313,32 @@ def file_sql(con: duckdb.DuckDBPyConnection, path: Path, fmt: Format, wanted: Wa
             value = f"to_json({value})"
         columns.append(f"CAST({value} AS VARCHAR) AS {quote(name)}")
     return f"SELECT {', '.join(columns)} FROM {scan}"
+
+
+def _header(path: Path, fmt: Format) -> list[str]:
+    """The names a delimited file gives its columns, as sent; none where they do not parse, which
+    DuckDB then refuses in its own words."""
+    skip, encoding = (0, "utf-8") if fmt.rewritten else (fmt.skip_lines, fmt.encoding)
+    with path.open(encoding=encoding, errors="replace", newline="") as lines:
+        rows = csv.reader(
+            islice(lines, skip, None),
+            delimiter=fmt.separator,
+            quoting=csv.QUOTE_MINIMAL if fmt.quoting else csv.QUOTE_NONE,
+        )
+        try:
+            return next(rows, [])
+        except csv.Error:
+            return []
+
+
+def _one_column_each(path: Path, fmt: Format, wanted: Wanted) -> None:
+    """Refuse a header that gives a contracted field to two columns, in any case: DuckDB would
+    rename the second, and nothing says which one is meant. Parquet has one name a column."""
+    if fmt.format == "parquet":
+        return
+    named = Counter(name.strip("\ufeff ").casefold() for name in _header(path, fmt))
+    if twice := sorted(k for k in wanted.fields.values() if named[k.strip().casefold()] > 1):
+        raise Unreadable(f"{wanted.member} names a column twice: {', '.join(twice)}")
 
 
 def _first_line(exc: Exception) -> str:

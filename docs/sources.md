@@ -21,7 +21,7 @@ and `skip_lines` say how one is written. For a file that is not quite a table:
 | `row_count_line: 'Trailer record count ([0-9]+)'` | a line under the rows that counts them. A file with another count is refused |
 | `text_field: DESCRIPTION` | a delimiter inside unquoted free text. The surplus ones become spaces |
 
-The last two need `quoted: false`. The file in the lake stays as sent.
+The last two need `quoted: false`. The file in the lake stays as sent. A header that names a contracted field twice, in any case, is refused.
 
 ## Publishers' terms
 

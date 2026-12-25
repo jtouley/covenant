@@ -9,6 +9,7 @@ belongs in covenant, so this finds where one was started locally:
     contracts    finds contract files itself, instead of taking covenant's tables
     dbt          runs or imports dbt itself, instead of `covenant build`
     rules        defines a generic dbt test, instead of a rule type every contract could use
+    downloads    fetches files and fingerprints them itself, instead of a catalog entry
 
 A finding is excused only under `workarounds:` in covenant.yaml, by file, with the reason and the
 number of the issue in covenant that asks for the general form. One that excuses nothing is refused,
@@ -55,6 +56,7 @@ PUBLIC = {
 }
 _PACKAGES = {name.rpartition(".")[0] for name in PUBLIC}
 _CONTRACT_FILE = ".odcs.y"
+_HTTP_CLIENTS = {"aiohttp", "httpx", "requests", "urllib3", "urllib.request"}
 _GENERIC_TEST = re.compile(r"\{%-?\s*(?:test|data_test)\s+(\w+)")
 
 Finding = tuple[str, str]  # its kind, and what was found where
@@ -119,6 +121,8 @@ def in_python(text: str) -> Iterator[Finding]:
         elif module.split(".")[0] == "dbt":
             yield "dbt", f"line {line} imports {module}"
     yield from _patches(tree, {called for _, module, _, called in imports if _inside(module)})
+    if any(_is_client(module, name) for _, module, name, _ in imports):
+        yield from _fingerprints(tree)
     for line, said in _texts(tree):
         if _CONTRACT_FILE in said:
             yield "contracts", f"line {line} looks for contract files"
@@ -132,6 +136,24 @@ def _patches(tree: ast.AST, ours: set[str]) -> Iterator[Finding]:
     for line, target in _set_attributes(tree):
         if _root_name(target) in ours:
             yield "patches", f"line {line} sets an attribute on {ast.unparse(target)}"
+
+
+def _is_client(module: str, name: str | None) -> bool:
+    return bool({module, module.split(".")[0], f"{module}.{name}"} & _HTTP_CLIENTS)
+
+
+def _fingerprints(tree: ast.AST) -> Iterator[Finding]:
+    """Each use of hashlib, but for `sha256(text.encode())`: that is a key of its own making, and
+    not the bytes a publisher sent."""
+    lines = [
+        node.lineno
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and _root_name(node.func) == "hashlib"
+        and not (node.args and ast.unparse(node.args[0]).endswith(".encode()"))
+    ]
+    for line in sorted(lines):
+        yield "downloads", f"line {line} fingerprints what this file downloads"
 
 
 def in_sql(text: str) -> Iterator[Finding]:

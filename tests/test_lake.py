@@ -14,10 +14,12 @@ from conftest import client, columns, custom
 from covenant import status
 from covenant.adapters import periods
 from covenant.lake import fetch, ingest, sources, store
+from covenant.lake.accept import wanted
 from covenant.lake.checkpoint import Crawl, TimeUp
 from covenant.lake.fetch import FetchRefused, redact_url
 from covenant.lake.formats import Format
 from covenant.lake.landing import landings
+from covenant.lake.reading import batches
 from covenant.lake.sources import Asked, Request, context, load_catalog
 from covenant.lake.store import RawFetch, write_raw
 from covenant.lake.typed import typed
@@ -216,6 +218,9 @@ def test_a_load_keeps_the_bytes_and_lists_them(shop, no_pause) -> None:
     ("change", "said"),
     [
         (lambda b: b.replace(b"amount", b"total", 1), "lacks the field amount"),
+        (lambda b: b.replace(b"status", b"Amount ", 1), "names a column twice: amount"),
+        (lambda b: b.replace(b"status", b"status,amount", 1), "names a column twice: amount"),
+        (lambda b: b"x" * 200_000, "lacks the field"),
         (lambda b: b.splitlines()[0] + b"\n", "holds no rows"),
         (lambda b: b"<html>no</html>", "lacks the field"),
     ],
@@ -413,6 +418,17 @@ def test_a_judged_load_keeps_its_contract_or_is_refused(index, no_pause) -> None
     assert store.newest_per_period(ctx.lake, "shop-orders") == [older]
 
 
+def test_a_judged_load_finds_its_seed_where_dbt_does(index, no_pause) -> None:
+    transform = index.root / "transform"
+    (transform / "seeds/open_days.csv").rename(transform / "models/open_days.csv")
+    answers = client({"/index.csv": b"day,value\n2026-01-25,1\n"})
+    with pytest.raises(ingest.Refused, match="open_days_only cannot be asked"):
+        ingest.load(given(index), {"period": "snapshot"}, answers)
+    index.edit("transform/dbt_project.yml", lambda d: d.update({"seed-paths": ["models"]}))
+    with pytest.raises(ingest.Refused, match="it breaks its contract: orders.open_days_only"):
+        ingest.load(given(index), {"period": "snapshot"}, answers)
+
+
 def test_a_rule_one_load_cannot_answer_is_named(index, no_pause) -> None:
     elsewhere = "select count(*) from {object} where day in (select ordered_on from {int_orders})"
     index.edit(
@@ -499,6 +515,21 @@ def test_a_file_that_is_not_quite_a_table_is_put_in_order(shop, no_pause) -> Non
     ):
         with pytest.raises(ingest.Refused, match=why):
             ingest.load(ctx, SCOPE, client({PATH: raw}))
+
+
+def test_only_the_file_being_read_is_unpacked(shop, no_pause, tmp_path) -> None:
+    """Every quarter of one source, unpacked at once, took 14 GB of disk."""
+    ctx = given(as_format(shop, member="orders.csv", zip=True))
+    for month in ("2026-01", "2026-02", "2026-03"):
+        answers = client({f"/exports/orders-{month}.csv": zipped("orders.csv", shop.sample)})
+        ingest.load(ctx, {"period": month}, answers)
+    (table,), folder = ctx.tables, tmp_path / "unpacked"
+    folder.mkdir()
+    held = store.newest_per_period(ctx.lake, "shop-orders")
+    with duckdb.connect() as con:
+        read = batches(con, ctx.lake, ctx.source, held, wanted(table), folder)
+        there = [(batch.num_rows, len(list(folder.iterdir()))) for batch in read]
+    assert there == [(73, 1)] * 3 and list(folder.iterdir()) == []
 
 
 def test_one_table_means_one(shop, no_pause) -> None:

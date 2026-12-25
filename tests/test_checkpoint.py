@@ -7,6 +7,7 @@ From QuantFlux's test_checkpoint.py, ported from health-data-registry's.
 import hashlib
 import json
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -63,6 +64,12 @@ def test_a_saved_response_is_answered_from_disk_not_asked_again(tmp_path: Path) 
     resumed = crawl(tmp_path).wrap(again)
     assert [resumed(url).content for url in ("u1", "u2", "u3")] == [*got, b"u3"]
     assert (first.urls, again.urls) == (["u1", "u2"], ["u3"])
+
+
+def test_a_saved_response_comes_back_as_it_was(tmp_path: Path) -> None:
+    sent = replace(response("u"), last_modified=SAVED_AT)
+    crawl(tmp_path).wrap(Recording(lambda _url: sent))("u")
+    assert crawl(tmp_path).saved("u") == sent
 
 
 def test_the_bytes_are_saved_before_the_checkpoint_names_them(tmp_path: Path) -> None:

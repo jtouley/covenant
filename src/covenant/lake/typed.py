@@ -26,7 +26,7 @@ from covenant.lake.accept import wanted
 from covenant.lake.reading import batches, schema
 from covenant.lake.sources import Context
 from covenant.lake.store import Load, held_at
-from covenant.project import Project, Reference
+from covenant.project import Project, Reference, read_yaml
 from covenant.quality import TABLE, Check, checks, relation, relations
 from covenant.sqltext import literal, quote
 from covenant.staging import raw_relation
@@ -97,8 +97,10 @@ def _outcome(con: duckdb.DuckDBPyConnection, check: Check, known: dict[str, str]
 
 def _references(con: duckdb.DuckDBPyConnection, project: Project) -> None:
     """The project's reference seeds, such as a calendar, which its rules may read."""
+    folders = (read_yaml(project.dbt_dir / "dbt_project.yml") or {}).get("seed-paths", ["seeds"])
     for ref in project.config.references.values():
-        found = sorted((project.root / project.config.dbt / "seeds").rglob(f"{ref.model}.csv"))
+        named = f"{ref.model}.csv"
+        found = sorted(f for folder in folders for f in (project.dbt_dir / folder).rglob(named))
         if found:
             name = f"{quote(ref.schema_)}.{quote(ref.model)}"
             con.execute(f"create schema if not exists {quote(ref.schema_)}")

@@ -10,6 +10,7 @@ from covenant.lint import boundary
 
 ALLOWED = '''
 """Reads contracts/orders.odcs.yaml with dbt, says this docstring."""
+import httpx
 from covenant import __version__
 from covenant.lake import store
 from covenant.lake.sources import AdapterType, register
@@ -23,6 +24,8 @@ class Mine:
 
 mine = Mine()
 mine.kind = __version__
+key = hashlib.sha256(question.encode())
+answer = httpx.get(url)
 '''
 
 FOUND = [
@@ -39,6 +42,8 @@ FOUND = [
     ("subprocess.run(['dbt', 'build'])", "dbt", "names the dbt command"),
     ("run([sys.executable, '-m', 'dbt.cli.main', 'build'])", "dbt", "names the dbt command"),
     ("from dbt.cli.main import dbtRunner", "dbt", "imports dbt.cli.main"),
+    ("import httpx\nhashlib.sha256(got.content)", "downloads", "line 2 fingerprints"),
+    ("from urllib import request\nhashlib.sha256()", "downloads", "line 2 fingerprints"),
 ]
 
 
