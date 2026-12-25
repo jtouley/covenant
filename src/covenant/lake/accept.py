@@ -54,7 +54,7 @@ def _rows(context: Context, fmt: Format, fetches: list[RawFetch]) -> int:
     return total
 
 
-def _check_drop(context: Context, period: str, records: int) -> None:
+def check_drop(context: Context, period: str, records: int) -> None:
     held = {e.period: e for e in store.newest_per_period(context.lake, context.source.id)}
     before = held[period].records if period in held else None
     if before and records < before * context.ingest.row_drop_refuse_fraction:
@@ -70,7 +70,20 @@ def accept_load(context: Context, scope: Scope, data: list[RawFetch], fmt: Forma
         raise ValueError(f"no raw contract reads {context.source.id}, so nothing can check it")
     records = _rows(context, fmt, data)
     if "accept_drop" not in scope:
-        _check_drop(context, scope["period"], records)
+        check_drop(context, scope["period"], records)
+    members = member_sizes(data[0].content) if fmt.zip else {}
+    return save_load(context, scope["period"], data, records=records, members=members)
+
+
+def save_load(
+    context: Context,
+    period: str,
+    data: list[RawFetch],
+    *,
+    records: int | None = None,
+    members: dict[str, int] | None = None,
+) -> Load:
+    """Write the manifest of a load that passed its adapter type's own checks."""
     payloads = tuple(
         RawPayload(source_url=f.url, retrieved_at=f.retrieved_at, raw_sha256=f.sha256) for f in data
     )
@@ -81,10 +94,10 @@ def accept_load(context: Context, scope: Scope, data: list[RawFetch], fmt: Forma
         source_url=first.source_url,
         retrieved_at=first.retrieved_at,
         raw_sha256=first.raw_sha256,
-        period=scope["period"],
+        period=period,
         dataset_version=store.new_version(first.retrieved_at),
-        pages=payloads if len(payloads) > 1 else (),
+        pages=() if members else payloads,
         records=records,
-        members=member_sizes(data[0].content) if fmt.zip else {},
+        members=members or {},
     )
     return store.save_manifest(context.lake, context.source.id, entry)

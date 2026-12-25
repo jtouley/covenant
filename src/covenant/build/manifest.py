@@ -9,8 +9,9 @@ canonical JSON):
     files             path -> sha256 of covenant.yaml, every file of the dbt
                       project, and the folders named under build.pinned
     code              the project's git commit, a hash of any uncommitted change,
-                      its uv.lock's hash, and the hash of the installed covenant
-                      package. With no git checkout the first two are null
+                      its uv.lock's hash, the hash of the installed covenant
+                      package, and of each package named under `adapters`, which
+                      is code that runs. With no git checkout the first two are null
     engines           Python, dbt-core, dbt-duckdb and DuckDB versions
 
 No clock, host, path or random value is in it, so the same inputs give the same
@@ -24,12 +25,11 @@ of coffee-data-tracker's quality.table_hash, which needs no sort of millions of 
 import hashlib
 import json
 import platform
-from collections.abc import Callable, Mapping
-from importlib import metadata
+from collections.abc import Callable, Mapping, Sequence
+from importlib import import_module, metadata
 from pathlib import Path
 from typing import Any
 
-import covenant
 from covenant.contracts import read_contract
 from covenant.project import Project
 from covenant.sqltext import quote
@@ -125,17 +125,32 @@ def _git_state(root: Path, git: Callable[..., bytes]) -> tuple[str | None, str |
     return head, digest.hexdigest()
 
 
-def code_state(root: Path | None, *, git: Callable[..., bytes]) -> dict[str, Any]:
+def package_hash(module: str) -> str:
+    """The hash of the installed package a module belongs to, whatever git says."""
+    found = import_module(module.partition(".")[0])
+    if found.__file__ is None:
+        raise BuildManifestError(f"{module} is in no package that can be hashed")
+    path = Path(found.__file__).resolve()
+    if path.name != "__init__.py":
+        return sha256_file(path)
+    return hashlib.sha256(canonical(tree_files(path.parent))).hexdigest()
+
+
+def code_state(
+    root: Path | None, *, git: Callable[..., bytes], adapters: Sequence[str] = ()
+) -> dict[str, Any]:
     """The code a build ran. `git(root, *args)` returns git's output and raises on
     failure. A null commit means there was no git checkout to read."""
     commit, uncommitted = _git_state(root, git) if root else (None, None)
     lock = root / "uv.lock" if root else None
-    package = tree_files(Path(covenant.__file__).resolve().parent)
     return {
         "commit": commit,
         "uncommitted_sha256": uncommitted,
         "uv_lock_sha256": sha256_file(lock) if lock and lock.is_file() else None,
-        "package_sha256": hashlib.sha256(canonical(package)).hexdigest(),
+        "package_sha256": package_hash("covenant"),
+        "adapters_sha256": {
+            name: package_hash(name) for name in sorted({m.partition(".")[0] for m in adapters})
+        },
     }
 
 

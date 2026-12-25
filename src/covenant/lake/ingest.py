@@ -33,7 +33,7 @@ from covenant.lake import fetch, store
 from covenant.lake.checkpoint import Crawl, TimeUp, fingerprint
 from covenant.lake.landing import Landing
 from covenant.lake.sources import Asked, Context, Scope, adapter_type
-from covenant.lake.store import Load, RawFetch, verify_raw, write_raw
+from covenant.lake.store import Accepted, Load, RawFetch, verify_raw, write_raw
 from covenant.project import Crawl as CrawlConfig
 
 
@@ -43,7 +43,7 @@ class Refused(ValueError):
 
 def load(
     context: Context, scope: Scope, client: httpx.Client, *, started: float | None = None
-) -> Load:
+) -> Accepted:
     """Fetch one load, save it, check it, and write its manifest if it passes."""
     lake, source, crawling = context.lake, context.source, context.ingest.crawl
     kind = adapter_type(source)
@@ -91,7 +91,7 @@ def _interrupted(landing: Landing, exc: BaseException) -> None:
     landing.save(problem=f"interrupted: {str(exc) or type(exc).__name__}")
 
 
-def _accept(context: Context, landing: Landing, fetches: list[RawFetch]) -> Load:
+def _accept(context: Context, landing: Landing, fetches: list[RawFetch]) -> Accepted:
     expected = landing.doc["expected"]
     if expected is not None and len(fetches) != expected:
         raise ValueError(f"expected {expected} responses, got {len(fetches)}")
@@ -100,7 +100,7 @@ def _accept(context: Context, landing: Landing, fetches: list[RawFetch]) -> Load
     return manifest
 
 
-def reparse(context: Context, name: str, accept_drop: str | None = None) -> Load:
+def reparse(context: Context, name: str, accept_drop: str | None = None) -> Accepted:
     """Check a landed load again from its saved bytes and accept it if it now
     passes. No network. The manifest is dated by when the bytes were fetched,
     so an old load never becomes the newest of its period. `accept_drop` is the
@@ -129,8 +129,10 @@ def reparse(context: Context, name: str, accept_drop: str | None = None) -> Load
 
 
 def with_retries(
-    crawling: CrawlConfig, run: Callable[[], Load], sleep: Callable[[float], None] = time.sleep
-) -> Load:
+    crawling: CrawlConfig,
+    run: Callable[[], Accepted],
+    sleep: Callable[[float], None] = time.sleep,
+) -> Accepted:
     """`run`, tried again after each configured wait when a request failed in a
     way that may pass. The load goes on from its checkpoint each time."""
     waits = list(crawling.retry_waits_s)
@@ -184,13 +186,16 @@ def run(context: Context, asked: Asked, client: httpx.Client) -> int:
     return refused
 
 
-def summary(manifest: Load) -> str:
-    """One line a load: what it is and how much, never the data."""
-    kept = manifest.model_dump(mode="json", exclude={"pages", "members"})
-    return json.dumps(kept | {"responses": len(manifest.payloads)}, sort_keys=True)
+def summary(manifest: Accepted) -> str:
+    """One line a load: what it is and how much, never the data. Lists are left out."""
+    kept = manifest.model_dump(mode="json", exclude_defaults=True)
+    kept = {name: value for name, value in kept.items() if not isinstance(value, list | dict)}
+    if isinstance(manifest, Load):
+        kept["responses"] = len(manifest.payloads)
+    return json.dumps(kept, sort_keys=True)
 
 
-def load_file(context: Context, period: str, path: Path) -> Load:
+def load_file(context: Context, period: str, path: Path) -> Accepted:
     """A file already on this machine, landed and checked as a download of its period would be:
     one fetched by hand, where the publisher has no address a program can use."""
     source, kind = context.source, adapter_type(context.source)

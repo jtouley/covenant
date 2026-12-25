@@ -632,6 +632,19 @@ def _check_models(tables: Iterable[Table]) -> None:
             raise ContractError(f"{table.id} and {other} are both the model {table.model_name}")
 
 
+def stale(built: Mapping[str, str], needed: Iterable[Table]) -> list[str]:
+    """Each table a build made under a contract version that no longer describes its rows.
+
+    Only a change to metadata takes a patch bump (change_classes.yaml, held by `covenant
+    versions`), so a build made under another major or minor version, or before the contract
+    existed, has to be made again."""
+    return [
+        f"{t.id} {built.get(t.id, 'none')} is now {t.version}"
+        for t in needed
+        if built.get(t.id, "").split(".")[:2] != t.version.split(".")[:2]
+    ]
+
+
 def raw_sources(tables: Tables) -> list[str]:
     return sorted({t.custom("catalogSource") for t in tables.values() if t.reads_text})
 

@@ -27,7 +27,7 @@ from typing import Annotated, Any, Literal
 from pydantic import Field, HttpUrl, SerializeAsAny, WithJsonSchema, model_validator
 
 from covenant.contracts import Table, Tables
-from covenant.lake.store import Load, RawFetch
+from covenant.lake.store import Accepted, Load, RawFetch
 from covenant.project import Ingest, Project, Strict, read_yaml
 
 BUILT_IN = ("covenant.adapters.file", "covenant.adapters.json_api")
@@ -88,12 +88,12 @@ class AdapterType:
 
     name: str
     config_model: type[Strict]
-    # The loads a run is asked for, as scopes. Each holds at least a period.
+    # The loads a run is asked for, as scopes. Each holds at least a period, if a build reads it.
     jobs: Callable[[Context, Asked], list[Scope]]
     # Fetch every response of one load. Reads a page only to find the next.
     pages: Callable[[Context, Scope, Get], list[RawFetch]]
     # Check one load's saved responses, then write its manifest (accept.accept_load does both).
-    accept: Callable[[Context, Scope, list[RawFetch]], Load]
+    accept: Callable[[Context, Scope, list[RawFetch]], Accepted]
     # Headers and keys, from the environment. Refuses a missing required one.
     request: Callable[[Context], Request]
     # How many responses one load is, where that is known before the first.
@@ -102,6 +102,13 @@ class AdapterType:
     missing: Callable[[Context, date], list[str]] = _nothing_missing
     # The periods the publisher's index lists, where the type has one.
     listing: Callable[[Context, Get], list[str]] | None = None
+    # What an accepted load writes. Only a Load is read by a build; another class is for a
+    # source the project reads with its own code.
+    manifest: type[Accepted] = Load
+
+    @property
+    def read_by_builds(self) -> bool:
+        return issubclass(self.manifest, Load)
 
 
 TYPES: dict[str, AdapterType] = {}

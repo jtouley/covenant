@@ -58,7 +58,10 @@ from covenant.quality import (
 )
 from covenant.versions import git
 
-BUILD_ID = r"^build-[0-9a-f]{64}$"
+PINNED_ID = r"build-[0-9a-f]{64}"
+# A build made before its id was the hash of its pin is named by its time and a random suffix.
+# It is still read, compared and served again.
+BUILD_ID = rf"^([0-9]{{8}}T[0-9]{{6}}Z-[0-9a-f]{{12}}|{PINNED_ID})$"
 
 
 class BuildFailed(RuntimeError):
@@ -82,9 +85,10 @@ class BuildManifest(BaseModel):
     contracts: dict[str, str]
     inputs: dict[str, list[Load]]
     warehouse_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
-    quality: tuple[QualityResult, ...]
-    pinned: dict[str, Any]
-    outputs: dict[str, Any]
+    quality: tuple[QualityResult, ...] = ()
+    # Absent from builds made before the id was the hash of the pin.
+    pinned: dict[str, Any] | None = None
+    outputs: dict[str, Any] | None = None
 
     def quality_for(self, contract_ids: set[str]) -> list[QualityResult]:
         """The rules of these tables that did not pass in this build."""
@@ -209,7 +213,9 @@ def _run(directory: Path, given: _Inputs) -> BuildManifest:
         ),
     )
     warehouse.chmod(0o444)
-    (directory / "manifest.json").write_text(manifest.model_dump_json(indent=2))
+    (directory / "manifest.json").write_text(
+        manifest.model_dump_json(indent=2, exclude_defaults=True)
+    )
     return manifest
 
 
@@ -220,7 +226,8 @@ def _reuse(lake: Path, build_id: str) -> BuildManifest:
     warehouse = lake / "builds" / build_id / "warehouse.duckdb"
     found = build_manifest.output_digest(warehouse, build_id=build_id)
     if (
-        found["sha256"] != manifest.outputs["sha256"]
+        manifest.outputs is None
+        or found["sha256"] != manifest.outputs["sha256"]
         or file_sha256(warehouse) != manifest.warehouse_sha256
     ):
         raise BuildFailed(
@@ -316,7 +323,7 @@ def build(
     """
     lake, tables = lake or project.lake(), _checked(project)
     inputs = pin_inputs(project, tables, lake)
-    code = build_manifest.code_state(project.root, git=git)
+    code = build_manifest.code_state(project.root, git=git, adapters=project.config.adapters)
     if code["commit"] is None:
         print("WARNING: no git checkout, so the build records no commit", file=sys.stderr)
     pinned = build_manifest.pin(project, inputs, code=code)
@@ -349,7 +356,9 @@ def read_manifest(lake: Path, build_id: str) -> BuildManifest:
     manifest = BuildManifest.model_validate_json(path.read_bytes())
     if manifest.build_id != build_id:
         raise ValueError(f"the manifest in builds/{build_id} names another build")
-    if build_manifest.build_id_of(manifest.pinned) != build_id:
+    if re.fullmatch(PINNED_ID, build_id) and (
+        manifest.pinned is None or build_manifest.build_id_of(manifest.pinned) != build_id
+    ):
         raise ValueError(
             f"{build_id} is not the hash of what its manifest says it read, so "
             "the manifest was changed after it was written"
@@ -383,19 +392,30 @@ def rollback(lake: Path, build_id: str, reason: str) -> BuildManifest:
 
 
 def _side(tables: Tables, lake: Path, build_id: str) -> dict[str, Any]:
-    """One build as release.diff reads it."""
+    """One build as release.diff reads it. A build from before digests were recorded has its
+    warehouse digested now."""
     manifest = read_manifest(lake, build_id)
-    # A table's contract is the file it is in now, whose hash each build pinned.
-    pinned = manifest.pinned["contracts"]
-    files = {t.id: pinned.get(t.relative_path, {}).get("sha256") for t in tables.values()}
+    # A table's contract is the file it is in now, whose hash each build pinned: by its path, or
+    # in a build made before covenant by the contract's id.
+    pinned = (manifest.pinned or {}).get("contracts") or {}
+    files = {
+        t.id: (pinned.get(t.relative_path) or pinned.get(t.id) or {}).get("sha256")
+        for t in tables.values()
+    }
+    outputs = manifest.outputs or build_manifest.output_digest(
+        lake / "builds" / build_id / "warehouse.duckdb", build_id=build_id
+    )
     return {
         "build_id": build_id,
         "contracts": {
             table: {"version": version, "sha256": files.get(table)}
             for table, version in manifest.contracts.items()
         },
-        "inputs": manifest.pinned["inputs"],
-        "tables": manifest.outputs["tables"],
+        "inputs": {
+            source: [entry.model_dump(mode="json") for entry in entries]
+            for source, entries in manifest.inputs.items()
+        },
+        "tables": outputs["tables"],
     }
 
 

@@ -60,7 +60,7 @@ def _check(args: argparse.Namespace) -> int:
     from covenant import environment, skills_sync
     from covenant.contracts import load_tables
     from covenant.generate import generate, sync
-    from covenant.lake.sources import load_catalog
+    from covenant.lake.sources import adapter_type, load_catalog
     from covenant.products import load_products
 
     project = _project(args)
@@ -73,7 +73,13 @@ def _check(args: argparse.Namespace) -> int:
         catalog = load_catalog(project)
         wanted = {t.custom("catalogSource") for t in tables.values() if t.reads_text}
         problems += [f"no catalog source is named {name}" for name in sorted(wanted - set(catalog))]
-        problems += [f"no raw contract reads {name}" for name in sorted(set(catalog) - wanted)]
+        excused = set(project.config.uncontracted_sources)
+        idle = {name for name in catalog if adapter_type(catalog[name]).read_by_builds} - wanted
+        problems += [f"no raw contract reads {name}" for name in sorted(idle - excused)]
+        problems += [
+            f"uncontracted_sources excuses {name}, which needs no excuse"
+            for name in sorted(excused - idle)
+        ]
     if (project.root / skills_sync.TARGET / "SOURCE.md").is_file():
         stale = skills_sync.sync(project, write=False)
         problems += [f"{name} is out of date; run covenant skills --write" for name in stale]
@@ -107,7 +113,7 @@ def _ingest(args: argparse.Namespace) -> int:
 
     from covenant.contracts import load_tables
     from covenant.lake import ingest, store
-    from covenant.lake.sources import Asked, context, load_catalog
+    from covenant.lake.sources import Asked, adapter_type, context, load_catalog
 
     project = _project(args)
     catalog = load_catalog(project)
@@ -117,7 +123,8 @@ def _ingest(args: argparse.Namespace) -> int:
     if args.reject or args.restore:
         action = "reject" if args.reject else "restore"
         version, reason = args.reject or args.restore, args.reason or ""
-        entry = store.decide(given.lake, args.source, version, action, reason)
+        model = adapter_type(given.source).manifest
+        entry = store.decide(given.lake, args.source, version, action, reason, model)
         print(json.dumps(entry, sort_keys=True))
         return 0
     if args.reparse:

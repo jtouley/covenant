@@ -54,3 +54,15 @@ def test_a_file_by_hand_then_status(shop, capsys) -> None:
 
 def test_a_project_that_runs_dbt_itself_is_judged_by_the_gate(shop, tmp_path, capsys) -> None:
     assert run(shop, "gate", "--target", str(tmp_path / "none")) == 1
+
+
+def test_a_source_no_contract_reads_yet_needs_a_reason(shop, capsys) -> None:
+    text = (shop.root / "catalog/shop-orders.yaml").read_text()
+    shop.write("catalog/later.yaml", text.replace("id: shop-orders", "id: later"))
+    assert run(shop, "check") == 1 and "no raw contract reads later" in str(capsys.readouterr())
+    excuse = {"later": "its contract is still being written"}
+    shop.edit("covenant.yaml", lambda d: d.update(uncontracted_sources=excuse))
+    assert run(shop, "check") == 0
+    excuse["shop-orders"] = "this one has a contract already"
+    shop.edit("covenant.yaml", lambda d: d.update(uncontracted_sources=excuse))
+    assert run(shop, "check") == 1 and "excuses shop-orders" in str(capsys.readouterr())

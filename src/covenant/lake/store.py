@@ -33,15 +33,22 @@ class RawPayload(BaseModel):
     raw_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
 
 
-class Load(RawPayload):
+class Accepted(RawPayload):
+    """What any accepted load's manifest names. A project whose own code reads a source, and no
+    contract does, may add fields of its own here and name the class as its adapter type's
+    `manifest`; only a Load is read by a build."""
+
+    dataset_version: str = Field(pattern=VERSION_PATTERN)
+
+
+class Load(Accepted):
     """An accepted load: one period of one source, as one or more raw responses.
 
-    The payload fields are the first response's. `pages` lists every response in order when
-    there are several.
+    The payload fields are the first response's. `pages` lists every response in order; an
+    archive, which is one response, lists its `members` instead.
     """
 
     period: str = Field(pattern=r"^[0-9A-Za-z._-]{1,64}$")
-    dataset_version: str = Field(pattern=VERSION_PATTERN)
     pages: tuple[RawPayload, ...] = ()
     # Rows over the source's tables, and bytes of each file of an archive.
     records: int | None = Field(default=None, ge=0)
@@ -133,16 +140,17 @@ def new_version(retrieved_at: datetime) -> str:
     return f"{retrieved_at.astimezone(UTC):%Y%m%d%H%M%S%f}-{uuid4().hex}"
 
 
-def save_manifest(root: Path, source_id: str, entry: Load) -> Load:
-    """Publish an accepted load's manifest. Only this makes a load readable."""
+def save_manifest[M: Accepted](root: Path, source_id: str, entry: M) -> M:
+    """Publish an accepted load's manifest. Only this makes a load readable. A field left at its
+    default is not written, so a manifest says nothing its load does not."""
     version = entry.dataset_version
     path = root / "manifests" / source_id / f"{version}.json"
-    publish(path, entry.model_dump_json().encode())
+    publish(path, entry.model_dump_json(exclude_defaults=True).encode())
     return entry
 
 
-def _read_manifest(path: Path) -> Load:
-    entry = Load.model_validate_json(path.read_bytes())
+def _read_manifest[M: Accepted](path: Path, model: type[M]) -> M:
+    entry = model.model_validate_json(path.read_bytes())
     if entry.dataset_version != path.stem:
         raise ValueError("Manifest version does not match its filename")
     return entry
@@ -168,12 +176,13 @@ def decide(
     version: str,
     action: str,
     reason: str,
+    model: type[Accepted] = Load,
 ) -> dict[str, str]:
     """Record the owner's decision to set a file aside, or to take that back.
     The log is only added to, and the file and its manifest stay as they were."""
     if not reason.strip():
         raise ValueError("Say why with --reason")
-    manifest_by_version(root, source_id, version)
+    manifest_by_version(root, source_id, version, model)
     if (version in rejected(root, source_id)) == (action == "reject"):
         state = "already" if action == "reject" else "not"
         raise ValueError(f"{version} is {state} set aside")
@@ -193,14 +202,16 @@ def decide(
     return entry
 
 
-def manifests(root: Path, source_id: str, *, newest_first: bool = False) -> Iterator[Load]:
+def manifests[M: Accepted](
+    root: Path, source_id: str, model: type[M] = Load, *, newest_first: bool = False
+) -> Iterator[M]:
     """Every accepted manifest of a source that was not set aside, oldest first
     unless asked otherwise."""
     paths = (root / "manifests" / source_id).glob("*.json")
     aside = rejected(root, source_id)
     for path in sorted(paths, reverse=newest_first):
         if path.stem not in aside:
-            yield _read_manifest(path)
+            yield _read_manifest(path, model)
 
 
 def newest_per_period(root: Path, source_id: str) -> list[Load]:
@@ -209,13 +220,15 @@ def newest_per_period(root: Path, source_id: str) -> list[Load]:
     return [newest[period] for period in sorted(newest)]
 
 
-def manifest_by_version(root: Path, source_id: str, dataset_version: str) -> Load:
+def manifest_by_version[M: Accepted](
+    root: Path, source_id: str, dataset_version: str, model: type[M] = Load
+) -> M:
     if not re.fullmatch(VERSION_PATTERN, dataset_version):
         raise ValueError("Not a dataset version")
     path = root / "manifests" / source_id / f"{dataset_version}.json"
     if not path.is_file():
         raise ValueError(f"{source_id} has no dataset version {dataset_version}")
-    return _read_manifest(path)
+    return _read_manifest(path, model)
 
 
 def read_raw(root: Path, sha256: str) -> bytes:

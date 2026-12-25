@@ -131,6 +131,8 @@ class Config(Strict):
     sql_functions: list[str] = []
     # Severity of the generated check that a column holds only its enum's values.
     enum_severity: Literal["error", "warning"] = "warning"
+    # A catalog source that no contract reads for now, and why. One that is read is refused.
+    uncontracted_sources: dict[str, Annotated[str, Field(min_length=10)]] = {}
     # Modules that register this project's own adapter types when imported.
     adapters: list[str] = []
     ingest: Ingest = Ingest()

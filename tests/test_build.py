@@ -3,6 +3,7 @@ build. The gate's own cases, on run records made by hand, are at the end."""
 
 import json
 import shutil
+import sys
 from datetime import UTC, datetime
 
 import duckdb
@@ -151,6 +152,51 @@ def test_a_new_file_is_served_and_a_rollback_takes_it_back(built) -> None:
         run.build(built.project)
     actions = [e["action"] for e in release.serving_log(lake / "builds")]
     assert actions == ["serve", "serve", "rollback", "hold"]
+
+
+OLD = "20260101T000000Z-0123456789ab"
+
+
+def test_a_build_from_before_ids_were_hashes_is_still_read_compared_and_served(built) -> None:
+    lake, now = built.project.lake(), served(built)
+    builds = lake / "builds"
+    shutil.copytree(builds / now, builds / OLD)
+    path = builds / OLD / "manifest.json"
+    doc = json.loads(path.read_text()) | {"build_id": OLD}
+    for name in ("pinned", "outputs", "quality"):
+        doc.pop(name)
+    path.chmod(0o644)
+    path.write_text(json.dumps(doc))
+    changes = run.build_diff(built.project, built.tables, lake, OLD, now)
+    assert changes["inputs"] == {} and not changes["contracts"]["changed"]
+    assert changes["tables"] and all(table["same"] for table in changes["tables"].values())
+    run.rollback(lake, OLD, "compare with the old way")
+    assert run.latest_build(lake)[0].build_id == served(built) == OLD
+    # Its name proves nothing, so a build named by a hash still has to match it.
+    path = builds / now / "manifest.json"
+    path.chmod(0o644)
+    path.write_text(json.dumps(json.loads(path.read_text()) | {"pinned": None}))
+    with pytest.raises(ValueError, match="is not the hash"):
+        run.read_manifest(lake, now)
+
+
+def test_a_projects_own_adapter_code_is_part_of_what_a_build_ran(tmp_path, monkeypatch) -> None:
+    from covenant.build.manifest import code_state
+
+    def state():
+        monkeypatch.delitem(sys.modules, "shop_adapters", raising=False)
+        found = code_state(None, git=None, adapters=["shop_adapters.vendor"])
+        return found["adapters_sha256"]["shop_adapters"]
+
+    monkeypatch.syspath_prepend(tmp_path)
+    package = tmp_path / "shop_adapters"
+    package.mkdir()
+    (package / "__init__.py").write_text("")
+    (package / "vendor.py").write_text("LIMIT = 1")
+    first = state()
+    assert state() == first
+    (package / "vendor.py").write_text("LIMIT = 2")
+    assert state() != first
 
 
 def test_a_mart_that_lost_days_is_held_until_the_owner_says_why(built) -> None:

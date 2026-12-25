@@ -31,8 +31,9 @@ them. Do that on a copy before the pull request merges.
 **QuantFlux** first; it is the closest. covenant replaces its contract, generation, quality, guard, lake
 and build modules, about 4,800 lines. Its catalog files do not load yet: its adapter types (`massive`,
 `alpaca`, `fred`, `sec_dataset`, `https_json`) need registering with covenant, and fields covenant does not
-know move under `meta:`. covenant reads its existing load manifests. Whether it can read its existing build
-manifests is untested, so keep the old lake until the first covenant build is served.
+know move under `meta:`. covenant reads its load manifests, and its builds from before a build's
+id was a hash. The SEC documents and FRED series, which its own code reads and no contract does, keep manifests
+of their own (`AdapterType.manifest`).
 `quantflux_exec` is not touched.
 
 **wine-registry** and **coffee-data-tracker** load their own files, so they take contracts, generation,

@@ -106,7 +106,8 @@ A value outside a column's `enum` only warns by default, because publishers add 
 
 Two kinds of source are built in: `file` (CSV, TSV, JSON, JSON lines, Parquet, zipped or not, by period
 or from an index page) and `json_api` (paged by link, cursor or offset). Register your own by listing
-its module under `adapters:` in `covenant.yaml`. API keys are named in the catalog and read from the
+its module under `adapters:` in `covenant.yaml`. A type may name a manifest class of its own, for a source your
+code reads and no contract does. API keys are named in the catalog and read from the
 environment; they are never written to the lake, the logs or an error.
 
 ## Limits

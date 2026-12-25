@@ -419,3 +419,75 @@ source: {format: csv}
         shop.write("catalog/shop-orders.yaml", bad)
         with pytest.raises(ValueError, match=said):
             load_catalog(shop.project)
+
+
+# ------------------------------------------ a source the project reads by itself
+
+
+class Letter(store.Accepted):
+    """A manifest of the project's own: a letter has a writer and no period."""
+
+    writer: str
+    copies: tuple[str, ...] = ()
+
+
+@pytest.fixture
+def letters(shop, monkeypatch):
+    """A second source, read by no contract, of an adapter type the project registers."""
+    from covenant.lake import sources
+    from covenant.project import Strict
+
+    def accept(ctx, scope, fetches):
+        if not fetches[0].content.startswith(b"Dear"):
+            raise ValueError("not a letter")
+        entry = Letter(
+            source_url=fetches[0].url,
+            retrieved_at=fetches[0].retrieved_at,
+            raw_sha256=fetches[0].sha256,
+            dataset_version=store.new_version(fetches[0].retrieved_at),
+            **scope,
+        )
+        return store.save_manifest(ctx.lake, ctx.source.id, entry)
+
+    kind = sources.AdapterType(
+        name="letter",
+        config_model=Strict,
+        jobs=lambda ctx, asked: [{"writer": name} for name in asked.items],
+        pages=lambda ctx, scope, get: [get(f"https://example.com/{scope['writer']}")],
+        accept=accept,
+        request=lambda ctx: Request(headers={}),
+        expected=lambda source: 1,
+        manifest=Letter,
+    )
+    monkeypatch.setitem(sources.TYPES, "letter", kind)
+    entry = "{id: letters, title: Letters, adapter: letter, endpoint_template: https://example.com}"
+    shop.write("catalog/letters.yaml", entry)
+    return shop
+
+
+def test_a_projects_own_manifest_is_saved_read_and_set_aside(letters, no_pause) -> None:
+    from covenant import cli, status
+
+    ctx = given(letters, "letters")
+    entry = ingest.load(ctx, {"writer": "ann"}, client({"/ann": b"Dear Bob"}))
+    assert isinstance(entry, Letter)
+    assert list(store.manifests(ctx.lake, "letters", Letter)) == [entry]
+    assert store.manifest_by_version(ctx.lake, "letters", entry.dataset_version, Letter) == entry
+    with pytest.raises(ingest.Refused, match="not a letter"):
+        ingest.load(ctx, {"writer": "eve"}, client({"/eve": b"<html>"}))
+    said = "\n".join(status.lines(letters.project, date(2026, 2, 1)))
+    assert "letters: 1 load(s) held" in said and "eve: not a letter" in said
+    # No contract reads it and none could, so the check does not ask for one.
+    assert cli.main(["--root", str(letters.root), "check"]) == 0
+    why = ["--reason", "a forgery"]
+    argv = ["--root", str(letters.root), "ingest", "letters", "--reject", entry.dataset_version]
+    assert cli.main([*argv, *why]) == 0
+    assert list(store.manifests(ctx.lake, "letters", Letter)) == []
+
+
+def test_a_manifest_says_nothing_its_load_does_not(shop, no_pause) -> None:
+    ctx = given(shop)
+    entry = ingest.load(ctx, SCOPE, client({PATH: shop.sample}))
+    (path,) = (ctx.lake / "manifests/shop-orders").glob("*.json")
+    assert "members" not in json.loads(path.read_text())
+    assert store.newest_per_period(ctx.lake, "shop-orders") == [entry]
