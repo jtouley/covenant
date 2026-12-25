@@ -23,6 +23,8 @@ def with_query(shop, query):
         "select count(*) from f where n < (select median(n) from f)",
         "select count(*) from {object} as o where not exists "
         "(select 1 from int_orders as i where i.order_id = o.order_id)",
+        "select count(*) from {object} where list_sum([amount, 1]) > 100 "
+        "or len(list_filter([status], lambda s: regexp_matches(s, '[0-9]{1,2}'))) > 0",
     ],
 )
 def test_a_read_of_declared_columns_passes(shop, query) -> None:
@@ -45,6 +47,12 @@ def test_a_read_of_declared_columns_passes(shop, query) -> None:
         ("INSTALL httpfs -- {object}", "not one SELECT"),
         ("delete from {object}", "not one SELECT"),
         ("select count(nope) from {object}", "nope"),
+        ("select count(list_filter([status], lambda s: getenv(s) = '')) from {object}", "getenv"),
+        ("select count(list_filter([status], lambda s: nope = s)) from {object}", "nope"),
+        (
+            "select count(list_filter([1], lambda x: exists (from read_text('/x')))) from {object}",
+            "table function",
+        ),
         ("select max(amount) from {object}", "no number for a table with no rows"),
         ("select count(*) from {object} where '{{ x }}' = ''", "template"),
     ],

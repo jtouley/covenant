@@ -33,6 +33,7 @@ FUNCTIONS = frozenset(
     "rank dense_rank percent_rank ntile lag lead first_value last_value "
     # lists and objects
     "list_has_all list_has_any list_contains list_distinct list_sort list_aggregate "
+    "list_count list_sum list_min list_max list_avg list_unique list_filter list_transform "
     "len array_length struct_extract list_value json_extract json_extract_string "
     "json_valid json_array_length json_type unnest "
     # numbers
@@ -55,9 +56,10 @@ FUNCTIONS = frozenset(
 UNSTABLE = frozenset("current_date any_value first last arg_max arg_min mode".split())
 # DuckDB reads these, written with no brackets, as columns and only then as the clock.
 CLOCK = frozenset("current_date current_time current_timestamp localtime localtimestamp".split())
+# A LAMBDA is what list_filter runs on each value. Its body is held to all of this too.
 CLASSES = frozenset(
     "CONSTANT COLUMN_REF FUNCTION WINDOW SUBQUERY COMPARISON CONJUNCTION OPERATOR "
-    "CASE CAST BETWEEN STAR TYPE".split()
+    "CASE CAST BETWEEN STAR TYPE LAMBDA".split()
 )
 TABLE_REFS = frozenset({"BASE_TABLE", "JOIN", "SUBQUERY", "EMPTY"})
 NODES = frozenset({"SELECT_NODE", "SET_OPERATION_NODE"})
