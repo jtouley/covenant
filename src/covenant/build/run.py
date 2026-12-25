@@ -49,6 +49,7 @@ from covenant.lake.store import Load
 from covenant.products import load_products
 from covenant.project import Project
 from covenant.quality import (
+    HELD,
     QualityResult,
     built,
     expected_tests,
@@ -274,6 +275,9 @@ def _run(directory: Path, given: _Inputs) -> BuildManifest:
     statuses = read_run_results(directory / "dbt" / "run_results.json")
     unread = [source for source, entries in given.inputs.items() if not entries]
     quality = results(tables, statuses, measure(warehouse, tables), unread)
+    if verdict.passed and (broken := [r for r in quality if r.status in HELD]):
+        named = ", ".join(f"{r.contract}.{r.rule}" for r in broken)
+        verdict.incomplete.append(f"dbt passed rules that the warehouse breaks: {named}")
     quality_json = [r.model_dump(mode="json") for r in quality]
     _write_json(directory / "quality.json", quality_json)
     if not verdict.passed:

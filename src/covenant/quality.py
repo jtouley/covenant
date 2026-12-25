@@ -51,8 +51,8 @@ STATUS: dict[str, Status] = {status: status for status in get_args(Status)}
 HELD = ("fail", "error", "not_evaluated")
 # Outcomes of one dbt test that hold for every check in it.
 TOLD_AS_ONE = ("pass", "skipped", "not_run")
-# Outcomes that say nothing of a table with no file behind it.
-JUDGED_NOTHING = ("pass", "warn")
+# Outcomes that hold no build. Of a table with no file behind it they say nothing.
+SERVED = ("pass", "warn")
 COMPARE: dict[str, Callable[[float, float], bool]] = {
     "mustBe": operator.eq,
     "mustNotBe": operator.ne,
@@ -508,9 +508,13 @@ def dbt_tests(table: Table, tables: Tables) -> dict[str, list[Check]]:
     return bundles
 
 
-def expected_tests(tables: Tables) -> set[str]:
-    """Every dbt test a build must have run for its contracts."""
-    return {name for table in built(tables) for name in dbt_tests(table, tables)}
+def expected_tests(tables: Tables) -> dict[str, str]:
+    """Every dbt test a build must have run for its contracts, and its severity."""
+    return {
+        name: "error" if bundle[0].severity == "error" else "warn"
+        for table in built(tables)
+        for name, bundle in dbt_tests(table, tables).items()
+    }
 
 
 # ------------------------------------------------------------- after a dbt build
@@ -584,7 +588,10 @@ def measure(
 
 def _outcome(table: Table, check: Check, said: Status, value: float | None) -> Status:
     """One check's outcome: what dbt said of its test, or what its value says where that test held
-    all the table's checks."""
+    all the table's checks. An error rule the warehouse breaks has failed, whatever dbt said."""
+    measured = check.judged(value) if value is not None else "pass"
+    if check.severity == "error" and measured in HELD and said in SERVED:
+        return measured
     alone = table.project.config.tests_per == "rule" or said in TOLD_AS_ONE
     return said if alone else check.judged(value)
 
@@ -612,7 +619,7 @@ def results(
                         dimension=check.dimension,
                         severity=check.severity,
                         condition=check.condition,
-                        status="no_data" if unread and status in JUDGED_NOTHING else status,
+                        status="no_data" if unread and status in SERVED else status,
                         value=value,
                     )
                 )

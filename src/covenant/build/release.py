@@ -44,6 +44,15 @@ BUILT_TYPES = ("model", "seed", "snapshot")
 TEST_TYPES = ("test", "unit_test")
 # dbt's flags that build the models without their rows, and what the tests then judged.
 PARTIAL = {"empty": "no rows", "sample": "a part of the rows"}
+# What dbt's settings of a test are where nothing changes what it judges. Those of a test
+# covenant wrote are these, and the severity its contract gives it.
+UNTOUCHED: Mapping[str, Any] = {
+    "where": None,
+    "limit": None,
+    "fail_calc": "count(*)",
+    "warn_if": "!= 0",
+    "error_if": "!= 0",
+}
 
 
 # -------------------------------------------------------------------- the gate
@@ -174,9 +183,35 @@ def _undeclared(
     verdict.rule_errors += [_no_result(name, "disabled in the dbt project") for name in off]
 
 
+def _changed(
+    nodes: Mapping[str, Any], models: Collection[str], expected: Mapping[str, str]
+) -> list[str]:
+    """What the project's own settings, such as `data_tests:` in dbt_project.yml, change of the
+    tests of its contracts: one line for each setting. Every test dbt attaches to a contract's
+    model is covenant's, as a model has one schema file and that one is generated."""
+    found: dict[str, list[str]] = {}
+    for uid, node in nodes.items():
+        config, name = node.get("config"), _name(uid, node)
+        attached = str(node.get("attached_node") or "").rpartition(".")[2]
+        if _kind(uid, node) != "test" or attached not in models or config is None:
+            continue
+        given = {setting: config.get(setting, value) for setting, value in UNTOUCHED.items()}
+        given["severity"] = str(config.get("severity", "error")).lower()
+        asked = {**UNTOUCHED, "severity": expected.get(name, "error")}
+        for setting in given:
+            if given[setting] != asked[setting]:
+                found.setdefault(f"{setting}: {given[setting]}", []).append(name)
+    return [
+        f"the dbt project changes what {len(names)} of its contracts' tests judge, with {setting} "
+        f"({', '.join(sorted(names)[:3])}{', ...' if len(names) > 3 else ''}). A rule is changed "
+        "in its contract"
+        for setting, names in found.items()
+    ]
+
+
 def judge(
     target: Path,
-    expected: Iterable[str],
+    expected: Mapping[str, str],
     build_id: str | None = None,
     *,
     models: Collection[str] = (),
@@ -184,9 +219,9 @@ def judge(
 ) -> Verdict:
     """Sort one dbt build (run_results.json and manifest.json in `target`).
 
-    `expected` names the test of every contract quality rule, `models` the model of every
-    contract; the other tests come from dbt's manifest. `build_id` and `project`, when given,
-    must be the ones the run record names.
+    `expected` names the test of every contract quality rule with its severity, `models` the model
+    of every contract; the other tests come from dbt's manifest. `build_id` and `project`, when
+    given, must be the ones the run record names.
     """
     verdict = Verdict()
     results = _read(target / "run_results.json")
@@ -200,6 +235,7 @@ def judge(
         _sort_result(verdict, row, nodes.get(str(row.get("unique_id", ""))) or {})
     _unreached(verdict, nodes, {str(row.get("unique_id", "")) for row in rows})
     _undeclared(verdict, manifest, models, expected)
+    verdict.incomplete += _changed(nodes, models, expected)
     if not rows:
         verdict.incomplete.append("dbt's run record lists nothing built or tested")
     flags = results.get("args") or {}

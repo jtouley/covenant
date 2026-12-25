@@ -89,7 +89,7 @@ GOOD = [
     ("test.shop.odcs__a__codes.1", "pass"),
     ("test.shop.odcs__a__fill.2", "warn"),
 ]
-EXPECTED = {"odcs__a__codes", "odcs__a__fill"}
+EXPECTED = {"odcs__a__codes": "error", "odcs__a__fill": "warn"}
 
 
 def warehouse(path: Path, count: int, extra_column: bool = False, mart: str = "TABLE") -> Path:
@@ -181,7 +181,7 @@ def test_every_test_the_project_declares_must_have_a_result(tmp_path: Path) -> N
 
 def test_a_contract_rule_with_no_test_in_the_project_holds(tmp_path: Path) -> None:
     """A renamed or dropped test: dbt is content, the contracts are not."""
-    expected = {*EXPECTED, "odcs__a__renamed_away"}
+    expected = {**EXPECTED, "odcs__a__renamed_away": "error"}
     verdict = judge(target(tmp_path, GOOD), expected, BUILD)
     assert [i["node"] for i in verdict.rule_errors] == ["odcs__a__renamed_away"]
     assert not verdict.passed

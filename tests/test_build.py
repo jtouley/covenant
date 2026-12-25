@@ -418,6 +418,43 @@ def test_a_value_the_enum_does_not_list_warns_or_holds_as_the_project_says(built
     assert [(r.status, r.value) for r in manifest.quality_for({"orders"})] == [("warn", 1)]
 
 
+@pytest.mark.parametrize("tests_per", ["rule", "table"])
+@pytest.mark.parametrize(
+    "setting",
+    [
+        {"+severity": "warn"},
+        {"+error_if": "> 100", "+warn_if": "> 100"},
+        {"+error_if": "> 100"},
+        {"shop": {"staging": {"+where": "status <> 'lost'"}}},
+        {"+limit": 0},
+        {"+fail_calc": "0"},
+    ],
+    ids=str,
+)
+def test_the_dbt_project_softens_no_rule_of_a_contract(built, tests_per, setting) -> None:
+    before = served(built)
+    built.edit("covenant.yaml", lambda d: d.update(enum_severity="error", tests_per=tests_per))
+    built.edit("transform/dbt_project.yml", lambda d: d.update(data_tests=setting))
+    built.sync()
+    # A value no enum lists, an order without its number and one that is there twice.
+    land(built, HEADER + row("B1", status="lost") + row("", amount="2") * 2, "2026-02")
+    # The severity of a table's one test is in its generated file, which nothing overrides.
+    alone = tests_per == "table" and "+severity" in setting
+    said = "orders.unique_key: One row per" if alone else "the dbt project changes what"
+    with pytest.raises(BuildFailed, match=said):
+        run.build(built.project)
+    assert served(built) == before
+
+
+def test_a_rule_the_warehouse_breaks_holds_whatever_dbt_said(again) -> None:
+    def empty_rule(left):
+        with duckdb.connect(str(left / "warehouse.duckdb")) as con:
+            con.execute("insert into staging.stg_orders select * from staging.stg_orders limit 1")
+
+    with pytest.raises(BuildFailed, match=r"dbt passed .*rows_raw_to_staging"):
+        again(empty_rule)
+
+
 def test_one_dbt_test_for_a_table_still_names_each_broken_rule(built) -> None:
     before = served(built)
     built.edit("covenant.yaml", lambda d: d.update(tests_per="table"))
