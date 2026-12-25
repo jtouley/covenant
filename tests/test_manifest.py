@@ -42,7 +42,8 @@ def test_the_pin_covers_each_input_and_holds_no_clock(shop: Any) -> None:
     # dbt's own output is never an input
     shop.write("transform/target/run_results.json", "{}")
     first = pin()
-    assert set(first) == {"manifest_version", "inputs", "contracts", "files", "code", "engines"}
+    parts = {"manifest_version", "inputs", "contracts", "files", "environment", "code", "engines"}
+    assert set(first) == parts
     assert first["contracts"]["contracts/orders.odcs.yaml"]["version"] == "1.0.0"
     assert not any("target" in name for name in first["files"])
     assert bm.build_id_of(pin()) == bm.build_id_of(first)  # nothing of the moment
@@ -59,6 +60,49 @@ def test_the_pin_covers_each_input_and_holds_no_clock(shop: Any) -> None:
     code = {"commit": "d" * 40}
     ids.add(bm.build_id_of(pin()))
     assert len(ids) == 6  # each input alone changes the id
+
+
+OUTSIDE = "shared/macros/outside.sql"
+
+
+@pytest.mark.parametrize(
+    "file", ["transform/dbt_packages/util/macros/of_a_package.sql", "elsewhere/linked.sql", OUTSIDE]
+)
+def test_every_folder_dbt_reads_from_is_in_the_pin(shop: Any, file: str) -> None:
+    folders = {"macro-paths": ["macros", "../shared/macros"]}
+    shop.edit("transform/dbt_project.yml", lambda d: d.update(folders))
+    shop.write("elsewhere/linked.sql", "-- one").write(OUTSIDE, "-- one").write(file, "-- one")
+    (shop.root / "transform/models/linked").symlink_to(shop.root / "elsewhere")
+    first = bm.pin(shop.project, {}, code={})
+    shop.write(file, "-- two")
+    assert bm.pin(shop.project, {}, code={}) != first
+
+
+def test_a_variable_the_dbt_project_asks_for_is_in_the_pin_and_not_what_it_holds(
+    shop: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rate, own = "{{ env_var( 'SHOP_RATE', '1') }}", '{{ env_var("COVENANT_LAKE") }}'
+    shop.write("transform/models/rate.sql", f"select {rate} as rate, '{own}' as at")
+    found = []
+    for rate in (None, "2", "secret"):
+        if rate:
+            monkeypatch.setenv("SHOP_RATE", rate)
+        found.append(bm.pin(shop.project, {}, code={})["environment"])
+    assert [set(held) for held in found] == [{"SHOP_RATE"}] * 3  # COVENANT_... is the build's own
+    assert found[0] == {"SHOP_RATE": None} and found[1] != found[2]
+    assert "secret" not in str(found)
+
+
+@pytest.mark.parametrize("engine", ["python", "dbt-core", "dbt-duckdb", "duckdb"])
+def test_another_version_of_each_engine_is_another_build(
+    shop: Any, monkeypatch: pytest.MonkeyPatch, engine: str
+) -> None:
+    first = bm.pin(shop.project, {}, code={})
+    real = bm.metadata.version
+    monkeypatch.setattr(bm.metadata, "version", lambda n: "9.9" if n == engine else real(n))
+    if engine == "python":
+        monkeypatch.setattr(bm.platform, "python_version", lambda: "9.9")
+    assert bm.build_id_of(bm.pin(shop.project, {}, code={})) != bm.build_id_of(first)
 
 
 def test_the_code_state_is_the_commit_lock_and_any_uncommitted_change(
@@ -132,7 +176,7 @@ def test_the_digest_reads_whole_rows_types_and_duplicates(tmp_path: Path, other:
     assert one["sha256"] != two["sha256"]
 
 
-def test_views_are_left_out_and_a_database_that_is_no_build_is_refused(
+def test_only_the_views_asked_for_are_read_and_a_database_that_is_no_build_is_refused(
     tmp_path: Path,
 ) -> None:
     db = _db(
@@ -141,6 +185,8 @@ def test_views_are_left_out_and_a_database_that_is_no_build_is_refused(
         "CREATE VIEW v AS SELECT * FROM t",
     )
     assert list(bm.output_digest(db, build_id=BUILD)["tables"]) == ["main.t"]
+    served = bm.output_digest(db, build_id=BUILD, views=["main.v"])["tables"]
+    assert served["main.v"] == served["main.t"]
     with pytest.raises(bm.BuildManifestError, match="missing"):
         bm.output_digest(tmp_path / "none.duckdb", build_id=BUILD)
     empty = _db(tmp_path / "empty.duckdb", "CREATE VIEW v AS SELECT 1")

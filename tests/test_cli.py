@@ -132,6 +132,12 @@ def test_a_project_that_runs_dbt_itself_is_judged_by_the_gate(shop, tmp_path, ca
     assert run(shop, "gate", "--target", str(tmp_path / "none")) == 1
 
 
+def test_a_project_with_a_build_command_of_its_own_builds_by_that(shop, capsys) -> None:
+    shop.edit("covenant.yaml", lambda d: d["build"].update(command="shop-build"))
+    assert run(shop, "build") == 1
+    assert "this project builds with `shop-build`" in capsys.readouterr().err
+
+
 def test_a_source_no_contract_reads_yet_needs_a_reason(shop, capsys) -> None:
     text = (shop.root / "catalog/shop-orders.yaml").read_text()
     shop.write("catalog/later.yaml", text.replace("id: shop-orders", "id: later"))

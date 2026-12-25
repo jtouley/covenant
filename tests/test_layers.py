@@ -42,6 +42,27 @@ def test_what_the_layers_allow_passes_and_comments_do_not_count(shop) -> None:
     shop.generate()
 
 
+@pytest.mark.parametrize(
+    ("layers", "served"),
+    [
+        ({"silver": {"dir": "silver"}, "gold": {"dir": "gold"}, "api": {"dir": None}}, ["gold"]),
+        ({"gold": {"dir": None}}, []),  # dbt builds none, so nothing is served
+    ],
+)
+def test_the_last_layer_that_is_built_is_served_unless_the_project_says(
+    shop, layers, served
+) -> None:
+    def rename(d):
+        del d["build"]
+        d.update(layers=layers)
+
+    shop.edit("covenant.yaml", rename)
+    assert shop.project.config.build.served_layers == served
+    shop.edit("covenant.yaml", lambda d: d.update(build={"served_layers": ["marts"]}))
+    with pytest.raises(ValueError, match="marts"):
+        _ = shop.project
+
+
 def test_a_generated_model_is_held_to_the_same_rule(shop) -> None:
     shop.edit(INT, lambda d: d["customProperties"][1].update(value="fct_daily_sales"))
     with pytest.raises(ContractError) as refused:

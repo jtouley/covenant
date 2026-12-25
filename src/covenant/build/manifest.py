@@ -7,7 +7,12 @@ canonical JSON):
     inputs            per catalog source, each pinned file with its raw sha256
     contracts         each contract's version and file sha256, by path
     files             path -> sha256 of covenant.yaml, every file of the dbt
-                      project, and the folders named under build.pinned
+                      project, its installed packages and the folders outside
+                      it that dbt_project.yml names, and the folders named
+                      under build.pinned. Links are followed, as dbt does
+    environment       the sha256 of each variable the dbt project asks for with
+                      env_var('NAME'), or null where it is not set. Not those
+                      named COVENANT_..., which the build sets itself
     code              the project's git commit, a hash of any uncommitted change,
                       its uv.lock's hash, the hash of the installed covenant
                       package, and of each package named under `adapters`, which
@@ -16,7 +21,12 @@ canonical JSON):
 
 No clock, host, path or random value is in it, so the same inputs give the same
 id whenever and wherever the build runs. The output digest is a content hash of
-every table the build wrote, equal for equal rows in any order.
+every table the build wrote and of each view it serves, equal for equal rows in
+any order.
+
+The id is worked out before dbt runs, so afterwards `unpinned` reads dbt's own
+record of the files it parsed: a file it read otherwise than the pin names it, or
+that the pin does not name, holds the build.
 
 From QuantFlux's build_manifest.py, itself ported from health-data-registry's, with the row hash
 of coffee-data-tracker's quality.table_hash, which needs no sort of millions of rows.
@@ -24,21 +34,34 @@ of coffee-data-tracker's quality.table_hash, which needs no sort of millions of 
 
 import hashlib
 import json
+import os
 import platform
-from collections.abc import Callable, Mapping, Sequence
+import re
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
+from dataclasses import dataclass, field
 from importlib import import_module, metadata
 from pathlib import Path
 from typing import Any
 
 from covenant.contracts import read_contract
-from covenant.project import Project
+from covenant.project import Project, read_yaml
 from covenant.sqltext import quote
 
-MANIFEST_VERSION = 1
+MANIFEST_VERSION = 2
 OUTPUTS_VERSION = 1
 ENGINES = ("dbt-core", "dbt-duckdb", "duckdb")
 # dbt's own output and per-user files in its project: never an input.
-DBT_SKIP = frozenset({"target", "dbt_packages", "logs", ".user.yml"})
+DBT_SKIP = frozenset({"target", "logs", ".user.yml"})
+# What dbt parses as text, and where env_var may stand.
+DBT_TEXT = frozenset({".sql", ".yml", ".yaml", ".md", ".py"})
+DBT_ENV_VAR = re.compile(r"""env_var\s*\(\s*['"]([^'"]+)['"]""")
+# The variables a build sets for dbt itself: folders of this machine, and covenant.yaml's settings.
+OWN_ENV = "COVENANT_"
+# dbt's record of every file a run parsed, packed with msgpack.
+DBT_PARSED = "partial_parse.msgpack"
+# The packages that come with the engines, whose versions are pinned.
+DBT_OWN = ("dbt", "dbt_duckdb")
+FILES_SHOWN = 5
 # dbt writes every DBT_ENV_CUSTOM_ENV_<name> variable into its run record's
 # metadata.env as <name>: the run's own evidence of the build it belongs to.
 BUILD_ID_ENV = "COVENANT_BUILD_ID"
@@ -69,13 +92,75 @@ def build_id_of(pinned: Mapping[str, Any]) -> str:
 # ------------------------------------------------------------- the pinned part
 
 
-def tree_files(base: Path, skip: frozenset[str] = frozenset()) -> dict[str, str]:
-    """path -> sha256 of every file under `base`, compiled Python left out."""
-    out: dict[str, str] = {}
-    for path in sorted(base.rglob("*")):
-        relative = path.relative_to(base)
-        if path.is_file() and relative.parts[0] not in skip and "__pycache__" not in relative.parts:
-            out[relative.as_posix()] = sha256_file(path)
+def _tree(base: Path, skip: frozenset[str] = frozenset()) -> Iterator[tuple[str, Path]]:
+    """Every file under `base` by its path there, links followed. Compiled Python and a
+    package's own .git are left out."""
+    for path in sorted(base.rglob("*", recurse_symlinks=True)):
+        parts = path.relative_to(base).parts
+        if path.is_file() and parts[0] not in skip and not {"__pycache__", ".git"} & set(parts):
+            yield "/".join(parts), path
+
+
+def tree_files(base: Path) -> dict[str, str]:
+    """path -> sha256 of every file under `base`."""
+    return {name: sha256_file(path) for name, path in _tree(base)}
+
+
+def text_hash(text: str) -> str:
+    """The hash dbt keeps of a file it parsed: how its white space is laid out does not count."""
+    return hashlib.sha256(" ".join(text.split()).encode()).hexdigest()
+
+
+@dataclass(frozen=True)
+class DbtProject:
+    """The files dbt may read, by their path from the project's root."""
+
+    files: dict[str, str] = field(default_factory=dict)  # the sha256 of each
+    texts: dict[str, str] = field(default_factory=dict)  # of those dbt parses, dbt's own hash
+    variables: set[str] = field(default_factory=set)  # what they ask env_var for
+
+
+def _dbt_folders(project: Project) -> list[Path]:
+    """The dbt project's folder, and those outside it that dbt_project.yml names."""
+    config = project.dbt_dir / "dbt_project.yml"
+    if not config.is_file():
+        raise BuildManifestError(f"there is no {project.config.dbt}/dbt_project.yml")
+    named: list[str] = []
+    for key, value in (read_yaml(config) or {}).items():
+        if key.endswith("-paths") or key == "packages-install-path":
+            named += [value] if isinstance(value, str) else value or []
+    given = {Path(os.path.normpath(project.dbt_dir / name)) for name in named}
+    return [
+        project.dbt_dir,
+        *sorted(p for p in given if not p.is_relative_to(project.dbt_dir) and p.is_dir()),
+    ]
+
+
+def read_dbt(project: Project) -> DbtProject:
+    """The dbt project as it is now, each file read once."""
+    found = DbtProject()
+    for folder in _dbt_folders(project):
+        at = os.path.relpath(folder, project.root)
+        for name, path in _tree(folder, DBT_SKIP if folder == project.dbt_dir else frozenset()):
+            name = os.path.normpath(f"{at}/{name}")
+            if path.suffix not in DBT_TEXT:
+                found.files[name] = sha256_file(path)
+                continue
+            content = path.read_bytes()
+            text = content.decode(errors="replace")
+            found.files[name] = hashlib.sha256(content).hexdigest()
+            found.texts[name] = text_hash(text)
+            found.variables.update(DBT_ENV_VAR.findall(text))
+    return found
+
+
+def _variables(names: Iterable[str]) -> dict[str, str | None]:
+    """The hash of what each variable holds, so that no pin tells a secret."""
+    out: dict[str, str | None] = {}
+    for name in sorted(names):
+        if not name.startswith(OWN_ENV):
+            held = os.environ.get(name)
+            out[name] = None if held is None else hashlib.sha256(held.encode()).hexdigest()
     return out
 
 
@@ -90,21 +175,27 @@ def contract_files(project: Project) -> dict[str, dict[str, str]]:
     }
 
 
-def project_files(project: Project) -> dict[str, str]:
-    """Every other file that decides what a build is."""
+def _folder(project: Project, folder: str) -> dict[str, str]:
+    if not (project.root / folder).is_dir():
+        raise BuildManifestError(f"there is no folder {folder}")
+    found = tree_files(project.root / folder)
+    return {os.path.normpath(f"{folder}/{name}"): held for name, held in found.items()}
+
+
+def _settings(project: Project) -> dict[str, str]:
+    """covenant.yaml, and the catalog: it says how a source's files are read, so another delimiter
+    is another build."""
     found = {}
     if project.config_path is not None:
         found[project.config_path.name] = sha256_file(project.config_path)
-    # The catalog says how a source's files are read, so another delimiter is another build.
-    catalog = [project.config.catalog] if project.config.catalog else []
-    folders = [
-        (project.config.dbt, DBT_SKIP),
-        *((f, frozenset()) for f in dict.fromkeys([*catalog, *project.config.build.pinned])),
-    ]
-    for folder, skip in folders:
-        if not (project.root / folder).is_dir():
-            raise BuildManifestError(f"there is no folder {folder}")
-        found |= {f"{folder}/{k}": v for k, v in tree_files(project.root / folder, skip).items()}
+    return found | (_folder(project, project.config.catalog) if project.config.catalog else {})
+
+
+def project_files(project: Project, dbt: DbtProject | None = None) -> dict[str, str]:
+    """Every other file that decides what a build is."""
+    found = _settings(project) | (dbt or read_dbt(project)).files
+    for folder in project.config.build.pinned:
+        found |= _folder(project, folder)
     return found
 
 
@@ -173,9 +264,11 @@ def pin(
     *,
     code: Mapping[str, Any],
     engine_versions: Mapping[str, Any] | None = None,
+    dbt: DbtProject | None = None,
 ) -> dict[str, Any]:
     """The build's pinned part. `inputs` are the lake's loads by source; `code` is code_state's
-    record."""
+    record; `dbt` is read_dbt's, read here unless given."""
+    dbt = dbt or read_dbt(project)
     return {
         "manifest_version": MANIFEST_VERSION,
         "inputs": {
@@ -183,10 +276,86 @@ def pin(
             for source, entries in inputs.items()
         },
         "contracts": contract_files(project),
-        "files": project_files(project),
+        "files": project_files(project, dbt),
+        "environment": _variables(dbt.variables),
         "code": dict(code),
         "engines": dict(engine_versions or engines()),
     }
+
+
+# ------------------------------------------------------- what dbt read of it
+
+
+def dbt_read(target: Path) -> tuple[dict[str, str | None], set[str]]:
+    """The files the dbt run in `target` parsed, by their path from the dbt project's folder, with
+    dbt's hash of each or null for a seed, and the environment variables it asked for."""
+    import msgpack  # type: ignore[import-untyped]  # dbt-core brings it, and packs the record with it
+
+    try:
+        parsed = msgpack.unpackb((target / DBT_PARSED).read_bytes(), strict_map_key=False)
+    except (OSError, ValueError):
+        raise BuildManifestError(
+            f"dbt's record of the files it read, {DBT_PARSED} in {target}, could not be read; run "
+            "dbt again"
+        ) from None
+    name = parsed["metadata"]["project_name"]
+    read = [f for f in parsed["files"].values() if f["project_name"] not in DBT_OWN]
+    home = next((f["path"]["project_root"] for f in read if f["project_name"] == name), "")
+    files = {}
+    for file in read:
+        path, kind = file["path"], file["parse_file_type"]
+        at = os.path.join(path["project_root"], path["searched_path"], path["relative_path"])
+        files[os.path.relpath(at, home)] = None if kind == "seed" else file["checksum"]["checksum"]
+    return files, set(parsed.get("env_vars") or {})
+
+
+def _few(names: Collection[str]) -> str:
+    shown = ", ".join(sorted(names)[:FILES_SHOWN])
+    return shown + (f" and {len(names) - FILES_SHOWN} more" if len(names) > FILES_SHOWN else "")
+
+
+def _changed(
+    project: Project, files: Mapping[str, str], dbt: DbtProject, read: Mapping[str, str | None]
+) -> set[str]:
+    """The files that were not what the pin's `files` say when dbt read them."""
+    found = {name for name, held in _settings(project).items() if files.get(name) != held}
+    for name in read.keys() & files.keys():
+        told, held = read[name], dbt.texts.get(name)
+        same = told == held if told and held else sha256_file(project.root / name) == files[name]
+        found |= set() if same else {name}
+    # Taken away before dbt looked, or put there since the pin and maybe gone again.
+    found |= {n for n in dbt.texts.keys() - read.keys() if not (project.root / n).is_file()}
+    if new := read.keys() - files.keys():
+        found |= new & project_files(project).keys()
+        found |= {n for n in new if not (project.root / n).is_file()}
+    return found
+
+
+def unpinned(
+    project: Project, pinned: Mapping[str, Any], dbt: DbtProject, target: Path
+) -> list[str]:
+    """Why the tables of a finished dbt run are not made from what `pinned` names: a file was saved
+    between the reading that named it and dbt's, or dbt read what no name was given to. `dbt` is
+    the project as it was pinned."""
+    parsed, variables = dbt_read(target)
+    read = {os.path.normpath(f"{project.config.dbt}/{name}"): h for name, h in parsed.items()}
+    changed = _changed(project, pinned["files"], dbt, read)
+    unnamed = read.keys() - pinned["files"].keys() - changed
+    asked = {v for v in variables - set(pinned["environment"]) if not v.startswith(OWN_ENV)}
+    out = []
+    if changed:
+        out.append(f"{_few(changed)} changed while the build ran; build again")
+    if unnamed:
+        out.append(
+            f"dbt read {_few(unnamed)}, which the build id does not cover; name the folder under "
+            "build.pinned in covenant.yaml"
+        )
+    if asked:
+        out.append(
+            f"dbt read the environment variable {_few(asked)}, whose name no file gives in full, "
+            "so the build id does not cover it; write env_var('NAME') in the model"
+        )
+    return out
 
 
 # ----------------------------------------------------------------- the outputs
@@ -231,10 +400,15 @@ def _table_digest(con: Any, schema: str, table: str) -> dict[str, Any]:
     }
 
 
-def output_digest(db: Path, *, build_id: str, memory_limit: str = "6GB") -> dict[str, Any]:
-    """A content digest of every table in a build's DuckDB file, and one sha256
-    over them all. Views are left out: each is a query over the tables, pinned
-    with the transform code."""
+def digests(
+    db: Path,
+    *,
+    views: Collection[str] = (),
+    among: Collection[str] | None = None,
+    memory_limit: str = "6GB",
+) -> dict[str, dict[str, Any]]:
+    """The content digest of each table in a build's DuckDB file, or of those `among` the names
+    given, and of each of these `views`. A view is run to be read, so only what is served is."""
     import duckdb
 
     if not db.is_file():
@@ -251,18 +425,34 @@ def output_digest(db: Path, *, build_id: str, memory_limit: str = "6GB") -> dict
         # Timestamps with a time zone are written out in UTC, wherever this runs.
         con.execute("SET TimeZone = 'UTC'")
         con.execute(f"SET memory_limit = '{memory_limit}'")
-        names = con.execute(
-            "SELECT schema_name, table_name FROM duckdb_tables() "
-            "WHERE database_name = current_database() "
-            "AND NOT internal AND NOT temporary ORDER BY schema_name, table_name"
+        held = con.execute(
+            "SELECT schema_name, table_name, false FROM duckdb_tables() "
+            "WHERE database_name = current_database() AND NOT internal AND NOT temporary "
+            "UNION ALL SELECT schema_name, view_name, true FROM duckdb_views() "
+            "WHERE database_name = current_database() AND NOT internal AND NOT temporary "
+            "ORDER BY ALL"
         ).fetchall()
-        tables = {f"{schema}.{table}": _table_digest(con, schema, table) for schema, table in names}
+        return {
+            f"{schema}.{name}": _table_digest(con, schema, name)
+            for schema, name, is_view in held
+            if (among is None or f"{schema}.{name}" in among)
+            and (not is_view or f"{schema}.{name}" in views)
+        }
     except duckdb.Error as e:
         raise BuildManifestError(
             f"the build's database {db} can't be read ({type(e).__name__})"
         ) from e
     finally:
         con.close()
+
+
+def output_digest(
+    db: Path, *, build_id: str, memory_limit: str = "6GB", views: Collection[str] = ()
+) -> dict[str, Any]:
+    """The digest of every table a build wrote and of the `views` it serves, and one sha256 over
+    them all. Other views are left out: each is a query over the tables, pinned with the
+    transform code."""
+    tables = digests(db, views=views, memory_limit=memory_limit)
     if not tables:
         raise BuildManifestError(f"the build's database {db} holds no tables, so no build wrote it")
     return {

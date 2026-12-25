@@ -6,6 +6,7 @@ and build folders made by hand. test_build.py runs the same with real dbt.
 
 import json
 import os
+import shutil
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -33,6 +34,7 @@ from covenant.contracts import Table, tables_in
 BUILD = "build-" + "a" * 64
 OLD = "20261101T000000Z-000000000001"
 NEW = "20261102T000000Z-000000000002"
+NEXT = "20261103T000000Z-000000000003"
 MART = "marts.fct_daily_sales"
 SERVED = {MART}
 
@@ -45,9 +47,12 @@ def target(
     invocation: str = "inv-1",
     manifest_invocation: str | None = None,
     build_id: str = BUILD,
+    args: dict[str, Any] | None = None,
+    disabled: tuple[str, ...] = (),
 ) -> Path:
     """A dbt target folder: (unique_id, status) per result, as dbt writes them.
-    `declared` adds manifest nodes the run has no result for."""
+    `declared` adds manifest nodes the run has no result for, `disabled` tests of
+    stg_a that are turned off, and `args` the flags dbt ran with."""
     folder = tmp_path / f"target-{invocation}-{manifest_invocation}"
     folder.mkdir()
     run = {
@@ -55,6 +60,7 @@ def target(
             "invocation_id": invocation,
             "env": {"COVENANT_BUILD_ID": build_id},
         },
+        "args": args or {},
         "results": [
             {
                 "unique_id": uid,
@@ -68,9 +74,13 @@ def target(
         uid: {"name": uid.split(".")[2], "resource_type": uid.split(".")[0]}
         for uid in [*(uid for uid, _ in results), *declared]
     }
-    meta = {"invocation_id": manifest_invocation or invocation}
+    meta = {"invocation_id": manifest_invocation or invocation, "project_name": "shop"}
+    off = {
+        uid: [{"name": uid.split(".")[2], "attached_node": "model.shop.stg_a"}] for uid in disabled
+    }
+    document = {"metadata": meta, "nodes": nodes, "disabled": off}
     (folder / "run_results.json").write_text(json.dumps(run))
-    (folder / "manifest.json").write_text(json.dumps({"metadata": meta, "nodes": nodes}))
+    (folder / "manifest.json").write_text(json.dumps(document))
     return folder
 
 
@@ -82,7 +92,7 @@ GOOD = [
 EXPECTED = {"odcs__a__codes", "odcs__a__fill"}
 
 
-def warehouse(path: Path, count: int, extra_column: bool = False) -> Path:
+def warehouse(path: Path, count: int, extra_column: bool = False, mart: str = "TABLE") -> Path:
     """A tiny warehouse: the shop's mart with `count` days, and one staging table."""
     path.parent.mkdir(parents=True, exist_ok=True)
     extra = ", 'x' AS note" if extra_column else ""
@@ -90,8 +100,8 @@ def warehouse(path: Path, count: int, extra_column: bool = False) -> Path:
         con.execute("CREATE SCHEMA marts")
         con.execute("CREATE SCHEMA staging")
         con.execute(
-            f"CREATE TABLE {MART} AS SELECT DATE '2020-01-01' + i::INT AS ordered_on, 1 AS orders, "
-            f"2.5 AS sales{extra} FROM range({count}) t(i)"
+            f"CREATE {mart} {MART} AS SELECT DATE '2020-01-01' + i::INT AS ordered_on, "
+            f"1 AS orders, 2.5 AS sales{extra} FROM range({count}) t(i)"
         )
         con.execute("CREATE TABLE staging.stg_toy AS SELECT 1 AS id")
     return path
@@ -175,6 +185,29 @@ def test_a_contract_rule_with_no_test_in_the_project_holds(tmp_path: Path) -> No
     verdict = judge(target(tmp_path, GOOD), expected, BUILD)
     assert [i["node"] for i in verdict.rule_errors] == ["odcs__a__renamed_away"]
     assert not verdict.passed
+
+
+@pytest.mark.parametrize(
+    ("made", "said"),
+    [
+        ({"args": {"empty": True}}, "dbt ran with --empty, so its tests judged no rows"),
+        ({"args": {"sample": "3 days"}}, "dbt ran with --sample"),
+        ({"disabled": ("test.shop.stg_a_day_is_known.4",)}, "could not run (stg_a_day_is_known)"),
+    ],
+)
+def test_a_run_whose_tests_judged_nothing_is_held(
+    tmp_path: Path, made: dict[str, Any], said: str
+) -> None:
+    verdict = judge(target(tmp_path, GOOD, **made), EXPECTED, BUILD, models=["stg_a"])
+    assert not verdict.passed and said in verdict.reason()
+
+
+def test_a_run_of_another_project_or_without_a_contracts_model_is_held(tmp_path: Path) -> None:
+    ran = target(tmp_path, GOOD)
+    assert judge(ran, EXPECTED, models=["stg_a"], project="shop").passed
+    assert "dbt ran the project shop, not till" in judge(ran, EXPECTED, project="till").reason()
+    missing = judge(ran, EXPECTED, models=["stg_a", "fct_a"])
+    assert [i["node"] for i in missing.model_errors] == ["fct_a"]
 
 
 def test_results_are_matched_by_name_never_by_position(tmp_path: Path) -> None:
@@ -386,7 +419,8 @@ def test_a_shrunk_build_is_held_until_the_owner_accepts_it(shop: Shop) -> None:
     assert release.latest_id(builds) == OLD
     with pytest.raises(BuildHeld, match="lost 100 of 1,000 rows") as held:
         promote(shop, shrunk)
-    assert held.value.build_id == NEW and "--accept-shrink" in str(held.value)
+    assert held.value.build_id == NEW
+    assert f"covenant build --accept-shrink {NEW} --reason WHY" in str(held.value)
     assert release.latest_id(builds) == OLD
     entry = serving_log(builds)[-1]
     assert (entry["action"], entry["from"], entry["to"]) == ("hold", OLD, OLD)
@@ -400,6 +434,17 @@ def test_a_shrunk_build_is_held_until_the_owner_accepts_it(shop: Shop) -> None:
     assert entry["reason"].startswith("ten delisted symbols were dropped upstream [")
     assert "lost 100 of 1,000 rows" in entry["reason"]
     assert diff(shop) == written  # LATEST against the build it replaced
+
+
+def test_a_build_is_held_when_the_one_to_compare_it_with_is_gone(shop: Shop) -> None:
+    lake = shop.project.lake()
+    promote(shop, old_build(lake, OLD, 100))
+    shutil.rmtree(lake / "builds" / OLD)
+    newer = old_build(lake, NEW, 10)
+    with pytest.raises(BuildHeld, match=f"{OLD}, which is gone.* covenant rollback {NEW} "):
+        promote(shop, newer)
+    rollback(lake, NEW, "nothing to compare it with")
+    assert release.latest_id(lake / "builds") == NEW
 
 
 def test_a_build_that_grew_is_served_and_serving_it_again_logs_nothing(shop: Shop) -> None:
@@ -427,6 +472,30 @@ def test_a_build_that_was_rolled_back_is_not_served_again(shop: Shop) -> None:
     rollback(lake, NEW, "they were right")
     promote(shop, newer)
     assert release.latest_id(builds) == NEW
+
+
+def test_another_build_with_the_tables_of_one_rolled_back_is_held_too(shop: Shop) -> None:
+    """A commit gives the same tables a new id."""
+    lake = shop.project.lake()
+    promote(shop, old_build(lake, OLD, 100, digest=True))
+    promote(shop, old_build(lake, NEW, 110, digest=True))
+    rollback(lake, OLD, "February is in cents")
+    again = old_build(lake, NEXT, 110)  # no digest recorded, as in the oldest builds
+    with pytest.raises(BuildHeld, match=f"covenant rollback {NEXT} --reason WHY"):
+        promote(shop, again)
+    assert release.latest_id(lake / "builds") == OLD
+    last = "20261104T000000Z-000000000004"
+    promote(shop, old_build(lake, last, 100))  # what the owner went back to
+    assert release.latest_id(lake / "builds") == last
+
+
+def test_a_served_view_that_shrank_is_held(shop: Shop) -> None:
+    lake = shop.project.lake()
+    shop.edit("covenant.yaml", lambda d: d["build"].update(command="shop-build"))
+    promote(shop, old_build(lake, OLD, 200, digest=True, mart="VIEW"))
+    said = f"lost 80 of 200 rows .* shop-build --accept-shrink {NEW} --reason WHY"
+    with pytest.raises(BuildHeld, match=said):
+        promote(shop, old_build(lake, NEW, 120, digest=True, mart="VIEW"))
 
 
 def test_two_builds_of_one_lake_never_run_together(tmp_path: Path) -> None:

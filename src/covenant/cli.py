@@ -228,6 +228,8 @@ def _build(args: argparse.Namespace) -> int:
     if args.accept_shrink and not (args.reason or "").strip():
         raise ValueError("--accept-shrink needs --reason")
     project = _project(args)
+    if own := project.config.build.command:
+        raise ValueError(f"this project builds with `{own}`, which checks more; run that")
 
     def show(build_id: str) -> None:
         path = project.lake() / "builds" / build_id / "diff.json"
@@ -236,7 +238,9 @@ def _build(args: argparse.Namespace) -> int:
 
     try:
         accept = args.reason if args.accept_shrink else None
-        manifest = build(project, rebuild=args.rebuild, accept_shrink=accept)
+        manifest = build(
+            project, rebuild=args.rebuild, accept_shrink=accept, accept_id=args.accept_shrink
+        )
     except BuildHeld as exc:
         show(exc.build_id)
         _say([f"Held: {exc}"])
@@ -245,7 +249,10 @@ def _build(args: argparse.Namespace) -> int:
         _say([f"Refused: {exc}"])
         return 1
     show(manifest.build_id)
-    print(f"Built {manifest.build_id}; output digest {(manifest.outputs or {}).get('sha256')}")
+    outputs = manifest.outputs or {}
+    print(f"Built {manifest.build_id}; output digest {outputs.get('sha256')}")
+    if args.rebuild:
+        print(f"Built twice from these inputs: all {len(outputs['tables'])} tables are the same")
     warned = [r for r in manifest.quality if r.status == "warn"]
     print(f"{len(manifest.quality)} quality rules, {len(warned)} warned")
     print("\n".join(f"  {r.contract}.{r.rule}: {r.value} ({r.condition})" for r in warned))
@@ -371,8 +378,12 @@ def parser() -> argparse.ArgumentParser:
     c.add_argument("--reason", help="with --reject or --restore: why, for the record")
 
     c = add("build", _build, "Build, test and serve the warehouse")
-    c.add_argument("--rebuild", action="store_true", help="check the same inputs repeat")
-    c.add_argument("--accept-shrink", action="store_true", help="serve although rows went")
+    c.add_argument(
+        "--rebuild", action="store_true", help="build twice, and check that every table repeats"
+    )
+    c.add_argument(
+        "--accept-shrink", metavar="BUILD", help="serve this held build although rows went"
+    )
     c.add_argument("--reason", help="why, for the serving log")
     c = add("diff", _diff, "Compare two builds (default: the served one and the one before)")
     c.add_argument("old", nargs="?")

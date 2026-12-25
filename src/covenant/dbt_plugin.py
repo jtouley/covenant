@@ -15,14 +15,18 @@ From QuantFlux's dbt_raw.py.
 
 import atexit
 import json
+import os
 import shutil
 import sys
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
+from threading import Lock
 from typing import Any
 
 import duckdb
 import pyarrow
+from dbt.adapters.duckdb.connections import DuckDBConnectionManager
 from dbt.adapters.duckdb.plugins import BasePlugin
 from dbt.adapters.duckdb.utils import SourceConfig
 
@@ -41,11 +45,30 @@ def read_pin(path: Path) -> dict[str, list[Load]]:
     }
 
 
+def once(load: Callable[[str, SourceConfig], Any]) -> Callable[[str, SourceConfig], None]:
+    """dbt-duckdb reads a source and writes its raw table for every model that names it, and two
+    models at once would both create it. The first to ask writes it, and the others wait for it."""
+    locks: dict[str, Lock] = {}
+    written: set[str] = set()
+
+    def load_once(plugin: str, source: SourceConfig) -> None:
+        name = source.table_name()
+        with locks.setdefault(name, Lock()):
+            if name not in written:
+                load(plugin, source)
+                written.add(name)
+
+    return load_once
+
+
 class Plugin(BasePlugin):
     """Resolves `source('raw', <table>)` to the pinned files."""
 
     def initialize(self, plugin_config: dict[str, Any]) -> None:
-        self.project = Project.load(str(plugin_config.get("project") or "."))
+        # `covenant --config FILE build` names the file, and dbt reads by the same one.
+        config = os.environ.get("COVENANT_CONFIG")
+        root = str(plugin_config.get("project") or ".")
+        self.project = Project.load(root, Path(config) if config else None)
         lake = str(plugin_config.get("lake") or "")
         self.lake = Path(lake) if lake else self.project.lake()
         self.catalog = load_catalog(self.project)
@@ -65,6 +88,8 @@ class Plugin(BasePlugin):
 
     def configure_connection(self, conn: duckdb.DuckDBPyConnection) -> None:
         conn.execute("CREATE SCHEMA IF NOT EXISTS raw")
+        env = DuckDBConnectionManager.env()
+        env.__dict__.setdefault("load_source", once(env.load_source))
 
     def _entries(self, source: str) -> list[Load]:
         if self.inputs is None:

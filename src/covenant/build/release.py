@@ -14,7 +14,9 @@ result into:
 
 A build passes only when every model built and every test passed or warned. The
 expected tests are the ones dbt's manifest.json declares, plus one per contract
-quality rule, so a test that was skipped, renamed or never ran holds the build.
+quality rule, so a test that was skipped, renamed, disabled or never ran holds the
+build, as does a contract with no model. So does a run whose models were built
+with no rows or a part of them (--empty, --sample): its tests judged nothing.
 A build that fails a test never becomes LATEST.
 
 builds/LATEST moves only through `serve`, which first appends who, what, when,
@@ -25,7 +27,7 @@ log, rollback and build diff are coffee-data-tracker's quality.py.
 """
 
 import json
-from collections.abc import Collection, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -40,6 +42,8 @@ SERVING_LOG = "serving_log.jsonl"
 ACTIONS = ("serve", "rollback", "accept_shrink", "hold")
 BUILT_TYPES = ("model", "seed", "snapshot")
 TEST_TYPES = ("test", "unit_test")
+# dbt's flags that build the models without their rows, and what the tests then judged.
+PARTIAL = {"empty": "no rows", "sample": "a part of the rows"}
 
 
 # -------------------------------------------------------------------- the gate
@@ -127,36 +131,62 @@ def _sort_result(verdict: Verdict, result: Mapping[str, Any], node: Mapping[str,
         verdict.model_errors.append(item)
 
 
-def _unreached(
-    verdict: Verdict, nodes: Mapping[str, Any], seen: set[str], expected: set[str]
-) -> None:
-    """Each node the project declares that the run never reached, and each
-    contract rule the project has no test for."""
-    declared = set()
+def _no_result(name: str, message: str) -> dict[str, str]:
+    return {"node": name, "status": "no result", "message": message}
+
+
+def _unreached(verdict: Verdict, nodes: Mapping[str, Any], seen: set[str]) -> None:
+    """Each node the project declares that the run never reached."""
     for uid, node in nodes.items():
-        kind, name = _kind(uid, node), _name(uid, node)
-        if kind in TEST_TYPES:
-            declared.add(name)
+        kind = _kind(uid, node)
         if uid in seen:
             continue
         if kind in BUILT_TYPES:
-            item = {"node": name, "status": "no result", "message": "not built"}
-            verdict.model_errors.append(item)
+            verdict.model_errors.append(_no_result(_name(uid, node), "not built"))
         elif kind in TEST_TYPES:
-            item = {"node": name, "status": "no result", "message": "never ran"}
-            verdict.rule_errors.append(item)
-    for name in sorted(expected - declared):
-        message = "a contract rule with no test in the dbt project"
-        item = {"node": name, "status": "no result", "message": message}
-        verdict.rule_errors.append(item)
+            verdict.rule_errors.append(_no_result(_name(uid, node), "never ran"))
 
 
-def judge(target: Path, expected: Iterable[str], build_id: str | None = None) -> Verdict:
+def _undeclared(
+    verdict: Verdict, manifest: Mapping[str, Any], models: Collection[str], expected: Iterable[str]
+) -> None:
+    """Each contract the project has no model for, each contract rule it has no test for, and each
+    test of a contract's model that it turned off."""
+    nodes = manifest.get("nodes") or {}
+    tests = {uid for uid, node in nodes.items() if _kind(uid, node) in TEST_TYPES}
+    made = {_name(uid, nodes[uid]) for uid in nodes.keys() - tests}
+    tested = {_name(uid, nodes[uid]) for uid in tests}
+    off = [
+        _name(uid, node)
+        for uid, copies in (manifest.get("disabled") or {}).items()
+        for node in copies
+        if _kind(uid, node) in TEST_TYPES
+        and str(node.get("attached_node") or "").rpartition(".")[2] in models
+    ]
+    verdict.model_errors += [
+        _no_result(name, "a contract with no model in the dbt project")
+        for name in sorted(set(models) - made)
+    ]
+    verdict.rule_errors += [
+        _no_result(name, "a contract rule with no test in the dbt project")
+        for name in sorted(set(expected) - tested)
+    ]
+    verdict.rule_errors += [_no_result(name, "disabled in the dbt project") for name in off]
+
+
+def judge(
+    target: Path,
+    expected: Iterable[str],
+    build_id: str | None = None,
+    *,
+    models: Collection[str] = (),
+    project: str | None = None,
+) -> Verdict:
     """Sort one dbt build (run_results.json and manifest.json in `target`).
 
-    `expected` names the test of every contract quality rule; the other tests
-    come from dbt's manifest. `build_id`, when given, must be the one
-    the run record names.
+    `expected` names the test of every contract quality rule, `models` the model of every
+    contract; the other tests come from dbt's manifest. `build_id` and `project`, when given,
+    must be the ones the run record names.
     """
     verdict = Verdict()
     results = _read(target / "run_results.json")
@@ -168,22 +198,34 @@ def judge(target: Path, expected: Iterable[str], build_id: str | None = None) ->
     rows = results.get("results") or []
     for row in rows:
         _sort_result(verdict, row, nodes.get(str(row.get("unique_id", ""))) or {})
-    seen = {str(row.get("unique_id", "")) for row in rows}
-    _unreached(verdict, nodes, seen, set(expected))
+    _unreached(verdict, nodes, {str(row.get("unique_id", "")) for row in rows})
+    _undeclared(verdict, manifest, models, expected)
     if not rows:
         verdict.incomplete.append("dbt's run record lists nothing built or tested")
-    _same_run(verdict, results.get("metadata") or {}, manifest.get("metadata") or {}, build_id)
+    flags = results.get("args") or {}
+    verdict.incomplete += [
+        f"dbt ran with --{flag}, so its tests judged {judged}"
+        for flag, judged in PARTIAL.items()
+        if flags.get(flag)
+    ]
+    ran, parsed = results.get("metadata") or {}, manifest.get("metadata") or {}
+    verdict.incomplete += _other_run(ran, parsed, build_id, project)
     return verdict
 
 
-def _same_run(
-    verdict: Verdict, ran: Mapping[str, Any], parsed: Mapping[str, Any], build_id: str | None
-) -> None:
-    """The run record and the manifest come from one dbt run, and from this build's."""
+def _other_run(
+    ran: Mapping[str, Any], parsed: Mapping[str, Any], build_id: str | None, project: str | None
+) -> list[str]:
+    """Why the run record and the manifest are not both of one dbt run: this build's, and this
+    project's."""
+    found = []
     if str(ran.get("invocation_id") or "") != str(parsed.get("invocation_id") or "?"):
-        verdict.incomplete.append("dbt's run record and its manifest come from different runs")
+        found.append("dbt's run record and its manifest come from different runs")
     if build_id is not None and (ran.get("env") or {}).get(BUILD_ID_ENV) != build_id:
-        verdict.incomplete.append("dbt's run record does not name this build")
+        found.append("dbt's run record does not name this build")
+    if project is not None and parsed.get("project_name") != project:
+        found.append(f"dbt ran the project {parsed.get('project_name')}, not {project}")
+    return found
 
 
 # ------------------------------------------------------------- the serving log
@@ -192,11 +234,24 @@ def _same_run(
 def latest_id(builds: Path) -> str | None:
     """The build id builds/LATEST names; None before the first build."""
     pointer = builds / LATEST
-    return pointer.read_text().strip() if pointer.is_file() else None
+    return pointer.read_text().strip() or None if pointer.is_file() else None
 
 
 def serving_log(builds: Path) -> list[dict[str, Any]]:
     return read_records(builds / SERVING_LOG)
+
+
+def lost(builds: Path) -> str | None:
+    """What to do when LATEST itself is gone and the build it named is still here. A log pulled to
+    another machine names builds this one never had, and there nothing is lost."""
+    log = serving_log(builds) if latest_id(builds) is None else []
+    last: str | None = log[-1]["to"] if log else None
+    if not last or not (builds / last / "manifest.json").is_file():
+        return None
+    return (
+        f"{builds / LATEST} is missing, and the serving log says it named {last}. Put it back "
+        f"first: covenant rollback {last} --reason 'LATEST was lost'"
+    )
 
 
 def _entry(builds: Path, build_id: str, action: str, reason: str, to: str | None) -> dict[str, Any]:
@@ -238,15 +293,21 @@ def replaced_by(builds: Path, build_id: str) -> str | None:
     return None
 
 
-def rolled_back(builds: Path, build_id: str) -> str | None:
-    """Why the owner last moved LATEST off this build, unless a later decision
-    served it again."""
+def rolled_back(
+    builds: Path, build_id: str, alike: Callable[[str], bool] = lambda other: False
+) -> str | None:
+    """Why the owner last moved LATEST off this build, or off another that is `alike`, unless a
+    later decision served it again."""
     for entry in reversed(serving_log(builds)):
-        if entry["action"] == "hold":
+        action, before, after = entry["action"], entry["from"], entry["to"]
+        if action == "hold":
             continue
-        if entry["to"] == build_id:
+        undone = action == "rollback" and before is not None
+        if undone and before == build_id:
+            return str(entry["reason"])
+        if after == build_id or (undone and alike(after)):
             return None
-        if entry["action"] == "rollback" and entry["from"] == build_id:
+        if undone and alike(before):
             return str(entry["reason"])
     return None
 

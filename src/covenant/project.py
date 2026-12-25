@@ -143,11 +143,15 @@ class Ingest(Strict):
 class Build(Strict):
     # A served table that loses more than this share of its rows waits for the owner.
     shrink_limit: Share = 0.01
-    # The layers whose tables are served, so guarded against shrinking.
-    served_layers: list[str] = ["marts"]
+    # The layers whose tables are served, so guarded against shrinking. Unset, the last one of
+    # `layers:` that dbt builds.
+    served_layers: list[str] = []
     memory_limit: str = Field(default="6GB", pattern=r"^[0-9]+(MB|GB)$")
     # Other folders whose files decide what a build is, such as a semantic layer.
     pinned: list[str] = []
+    # The command this project builds with, where its own code checks more and then calls
+    # covenant.build.run.build. Messages name it, and `covenant build` leaves the build to it.
+    command: str | None = Field(default=None, min_length=1)
 
 
 class Dataset(Strict):
@@ -254,8 +258,10 @@ class Config(Strict):
     def layers_named(self) -> "Config":
         if "raw" in self.layers:
             raise ValueError("the raw layer is configured under raw:, not layers:")
-        unknown = set(self.build.served_layers) - set(self.layers)
-        if unknown and "build" in self.model_fields_set:
+        if "served_layers" not in self.build.model_fields_set:
+            last = [name for name, layer in self.layers.items() if layer.dir][-1:]
+            object.__setattr__(self, "build", self.build.model_copy(update={"served_layers": last}))
+        if unknown := set(self.build.served_layers) - set(self.layers):
             raise ValueError(f"build.served_layers names no layer: {', '.join(sorted(unknown))}")
         named = {self.views_layer or "raw", *(self.contracted_layers or [])}
         if unknown := named - {"raw", *self.layers}:

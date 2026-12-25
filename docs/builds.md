@@ -12,22 +12,51 @@ print(duckdb.connect(f'lake/builds/{served}/warehouse.duckdb', read_only=True).s
 
 ## What `covenant build` promises
 
-- **Same inputs, same build.** The id is the hash of the files read, the catalog, contracts and dbt project, the code and
-  the versions. The code includes your Git commit and any uncommitted change, so a commit gives a new id even when the
-  tables come out the same. `--rebuild` builds again and compares every table.
+- **Same inputs, same build.** The id is the hash of the files read, the catalog, contracts and dbt project with its
+  packages, the environment variables it asks for, the code and the versions. The code includes your Git commit and any
+  uncommitted change, so a commit gives a new id even when the tables come out the same. When dbt is done, its own record
+  of what it read is held against the id: a file saved in between, or one the id does not cover, refuses the build.
+  `--rebuild` builds twice, a first build too, and compares every table and served view.
 - **A broken rule keeps a build out.** If an `error` rule fails, or could not run, the build is refused and the one in use
   stays. `failure.json` in its folder says why. A rule of severity `warning` is only reported, and a value outside a
   column's `enum` [warns by default](contracts.md).
-- **No silent loss.** A build waits for `--accept-shrink --reason` when over 1% of a mart's earlier rows are gone, or,
-  if no contract changed, over 1% hold other values. Rows are matched by the primary key; without one, only their number
-  is compared.
-- **Every move is logged.** `covenant rollback BUILD --reason` serves an earlier build, and the one it replaced does not
-  come back by itself.
+- **No silent loss.** A build is held when over 1% of a served table's earlier rows are gone, or, if no contract changed,
+  over 1% hold other values. Rows are matched by the primary key; without one, only their number is compared. The message
+  ends in the command that serves that one build: `covenant build --accept-shrink BUILD --reason WHY`.
+- **Every move is logged.** `covenant rollback BUILD --reason` serves an earlier build. The one it replaced does not come
+  back by itself, nor does another whose served tables hold the same.
 
 One build runs at a time for a lake. Old builds are kept until you delete them.
 
+## Settings
+
+```yaml
+build:
+  served_layers: [marts]        # guarded against loss; without it, the last layer dbt builds
+  shrink_limit: 0.01
+  pinned: [semantic]            # other folders that decide what a build is
+  command: shop-build           # what builds here, if not covenant build
+  memory_limit: 6GB
+```
+
+Name a `command` when your own code checks something first and then calls `covenant.build.run.build`. `covenant build` then
+refuses and names it, and so does the message of a held build, so give it `--accept-shrink BUILD --reason WHY` too, and pass
+them on as `accept_id` and `accept_shrink`.
+
+A served view is run again each time it is compared, so serve a costly one as a table.
+
+## A project that loads its own data
+
 `covenant build` needs files covenant ingested. A project that loads its own runs dbt itself, then `covenant gate --target
 DIR`, which judges the rules and promises nothing else above.
+
+If you run dbt by hand on another file than covenant.yaml, name its full path in `COVENANT_CONFIG`.
+
+## When a query fills the disk
+
+On DuckDB 2.0.1, `median(...)` and `count(DISTINCT ...)` in one `GROUP BY` over a large table can write tens of gigabytes to
+the temporary folder: one such query took over 24 GB, where 1.5.6 took 0.6 GB. Split it in two, a query for each, joined on
+the group. That one then took 28 seconds and 0.5 GB.
 
 ## A private copy
 
