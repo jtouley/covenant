@@ -1,8 +1,13 @@
 [project]
 name = "__NAME__"
 version = "0.1.0"
-requires-python = ">=3.12"
+requires-python = ">=3.13,<3.14"
+# DuckDB, dbt and pyarrow come with covenant, at the versions every repository on it runs.
 dependencies = ["odcs-covenant"]
+
+# So do ruff, pytest, mypy, pre-commit and complexipy.
+[dependency-groups]
+dev = ["odcs-covenant[dev]"]
 
 # uv.lock records the exact commit; `uv lock --upgrade-package odcs-covenant` takes a newer one.
 [tool.uv.sources]
@@ -10,3 +15,6 @@ odcs-covenant = { git = "https://github.com/jtouley/covenant" }
 
 [tool.uv]
 package = false
+required-version = ">=0.11.32"
+# dbt's opt-in preview parser is a compiled binary that nothing here runs.
+exclude-dependencies = ["dbt-core-experimental-parser"]

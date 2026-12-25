@@ -14,16 +14,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python: ["3.12", "3.13"]
         part: ["--ignore tests/test_build.py", "tests/test_build.py"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
-        with:
-          python-version: ${{ matrix.python }}
-      - run: uv sync --locked
+      - uses: ./.github/actions/setup
       - run: uv run --no-sync ruff format --check . && uv run --no-sync ruff check .
       - run: uv run --no-sync pytest -q -n auto ${{ matrix.part }}
 
@@ -35,16 +31,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
-        with:
-          python-version: "3.12"
+      - uses: ./.github/actions/setup
       - run: uv build --wheel -o "$RUNNER_TEMP/dist"
       - run: |
-          uv venv "$RUNNER_TEMP/venv"
-          uv pip install --python "$RUNNER_TEMP/venv/bin/python" "$RUNNER_TEMP"/dist/*.whl
           mkdir "$RUNNER_TEMP/shop" && cd "$RUNNER_TEMP/shop"
-          export PATH="$RUNNER_TEMP/venv/bin:$PATH"
-          covenant init shop
-          covenant ingest shop-orders 2026-01 --file sample/2026-01.csv
-          covenant build
-          covenant check
+          wheel="$(echo "$RUNNER_TEMP"/dist/*.whl)"
+          uvx --from "$wheel" covenant init shop
+          # This commit's wheel in place of the one on main.
+          sed -i "s|^odcs-covenant = .*|odcs-covenant = { path = \"$wheel\" }|" pyproject.toml
+          uv sync
+          uv run covenant ingest shop-orders 2026-01 --file sample/2026-01.csv
+          uv run covenant build
+          uv run covenant check

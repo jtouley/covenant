@@ -62,6 +62,7 @@ class Shop:
 def template(tmp_path_factory: pytest.TempPathFactory) -> Path:
     root = tmp_path_factory.mktemp("template")
     scaffold(root, "shop")
+    (root / "uv.lock").write_text("")  # what `uv sync` writes in a real one
     return root
 
 

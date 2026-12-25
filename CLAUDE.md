@@ -14,7 +14,9 @@ One library for contract-driven ELT, used by several repositories. A change here
 5. **Synthetic data only** in tests and the template. No secrets, no real data, no contact details.
 6. **`src/covenant/skills/` is a copy.** Change jtouley/odcs-skills, then copy it and set `COMMIT` in
    `skills_sync.py`.
-7. A new contract property needs a class in `change_classes.yaml`; a test checks it.
+7. **One environment, chosen in `pyproject.toml`:** uv always, DuckDB 2.0.1 or newer always, each engine and
+   tool at one exact version. Raise a version here, never in a repository.
+8. A new contract property needs a class in `change_classes.yaml`; a test checks it.
 
 ## Before a push
 

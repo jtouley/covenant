@@ -15,7 +15,10 @@ them. Do that on a copy before the pull request merges.
 
 ## The steps
 
-1. Add the dependency and copy `compat/<repository>.yaml` to `covenant.yaml`.
+0. Take the shared environment: depend on `odcs-covenant`, put `odcs-covenant[dev]` in the dev group, and
+   remove the repository's own dbt, DuckDB, pyarrow, ruff, pytest, mypy, pre-commit and complexipy lines. Set
+   `.python-version` and `requires-python` to 3.13, and use covenant's setup action in CI.
+1. Copy `compat/<repository>.yaml` to `covenant.yaml`.
 2. `covenant generate --adopt` replaces the files the old generator wrote. Read the diff: it should be
    headers and tests, not SQL.
 3. Point CI at `covenant check` and `covenant versions --base origin/main`.

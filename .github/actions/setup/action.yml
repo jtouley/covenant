@@ -1,0 +1,23 @@
+# The one CI setup for every repository on covenant: uv, Python and the locked environment.
+# Use it after a checkout, by commit:
+#   - uses: jtouley/covenant/.github/actions/setup@<commit>
+name: covenant setup
+description: uv, Python and the repository's locked environment, at the versions every repository runs.
+inputs:
+  sync:
+    description: More arguments for `uv sync --locked`, such as `--no-dev --extra backup`.
+    default: ""
+runs:
+  using: composite
+  steps:
+    - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      with:
+        version: "0.13.5"
+        python-version: "3.13"
+    - shell: bash
+      env:
+        SYNC: ${{ inputs.sync }}
+      run: |
+        # A list of arguments, so it is split on purpose.
+        # shellcheck disable=SC2086
+        uv sync --locked $SYNC

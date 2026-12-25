@@ -7,15 +7,19 @@ from covenant.project import CONFIG_FILE, NAME, Project
 
 TEMPLATE = Path(__file__).parent / "template"
 # Written under another name in the package, where a real .gitignore would act on it.
-RENAMED = {"gitignore": ".gitignore", "workflow.yml": ".github/workflows/covenant.yml"}
+RENAMED = {
+    "gitignore": ".gitignore",
+    "python-version": ".python-version",
+    "workflow.yml": ".github/workflows/covenant.yml",
+}
 # A repository often has these already; its own are kept.
-KEPT = {".gitignore", "README.md", "pyproject.toml"}
+KEPT = {".gitignore", ".python-version", "README.md", "pyproject.toml"}
 
 
 def scaffold(root: Path, name: str) -> list[str]:
     """Write the template into `root`, then generate its dbt files and install the skills.
-    Nothing that exists is overwritten: a README, .gitignore or pyproject.toml is kept as it
-    is, and any other file in the way stops this before it writes one."""
+    Nothing that exists is overwritten: a README, .gitignore, .python-version or pyproject.toml
+    is kept as it is, and any other file in the way stops this before it writes one."""
     from covenant import skills_sync
     from covenant.contracts import load_tables
     from covenant.generate import generate, sync

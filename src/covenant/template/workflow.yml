@@ -15,10 +15,8 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0 # a contract change is compared with the merge base
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
-        with:
-          python-version: "3.12"
-      - run: uv sync
+      # uv, Python and every engine and tool, at the versions all repositories on covenant run.
+      - uses: jtouley/covenant/.github/actions/setup@main # or a commit, to move it by hand
       - run: uv run --no-sync covenant check
       - if: github.event_name == 'pull_request'
         run: uv run --no-sync covenant versions --base "origin/$GITHUB_BASE_REF"

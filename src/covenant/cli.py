@@ -57,7 +57,7 @@ def _generate(args: argparse.Namespace) -> int:
 
 
 def _check(args: argparse.Namespace) -> int:
-    from covenant import skills_sync
+    from covenant import environment, skills_sync
     from covenant.contracts import load_tables
     from covenant.generate import generate, sync
     from covenant.lake.sources import load_catalog
@@ -68,6 +68,7 @@ def _check(args: argparse.Namespace) -> int:
     products = load_products(project, tables)
     drift = sync(project, tables, generate(project, tables), write=False)
     problems = [f"{name} is out of date; run covenant generate" for name in drift]
+    problems += environment.problems(project.root)
     if project.config.catalog:
         catalog = load_catalog(project)
         wanted = {t.custom("catalogSource") for t in tables.values() if t.reads_text}

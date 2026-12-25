@@ -22,8 +22,21 @@ uv run covenant build
 
 That gives a working project with a made-up source, a contract for each layer, a data product, a dbt
 project, CI and the [odcs-skills](https://github.com/jtouley/odcs-skills) for coding agents. Replace the
-example with your own. Python 3.12 or later. The package is not on PyPI; its distribution name is
-`odcs-covenant`.
+example with your own. The package is not on PyPI; its distribution name is `odcs-covenant`.
+
+## One environment
+
+Everything runs through [uv](https://docs.astral.sh/uv/). covenant's `pyproject.toml` is the one place the
+versions are chosen, and every repository on it gets the same ones:
+
+| | |
+| --- | --- |
+| Python 3.13; DuckDB 2.0.1, never older; dbt-core, dbt-duckdb and pyarrow | by depending on `odcs-covenant` |
+| ruff, pytest, mypy, pre-commit, complexipy | by naming `odcs-covenant[dev]` in the dev group |
+| uv and the CI setup | with `uses: jtouley/covenant/.github/actions/setup@<commit>` |
+
+`covenant check` fails where a repository runs anything else, or has no `uv.lock`. To upgrade, change
+covenant, then run `uv lock --upgrade-package odcs-covenant` in each repository.
 
 ## How the layers are kept
 
