@@ -18,6 +18,7 @@ covenant lint                  the code gates: complexity, types, sprawl, copies
 import argparse
 import json
 import sys
+from collections import Counter
 from collections.abc import Callable
 from datetime import date
 from pathlib import Path
@@ -256,6 +257,10 @@ def _build(args: argparse.Namespace) -> int:
     warned = [r for r in manifest.quality if r.status == "warn"]
     print(f"{len(manifest.quality)} quality rules, {len(warned)} warned")
     print("\n".join(f"  {r.contract}.{r.rule}: {r.value} ({r.condition})" for r in warned))
+    unread = Counter(r.contract for r in manifest.quality if r.status == "no_data")
+    _say(
+        [f"{name}: no file in the lake, so {n} rules judged nothing" for name, n in unread.items()]
+    )
     return 0
 
 

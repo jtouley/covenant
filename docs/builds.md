@@ -19,7 +19,8 @@ print(duckdb.connect(f'lake/builds/{served}/warehouse.duckdb', read_only=True).s
   `--rebuild` builds twice, a first build too, and compares every table and served view.
 - **A broken rule keeps a build out.** If an `error` rule fails, or could not run, the build is refused and the one in use
   stays. `failure.json` in its folder says why. A rule of severity `warning` is only reported, and a value outside a
-  column's `enum` [warns by default](contracts.md).
+  column's `enum` [warns by default](contracts.md). A table whose source has no file yet is built empty, and the build says
+  that its rules judged nothing: `no_data` in `quality.json`, not `pass`.
 - **No silent loss.** A build is held when over 1% of a served table's earlier rows are gone, or, if no contract changed,
   over 1% hold other values. Rows are matched by the primary key; without one, only their number is compared. The message
   ends in the command that serves that one build: `covenant build --accept-shrink BUILD --reason WHY`.

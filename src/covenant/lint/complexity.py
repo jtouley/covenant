@@ -14,6 +14,9 @@ from typing import Any
 from covenant.lint.base import at_base, merge_base_or_none, note, program
 
 LIMIT = 15
+# The table lists every function a change touches: a rule between two lines, and one with nothing
+# under Gate, which passes.
+_PASSES = re.compile(r"[|+][-=+|]+|\|.*\|\s+\|")
 _HIDDEN = re.compile(r"^Hidden by an ignore comment now .*\n((?:  .+\n?)+)", re.MULTILINE)
 
 
@@ -26,7 +29,8 @@ def run(root: Path) -> int:
     command = [program("complexipy"), "--diff", base or "HEAD"]
     command += ["--max-complexity-allowed", str(LIMIT), "--failed", "."]
     done = subprocess.run(command, cwd=root, capture_output=True, text=True, check=False)
-    print(done.stdout + done.stderr)
+    said = (done.stdout + done.stderr).splitlines()
+    print("\n".join(line for line in said if not _PASSES.fullmatch(line)))
     for found in _HIDDEN.findall(done.stdout):
         for line in found.splitlines():
             note(f"not judged, for this change adds an ignore comment: {line.strip()}")

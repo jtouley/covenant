@@ -183,6 +183,6 @@ def lines(project: Project, today: date) -> list[str]:
         out += [
             f"  warning {r.contract}.{r.rule}: {r.value}, expected {r.condition}"
             for r in found[0].quality
-            if r.status != "pass"
+            if r.status not in ("pass", "no_data")
         ]
     return out

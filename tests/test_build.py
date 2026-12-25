@@ -10,6 +10,7 @@ from datetime import UTC, date, datetime
 
 import duckdb
 import pytest
+import yaml
 from conftest import Shop, columns, custom
 
 from covenant.build import release, run
@@ -115,6 +116,30 @@ def test_a_source_in_parquet_is_built(shop) -> None:
     run.build(shop.project)
     (rows,) = ask(shop, "select count(*), count(amount) from staging.stg_orders")
     assert rows == (73, 73)
+
+
+def test_the_rules_of_a_source_without_a_file_are_no_pass(shop, capsys) -> None:
+    source = yaml.safe_load((shop.root / "catalog/shop-orders.yaml").read_text())
+    contract = yaml.safe_load((shop.root / "contracts/orders.odcs.yaml").read_text())
+    given = {p["property"]: p for p in contract["customProperties"]}
+    given["catalogSource"]["value"] = "members"
+    contract["id"] = contract["schema"][0]["name"] = "members"
+    contract["schema"][0].pop("physicalName", None)
+    shop.write("catalog/members.yaml", yaml.safe_dump(source | {"id": "members"}))
+    shop.write("contracts/members.odcs.yaml", yaml.safe_dump(contract))
+    shop.sync()
+    land(shop, shop.sample)
+    assert main(["--root", str(shop.root), "build"]) == 0
+    manifest, _ = run.latest_build(shop.project.lake())
+    said = {
+        t: {r.status for r in manifest.quality if r.contract == t} for t in ("orders", "members")
+    }
+    assert said == {"orders": {"pass"}, "members": {"no_data"}}
+    rules = len(manifest.quality_for({"members"}))
+    err = capsys.readouterr().err
+    assert f"members: no file in the lake, so {rules} rules judged nothing" in err
+    (told,) = [line for line in lines(shop.project, date.today()) if "members" in line]
+    assert told.startswith("members: not loaded")
 
 
 @pytest.mark.parametrize("tests_per", ["rule", "table"])

@@ -33,7 +33,7 @@ import json
 import math
 import operator
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Literal, get_args
@@ -45,11 +45,14 @@ from covenant.sqltext import literal, quote
 from covenant.staging import problem_select, raw_relation, typed
 
 TABLE = "{object}"
-Status = Literal["pass", "warn", "fail", "error", "not_evaluated", "skipped", "not_run"]
+# no_data: it held, on a table whose source has no file, so it judged nothing.
+Status = Literal["pass", "warn", "fail", "error", "not_evaluated", "skipped", "not_run", "no_data"]
 STATUS: dict[str, Status] = {status: status for status in get_args(Status)}
 HELD = ("fail", "error", "not_evaluated")
 # Outcomes of one dbt test that hold for every check in it.
 TOLD_AS_ONE = ("pass", "skipped", "not_run")
+# Outcomes that say nothing of a table with no file behind it.
+JUDGED_NOTHING = ("pass", "warn")
 COMPARE: dict[str, Callable[[float, float], bool]] = {
     "mustBe": operator.eq,
     "mustNotBe": operator.ne,
@@ -572,16 +575,28 @@ def measure(
     return values
 
 
+def _outcome(table: Table, check: Check, said: Status, value: float | None) -> Status:
+    """One check's outcome: what dbt said of its test, or what its value says where that test held
+    all the table's checks."""
+    alone = table.project.config.tests_per == "rule" or said in TOLD_AS_ONE
+    return said if alone else check.judged(value)
+
+
 def results(
-    tables: Tables, statuses: Mapping[str, Status], values: dict[str, float | None]
+    tables: Tables,
+    statuses: Mapping[str, Status],
+    values: dict[str, float | None],
+    without: Collection[str] = (),
 ) -> list[QualityResult]:
+    """Every rule's outcome. `without` names the sources the build had no file of."""
     out = []
     for table in built(tables):
+        unread = table.custom("catalogSource") in without
         for name, bundle in dbt_tests(table, tables).items():
             said = statuses.get(name, "not_run")
-            alone = table.project.config.tests_per == "rule" or said in TOLD_AS_ONE
             for check in bundle:
                 value = values.get(check.test_name)
+                status = _outcome(table, check, said, value)
                 out.append(
                     QualityResult(
                         contract=table.id,
@@ -590,7 +605,7 @@ def results(
                         dimension=check.dimension,
                         severity=check.severity,
                         condition=check.condition,
-                        status=said if alone else check.judged(value),
+                        status="no_data" if unread and status in JUDGED_NOTHING else status,
                         value=value,
                     )
                 )

@@ -272,7 +272,8 @@ def _run(directory: Path, given: _Inputs) -> BuildManifest:
     warehouse = directory / "warehouse.duckdb"
     outputs = _outputs(warehouse, given, build_id, verdict) if verdict.passed else {}
     statuses = read_run_results(directory / "dbt" / "run_results.json")
-    quality = results(tables, statuses, measure(warehouse, tables))
+    unread = [source for source, entries in given.inputs.items() if not entries]
+    quality = results(tables, statuses, measure(warehouse, tables), unread)
     quality_json = [r.model_dump(mode="json") for r in quality]
     _write_json(directory / "quality.json", quality_json)
     if not verdict.passed:
