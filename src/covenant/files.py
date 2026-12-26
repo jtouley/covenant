@@ -11,10 +11,11 @@ from typing import Any
 
 def who() -> str:
     """Who does this, for a record: whom $COVENANT_WHO names, as where a person asked a job for it,
-    or the account this runs as, by its number where it has no name, as in a container started with
-    a user id of its own."""
-    if given := os.environ.get("COVENANT_WHO", "").strip():
-        return given
+    or who started the run of GitHub Actions, or the account this runs as, by its number where it
+    has no name, as in a container started with a user id of its own."""
+    for name in ("COVENANT_WHO", "GITHUB_ACTOR"):
+        if given := os.environ.get(name, "").strip():
+            return given
     try:
         return getpass.getuser()
     except OSError:

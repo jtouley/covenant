@@ -785,29 +785,32 @@ def _broken(check: Check, value: float) -> str:
     return f"{check.description} Measured {value:,g}; needs {check.condition}."
 
 
+def _why(r: QualityResult, check: Check, tables: Tables, warehouse: Path, hidden: bool) -> str:
+    """Why one rule held a build."""
+    if r.status == "error":
+        return "could not run or returned no number, so nothing was judged"
+    if r.status == "not_evaluated":
+        return f"no row has a value in {r.column}, so nothing was judged"
+    if r.rule == SHAPE:
+        return _shape(warehouse, tables[r.contract])
+    if check.listing is not None and not hidden:
+        sent = tables[r.contract]
+        sent = sent if sent.is_raw else model_named(tables, sent.source)
+        return "; ".join(unreadable(warehouse, sent, check.listing))
+    return check.description if r.value is None else _broken(check, r.value)
+
+
 def failures(
     quality: list[QualityResult], tables: Tables, warehouse: Path, *, private: bool = False
 ) -> list[str]:
     """The rules that held a build, one line each. release.judge names every node. No line repeats
     a value of a `private` build, or of a table of which no copy is kept."""
+    lines = _broken_promises(tables, warehouse)
     asked = {(table.id, c.name): c for table in built(tables) for c in checks(table, tables)}
-    return _broken_promises(tables, warehouse) + [
-        f"{r.contract}.{r.rule}: {_said(r, asked[r.contract, r.rule], tables, warehouse, private)}"
-        for r in quality
-        if not r.reported and r.status in HELD
-    ]
-
-
-def _said(r: QualityResult, check: Check, tables: Tables, warehouse: Path, private: bool) -> str:
-    """What broke a rule, or why it judged nothing."""
-    if r.status == "error":
-        return "could not run or returned no number, so nothing was judged"
-    if r.status == "not_evaluated":
-        return f"no row has a value in {r.column}, so nothing was judged"
-    table = tables[r.contract]
-    if r.rule == SHAPE:
-        return _shape(warehouse, table)
-    if check.listing is not None and not private and table.custom("keepNoCopy") is None:
-        sent = table if table.is_raw else model_named(tables, table.source)
-        return "; ".join(unreadable(warehouse, sent, check.listing))
-    return check.description if r.value is None else _broken(check, r.value)
+    for r in quality:
+        if r.reported or r.status not in HELD:
+            continue
+        hidden = private or tables[r.contract].custom("keepNoCopy") is not None
+        why = _why(r, asked[r.contract, r.rule], tables, warehouse, hidden)
+        lines.append(f"{r.contract}.{r.rule}: {why}")
+    return lines

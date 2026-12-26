@@ -35,8 +35,8 @@ def _column(column: Column, project: Project) -> dict[str, Any]:
         "required": column.required,
         "unique": column.unique,
         "references": list(column.parents),
-        "custom": _custom(column, project),
         "only_warns": _only_warns(column),
+        "custom": _custom(column, project),
     }
 
 
@@ -53,8 +53,8 @@ def _table(table: Table) -> dict[str, Any]:
             {"columns": [own for own, _ in pairs], "to": [to for _, to in pairs]}
             for pairs in table.foreign_keys
         ],
-        "custom": _custom(table, table.project),
         "only_warns": _only_warns(table),
+        "custom": _custom(table, table.project),
         "columns": [_column(column, table.project) for column in table.columns],
     }
 
