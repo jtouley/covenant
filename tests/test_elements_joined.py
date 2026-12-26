@@ -54,6 +54,16 @@ def test_an_element_and_its_place_reach_other_models(notes) -> None:
     assert (4, 2, None, None, None, False) in found and len(found) == 5
 
 
+def test_an_expression_takes_the_element_and_its_place(notes) -> None:
+    """Of another list beside it, say, the value in the same place."""
+    fields = {**ONE, "note": "VARCHAR", "same": ("VARCHAR", {"expression": "notes[place]"}),
+              "said": ("VARCHAR", {"expression": "upper(note) || place"})}  # fmt: skip
+    found = made(notes, fields)
+    assert found == by_hand(
+        f"select c.cup, e.place, e.note, e.note, upper(e.note) || e.place {LIST}"
+    )
+
+
 def test_a_join_of_the_source_stays_before_the_elements(notes) -> None:
     table(notes, "int_shops", {"shop": "VARCHAR!", "city": "VARCHAR"})
     fields = {**ONE, "note": NOTE, "taste": TASTE, "city": ("VARCHAR", {"from": "of_shop.city"})}

@@ -127,6 +127,15 @@ class History:
         named = {c.name for c in self.source.columns if quote(c.name)[1:-1].lower() in kept}
         return named | {c.source_field for c in self.own}
 
+    def _check_filter(self) -> None:
+        """The filter is read with the source's columns, so it holds nothing that stands for SQL."""
+        kept, project = str(self.table.custom("filter") or ""), self.table.project
+        elsewhere = "put that condition in the filter of a model that reads the history"
+        if asked_of_dbt(kept, project.config.settings) != kept:
+            raise ContractError(f"the filter of a history names no setting: {elsewhere}")
+        if kept and (called := project.rules.called_in(kept)):
+            raise ContractError(f"the filter of a history calls no rule, as {called}: {elsewhere}")
+
     def _check(self, key: set[str]) -> None:
         table, source = self.table, self.source
         if idle := [name for name in ELSEWHERE if table.custom(name)]:
@@ -135,12 +144,7 @@ class History:
             c.name for c in table.columns if not c.is_handed_on or c.custom("default") is not None
         ]:
             raise ContractError(f"{', '.join(derived)}: history takes its source's columns as is")
-        kept = str(table.custom("filter") or "")
-        if asked_of_dbt(kept, table.project.config.settings) != kept:
-            raise ContractError(
-                "the filter of a history names no setting: put that condition in the filter of a "
-                "model that reads the history"
-            )
+        self._check_filter()
         if lacking := ASKED - {c.name for c in table.columns}:
             raise ContractError(f"history needs the columns {', '.join(sorted(lacking))}")
         if FROM not in key or key & (MADE - {FROM}) or key == {FROM}:

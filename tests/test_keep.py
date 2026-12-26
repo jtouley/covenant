@@ -24,6 +24,7 @@ def rows(shop, fields: dict, by_hand: str | None = None, *, cups=None, **customs
     given = ROWS | {"int_shops": SHOPS} | ({"int_cups": cups} if cups else {})
     asked = {"source": "int_cups"} | customs
     table(shop, "int_made", fields, **asked)
+    shop.generate()  # judges the SQL
     found = sorted(run(built(shop, "int_made"), given), key=str)
     if by_hand is not None:
         kept = asked.pop("keep")

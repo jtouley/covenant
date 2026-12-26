@@ -120,6 +120,7 @@ Each word is the only way to say its thing. **What a row is**, on the table:
 
 | Word | Use it when |
 | --- | --- |
+| `rule(column)` | in SQL only: the project names that [rule](#rules) once, for whoever needs it |
 | `$name` | the value is a [setting](#settings) of the project: a tolerance, a threshold, the day of the build |
 
 The figures of a `measure` are `{count: rows}`; `count`, `count_distinct`, `sum`, `min`, `max`, `average` and `median` of a column, as
@@ -160,6 +161,41 @@ settings:
 - **A quality rule names none, and neither does the `filter` of a `history`.** Both are refused. For a rule, compare with the setting
   in the `expression` of a true or false column, and have the rule judge that column. For a history, put the condition in the
   `filter` of a model that reads it.
+
+#### Rules
+
+What a project works out in more than one table, such as the form in which names are compared, is a macro of its dbt project.
+`covenant.yaml` names it, and contracts call it like a function: in an `expression`, in a `filter`, in the `values` of a source,
+and inside other functions.
+
+```yaml
+rules:
+  normalise:
+    arguments: [VARCHAR]
+    returns: VARCHAR
+    macro: normalise
+    variables: [name_steps]        # the dbt variables that the macro asks for, if it does
+    description: A name in the form names are matched in
+```
+
+```yaml
+- {property: expression, value: normalise(producer)}
+```
+
+The generated model holds `{{ normalise("producer") }}`, so the text stays in the macro and nothing else has to be built first.
+
+- **A rule only computes from its arguments.** Its text is judged like an `expression`: no table, query, window, clock, file or
+  environment variable, and no name that is not an argument. More functions go under `sql_functions:`.
+- **A variable is a text.** One that the macro asks for is listed under `variables`, and stands in the SQL in quotes, with each
+  quote in it doubled. A number or a date is an argument, which a contract gives as a `$setting`.
+- **Types are checked**: what a contract gives it, and what it `returns`. Where the type can't be told, as in a `lambda`, write
+  `normalise(cast(x as varchar))`.
+- **Another text is a change of the tables that call it.** An [`incremental`](#rows-that-stay-while-their-input-does) one is worked out
+  again, also when a variable or a macro that the rule uses changes. The others keep their rows.
+- **The same text by hand is refused**: by `covenant check` as the `expression` of a column, which `covenant lint --fix contracts`
+  replaces, and by `covenant lint sql` anywhere else, as a [repeated rule](sql.md).
+- A rule that no contract calls is refused, and so is one with the name of a DuckDB function. A quality rule calls none, and neither
+  does the `filter` of a `history`.
 
 #### A join by a key that no contract declares
 
@@ -413,7 +449,7 @@ pattern so narrow that it fits one key, a column joined from another table, and 
 
 It is parsed before it runs. An expression or a filter reads only declared columns, and calls only functions on a
 [list](../src/covenant/guard.py) of those that compute and nothing more: no files, no settings, neither the clock nor
-`random()`. Add one that is missing under `sql_functions:`. A quality rule may also read the project's other tables and
+`random()`. Add one that is missing under `sql_functions:`, and a macro of your own under [`rules:`](#rules). A quality rule may also read the project's other tables and
 today's date.
 
 ## Rounding

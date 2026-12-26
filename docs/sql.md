@@ -15,7 +15,7 @@ stays as it was.
 | Kind | A finding | What to do |
 | --- | --- | --- |
 | `repeated_query` | the same query in two places, in one model or in several, or a macro that writes a whole query called in two models | make it a model, built once; a variable or a macro where it reads nothing |
-| `repeated_rule` | the same rule in two models, macros or contracts | make it a column of the model they read, or a model; a macro only where it can be neither |
+| `repeated_rule` | the same rule in two models, macros or contracts, or the text of one that [covenant.yaml names](contracts.md#rules) | make it a column of the model they read, or a model; a macro only where it can be neither |
 | `stacked` | more queries selected one from another than `depth` | make the lower ones models |
 | `by_hand` | a model by hand with no exception, or a contract's `expression` or `filter` over the limit | say it in a contract, or name why it is an algorithm |
 | `form` | one of [the forms](#the-forms) written another way | write the form |

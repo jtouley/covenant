@@ -68,7 +68,8 @@ def _part(table: Table, where: str, one: Mapping[str, Any], model: Model) -> Par
     columns, values = one.get("columns") or {}, one.get("values") or {}
     _check_named(where, [c.name for c in table.columns], columns, values)
     try:
-        asked = conditions(one.get("filter"), one.get("matching"), Row(source), model)
+        kept = table.project.rules.asked_of_dbt(str(one.get("filter") or ""))
+        asked = conditions(kept, one.get("matching"), Row(source), model)
     except ContractError as exc:
         raise ContractError(f"{where}: {exc}") from exc
     return Part(
@@ -119,7 +120,8 @@ def _of(
         if given is None:
             return f"CAST(null AS {column.type})"
         if isinstance(given, dict):
-            return f"CAST(({_expression(where, column, given)}) AS {column.type})"
+            text = source.project.rules.asked_of_dbt(_expression(where, column, given))
+            return f"CAST(({text}) AS {column.type})"
         known = source.project.config.settings
         return f"CAST({fixed(given, column.kind, where, known)} AS {column.type})"
     theirs = str(columns.get(column.name, column.name))

@@ -22,7 +22,17 @@ from typing import Any
 
 import yaml
 
-from covenant import facts, incremental, incremental_files, keep, quality, roads, stacked, words
+from covenant import (
+    facts,
+    incremental,
+    incremental_files,
+    keep,
+    quality,
+    roads,
+    rules,
+    stacked,
+    words,
+)
 from covenant.contracts import (
     Column,
     ContractError,
@@ -202,7 +212,9 @@ def _value(column: Column, source: Table, joins: Joins) -> str:
         if derived and column.name not in joins.table.custom("grain") and (of := pooled(column)):
             least = int(derived["minimumRows"])
             return f"CASE WHEN count({of}) >= {least} THEN {expression} END"
-        return expression if column.custom("expression") is None else f"({expression})"
+        if column.custom("expression") is None:
+            return expression
+        return f"({joins.table.project.rules.asked_of_dbt(expression)})"
     return f"src.{quote(source.column(column.source_field).name)}"
 
 
@@ -237,7 +249,8 @@ def model_sql(table: Table, resolver: Resolver) -> str:
             f"inner join {{{{ ref('{one.name}{incremental.PENDING}') }}}} as given on {same}"
         )
     kept = keep.conditions(table, source, selects)
-    filtered, matching = table.custom("filter"), table.custom("matching")
+    filtered = table.project.rules.asked_of_dbt(str(table.custom("filter") or ""))
+    matching = table.custom("matching")
     if conditions := words.conditions(filtered, matching, row, resolver.model, more=kept["where"]):
         lines.append(f"where {' and '.join(conditions)}")
     return "\n".join([*lines, *_rows(table, source, selects, kept), ""])
@@ -521,6 +534,7 @@ def generate(project: Project, tables: Tables) -> dict[str, str]:
     layered = project.config.layering == "enforce"
     if layered and (problems := Medallion(project, tables).problems()):
         raise ContractError("\n".join(problems))
+    rules.check(project.rules)
     resolver = Resolver(tables)
     files: dict[str, str] = {}
     faults: list[ValueError] = []
@@ -532,6 +546,7 @@ def generate(project: Project, tables: Tables) -> dict[str, str]:
             faults.append(kind(f"{table.relative_path}, {table.id}: {exc}"))
     if faults:
         raise type(faults[0])("\n".join(map(str, faults)))
+    rules.check_called(project.rules, tables)
     steps = incremental.every(tables)
     if read := [t for t in tables.values() if t.reads_text]:
         listed = raw_sources_yaml(

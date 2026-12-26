@@ -234,11 +234,22 @@ def test_what_every_word_writes_passes_the_sql_gate(cups, capsys) -> None:
     body = ("BIGINT", {"from": "of_shop.body", "default": [{"from": "of_grade.body"}, 0]})
     made("styled", {**one, "body": body}, joins={"of_shop": of_shop, "of_grade": of_grade})
     made("set", {**one, "grade": ("VARCHAR", {"default": "$usual"})}, filter="day <= $as_of")
+    word = {"expression": "tidy_name(grade || shop) || $usual"}
+    words = {"expression": "tidy_name(concat(tidy_name(grade), $usual))"}
+    ruled = {**one, "word": ("VARCHAR", word), "words": ("VARCHAR", words)}
+    made("ruled", ruled, filter="tidy_name(shop) = 'a'")
+    text = "trim(lower({{ text }}), {{ in_quotes(var('trimmed')) }})"
+    macro = f"{{% macro tidy(text) %}}{text}{{% endmacro %}}"
+    quotes = """{% macro in_quotes(text) %}'{{ text | replace("'", "''") }}'{% endmacro %}"""
+    cups.write("transform/macros/tidy.sql", f"{macro}\n\n{quotes}\n")
+    tidy = {"arguments": ["VARCHAR"], "returns": "VARCHAR", "macro": "tidy"}
+    tidy |= {"variables": ["trimmed"], "description": "A name as names are compared"}
     given = {"kind": "by_hand", "model": "int_cups", "what": "parsing", "reason": REASON}
     cups.edit(
         "covenant.yaml",
         lambda d: d.update(
             sql={"levels": STRICT["levels"], "exceptions": [given]},
+            rules={"tidy_name": tidy},
             settings={"as_of": {"type": "DATE"}, "usual": {"type": "VARCHAR", "var": "x.usual"}},
         ),
     )

@@ -22,10 +22,10 @@ from typing import Any
 import duckdb
 import yaml
 
-from covenant import words
+from covenant import rules, words
 from covenant.column_types import holds_every
 from covenant.contracts import Column, ContractError, Table, Tables, load_tables, model_named
-from covenant.project import Project
+from covenant.project import NamedRule, Project
 from covenant.settings import named
 
 Node = Mapping[str, Any]
@@ -89,6 +89,10 @@ def _of(table: Table, source: Table) -> Iterator[Road]:
                 yield _in_a_grain(table, column, source)
         elif text and (said := _Reader(table, source).of(column)) is not None:
             yield Road(table, column, f"{text!r} is what a word says", said)
+        elif text and (called := _named(table, source, text)) is not None:
+            rule = called.partition("(")[0]
+            why = f"{text!r} is what the rule {rule} of covenant.yaml says"
+            yield Road(table, column, why, {"expression": called})
 
 
 def _in_a_grain(table: Table, column: Column, source: Table) -> Road:
@@ -109,6 +113,32 @@ def _renamed(column: Column, source: Table) -> Said | None:
     if of is None or not holds_every(of.kind, column.kind):
         return None
     return {} if of.name == column.name else {"sourceField": of.name}
+
+
+def _named(table: Table, source: Table, text: str) -> str | None:
+    """The call of a rule that the project names, if an expression is the text of one."""
+    named, tree = table.project.rules, _tree(text)
+    for name, rule in named.named.items() if tree else ():
+        given = rules.stand_ins(rule)
+        if (found := rules.match(_tree(named.text(name, given)), tree, given)) is None:
+            continue
+        if _takes_less([found.get(one) for one in given], rule, source):
+            continue
+        values = [_part(text, found[one]) for one in given if one in found]
+        if None not in values and len(values) == len(given):
+            return f"{name}({', '.join(map(str, values))})"
+    return None
+
+
+def _takes_less(given: list[Node | None], rule: NamedRule, source: Table) -> bool:
+    """Whether a rule takes no column of the type that stands in its place here."""
+    kinds = {c.name.lower(): c.kind for c in source.columns}
+    for node, asked in zip(given, rule.arguments, strict=True):
+        if node and node.get("class") == "COLUMN_REF":
+            kind = kinds.get(str(node["column_names"][-1]).lower())
+            if kind is not None and not holds_every(kind, asked):
+                return True
+    return False
 
 
 # ---------------------------------------------------------------- what SQL says
