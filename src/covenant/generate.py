@@ -27,6 +27,7 @@ from covenant import (
     facts,
     incremental,
     incremental_files,
+    joined,
     keep,
     quality,
     readable,
@@ -213,6 +214,8 @@ def _value(column: Column, source: Table, joins: Joins, beside: Beside) -> str:
             return joins.matches(given)
         return words.matches(given, joins.row, joins.resolver.model, 0)
     expression = words.value(column, source) or column.custom("expression")
+    if joined.read_by(joins.table, column):
+        expression = joined.put(joins.table, str(expression), joins.read_for(column))
     if expression and may_stop(column) and column.name in beside.read:
         return beside.take(column, expression)
     if expression:

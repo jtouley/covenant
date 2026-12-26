@@ -8,17 +8,19 @@
         on: {scope: {value: bean}, scope_id: bean_id, roast: roast}
     from: of_bean.body
 
+    expression: case of_bean.body when 'full' then 3 end      SQL may read it too (joined.py)
+
 `on` gives each part of that model's primary key: a column of the source, or a fixed value. So a
 row finds one row there or none, and stays as it is. One model may be reached by two keys, under two
 names, and the source itself by another key than its own.
 """
 
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
-from covenant import words
+from covenant import joined, words
 from covenant.contracts import (
     Column,
     ContractError,
@@ -30,6 +32,7 @@ from covenant.contracts import (
 from covenant.project import NAME
 from covenant.sqltext import quote
 
+BOOL = "BOOLEAN"
 EMPTY = "null"  # a part of a key that may be empty, and is
 SHAPE = (
     "joins is {<name>: {model: <model>, on: {<its key column>: <the source's column, or {value: "
@@ -193,8 +196,21 @@ class Joins:
         target = named.target if named else self.resolver.model(model)
         target.column(column)
         if (model, via) not in self.made:
+            self._check_one_way(model, target, via)
             self.made[model, via] = self._join(model, target, via)
         return self.made[model, via].take(column)
+
+    def read_for(self, column: Column) -> Callable[[str], str]:
+        """What stands in the SQL of a column for each `join.column` that it names."""
+        given = column.custom("measure")
+        for _, rule in words.rules(given) if isinstance(given, dict) else ():
+            of, _, name = rule.partition(".")
+            if name and (of not in self.named or self.named[of].target.column(name).kind != BOOL):
+                raise ContractError(
+                    f"{column.name}: measure: where names true or false columns, of the source or "
+                    f"of a join of this table, as <join>.<column>, and {rule} is none"
+                )
+        return lambda reference: self.take(reference, None)
 
     def matches(self, given: Mapping[str, Any]) -> str:
         """Whether a row of another model has the same values, where that is read again: DuckDB
@@ -289,7 +305,7 @@ class Joins:
             )
         one_row_per_key(target)
         pairs = [(self._own(where, on[c.name], c), c.name) for c in target.key]
-        self._check_not_declared(where, target, on)
+        self._check_not_declared(name, target, on)
         return _Named(target, pairs)
 
     def _own(self, where: str, asked: Any, key: Column) -> str:
@@ -309,8 +325,22 @@ class Joins:
         _check_one_type(where, own, key)
         return own[1]
 
-    def _check_not_declared(self, where: str, target: Table, on: Mapping[str, Any]) -> None:
-        """A key that a contract declares is said once, there."""
+    def _check_one_way(self, model: str, target: Table, via: str | None) -> None:
+        """A key that has a name in this table is reached by it."""
+        if model in self.named or not self.named or model == self.asof.get("model"):
+            return
+        pairs = [(self.row.value(own)[1], key) for own, key in self._declared(target, via)]
+        same = [n for n, one in self.named.items() if (one.target, one.pairs) == (target, pairs)]
+        if same:
+            raise ContractError(
+                f"joins: {same[0]} is that key of {target.id}, so put {same[0]}.<column> in place "
+                f"of {model}.<column>"
+            )
+
+    def _check_not_declared(self, name: str, target: Table, on: Mapping[str, Any]) -> None:
+        """A key that a contract declares is said once, there, unless SQL has to name the join."""
+        if name in {read.partition(".")[0] for read in joined.every(self.table)}:
+            return
         single = str(on[target.key[0].name]) if len(target.key) == 1 else None
         for via in (None, single) if single else (None,):
             try:
@@ -320,14 +350,20 @@ class Joins:
             if {key: own for own, key in pairs} == on:
                 more = f", with via: {via}" if via else ""
                 raise ContractError(
-                    f"{where}: the contracts declare that key. Take the join out, and put from: "
-                    f"{target.id}.<column>{more}"
+                    f"joins: {name}: the contracts declare that key, and no SQL reads the join. "
+                    f"Take it out, and put from: {target.id}.<column>{more}"
                 )
 
     def _check_names(self) -> None:
         tables = self.resolver.tables.values()
         if taken := {*self.named} & {name for t in tables for name in (t.id, t.model_name)}:
             raise ContractError(f"joins: {min(taken)} is a model; give the join another name")
+        theirs = {c.name for c in self.source.columns} | {"src", "item", "made", "given"}
+        read = {name.partition(".")[0] for name in joined.every(self.table)}
+        if both := read & theirs:
+            raise ContractError(
+                f"joins: SQL would read {min(both)} as something else; give the join another name"
+            )
         seen: dict[tuple[str, tuple[tuple[str, str], ...]], str] = {}
         for name, one in self.named.items():
             other = seen.setdefault((one.target.model_name, tuple(one.pairs)), name)
@@ -377,8 +413,23 @@ def _is_value(asked: Any) -> bool:
 
 def check(table: Table) -> None:
     """What the contract alone tells."""
-    if given(table) and table.custom("grain"):
+    named, grain = given(table), table.custom("grain")
+    if not named:
+        return
+    if table.custom("derivedOutput"):
+        raise ContractError("joins: a derived output takes nothing from another table")
+    if grain and (taken := [c.name for c in table.columns if c.custom("from")]):
         raise ContractError(
-            "joins and grain: a row is joined before rows are grouped, so take the columns in a "
+            f"{taken[0]}: a row is joined before rows are grouped, so in a table with a grain a "
+            "join is read by an expression or by the where of a measure. Take the column in a "
             "model before, or join the groups in one after"
         )
+    if asked := joined.refs(table, table.custom("filter")):
+        raise ContractError(
+            f"filter is asked of the source's own rows, and {asked[0].join} is a join. Say it in a "
+            "true or false column of this table, and put its name in keep"
+        )
+    for column in table.columns:
+        text = str(column.custom("expression") or "")
+        if text and not joined.put(table, text, lambda _: "").strip():
+            raise ContractError(f"{column.name}: {text} is a column as it stands; put from: {text}")

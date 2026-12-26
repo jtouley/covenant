@@ -1,0 +1,139 @@
+"""A column of a join that SQL reads and the table does not publish, against SQL by hand."""
+
+import pytest
+from models import ROWS, built, run, table
+
+from covenant.layers import Medallion
+
+SAID = (
+    "(1, 'in', true, 7), (2, 'out', false, 7), (4, null, true, null)) t(cup, act, is_sure, shelf)"
+)
+OF_SAID = {"of_said": {"model": "int_said", "on": {"cup": "cup"}}}
+GOES = {"expression": "case of_said.act when 'in' then true when 'out' then false else is_hot end"}
+
+
+@pytest.fixture
+def said(cups):
+    table(cups, "int_said", {"cup": "INTEGER!", "act": "VARCHAR", "is_sure": "BOOLEAN",
+                             "shelf": "INTEGER"})  # fmt: skip
+    return cups
+
+
+def made(shop, fields: dict, joins: object = OF_SAID, **customs) -> list[tuple]:
+    table(shop, "int_made", fields, **({"source": "int_cups", "joins": joins} | customs))
+    shop.generate()
+    return sorted(run(built(shop, "int_made"), {**ROWS, "int_said": SAID}), key=str)
+
+
+def refused(shop, why: str, fields: dict, joins: object = OF_SAID, **customs) -> None:
+    with pytest.raises(ValueError, match=why):
+        made(shop, fields, joins, **customs)
+
+
+ONE = {"cup": "INTEGER!"}
+
+
+def test_an_expression_reads_it_and_the_table_does_not_hold_it(said) -> None:
+    fields = {**ONE, "goes": ("BOOLEAN", GOES)}
+    assert made(said, fields) == [(1, True), (2, False), (3, False), (4, None)]
+    sql = built(said, "int_made")
+    assert "of_said" not in sql.partition("from")[2] and sql.count("join") == 1
+    assert made(said, fields, keep=["goes"]) == [(1, True)]
+
+
+def test_wherever_a_column_holds_sql(said) -> None:
+    said.write("transform/macros/loud.sql", "{% macro loud(x) %}upper({{ x }}){% endmacro %}")
+    rule = {"arguments": ["VARCHAR"], "returns": "VARCHAR", "macro": "loud", "description": "Loud"}
+    said.edit("covenant.yaml", lambda d: d.update(
+        rules={"loud": rule | {"description": "a text in capitals"}},
+        settings={"usual": {"type": "VARCHAR"}}))  # fmt: skip
+    table(said, "int_made", {
+        **ONE,
+        "word": ("VARCHAR", {"expression": "loud(of_said.act)", "default": "none"}),
+        "pair": ("VARCHAR", {"expression": "OF_SAID.act || 'é of_said.a' || \"of_said\".\"act\""}),
+        "is_usual": ("BOOLEAN", {"expression": "of_said.act = $usual"}),
+        "below": ("VARCHAR", {"expression": "pair || of_said.shelf"}),
+        "act": ("VARCHAR", {"from": "of_said.act"}),
+    }, source="int_cups", joins=OF_SAID)  # fmt: skip
+    sql = said.generate()["models/intermediate/int_made.sql"]
+    assert """{{ loud('j1."__j1_act"') }}""" in sql
+    assert sql.count("left join") == 1
+    sql = sql.replace("""{{ loud('j1."__j1_act"') }}""", 'upper(j1."__j1_act")')
+    sql = sql.replace('{{ covenant_setting(var("usual"), "usual", "VARCHAR") }}', "'in'")
+    assert run(sql, {**ROWS, "int_said": SAID})[0] == (
+        1, "IN", "iné of_said.ain", True, "iné of_said.ain7", "in"
+    )  # fmt: skip
+
+
+def test_a_group_counts_by_the_rows_of_the_join(said) -> None:
+    fields = {
+        "shop": "VARCHAR!",
+        "sure": ("BIGINT", {"measure": {"count": "rows", "where": ["of_said.is_sure"]}}),
+        "hot": (
+            "BIGINT",
+            {"measure": {"count": "rows", "where": ["is_hot", "not of_said.is_sure"]}},
+        ),
+        "spent": ("DECIMAL(9, 2)", {"measure": {"sum": "price", "where": "of_said.is_sure"}}),
+        "shelves": ("BIGINT", {"expression": "count(distinct of_said.shelf)"}),
+    }
+    assert made(said, fields, grain=["shop"]) == [("a", 1, 1, 2, 1), ("b", 1, 0, 5, 0)]
+
+
+def test_a_key_that_a_contract_declares_has_one_name_in_a_table(cups) -> None:
+    table(cups, "int_shops", {"shop": "VARCHAR!", "city": "VARCHAR", "size": "INTEGER"})
+    path = "contracts/models/int_cups.odcs.yaml"
+    cups.edit(path, lambda d: d["schema"][0]["properties"][1].update(
+        relationships=[{"to": "int_shops.shop"}]))  # fmt: skip
+    joins = {"of_shop": {"model": "int_shops", "on": {"shop": "shop"}}}
+    size = ("INTEGER", {"expression": "of_shop.size + 1"})
+    table(cups, "int_made", {**ONE, "size": size, "city": ("VARCHAR", {"from": "of_shop.city"})},
+          source="int_cups", joins=joins)  # fmt: skip
+    rows = {**ROWS, "int_shops": "('a', 'Rome', 3)) t(shop, city, size)"}
+    assert (1, 4, "Rome") in run(built(cups, "int_made"), rows)
+    city = ("VARCHAR", {"from": "int_shops.city"})
+    refused(cups, r"of_shop is that key of int_shops, so put of_shop.<column> in place of int_sho",
+            {**ONE, "size": size, "city": city}, joins)  # fmt: skip
+    refused(cups, "declare that key, and no SQL reads the join. Take it out, and put from",
+            {**ONE, "city": ("VARCHAR", {"from": "of_shop.city"})}, joins)  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    ("fields", "customs", "why"),
+    [
+        ({"act": ("VARCHAR", {"expression": "of_said.act"})}, {}, "put from: of_said.act"),
+        ({"goes": ("BOOLEAN", GOES)}, {"filter": "of_said.act = 'in'"},
+         "filter is asked of the source's own rows, and of_said is a join.*put its name in keep"),
+        ({"n": ("INTEGER", {"expression": "of_said.shelves + 1"})}, {}, "int_said has no column"),
+        ({"n": ("INTEGER", {"expression": "of_other.shelf + 1"})}, {}, "of_other"),
+        ({"n": ("DOUBLE", {"expression": "round(of_said.shelf / 3, 1)"})}, {}, "rounds a DOUBLE"),
+        ({"n": ("BIGINT", {"expression": "loud(of_said.act)"})}, {}, "loud is not on the list"),
+    ],
+)  # fmt: skip
+def test_what_says_nothing_or_is_not_there_is_refused(said, fields, customs, why) -> None:
+    refused(said, why, {**ONE, **fields}, **customs)
+
+
+@pytest.mark.parametrize("rule", ["of_said.act", "of_other.is_sure", "of_said.is_it"])
+def test_a_figure_is_of_rows_by_true_or_false_columns(said, rule) -> None:
+    count = {"measure": {"count": "rows", "where": [rule]}}
+    fields = {"shop": "VARCHAR!", "n": ("BIGINT", count)}
+    refused(said, "where names true or false columns, of the source or|has no column is_it", fields,
+            grain=["shop"], joins=OF_SAID)  # fmt: skip
+
+
+def test_a_name_of_the_source_is_no_name_of_a_join(said) -> None:
+    joins = {"notes": OF_SAID["of_said"]}
+    n = ("INTEGER", {"expression": "notes.shelf + 1"})
+    refused(said, "SQL would read notes as something else; give the join another", {**ONE, "n": n},
+            joins)  # fmt: skip
+
+
+def test_the_layers_and_the_kept_rows_know_the_model(said) -> None:
+    def layered(document) -> None:
+        document["layering"] = "enforce"
+
+    said.edit("covenant.yaml", layered)
+    path = "contracts/models/int_said.odcs.yaml"
+    said.edit(path, lambda d: d["customProperties"][0].update(value="marts"))
+    table(said, "int_made", {**ONE, "goes": ("BOOLEAN", GOES)}, source="int_cups", joins=OF_SAID)
+    assert any("int_said" in problem for problem in Medallion(said.project, said.tables).problems())

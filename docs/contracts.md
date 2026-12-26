@@ -133,7 +133,8 @@ this table, and every other word names those of the source.
 
 The figures of a `measure` are `{count: rows}`; `count`, `count_distinct`, `sum`, `min`, `max`, `average` and `median` of a column, as
 in `{sum: price}`; `any` and `every` of a true or false one; `{quantile: price, at: 0.9}`; and `{last: status, by: [day]}` or `first`,
-whose `by` is never empty. `where` lists true or false columns of the source that all have to hold, or not, as `not is_returned`
+whose `by` is never empty. `where` lists true or false columns of the source, or of a [join](#a-join-by-a-key-that-no-contract-declares) as
+`of_rule.is_coffee`, that all have to hold, or not, as `not is_returned`
 says. It takes no SQL, so a rule is worked out once, in a column with a name.
 
 - **One model does one step.** Two that both decide the rows, such as `elements` and `grain`, are two models, and so is a value
@@ -233,7 +234,13 @@ together with a fixed part, the table names the join:
   so a row finds one row or none. A part that is missing is refused, with its name.
 - **An empty value finds nothing**, unless that part of the key [may be empty](#what-a-contract-says-with-a-reason); then empty finds empty.
 - **One model may be joined twice**, by two keys under two names, and a source may be joined to itself. A key that a contract
-  declares is refused here, and so is a join that no column uses. It doesn't go with a `grain`: join before it, or after.
+  declares is refused here unless SQL reads the join, and so is a join that no column uses.
+- **SQL reads it by its name**, and the table does not have to hold the column: `case of_decision.action when 'include' then true else
+  is_coffee end` in an `expression`, or in what it gives a rule. A model's name is none in SQL, also where a foreign key is declared:
+  name the join, and then use that name in `from` too. A column as it stands is `from`. The `filter` is asked of the source's own
+  rows, so say it in a true or false column and `keep` by that.
+- **In a table with a `grain`** a row is joined before rows are grouped. An `expression` reads the join inside its aggregates, and a
+  `measure` by its `where`: `{count: rows, where: [of_rule.is_coffee]}`. A column by `from` belongs in a model before, or after.
 - **An element is a key too.** `on` may name the column that `elements` fills with an element or its place, and so may the `on` of
   a `matching`. Where that column declares a foreign key, `via` names it: `{property: via, value: note}`. If the source has a column
   of that name as well, it is refused.

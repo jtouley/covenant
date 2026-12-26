@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING, Any
 
 import duckdb
 
-from covenant import stacked, words
+from covenant import joined, stacked, words
 from covenant.column_types import holds_every
 from covenant.contracts import Column, ContractError, Table, Tables, model_named, pooled
 from covenant.quality import TABLE, own_checks
@@ -352,14 +352,16 @@ def _grouped(table: Table, columns: Collection[str]) -> Callable[[_Sandbox, str]
     return partial(_Sandbox.expression, grouped=[name for name in taken if name in columns])
 
 
-def _expressions(table: Table, source: Table) -> Iterator[tuple[dict[str, str], Found]]:
+def _expressions(
+    table: Table, source: Table, joins: Mapping[str, str]
+) -> Iterator[tuple[dict[str, str], Found]]:
     """Each expression, with the columns it may read: the source's, then those this contract
     joins, renames or derives higher in its list. DuckDB looks a name up in that order too, so a new
     column with a source column's name never stands in for it."""
-    columns, known = _columns(source), table.project.config.settings
+    columns, known = {**_columns(source), **joins}, table.project.config.settings
     _, given = words.elements(table, source)
     for column in table.columns:
-        text = typed(str(column.custom("expression") or ""), known)
+        text = typed(joined.put(table, str(column.custom("expression") or ""), quote), known)
         if text:
             yield columns, [(column.name, text, _grouped(table, columns))]
         if column.says or column.name in given:
@@ -570,7 +572,8 @@ def guard(table: Table, tables: Tables, source: Table | None) -> None:
         text = _with_tables(check.query, check.reads)
         parts.append((read, [(check.name, text, _Sandbox.query)]))
     if source is not None:
-        parts += [({ROWS: columns}, found) for columns, found in _expressions(table, source)]
+        joins = joined.types(table, tables)
+        parts += [({ROWS: columns}, found) for columns, found in _expressions(table, source, joins)]
     if table.stacked is not None:
         parts += [({ROWS: columns}, found) for columns, found in _of_parts(table, tables)]
     for read, found in parts:

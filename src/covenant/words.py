@@ -26,6 +26,7 @@ from typing import Any
 import duckdb
 
 from covenant.contracts import ORDER, Column, ContractError, Table, one_row_per_key
+from covenant.joined import read_by
 from covenant.settings import Settings, as_type, named
 from covenant.sqltext import directed, literal, quote
 
@@ -169,8 +170,13 @@ def _only(name: str, given: Mapping[str, Any]) -> str:
         return ""
     if not isinstance(where, str) and not _names(where):
         raise ContractError(f"{name}: measure: where lists columns: [is_ok, not is_partial]")
-    asked = " and ".join(("" if holds else "not ") + src(rule) for holds, rule in rules(given))
+    asked = " and ".join(("" if holds else "not ") + _rule(rule) for holds, rule in rules(given))
     return f" filter (where {asked})"
+
+
+def _rule(name: str) -> str:
+    """A column of the source, or `join.column`, for which joined.py puts the join's own name."""
+    return ".".join(map(quote, name.split("."))) if "." in name else src(name)
 
 
 def _neighbour(where: str, given: Any, call: str) -> str:
@@ -236,7 +242,8 @@ def _check_measure(column: Column, given: Mapping[str, Any], source: Table) -> N
     if "by" in given:
         _check_by(where, given["by"], source)
     for _, rule in rules(given):
-        if source.column(rule).kind != "BOOLEAN":
+        # joins.py knows one of a join.
+        if "." not in rule and source.column(rule).kind != "BOOLEAN":
             raise ContractError(
                 f"{where}: where names columns that are true or false, and {source.id}.{rule} is "
                 f"a {source.column(rule).kind}. Say the rule once, as a BOOLEAN column of "
@@ -539,5 +546,6 @@ def models(table: Table) -> Iterable[str]:
             yield str(one["model"])
     for column in table.columns:
         yield from (joined(table, name) for name in reads_elsewhere(column))
+        yield from (joined(table, name) for name in read_by(table, column))
         if taken := column.custom("from"):
             yield joined(table, str(taken))

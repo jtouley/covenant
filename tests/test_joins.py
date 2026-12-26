@@ -161,7 +161,9 @@ def test_a_key_that_a_contract_declares_is_said_there(cups) -> None:
 
 def test_a_group_and_several_sources_leave_the_join_to_another_model(styles) -> None:
     fields = {"shop": "VARCHAR!", "body": ("VARCHAR", {"from": "of_shop.body"})}
-    with pytest.raises(ContractError, match="joins and grain: a row is joined before rows are gro"):
+    with pytest.raises(
+        ContractError, match="body: a row is joined before rows are grouped, so in a"
+    ):
         made(styles, fields, {"of_shop": OF_SHOP}, grain=["shop"])
     both = [{"model": "int_cups"}, {"model": "int_cups"}]
     with pytest.raises(ContractError, match="joins: a table of several sources only"):
