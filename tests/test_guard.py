@@ -3,7 +3,8 @@
 import re
 
 import pytest
-from conftest import custom
+from conftest import columns, custom
+from models import ROWS, expressed, run, table
 
 from covenant.guard import ContractSqlRefused
 
@@ -125,3 +126,146 @@ def test_a_project_may_allow_one_more_function(shop) -> None:
         with_query(shop, query).generate()
     shop.edit("covenant.yaml", lambda d: d.update(sql_functions=["jaro_winkler_similarity"]))
     shop.generate()
+
+
+# ----------------------------------------------- one answer, however the rows lie
+
+
+def with_expression(shop, kind: str, expression: str, **customs) -> str:
+    """The SQL of a model with this column, over cups of which `cup` is the key."""
+    expressed(shop, kind, expression, **customs)
+    return built_sql(shop)
+
+
+def built_sql(shop) -> str:
+    return shop.generate()["models/intermediate/int_made.sql"]
+
+
+GROUP = {"grain": ["shop"]}
+TIES = [
+    ("INTEGER", "row_number() over (partition by shop order by day)", {}),
+    ("INTEGER", "ntile(2) over (order by day)", {}),
+    ("INTEGER", "coalesce(lag(cup) over (partition by shop order by src.day), 0)", {}),
+    ("INTEGER", "lead(cup) over (order by day, shop)", {}),
+    ("INTEGER", "first_value(cup) over (partition by shop order by day)", {}),
+    ("INTEGER", "last_value(cup) over (partition by shop order by day)", {}),
+    ("INTEGER", "sum(cup) over (order by day rows unbounded preceding)", {}),
+    ("VARCHAR", "string_agg(grade, ',' order by day)", GROUP),
+    ("VARCHAR", "string_agg(cast(price as varchar), ',' order by grade)", GROUP),
+]
+
+
+@pytest.mark.parametrize(("kind", "expression", "customs"), TIES)
+def test_an_expression_that_depends_on_how_the_rows_lie_is_refused(
+    cups, kind, expression, customs
+) -> None:
+    with pytest.raises(ContractSqlRefused, match=r"int_made\.x: .*order leaves ties.*\(cup\)"):
+        with_expression(cups, kind, expression, **customs)
+
+
+@pytest.mark.parametrize(
+    ("kind", "expression", "customs"),
+    [
+        ("INTEGER", "row_number() over (partition by shop order by day, src.cup)", {}),
+        ("INTEGER", "row_number() over (partition by cup order by day)", {}),
+        ("INTEGER", "ntile(2) over (order by day, cup)", {}),
+        ("INTEGER", "first_value(cup) over (partition by shop order by day, cup)", {}),
+        ("INTEGER", "sum(cup) over (order by day, cup rows unbounded preceding)", {}),
+        # Rows that tie get one value: all of them count.
+        ("INTEGER", "rank() over (order by day)", {}),
+        ("INTEGER", "sum(cup) over (order by day)", {}),
+        ("INTEGER", "max(cup) over (partition by shop)", {}),
+        ("DATE", "first_value(day) over (partition by shop order by day)", {}),
+        ("VARCHAR", "string_agg(grade, ',' order by day, cup)", GROUP),
+        ("VARCHAR", "string_agg(distinct grade, ',' order by grade)", GROUP),
+    ],
+)
+def test_an_expression_with_one_answer_passes_and_gives_it(cups, kind, expression, customs) -> None:
+    sql = with_expression(cups, kind, expression, **customs)
+    listed, name = ROWS["int_cups"].rsplit(") t(", 1)
+    lines = listed.strip().rstrip(",").splitlines()
+    turned = ",\n".join(line.rstrip(",") for line in reversed(lines))
+    other = {"int_cups": f"{turned}) t({name}"}
+    assert sorted(run(sql, ROWS), key=str) == sorted(run(sql, other), key=str)
+
+
+def test_a_text_of_several_rows_without_an_order_is_refused(cups) -> None:
+    with pytest.raises(ContractSqlRefused, match="string_agg: it has no order"):
+        with_expression(cups, "VARCHAR", "string_agg(grade, ',')", **GROUP)
+
+
+@pytest.mark.parametrize("name", ["list", "array_agg"])
+def test_a_list_needs_an_order_too_and_so_does_a_place_in_it(cups, name) -> None:
+    cups.edit("covenant.yaml", lambda c: c.update(sql_functions=[name, "array_extract"]))
+    for text in (f"{name}(cup)", f"{name}(cup order by day)"):
+        for kind, expression in (("INTEGER[]", text), ("INTEGER", f"({text})[1]")):
+            with pytest.raises(ContractSqlRefused, match=f"{name}: it.* order"):
+                with_expression(cups, kind, expression, **GROUP)
+    with_expression(cups, "INTEGER", f"({name}(cup order by day, cup))[1]", **GROUP)
+
+
+def test_a_source_that_promises_no_key_has_no_order_to_believe(cups) -> None:
+    soft = {"primaryKey": {"severity": "warning", "reason": "a shop sends some twice"}}
+    window = "row_number() over (partition by shop order by day, cup)"
+    cups.edit("contracts/models/int_cups.odcs.yaml", lambda d: custom(d, "promises", soft))
+    with pytest.raises(ContractSqlRefused, match="Declare the primary key of int_cups"):
+        with_expression(cups, "INTEGER", window)
+
+
+def test_the_key_may_go_by_the_name_that_this_table_gives_it(cups) -> None:
+    window = {"expression": "row_number() over (partition by shop order by day, nr)"}
+    fields = {"nr": ("INTEGER!", {"sourceField": "cup"}), "x": ("INTEGER", window)}
+    table(cups, "int_made", fields, source="int_cups")
+    built_sql(cups)
+    fields["nr"] = ("INTEGER!", {"expression": "cup % 2"})
+    table(cups, "int_made", fields, source="int_cups")
+    with pytest.raises(ContractSqlRefused, match="order leaves ties"):
+        built_sql(cups)
+
+
+def test_a_row_for_each_element_makes_the_key_of_the_source_no_key(cups) -> None:
+    window = {"expression": "row_number() over (order by cup)"}
+    fields = {
+        "cup": "INTEGER!",
+        "nth": "BIGINT!",
+        "note": "VARCHAR",
+        "x": ("INTEGER", window),
+    }
+    each = {"of": "notes", "element": "note", "position": "nth"}
+    table(cups, "int_made", fields, source="int_cups", elements=each)
+    with pytest.raises(ContractSqlRefused, match="elements makes several rows of one"):
+        built_sql(cups)
+
+
+@pytest.mark.parametrize(
+    ("query", "said"),
+    [
+        (
+            "select count(*) from (select row_number() over (partition by status order by "
+            "ordered_on) as n, amount from {object}) where n = 1 and amount < 0",
+            "row_number: its order leaves ties",
+        ),
+        (
+            "select count(*) from (select any_value(amount) as a from {object} group by status) "
+            "where a < 0",
+            "gives what came first",
+        ),
+        (
+            "select coalesce(sum(amount), 0) from (select amount from {object} limit 5)",
+            "without an order gives any rows",
+        ),
+    ],
+)
+def test_a_rule_that_counts_another_number_in_every_build_is_refused(shop, query, said) -> None:
+    with pytest.raises(ContractSqlRefused, match=said):
+        with_query(shop, query).generate()
+
+
+def test_a_unique_column_is_a_key_only_where_every_row_has_one(cups) -> None:
+    path = "contracts/models/int_cups.odcs.yaml"
+    window = "row_number() over (partition by shop order by grade)"
+    cups.edit(path, lambda d: columns(d)["grade"].update(unique=True))
+    with pytest.raises(ContractSqlRefused, match="order leaves ties"):
+        with_expression(cups, "INTEGER", window)
+    cups.edit(path, lambda d: columns(d)["grade"].update(required=True))
+    with_expression(cups, "INTEGER", window)

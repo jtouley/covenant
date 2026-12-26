@@ -49,6 +49,13 @@ def table(shop, name: str, fields: dict[str, str | tuple], **customs) -> None:
     shop.write(f"contracts/models/{name}.odcs.yaml", yaml.safe_dump(document, sort_keys=False))
 
 
+def expressed(shop, kind: str, expression: str, **customs) -> None:
+    """The contract of int_made, over int_cups, with a column x that an expression works out."""
+    key = {"shop": "VARCHAR!"} if "grain" in customs else {"cup": "INTEGER!"}
+    fields = {**key, "x": (kind, {"expression": expression})}
+    table(shop, "int_made", fields, source="int_cups", **customs)
+
+
 CUPS = {
     "cup": "INTEGER!",
     "shop": "VARCHAR*",

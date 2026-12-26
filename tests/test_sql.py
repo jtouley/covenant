@@ -13,6 +13,7 @@ from sqlfluff.core import Linter
 
 from covenant import sqlforms
 from covenant.cli import main
+from covenant.guard import ContractSqlRefused
 from covenant.lint import FIXES
 from covenant.lint import sql as gate
 from covenant.project import SqlRules
@@ -518,8 +519,10 @@ def test_an_order_in_a_contract_is_held_to_the_same(shop) -> None:
         shop.sync()
         return [f.text for f in Judge(shop.project).findings() if f.kind == "form"]
 
-    (said,) = running("ordered_on")
-    assert "int_orders" in said and "(order_id" in said
+    with pytest.raises(
+        ContractSqlRefused, match=r"int_orders.*order leaves ties.*\(order_id, updated"
+    ):
+        running("ordered_on")  # refused before there is a model to judge (sqlorder.py)
     assert not running("ordered_on, order_id, updated_at")
 
 

@@ -12,6 +12,7 @@ from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from functools import cached_property
 
+from covenant.contracts import Table
 from covenant.sqlread import REF
 from covenant.sqltree import (
     QUERIES,
@@ -70,7 +71,19 @@ def _terms(part: Node) -> list[Node]:
     if function(part) in _ENDS:
         return _orders(part["order_bys"])
     by = arguments(part)[1]
-    return arguments(by) if function(by) == "row" else [by]
+    return arguments(by) if function(by) in ("row", "struct_pack") else [by]
+
+
+def _limit(query: Node) -> Node | None:
+    """The limit of a query, if it chooses rows: `exists (select 1 … limit 1)` asks for none in
+    particular."""
+    limits = [m["limit"] for m in modifiers(query, "LIMIT_MODIFIER") if m.get("limit")]
+    chosen = query.get("select_list") or [{}]
+    return (
+        limits[0]
+        if limits and constant(limits[0]) != "0" and not all(map(is_value, chosen))
+        else None
+    )
 
 
 def _within(tree: object) -> Iterator[Node]:
@@ -191,11 +204,25 @@ class _Rows:
         return key <= self.own(plain) and not starred and not key & named
 
 
-class Ties:
-    """What is known of the rows of each query in a model."""
+def keys_of(table: Table) -> list[frozenset[str]]:
+    """The columns no two rows of a table share, by a promise that holds a build. Rows without a
+    value share that, so a unique column is one only where it is required."""
+    keys = [
+        frozenset({c.name.lower()})
+        for c in table.columns
+        if c.unique and c.never_empty and c.severity("unique") == "error"
+    ]
+    if table.key and table.severity("primaryKey") == "error":
+        keys.append(frozenset(c.name.lower() for c in table.key))
+    return keys
 
-    def __init__(self, model: Model, known: Keys) -> None:
-        self.model, self.known = model, known
+
+class Ties:
+    """What is known of the rows of each query in a model. A `strict` reading believes no order
+    that nothing proves, and asks for one of a list too."""
+
+    def __init__(self, model: Model, known: Keys, *, strict: bool = False) -> None:
+        self.model, self.known, self.strict = model, known, strict
         self.ctes = {name: body for query in model.parts for name, body in ctes(query)}
         self._asked: set[str] = set()
         self.queries = [part for part in model.parts if part.get("type") == "SELECT_NODE"]
@@ -303,7 +330,7 @@ class Ties:
             meant = [self._meant(query, part) for part in grouped]
             settled = all(self.model.shape(part) in shapes for part in meant)
             # A group may be told by fewer columns than it is written with.
-            if settled or (len(orders) > 1 and not picks):
+            if settled or (len(orders) > 1 and not picks and not self.strict):
                 return None
             return self._needs([", ".join(sorted(filter(None, map(called, meant))))])
         rows = self._rows(query)
@@ -315,6 +342,10 @@ class Ties:
         # A bare name behind a join may be either side's, so it proves nothing and refutes nothing.
         if keys and not any(key <= own | bare for key in keys):
             return self._needs(sorted(", ".join(sorted(key)) for key in keys))
+        if self.strict and not keys:
+            return (
+                "nothing says which columns no two of its rows share, so its order may leave ties"
+            )
         if len(orders) > 1 or not picks:
             return None
         return (
@@ -332,7 +363,18 @@ class Ties:
 
     # ---------------------------------------------------------------------- findings
 
+    def unsettled(self) -> Iterator[Finding]:
+        """What takes a row by its place where the order does not say which row that is."""
+        for query in self.queries:
+            yield from self._windows(query)
+            yield from self._aggregates(query)
+            yield from self._by_order(query)
+        for part in self.model.parts:
+            if part.get("type") in QUERIES:
+                yield from self._cut(part)
+
     def findings(self) -> Iterator[Finding]:
+        """That, and what says it in another form than the one."""
         for query in self.queries:
             yield from self._windows(query)
             yield from self._ranks(query)
@@ -389,7 +431,7 @@ class Ties:
         orders = _orders(part.get("order_bys") or {})
         if self._holds(orders, arguments(part)[0]):
             return None
-        if not orders and not takes_one and function(part) in _LISTS:
+        if not (orders or takes_one or self.strict) and function(part) in _LISTS:
             return None  # as a set; which order it has is not said
         by = query.get("group_expressions") or []
         return self.open(query, by, orders, groups=False, picks=takes_one)
@@ -427,16 +469,19 @@ class Ties:
         for found in modifiers(query, "DISTINCT_MODIFIER"):
             if found.get("distinct_on_targets"):
                 yield found, "`distinct on`"
-        limits = [m["limit"] for m in modifiers(query, "LIMIT_MODIFIER") if m.get("limit")]
-        chosen = query.get("select_list") or [{}]
-        # `exists (select 1 … limit 1)` asks for no row in particular.
-        if not limits or constant(limits[0]) == "0" or all(map(is_value, chosen)):
+        ordered = modifiers(query, "ORDER_MODIFIER")
+        if ordered and (limit := _limit(query)) and constant(limit) == "1":
+            yield ordered[0], "`order by … limit 1`"
+        else:
+            yield from self._cut(query)
+
+    def _cut(self, query: Node) -> Iterator[Finding]:
+        """A `limit` whose rows are not the same in every build."""
+        if (limit := _limit(query)) is None:
             return
         ordered = modifiers(query, "ORDER_MODIFIER")
-        if ordered and constant(limits[0]) == "1":
-            yield ordered[0], "`order by … limit 1`"
-        elif not ordered:
-            yield limits[0], "`limit` without an order gives any rows"
+        if not ordered:
+            yield limit, "`limit` without an order gives any rows"
         elif said := self._open_at_the_end(query, _orders(ordered[0])):
             yield ordered[0], said
 

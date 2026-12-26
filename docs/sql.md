@@ -254,13 +254,17 @@ asked of whatever takes a row, or a number, by its place:
 - `row_number()`, also as a column, `ntile`, `lag`, `lead`, `first_value`, `last_value`, `nth_value`, and any window counted
   in `rows`;
 - `limit`, and a `limit` without an order;
+- `arg_max(x, y)`, `last(x order by y)` and their like;
 - `list`, `array_agg` and `string_agg` with an `order by`, and `string_agg(…)` and `list(…)[1]` without one;
 - `asof join`, which takes one of the rows that are equally near.
 
 An order leaves no ties if it holds, together with what the rows are partitioned or grouped by, a key of the rows it reads.
-That is the primary key or a `unique` column in the contract of the model it reads, what a query below groups by, all the
+That is the primary key or a `unique` and required column in the contract of the model it reads, what a query below groups by, all the
 columns of a `select distinct`, or what that query keeps one row for. A join that adds no row changes nothing in this. The
 value itself will do where only that is taken: `first_value(x) over (partition by k order by x)`.
 
 Where nothing says what is unique, an order is believed. Only one that has a single term and picks a row, in `qualify`,
-`limit` or `[1]`, is refused even then. `rank()` as a column gives equal rows the same number, so it is let be.
+`limit` or `[1]`, is refused even then. `rank()` as a column gives equal rows the same number, so it is let be. So is a sum
+over an `order by` without `rows`, which counts all the rows that tie.
+
+The SQL [in a contract](contracts.md#sql-in-a-contract) is held to this before a model is written from it.

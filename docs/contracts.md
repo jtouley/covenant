@@ -408,6 +408,11 @@ It is parsed before it runs. An expression or a filter reads only declared colum
 `random()`. Add one that is missing under `sql_functions:`. A quality rule may also read the project's other tables and
 today's date.
 
+It gives one answer, however the rows lie. An expression that takes a row by its place, such as `lag(status) over (order by day)` or
+`string_agg(name, ', ')`, is refused unless its order, together with what it is partitioned or grouped by, holds the key that the
+contract of the source gives. The message names the columns to add. A list needs an order too, and nothing is believed where the
+source promises no key. A quality rule is refused where it is known that [its order leaves ties](sql.md#an-order-that-leaves-ties).
+
 ## Rounding
 
 A `DOUBLE` can't hold most half cents: 6.795, the median of 6.79 and 6.80, is stored as 6.79499999… DuckDB 2.0.0 rounded it to

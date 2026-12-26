@@ -28,7 +28,7 @@ from covenant.sqlforms import CHECKS
 from covenant.sqlorigin import Origins
 from covenant.sqlread import MACRO, Place, Reader, Rendered, parsed, written
 from covenant.sqlrepeat import Group, repeated, rule_shape
-from covenant.sqlties import Keys
+from covenant.sqlties import Keys, keys_of
 from covenant.sqltree import Model, Node, depth, function, of_type, span, walk
 
 # What one `expression` of a contract may hold, in calls, comparisons and choices.
@@ -144,9 +144,7 @@ class Judge:
         """Of each model a contract describes, the columns no two rows share."""
         found: dict[str, list[frozenset[str]]] = {}
         for table in self.tables.values():
-            keys = [frozenset({c.name.lower()}) for c in table.columns if c.unique]
-            if table.key and table.severity("primaryKey") == "error":
-                keys.append(frozenset(c.name.lower() for c in table.key))
+            keys = keys_of(table)
             found[table.model_name.lower()] = keys
             found[f"{table.model_name}{PENDING}".lower()] = keys  # the rows it is to work out
         return found

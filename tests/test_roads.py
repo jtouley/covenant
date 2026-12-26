@@ -6,7 +6,7 @@ from decimal import Decimal
 import pytest
 import yaml
 from conftest import custom
-from models import ROWS, built, run, table
+from models import ROWS, built, expressed, run, table
 
 from covenant import roads
 from covenant.cli import main
@@ -16,9 +16,7 @@ MADE = "contracts/models/int_made.odcs.yaml"
 
 def instead(shop, kind: str, expression: str, **customs) -> dict | None:
     """What covenant says to put for an expression, or None where it lets it stand."""
-    key = {"shop": "VARCHAR!"} if "grain" in customs else {"cup": "INTEGER!"}
-    fields = {**key, "x": (kind, {"expression": expression})}
-    table(shop, "int_made", fields, source="int_cups", **customs)
+    expressed(shop, kind, expression, **customs)
     found = roads.found(shop.tables)
     assert len(found) < 2
     return found[0].instead if found else None
@@ -330,25 +328,21 @@ def test_lint_fix_leaves_a_figure_that_a_word_rounds_another_way(
     ],
 )
 def test_what_goes_through_another_type_is_told(cups, kind, expression, customs, changes) -> None:
-    key = {"shop": "VARCHAR!"} if "grain" in customs else {"cup": "INTEGER!"}
-    table(cups, "int_made", {**key, "x": (kind, {"expression": expression})}, source="int_cups",
-          **customs)  # fmt: skip
+    expressed(cups, kind, expression, **customs)
     assert [bool(road.changes) for road in roads.found(cups.tables)] == (
         [] if changes is None else [changes]
     )
 
 
 def test_an_order_that_ties_is_told_and_left(cups) -> None:
-    table(cups, "int_made", {"shop": "VARCHAR!", "x": ("DOUBLE", {"expression":
-          "arg_max(price, day)"})}, source="int_cups", **GROUP)  # fmt: skip
+    expressed(cups, "DOUBLE", "arg_max(price, day)", **GROUP)
     (road,) = roads.found(cups.tables)
     assert road.instead == {"measure": {"last": "price", "by": ["day"], "where": ["has price"]}}
     assert "Where rows tie the expression takes any of them" in road.changes
 
 
 def test_a_contract_that_takes_any_of_several_rows_hears_the_word_for_it(cups) -> None:
-    table(cups, "int_made", {"shop": "VARCHAR!", "x": ("DOUBLE", {"expression":
-          "arg_max(price, day)"})}, source="int_cups", **GROUP)  # fmt: skip
+    expressed(cups, "DOUBLE", "arg_max(price, day)", **GROUP)
     with pytest.raises(ValueError, match=r"arg_max can differ .*say \{measure: \{last: <column>"):
         cups.generate()
 

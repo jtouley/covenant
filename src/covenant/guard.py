@@ -24,10 +24,10 @@ from covenant import words
 from covenant.contracts import Column, Table, Tables, pooled
 from covenant.quality import TABLE, own_checks
 from covenant.settings import typed
+from covenant.sqlorder import ROWS, open_orders, open_rule
 from covenant.sqltext import quote
 from covenant.staging import META
 
-ROWS = "contract_rows"
 # DuckDB's names. None reads a file, a URL, a setting, a variable or the catalog.
 FUNCTIONS = frozenset(
     # aggregates and windows
@@ -454,6 +454,12 @@ def _pools_one(table: Table, tables: Tables) -> None:
                     )
 
 
+def _rule(sandbox: _Sandbox, text: str, table: Table, tables: Tables) -> None:
+    sandbox.query(text)
+    if why := open_rule(text, table, tables):
+        raise ContractSqlRefused(why)
+
+
 def _with_tables(query: str, reads: Mapping[str, str]) -> str:
     query = query.replace(TABLE, ROWS)
     for placeholder, model in reads.items():
@@ -481,7 +487,7 @@ def guard(table: Table, tables: Tables, source: Table | None) -> None:
     for check in own_checks(table, tables):
         read = {ROWS: _columns(table)} | {m: others[m] for m in check.reads.values()}
         text = _with_tables(check.query, check.reads)
-        parts.append((read, [(check.name, text, _Sandbox.query)]))
+        parts.append((read, [(check.name, text, partial(_rule, table=table, tables=tables))]))
     if source is not None:
         parts += [({ROWS: columns}, found) for columns, found in _expressions(table, source)]
     for read, found in parts:
@@ -493,4 +499,7 @@ def guard(table: Table, tables: Tables, source: Table | None) -> None:
                 raise _refused(table, name, exc) from exc
             finally:
                 sandbox.connection.close()
+    if source is not None:
+        for name, why in open_orders(table, source):
+            raise _refused(table, name, why)
     _pools_one(table, tables)

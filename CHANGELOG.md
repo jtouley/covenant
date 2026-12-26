@@ -32,6 +32,10 @@ What coffee-data-tracker needed to give up its own copies of builds, releases an
   `sql: {levels: {expression: {warn_until: <date>}}}` in `covenant.yaml`.
 - The order of `latest` has to hold the source's whole primary key, or the contract is refused with the column to add. The test
   `latest_is_one_row` is gone from those tables, since no two rows can tie.
+- An `expression` that depends on how the rows of its source lie is refused: a window or a `string_agg` whose order leaves ties, or a
+  list without an order. End the order with the source's key, as the message says. So is a quality rule that does so, or that
+  takes `any_value` or a `limit` without an order. Two builds of the same files could differ by it
+  ([docs](docs/contracts.md#sql-in-a-contract)).
 - If `custom_properties` lists one of the new words, a model's column can't use it: give your own another name. On a raw table it stays yours.
 
 **SQL** ([docs](docs/sql.md))
