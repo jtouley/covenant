@@ -184,14 +184,17 @@ def _is_decimal(value: dict[str, Any]) -> bool:
 
 class _Sandbox:
     """Empty tables of declared columns, on a connection that reaches nothing else. `taken` are the
-    names that are a table's wherever they stand, as `from orders` is in a rule."""
+    names that are a table's wherever they stand, as `from orders` is in a rule, and `grouped` the
+    columns by which the rows of an expression come in groups."""
 
     def __init__(
         self,
         tables: Mapping[str, Mapping[str, str]],
         allowed: frozenset[str],
         taken: frozenset[str] = frozenset(),
+        grouped: Collection[str] = (),
     ) -> None:
+        self.by = f" group by {', '.join(map(quote, grouped))}" if grouped else ""
         self.names, self.allowed = frozenset(name.lower() for name in tables), allowed
         self.taken = self.names | taken
         self.connection = _database().cursor()
@@ -226,7 +229,7 @@ class _Sandbox:
                 "without them"
             )
 
-    def expression(self, text: str, grouped: Iterable[str] = ()) -> None:
+    def expression(self, text: str) -> None:
         # Alone, so it cannot close the brackets the generator writes round it; and in
         # brackets, so a comment cannot swallow what follows.
         alone = _tree(self.connection, f"select {text}")
@@ -235,14 +238,13 @@ class _Sandbox:
         sql = f"select ({text}) from {ROWS} as src"
         for node, _ in _nodes(self.check(sql), self.names):
             _refuse_what_differs(node)
-        by = f" group by {', '.join(map(quote, grouped))}" if grouped else ""
         try:
             self.run(sql)
         except ContractSqlRefused:
-            if not by:
+            if not self.by:
                 raise
-            self.run(sql + by)
-        self._rounds_exactly(sql, by)
+            self.run(sql + self.by)
+        self._rounds_exactly(sql)
 
     def expanded(self, text: str, rules: "Rules") -> str:
         """The expression with the text of each rule it calls, once what it gives them fits."""
@@ -270,12 +272,12 @@ class _Sandbox:
         """The type of a value that a rule is given."""
         sql = f"select {text} from {ROWS} as src"
         (value,) = _tree(self.connection, sql)["select_list"]
-        if held := self._type(value, sql, ""):
+        if held := self._type(value, sql):
             return held
         if value["class"] != "CAST":
             return None
         ((nothing,),) = ([part] for part in _tree(self.connection, "select null")["select_list"])
-        return self._type({**value, "child": nothing}, sql, "")
+        return self._type({**value, "child": nothing}, sql)
 
     def of_a_row(self, text: str) -> None:
         """An expression that gives a value for each row, so no figure of several."""
@@ -296,7 +298,7 @@ class _Sandbox:
         except ContractSqlRefused as exc:
             raise ContractSqlRefused(f"{why} ({exc})") from exc
 
-    def _rounds_exactly(self, sql: str, by: str) -> None:
+    def _rounds_exactly(self, sql: str) -> None:
         """Refuse a DOUBLE rounded to decimals: it can't hold most halves, so which way one goes
         depends on DuckDB's version (macros/round.sql). So is what may be one: a value whose type
         can't be told, unless it is cast to a decimal there and then."""
@@ -307,7 +309,7 @@ class _Sandbox:
             if not places or _whole(places[0]) or _is_decimal(value):
                 continue
             instead = "Round a decimal: round(cast(... as decimal(38, 8)), 2)"
-            if (kind := self._type(value, sql, by)) in ("DOUBLE", "FLOAT"):
+            if (kind := self._type(value, sql)) in ("DOUBLE", "FLOAT"):
                 raise ContractSqlRefused(
                     "it rounds a DOUBLE, where a half goes up or down by its last bit and by "
                     f"DuckDB's version. {instead}"
@@ -318,13 +320,13 @@ class _Sandbox:
                     f"{instead}"
                 )
 
-    def _type(self, value: dict[str, Any], sql: str, by: str) -> str | None:
+    def _type(self, value: dict[str, Any], sql: str) -> str | None:
         """The type of one part of an expression, or None where it can't stand alone, as in what
         list_transform runs on each value."""
         tree = json.loads(self._one("SELECT json_serialize_sql(?)", sql))
         tree["statements"][0]["node"]["select_list"] = [value]
         alone = self._one("SELECT json_deserialize_sql(?::JSON)", json.dumps(tree))
-        for text in (alone, alone + by):
+        for text in (alone, alone + self.by):
             try:
                 return str(self.connection.execute(text).description[0][1])
             except duckdb.Error:
@@ -354,42 +356,47 @@ def _columns(table: Table) -> dict[str, str]:
 
 Check = Callable[["_Sandbox", str], None]
 Found = list[tuple[str, str, Check]]
+Said = tuple[dict[str, str], Collection[str], Found]  # over these columns, in groups by those
 
 
-def _grouped(table: Table, columns: Collection[str]) -> Check:
-    """Of a table with a grain, an expression may use a column of the grain beside an aggregate, for
-    its rows come in groups. Those are the columns taken as they stand."""
+def _grouped(table: Table, source: Collection[str], columns: Collection[str]) -> list[str]:
+    """What an expression may use beside an aggregate, of a table with a grain, for its rows come in
+    groups: the columns of the grain, taken as they stand, and the figures above it. A name that is
+    the source's column too is that one."""
     grain = table.custom("grain") or []
-    taken = [c.name for c in table.columns if c.name in grain and not c.custom("expression")]
-    return partial(_Sandbox.expression, grouped=[name for name in taken if name in columns])
+    if not grain:
+        return []
+    of_a_group = [c.name for c in table.columns if c.name in grain and not c.custom("expression")]
+    of_a_group += [c.name for c in table.columns if c.name not in grain and c.name not in source]
+    return [name for name in of_a_group if name in columns]
 
 
-def _expressions(
-    table: Table, source: Table, joins: Mapping[str, str]
-) -> Iterator[tuple[dict[str, str], Found]]:
+def _expressions(table: Table, source: Table, joins: Mapping[str, str]) -> Iterator[Said]:
     """Each expression, with the columns it may read: the source's, then those this contract
     joins, renames or derives higher in its list. DuckDB looks a name up in that order too, so a new
     column with a source column's name never stands in for it."""
-    columns, known = {**_columns(source), **joins}, table.project.config.settings
+    theirs, known = {**_columns(source), **joins}, table.project.config.settings
+    columns = theirs
     _, given = words.elements(table, source)
     for column in table.columns:
         text = typed(joined.put(table, str(column.custom("expression") or ""), quote), known)
         if text:
-            yield columns, [(column.name, text, _grouped(table, columns))]
+            found: Found = [(column.name, text, _Sandbox.expression)]
+            yield columns, _grouped(table, theirs, columns), found
         if column.says or column.name in given:
             columns = {column.name: column.type} | columns
     if table.custom("filter"):
         kept = typed(joined.put(table, str(table.custom("filter")), quote), known)
-        yield {**_columns(source), **joins}, [("filter", kept, _Sandbox.expression)]
+        yield theirs, (), [("filter", kept, _Sandbox.expression)]
 
 
-def _of_parts(table: Table, tables: Tables) -> Iterator[tuple[dict[str, str], Found]]:
+def _of_parts(table: Table, tables: Tables) -> Iterator[Said]:
     """The SQL in each part of a source of several models, with the columns of that part's model."""
     known = table.project.config.settings
     for part in stacked.parts(table, partial(model_named, tables)):
         for name, text in part.said.items():
             check = _Sandbox.condition if name == "filter" else _Sandbox.of_a_row
-            yield _columns(part.source), [(f"{part.where}: {name}", typed(text, known), check)]
+            yield _columns(part.source), (), [(f"{part.where}: {name}", typed(text, known), check)]
 
 
 def _bare_names(tree: dict[str, Any]) -> set[str]:
@@ -594,23 +601,23 @@ def guard(table: Table, tables: Tables, source: Table | None) -> None:
     allowed = FUNCTIONS | {name.lower() for name in config.sql_functions}
     others = {t.model_name: _columns(t) for t in tables.values()}
     others |= {ref.model: ref.columns for ref in config.references.values()}
-    parts: list[tuple[dict[str, dict[str, str]], Found]] = []
+    parts: list[tuple[dict[str, dict[str, str]], Collection[str], Found]] = []
     for check in own_checks(table, tables):
         read = {ROWS: _columns(table)} | {m: others[m] for m in check.reads.values()}
         text = _with_tables(check.query, check.reads)
-        parts.append((read, [(check.name, text, partial(_rule, table=table, tables=tables))]))
+        parts.append((read, (), [(check.name, text, partial(_rule, table=table, tables=tables))]))
     said = _of_parts(table, tables) if table.stacked is not None else iter(())
     if source is not None:
         said = _expressions(table, source, joined.types(table, tables))
     rules = table.project.rules
-    for columns, found in said:
+    for columns, grouped, found in said:
         judged: Found = [
             (name, text, partial(_written_out, rules, check)) for name, text, check in found
         ]
-        parts.append(({ROWS: columns}, judged))
-    for read, found in parts:
+        parts.append(({ROWS: columns}, grouped, judged))
+    for read, grouped, found in parts:
         for name, text, check_text in found:
-            sandbox = _Sandbox(read, allowed, frozenset(tables))
+            sandbox = _Sandbox(read, allowed, frozenset(tables), grouped)
             try:
                 check_text(sandbox, text)
             except (ContractSqlRefused, ContractError) as exc:

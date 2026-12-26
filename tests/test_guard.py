@@ -4,7 +4,7 @@ import re
 
 import pytest
 from conftest import columns, custom
-from models import ROWS, expressed, run, table
+from models import ROWS, built, expressed, run, table
 
 from covenant.guard import ContractSqlRefused
 
@@ -192,6 +192,23 @@ def test_an_expression_with_one_answer_passes_and_gives_it(cups, kind, expressio
 def test_a_text_of_several_rows_without_an_order_is_refused(cups) -> None:
     with pytest.raises(ContractSqlRefused, match="string_agg: it has no order"):
         with_expression(cups, "VARCHAR", "string_agg(grade, ',')", **GROUP)
+
+
+def test_a_figure_above_stands_beside_an_aggregate(cups) -> None:
+    fields = {
+        "shop": "VARCHAR!",
+        "is_dear": ("BOOLEAN", {"expression": "bool_or(price > 3)"}),
+        "x": ("BOOLEAN", {"expression": "is_dear and coalesce(max(cup) > 3, true)"}),
+    }
+    table(cups, "int_made", fields, source="int_cups", **GROUP)
+    built_sql(cups)
+    assert sorted(run(built(cups, "int_made"), ROWS)) == [("a", False, False), ("b", True, True)]
+    # A column of the source is one of each row, and a figure below is not there yet.
+    for text, name in (("is_hot and max(cup) > 3", "is_hot"), ("y > 1 and max(cup) > 3", "y")):
+        fields |= {"x": ("BOOLEAN", {"expression": text}), "y": ("INTEGER", {"expression": "1"})}
+        table(cups, "int_made", fields, source="int_cups", **GROUP)
+        with pytest.raises(ContractSqlRefused, match=name):
+            built_sql(cups)
 
 
 @pytest.mark.parametrize("name", ["list", "array_agg"])

@@ -87,12 +87,26 @@ def test_a_table_that_keeps_its_rows_holds_none(shop: Shop) -> None:
         _ = shop.tables
 
 
-def test_a_part_of_several_sources_holds_none(cups) -> None:
-    parts = [{"model": "int_cups", "values": {"made_by": {"expression": "$build_id"}}},
-             {"model": "int_cups", "values": {"made_by": None}}]  # fmt: skip
-    table(cups, "int_made", {"cup": "INTEGER", "made_by": "VARCHAR"}, source=parts)
-    with pytest.raises(ContractError, match="source: .build_id .*stands alone"):
+def test_a_part_of_several_sources_may_hold_it(cups) -> None:
+    def made(first, second, **more) -> str:
+        parts = [{"model": "int_cups", "values": {"made_by": first}, **more},
+                 {"model": "int_cups", "values": {"made_by": second}}]  # fmt: skip
+        table(cups, "int_made", {"cup": "INTEGER", "made_by": "VARCHAR"}, source=parts)
+        return cups.generate()["models/intermediate/int_made.sql"]
+
+    of_it = {"expression": "$build_id"}
+    assert made(of_it, None).count("{{ covenant_build_id() }}") == 1
+    # What compares two builds leaves the column out, whichever part fills it.
+    assert cups.tables["int_made"].expected_to_change == ("made_by",)
+    table(cups, "int_next", {"cup": "INTEGER", "made_by": "VARCHAR"}, source="int_made")
+    with pytest.raises(ContractError, match="made_by takes int_made.made_by, which is the id of"):
         cups.generate()
+    (cups.root / "contracts/models/int_next.odcs.yaml").unlink()
+    for given in ("$build_id", {"expression": "$build_id || '!'"}):
+        with pytest.raises(ContractError, match="source: made_by: .build_id .*stands alone"):
+            made(of_it, given)
+    with pytest.raises(ContractError, match="source: .build_id .*stands alone"):
+        made(of_it, None, filter="shop = $build_id")
 
 
 def test_a_setting_of_that_name_is_refused(shop: Shop) -> None:

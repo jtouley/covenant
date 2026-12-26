@@ -414,9 +414,15 @@ class EnumValue:
     label: str | None
 
 
+def is_build_id(expression: object) -> bool:
+    """Whether it says which build makes the row, and no more (buildid.py)."""
+    return str(expression or "").strip() == "$build_id"
+
+
 @dataclass(frozen=True)
 class Column:
     doc: Mapping[str, Any]
+    built_in_a_part: bool = False  # a part of a `source` of several fills it with $build_id
 
     @property
     def name(self) -> str:
@@ -587,7 +593,7 @@ class Column:
     @property
     def is_of_the_build(self) -> bool:
         """Whether it holds the id of the build that makes the row (buildid.py)."""
-        return str(self.custom("expression") or "").strip() == "$build_id"
+        return self.built_in_a_part or is_build_id(self.custom("expression"))
 
     @property
     def says(self) -> bool:
@@ -703,7 +709,14 @@ class Table:
 
     @cached_property
     def columns(self) -> tuple[Column, ...]:
-        return tuple(Column(p) for p in self.doc.get("properties") or [])
+        parts = [one.get("values") for one in self.stacked or [] if isinstance(one, dict)]
+        built = {
+            name
+            for values in parts
+            for name, value in (values.items() if isinstance(values, dict) else ())
+            if isinstance(value, dict) and is_build_id(value.get("expression"))
+        }
+        return tuple(Column(p, p["name"] in built) for p in self.doc.get("properties") or [])
 
     @cached_property
     def _by_name(self) -> dict[str, Column]:
@@ -1161,8 +1174,8 @@ class Table:
     def _check_stacked(self) -> None:
         from covenant import buildid, stacked  # which read this module
 
-        buildid.check(self)
         stacked.check(self)
+        buildid.check(self)
         if idle := self._derivations() + [c.name for c in self.columns if c.says]:
             raise ContractError(
                 f"{', '.join(dict.fromkeys(idle))}: a table of several sources only puts their "
