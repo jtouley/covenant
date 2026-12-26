@@ -195,7 +195,7 @@ def _value(column: Column, source: Table, joins: Joins) -> str:
     if taken := column.custom("from"):
         return joins.take(str(taken), column.custom("via"))
     if given := column.custom("matching"):
-        return words.matches(given, source, joins.resolver.model, 0)
+        return words.matches(given, joins.row, joins.resolver.model, 0)
     expression = words.value(column, source) or column.custom("expression")
     if expression:
         derived = joins.table.custom("derivedOutput")
@@ -214,8 +214,9 @@ def model_sql(table: Table, resolver: Resolver) -> str:
     if table.stacked is not None:
         return "\n".join([HEADER.format(path=table.relative_path), *_stacked(table, resolver), ""])
     source = resolver.model(str(table.source))
-    joins = Joins(table, source, resolver)
     spread, spread_columns = words.elements(table, source)
+    row = words.Row(source, table, spread_columns)
+    joins = Joins(row, table, resolver)
     selects = {}
     for column in table.columns:
         if column.name == table.fingerprint:
@@ -228,8 +229,7 @@ def model_sql(table: Table, resolver: Resolver) -> str:
         "select",
         _selected(selects),
         f"from {{{{ ref('{source.model_name}') }}}} AS src",
-        *joins.sql(),
-        *spread,
+        *joins.sql(spread),
     ]
     if one is not None:
         same = " and ".join(f"src.{quote(theirs)} = given.{quote(own)}" for theirs, own in one.key)
@@ -238,9 +238,7 @@ def model_sql(table: Table, resolver: Resolver) -> str:
         )
     kept = keep.conditions(table, source, selects)
     filtered, matching = table.custom("filter"), table.custom("matching")
-    if conditions := words.conditions(
-        filtered, matching, source, resolver.model, more=kept["where"]
-    ):
+    if conditions := words.conditions(filtered, matching, row, resolver.model, more=kept["where"]):
         lines.append(f"where {' and '.join(conditions)}")
     return "\n".join([*lines, *_rows(table, source, selects, kept), ""])
 

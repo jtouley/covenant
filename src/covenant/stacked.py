@@ -18,7 +18,7 @@ from typing import Any
 
 from covenant.contracts import Column, ContractError, Table
 from covenant.sqlread import parsed
-from covenant.words import Model, conditions, fixed, src
+from covenant.words import Model, Row, conditions, fixed, src
 
 _SHAPE = (
     "each source of a list is {model: <model>}, with columns: {<own>: <its column>} for those that "
@@ -68,7 +68,7 @@ def _part(table: Table, where: str, one: Mapping[str, Any], model: Model) -> Par
     columns, values = one.get("columns") or {}, one.get("values") or {}
     _check_named(where, [c.name for c in table.columns], columns, values)
     try:
-        asked = conditions(one.get("filter"), one.get("matching"), source, model)
+        asked = conditions(one.get("filter"), one.get("matching"), Row(source), model)
     except ContractError as exc:
         raise ContractError(f"{where}: {exc}") from exc
     return Part(

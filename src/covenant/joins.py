@@ -161,9 +161,13 @@ class _Join:
             f"AS {self.alias} on {' and '.join(conditions)}"
         )
 
+    @property
+    def takes_an_element(self) -> bool:
+        return any(left.startswith("item.") for left, _ in self.pairs)
+
 
 def _compared(left: str, sign: str, key: str) -> str:
-    if left.startswith("src."):
+    if left.startswith(("src.", "item.")):
         return f"{left}{sign}{key}"
     return f"{key} is null" if left == EMPTY else f"{key} = {left}"
 
@@ -171,8 +175,8 @@ def _compared(left: str, sign: str, key: str) -> str:
 class Joins:
     """The joins one table's `from` columns ask for, in the order they are first needed."""
 
-    def __init__(self, table: Table, source: Table, resolver: Resolver) -> None:
-        self.table, self.source, self.resolver = table, source, resolver
+    def __init__(self, row: words.Row, table: Table, resolver: Resolver) -> None:
+        self.row, self.table, self.source, self.resolver = row, table, row.source, resolver
         self.asof = table.custom("asofJoin") or {}
         self.named = {name: self._named(name, one) for name, one in given(table).items()}
         self.made: dict[tuple[str, str | None], _Join] = {}
@@ -194,19 +198,52 @@ class Joins:
         if named := self.named.get(model):
             return _Join(alias, target.model_name, "left join", named.pairs, empty)
         if model != self.asof.get("model"):
-            pairs = self.resolver.join_columns(self.source, target, via)
-            return _Join(alias, target.model_name, "left join", _of_source(pairs), empty)
+            pairs = [(self.row.value(own)[1], key) for own, key in self._declared(target, via)]
+            return _Join(alias, target.model_name, "left join", pairs, empty)
         kind, sign = _asof_kind(self.asof)
-        pairs = _of_source(_asof_pairs(self.table, self.source, target))
+        pairs = [(words.src(own), key) for own, key in _asof_pairs(self.table, self.source, target)]
         return _Join(alias, target.model_name, kind, pairs, empty, sign)
 
-    def sql(self) -> list[str]:
+    def _declared(self, target: Table, via: str | None) -> list[tuple[str, str]]:
+        """The pairs that a declared foreign key gives, of the source or of an element."""
+        if via is not None and self.row.element(via) is not None:
+            if (key := self._reached_by(via, target)) is None:
+                raise ContractError(
+                    f"via {via}: no foreign key on {self.table.id}.{via} reaches the primary key "
+                    f"of {target.id}. Declare it there, as relationships: [{{to: {target.id}.<its "
+                    "key>}]"
+                )
+            _check_one_type(f"via {via}", self.row.value(via), target.key[0])
+            return [(via, key)]
+        try:
+            return self.resolver.join_columns(self.source, target, via)
+        except ContractError as exc:
+            by = [name for name in self.row.elements if via is None]
+            if reaching := [name for name in by if self._reached_by(name, target)]:
+                raise ContractError(f"{exc}. {reaching[0]} does: say via: {reaching[0]}") from exc
+            raise
+
+    def _reached_by(self, element: str, target: Table) -> str | None:
+        """The key of one column that the element's own foreign key names."""
+        one_row_per_key(target)
+        if len(target.key) != 1:
+            return None
+        key, named = target.key[0], {*self.table.column(element).parents}
+        return key.name if named & {f"{target.id}.{key.name}", *key.parents} else None
+
+    def sql(self, elements: list[str]) -> list[str]:
+        """Each join, and the one that gives the elements before those that take one."""
         used = {model for model, _ in self.made}
         if self.asof and self.asof["model"] not in used:
             raise ContractError(f"{self.table.id}: no column is taken from the asofJoin's model")
         if idle := [name for name in self.named if name not in used]:
             raise ContractError(f"joins: no column is taken from {idle[0]}; take it out")
-        return [join.sql() for join in self.made.values()]
+        joins = [*self.made.values()]
+        return [
+            *(join.sql() for join in joins if not join.takes_an_element),
+            *elements,
+            *(join.sql() for join in joins if join.takes_an_element),
+        ]
 
     # ------------------------------------------------------- the joins that the table names
 
@@ -238,26 +275,22 @@ class Joins:
                 return EMPTY
             known = self.source.project.config.settings
             return words.fixed(asked["value"], key.kind, f"{where}: {key.name}", known)
-        if asked not in [c.name for c in self.source.columns]:
+        if asked not in {*self.row.elements, *(c.name for c in self.source.columns)}:
             raise ContractError(
                 f"{where}: {self.source.id} has no column {asked}. A key is taken from the source "
                 f"as it is; one that is worked out belongs in a model before. A fixed value is "
                 f"{{value: {asked}}}"
             )
-        own = self.source.column(asked)
-        if own.kind != key.kind:
-            raise ContractError(
-                f"{where} compares {self.source.id}.{asked}, a {own.kind}, with {key.name}, a "
-                f"{key.kind}; give both one type"
-            )
-        return words.src(asked)
+        own = self.row.value(asked)
+        _check_one_type(where, own, key)
+        return own[1]
 
     def _check_not_declared(self, where: str, target: Table, on: Mapping[str, Any]) -> None:
         """A key that a contract declares is said once, there."""
         single = str(on[target.key[0].name]) if len(target.key) == 1 else None
         for via in (None, single) if single else (None,):
             try:
-                pairs = self.resolver.join_columns(self.source, target, via)
+                pairs = self._declared(target, via)
             except ContractError:
                 continue
             if {key: own for own, key in pairs} == on:
@@ -278,14 +311,19 @@ class Joins:
                 raise ContractError(f"joins: {other} and {name} are one join; keep one of them")
 
 
+def _check_one_type(where: str, own: tuple[str, str, str], key: Column) -> None:
+    kind, _, column = own
+    if kind != key.kind:
+        raise ContractError(
+            f"{where} compares {column}, a {kind}, with {key.name}, a {key.kind}; give both one "
+            "type"
+        )
+
+
 @dataclass(frozen=True)
 class _Named:
     target: Table
     pairs: list[tuple[str, str]]
-
-
-def _of_source(pairs: list[tuple[str, str]]) -> list[tuple[str, str]]:
-    return [(words.src(own), key) for own, key in pairs]
 
 
 def given(table: Table) -> dict[str, dict[str, Any]]:

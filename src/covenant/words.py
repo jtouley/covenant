@@ -18,6 +18,7 @@ A form that depends on how rows happen to lie is refused, naming the column that
 
 import datetime as dt
 from collections.abc import Callable, Collection, Iterable, Mapping
+from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
 from functools import cache
 from typing import Any
@@ -358,7 +359,34 @@ def with_default(
 # ---------------------------------------------------------------- what a row is
 
 
-def matches(given: Any, source: Table, model: Model, at: int, more: Collection[str] = ()) -> str:
+@dataclass(frozen=True)
+class Row:
+    """What a key is taken from: a row of the source, and the element of its list that `elements`
+    gives with it."""
+
+    source: Table
+    table: Table | None = None
+    elements: Mapping[str, str] = field(default_factory=dict)  # the SQL, by this table's column
+
+    def element(self, name: str) -> Column | None:
+        """The column of this table that holds the element or its place, if that is the name."""
+        if self.table is None or name not in self.elements:
+            return None
+        if name.lower() in {c.name.lower() for c in self.source.columns}:
+            raise ContractError(
+                f"{name} is a column of {self.source.id} and what elements gives here, so it is "
+                "open which one is meant; give the column of this table another name"
+            )
+        return self.table.column(name)
+
+    def value(self, name: str) -> tuple[str, str, str]:
+        """The type of the column of that name, its SQL, and what a message calls it."""
+        if self.table and (element := self.element(name)):
+            return element.kind, self.elements[name], f"{self.table.id}.{name}"
+        return self.source.column(name).kind, src(name), f"{self.source.id}.{name}"
+
+
+def matches(given: Any, row: Row, model: Model, at: int, more: Collection[str] = ()) -> str:
     """That a row of another model has the same values."""
     if (
         not _shape(given, {"model", "on", *more})
@@ -372,36 +400,36 @@ def matches(given: Any, source: Table, model: Model, at: int, more: Collection[s
     other, alias = model(str(given["model"])), f"m{at}"
     asked = []
     for own, theirs in given["on"].items():
-        left, right = source.column(str(own)), other.column(str(theirs))
-        if left.kind != right.kind:
+        (kind, value, where), right = row.value(str(own)), other.column(str(theirs))
+        if kind != right.kind:
             raise ContractError(
-                f"matching compares {source.id}.{own}, a {left.kind}, with {other.id}.{theirs}, a "
+                f"matching compares {where}, a {kind}, with {other.id}.{theirs}, a "
                 f"{right.kind}; give both one type"
             )
         same = "is not distinct from" if right.may_be_empty else "="
-        asked.append(f"{alias}.{quote(right.name)} {same} {src(left.name)}")
+        asked.append(f"{alias}.{quote(right.name)} {same} {value}")
     named = f"{{{{ ref('{other.model_name}') }}}} AS {alias}"
     return f"exists (select 1 from {named} where {' and '.join(asked)})"
 
 
 def conditions(
-    kept: Any, matching: Any, source: Table, model: Model, more: Iterable[str] = ()
+    kept: Any, matching: Any, row: Row, model: Model, more: Iterable[str] = ()
 ) -> list[str]:
     """Each condition that a row of the source has to meet, by a `filter` and a `matching`."""
-    others = [*_matching(matching, source, model), *more]
+    others = [*_matching(matching, row, model), *more]
     if not kept:
         return others
     return [f"({kept})", *others] if others else [str(kept)]
 
 
-def _matching(given: Any, source: Table, model: Model) -> list[str]:
+def _matching(given: Any, row: Row, model: Model) -> list[str]:
     if given is None:
         return []
     if not isinstance(given, list) or not given:
         raise ContractError("matching lists what rows are held to: [{model, on, rows}]")
     found = []
     for at, one in enumerate(given, 1):
-        there = matches(one, source, model, at, more=["rows"])
+        there = matches(one, row, model, at, more=["rows"])
         if one["rows"] not in ("keep", "drop"):
             raise ContractError("matching: rows is keep, for those that match, or drop")
         found.append(there if one["rows"] == "keep" else f"not {there}")

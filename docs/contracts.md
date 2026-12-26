@@ -107,7 +107,7 @@ Each word is the only way to say its thing. **What a row is**, on the table:
 | Word | Use it when |
 | --- | --- |
 | `sourceField` | it has another name in the source |
-| `from: <model.column>`, with `via` | a declared foreign key, or the `asofJoin`, reaches the row that has it |
+| `from: <model.column>`, with `via` | a declared foreign key, or the `asofJoin`, reaches the row that has it. `via` says which of several, or the element whose key it is |
 | `from: <join.column>`, with `joins` on the table | [a join that the table names](#a-join-by-a-key-that-no-contract-declares) reaches it |
 | `default` | something stands where there is no value: a fixed value, `{column: <the source's>}`, `{from: <model.column>}`, or a list of these, of which the first that is there counts. A fixed one stands last |
 | `mapped: {map: {<value>: <value>}, otherwise}` | each value becomes another. A value that is not listed stops the build, unless `otherwise` says what it becomes, `null` too. An empty one stays empty |
@@ -181,6 +181,9 @@ together with a fixed part, the table names the join:
 - **An empty value finds nothing**, unless that part of the key [may be empty](#what-a-contract-says-with-a-reason); then empty finds empty.
 - **One model may be joined twice**, by two keys under two names, and a source may be joined to itself. A key that a contract
   declares is refused here, and so is a join that no column uses. It doesn't go with a `grain`: join before it, or after.
+- **An element is a key too.** `on` may name the column that `elements` fills with an element or its place, and so may the `on` of
+  a `matching`. Where that column declares a foreign key, `via` names it: `{property: via, value: note}`. If the source has a column
+  of that name as well, it is refused.
 
 #### SQL that a word says
 

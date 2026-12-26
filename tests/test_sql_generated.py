@@ -182,6 +182,12 @@ def test_what_every_word_writes_passes_the_sql_gate(cups, capsys) -> None:
         {**one, "place": "INTEGER!", "note": "VARCHAR"},
         elements={"of": "notes", "element": "note", "position": "place"},
     )
+    note = ("VARCHAR", {"to": "int_words.note"})
+    rows = ("BIGINT", {"from": "int_words.rows", "via": "note"})
+    made("words", {"note": "VARCHAR!", "rows": ("BIGINT", {"measure": {"count": "rows"}})},
+         source="int_notes", grain=["note"])  # fmt: skip
+    listed = {"of": "notes", "element": "note", "position": "place"}
+    made("read", {**one, "place": "INTEGER!", "note": note, "rows": rows}, elements=listed)
     order = [
         {"column": "grade", "ranking": ["best", "good"]},
         "day desc",

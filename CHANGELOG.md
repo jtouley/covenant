@@ -92,6 +92,7 @@ What coffee-data-tracker needed to give up its own copies of builds, releases an
   its own, and may stand in several parts.
 - **`joins:`** names a row of another model by its whole key, where no contract declares the key: a column for each part, or a
   fixed value. `from: of_bean.body` takes a column of it. One model may be joined twice, and a source to itself.
+- **An element that `elements` gives, or its place, is a key**: `via`, `joins` and `matching` may name it.
 - **`settings:`** in `covenant.yaml` declares a value that the project keeps as a dbt variable, and `$name` stands for it in a contract
   ([docs](docs/contracts.md#settings)).
 - **`keyMayBeEmpty`**: a part of the key that may be empty, with the reason
