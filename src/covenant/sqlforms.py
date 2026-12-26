@@ -196,9 +196,27 @@ def _modifiers(query: Node, kind: str) -> list[Node]:
 # ------------------------------------------------------------------ one row per key
 
 
-def _source(query: Node, ctes_: Mapping[str, Node]) -> Node | None:
-    """The one relation a query reads, if it reads just one."""
+def _adds_no_row(join: Node, known: Keys) -> bool:
+    """A join on a whole key of its right side finds one row there at most."""
+    right, on = join["right"], join.get("condition") or {}
+    if join["join_type"] not in ("INNER", "LEFT") or right.get("type") != "BASE_TABLE":
+        return False
+    names = {str(right.get(name, "")).lower() for name in ("alias", "table_name")} - {""}
+    found = set()
+    for part in on.get("children", []) if on.get("type") == "CONJUNCTION_AND" else [on]:
+        if part.get("type") != "COMPARE_EQUAL":
+            continue
+        sides = [part[side].get("column_names", []) for side in ("left", "right")]
+        theirs = [side[-1].lower() for side in sides if len(side) > 1 and side[0].lower() in names]
+        found.update(theirs if len(theirs) == 1 and all(sides) else [])
+    return any(key <= found for key in known.get(right["table_name"].removeprefix(REF).lower(), []))
+
+
+def _source(query: Node, ctes_: Mapping[str, Node], known: Keys) -> Node | None:
+    """The one relation whose rows a query reads, whatever it looks up beside them."""
     held = query.get("from_table", {})
+    while held.get("type") == "JOIN" and _adds_no_row(held, known):
+        held = held["left"]
     if held.get("type") == "SUBQUERY":
         found: Node = held["subquery"]["node"]
         return found
@@ -223,14 +241,14 @@ def _keys(query: Node | None, ctes_: Mapping[str, Node], known: Keys) -> list[fr
     chosen = query.get("select_list", [])
     starred = any(part["type"] == "STAR" for part in chosen)
     given = _plain([part for part in chosen if not part.get("alias")])
-    below = _keys(_source(query, ctes_), ctes_, known)
+    below = _keys(_source(query, ctes_, known), ctes_, known)
     return [key for key in below if starred or key <= given]
 
 
 def _leaves_ties(window: Node, query: Node, ctes_: Mapping[str, Node], known: Keys) -> str | None:
     orders = [order["expression"] for order in window.get("orders") or []]
     decided = _plain([*(window.get("partitions") or []), *orders])
-    keys = _keys(_source(query, ctes_), ctes_, known)
+    keys = _keys(_source(query, ctes_, known), ctes_, known)
     if any(key <= decided for key in keys):
         return None
     if keys:
