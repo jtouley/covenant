@@ -14,7 +14,7 @@ import logging
 import os
 import re
 from collections.abc import Callable, Iterator
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from functools import cache
 from multiprocessing import get_context
 from pathlib import Path
@@ -186,9 +186,14 @@ def run(root: Path, today: dt.date | None = None) -> int:
     if not any(project.models_dir.rglob("*.sql")):
         return skip("no dbt model in SQL")
     today = today or dt.datetime.now(dt.UTC).date()
-    rules, judge = project.config.sql, Judge(project)
-    by_fluff, unread = _sqlfluff(project)
-    found = judge.findings() + judge.excused(by_fluff)
+    rules = project.config.sql
+    # Side by side, for sqlfluff works in processes of its own.
+    with ThreadPoolExecutor(1) as beside:
+        asked = beside.submit(_sqlfluff, project)
+        judge = Judge(project)
+        found = judge.findings()
+        by_fluff, unread = asked.result()
+    found += judge.excused(by_fluff)
     broken = []
     for kind in SQL_KINDS:
         these = [finding for finding in found if finding.kind == kind]

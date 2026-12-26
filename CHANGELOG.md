@@ -23,8 +23,8 @@ What coffee-data-tracker needed to give up its own copies of builds, releases an
   first build after it, a table with a `grain` or a `latest` counts as one whose SQL changed.
 - `covenant lint` has a new gate, `sql`. Run `covenant lint --fix sql` first, which lays your models out and changes no query.
   For what is left, the gate prints the lines that make it a warning up to a day.
-- Where you took `incremental` from a commit of `main`, the first build works each such table out in full once, since the SQL that
-  covenant writes for it is another. The next build keeps the rows again.
+- Where you took `incremental` from a commit of `main`, the first build with this version works each such table out in full once, as
+  it does after any change of covenant itself. The next build keeps the rows again.
 
 **SQL** ([docs](docs/sql.md))
 
