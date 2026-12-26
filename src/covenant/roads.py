@@ -357,7 +357,8 @@ def _value(node: Any) -> Any:
     if isinstance(node, dict) and node.get("class") == "PARAMETER":
         return f"${node['identifier']}"  # a setting
     read = _READ.get(_kind(node))
-    held = read(node["literal"]["text"]) if read else None
+    # DuckDB leaves out the `text` of an empty one.
+    held = read(node["literal"].get("text", "")) if read else None
     return None if named(held) else held  # as a value, that text would be a setting
 
 
