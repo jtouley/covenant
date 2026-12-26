@@ -119,7 +119,7 @@ where exists (select 1 from {{ before }} as gone where {{ covenant_same('held', 
     where {{ covenant_same('l', 'k', scope + ['_load', '_rows', '_sum']) }}
   )
 ) and not exists (
-  select 1 from {{ loads }} as l join {{ known }} as k
+  select 1 from {{ loads }} as l inner join {{ known }} as k
     on {{ covenant_same('l', 'k', scope) ~ ' and ' if scope }}l._load <= k._load
   where not exists (select 1 from {{ known }} as k where {{ covenant_same('l', 'k', scope + ['_load']) }})
 ))

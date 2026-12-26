@@ -58,7 +58,7 @@ Each release has the built package and signed provenance, which says what run bu
 ## The same checks
 
 `covenant lint` holds the code checks that the four repositories each had some of. The commit hook and CI run that one
-command, so they cannot disagree. The hook adds `--fix`, which lets ruff correct what it can.
+command, so they cannot disagree. The hook adds `--fix`, which lets ruff and sqlfluff correct what they can.
 
 | Gate | Fails on |
 | --- | --- |
@@ -70,6 +70,7 @@ command, so they cannot disagree. The hook adds `--fix`, which lets ruff correct
 | `workflows` | what actionlint, shellcheck and zizmor find: errors, an action not pinned to a commit, too many permissions |
 | `openssf` | a missing or empty security policy or `dependabot.yml`, and no workflow that runs CodeQL or OpenSSF Scorecard |
 | `boundary` | something built here that belongs in covenant (below) |
+| `sql` | a dbt model in another layout or form than the [committed one](sql.md), a query or rule that stands twice, queries stacked on one another, and a model by hand that is no algorithm (a warning so far) |
 | `contracts`, `versions` | `covenant check`, and a changed contract without its [version bump](#version-bumps) |
 | `dead-fixtures` | a fixture no test uses. Runs only when named, because it collects every test |
 

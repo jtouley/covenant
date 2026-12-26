@@ -89,6 +89,7 @@ Streams, warehouses other than DuckDB, or builds spread over several machines. T
 | [Sources](docs/sources.md) | fetching, formats, publishers' terms, bad files |
 | [Builds](docs/builds.md) | what a build promises, reading it, going back, private copies |
 | [Commands](docs/commands.md) | all of them |
+| [SQL](docs/sql.md) | the one form each thing is written in, and what `covenant lint sql` finds |
 | [Several repositories](docs/repositories.md) | the same versions and code checks everywhere, and what belongs here |
 | [Moving a repository](docs/migrating.md) | the steps, and how far each has got |
 

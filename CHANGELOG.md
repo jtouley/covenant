@@ -18,6 +18,22 @@ What coffee-data-tracker needed to give up its own copies of builds, releases an
 - dbt no longer gets `HF_TOKEN`, unless a file of the dbt project asks for it.
 - A model written by hand (`.sql` or `.py`) in the folder of the raw models or the views is refused, with `handwritten: allow`
   too. Move it to a folder of its own. Notes and YAML may stay.
+- Run `covenant generate` once. covenant now writes its SQL in the forms it asks of yours: lower case, four spaces, the whole
+  values under `group by` and not their numbers, and a direction for each column of an order. The rows are the same. For the
+  first build after it, a table with a `grain` or a `latest` counts as one whose SQL changed.
+- `covenant lint` has a new gate, `sql`. Run `covenant lint --fix sql` first, which lays your models out and changes no query.
+  For what is left, the gate prints the lines that make it a warning up to a day.
+- Where you took `incremental` from a commit of `main`, the first build works each such table out in full once, since the SQL that
+  covenant writes for it is another. The next build keeps the rows again.
+
+**SQL** ([docs](docs/sql.md))
+
+- **`covenant lint sql`** judges every model, those by hand and those covenant writes. It finds a query that stands twice, a
+  business rule in two models or contracts, queries stacked on one another, a model by hand that is no algorithm, and what is
+  written another way than the one form covenant keeps for it. sqlfluff checks the layout, with one configuration for all.
+- **One switch for each kind** under `sql:` in covenant.yaml, and exceptions by model with a reason. One that excuses nothing
+  any more is an error, and there is no baseline. A model by hand is a warning so far.
+- **[The forms](docs/sql.md#the-forms)** stand in one table, each with why, and what would change it.
 
 - `covenant check` refuses an `expression` that only says what a word says, such as `sum(price)`, and a column of a `grain` that is
   worked out on the way. `covenant lint --fix contracts` writes most of them. For warnings until a day, write
@@ -50,6 +66,7 @@ What coffee-data-tracker needed to give up its own copies of builds, releases an
 - **`covenant.build.adopt.adopt`** takes in a release from before covenant, to compare with and go back to.
 - A push or a pull tries again when the store is busy, and a push also when somebody else wrote to the dataset meanwhile.
 - A manifest that a newer covenant wrote is named as that, and not as damaged.
+- A layer with `schema: null` builds into dbt's own target schema. Where a project kept dbt's `generate_schema_name`, it was `main_main`.
 
 **What changed in a source** ([docs](docs/contracts.md#what-changed-from-one-load-to-the-next))
 

@@ -28,7 +28,7 @@ whose input is gone or another one, dbt's own `incremental` materialization adds
 """
 
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 
 from covenant.build import moved
@@ -275,19 +275,20 @@ def _changes(one: Incremental) -> str:
     """The table's own rows that are not as the build in use had them. With nothing carried every
     row is new."""
     own, pending = f"{{{{ ref('{one.name}') }}}}", f"{{{{ ref('{one.name}{PENDING}') }}}}"
-    inserted = f"select '{moved.INSERT}' as {moved.CHANGE}, held.* from {own} as held"
+    names = [c.name for c in one.table.columns]
+    inserted = _shown(moved.INSERT, names, own)
     if one.history:
         listed = _changed_versions(one, own, pending)
     else:
         apart = {*one.table.expected_to_change, *(c.name for c in one.table.key)}
         rest = [c for c in one.table.columns if c.name not in apart]
-        now = (
-            f"(select held.* from {own} as held where exists (select 1 from {pending} as given "
-            f"where {{{{ covenant_same('held', 'given', {one.own_key!r}) }}}}))"
+        worked_out = (
+            f"\n  where\n    exists (\n      select 1 from {pending} as given\n"
+            f"      where {{{{ covenant_same('held', 'given', {one.own_key!r}) }}}}\n    )"
         )
         listed = moved.listed(
-            f"{{{{ covenant_beside('{one.name}{BEFORE}') }}}}",
-            now,
+            moved.Side(f"{{{{ covenant_beside('{one.name}{BEFORE}') }}}}", names),
+            moved.Side(own, names, worked_out),
             [c.name for c in one.table.key],
             [c.name for c in rest if c.kind not in LOOSE],
             [c.name for c in rest if c.kind in LOOSE],
@@ -306,6 +307,13 @@ def _changes(one: Incremental) -> str:
     )
 
 
+def _shown(change: str, names: Iterable[str], own: str, given: Mapping[str, str] = {}) -> str:
+    """The table's rows as one kind of change, with another value where one is `given`."""
+    shown = [f"{given[n]} as {quote(n)}" if n in given else f"held.{quote(n)}" for n in names]
+    listed = "".join(f",\n  {each}" for each in shown)
+    return f"select\n  '{change}' as {moved.CHANGE}{listed}\nfrom {own} as held"
+
+
 def _changed_versions(one: Incremental, own: str, pending: str) -> str:
     """Of a history: the versions that began in the new loads, and those that ended there."""
 
@@ -314,18 +322,16 @@ def _changed_versions(one: Incremental, own: str, pending: str) -> str:
         scope = [] if one.from_files else one.scope
         same = [f"held.{quote(c)} is not distinct from given.{quote(c)}" for c in scope]
         on = " and ".join([*same, f"given._load = held.{column}"])
-        return f"exists (select 1 from {pending} as given where {on})"
+        return f"exists (\n    select 1 from {pending} as given\n    where {on}\n  )"
 
-    ended = f"from {own} as held where {dated(TO)} and not {dated(FROM)}"
+    names = [c.name for c in one.table.columns]
     was = {TO: "null", "ending": "null", "is_current": "true"}
-    held = [c.name for c in one.table.columns]
-    before = ", ".join(f"{was[n]} as {quote(n)}" if n in was else f"held.{quote(n)}" for n in held)
+    ended = f"\nwhere\n  {dated(TO)}\n  and not {dated(FROM)}"
     return "\nunion all by name\n".join(
         [
-            f"select '{moved.INSERT}' as {moved.CHANGE}, held.* from {own} as held "
-            f"where {dated(FROM)}",
-            f"select '{moved.AFTER}' as {moved.CHANGE}, held.* {ended}",
-            f"select '{moved.BEFORE}' as {moved.CHANGE}, {before} {ended}",
+            f"{_shown(moved.INSERT, names, own)}\nwhere\n  {dated(FROM)}",
+            f"{_shown(moved.AFTER, names, own)}{ended}",
+            f"{_shown(moved.BEFORE, names, own, was)}{ended}",
         ]
     )
 
@@ -335,24 +341,35 @@ def _loads(one: Incremental, history: History) -> str:
     tells a load that was changed since."""
     if one.from_files:
         relation = f"source('raw', '{one.name}{NEW_LOADS}')"
-        given = ["_period", f"{fetched_at('_snapshot_id')} as _load"]
+        given = {"_period": "_period", "_load": fetched_at("_snapshot_id")}
     else:
         relation = f"ref('{one.source}')"
         per = [one.table.column(name) for name in history.per]
-        given = [f"cast({quote(c.source_field)} as {c.type}) as {quote(c.name)}" for c in per]
-        given.append(f"{quote(str(history.seen))} as _load")
+        given = {quote(c.name): f"cast({quote(c.source_field)} as {c.type})" for c in per}
+        given["_load"] = quote(str(history.seen))
     lines = [
         f"-- The loads that {one.name} is made from.",
         _config(one, "'table'"),
         f"{{%- set columns = adapter.get_columns_in_relation({relation}) if execute else [] %}}",
-        f"select {', '.join(given)}, count(*) as _rows,",
+        "select",
+        *(
+            f"  {value}," if value == name else f"  {value} as {name},"
+            for name, value in given.items()
+        ),
+        "  count(*) as _rows,",
         "  cast(sum({{ covenant_row_hash(columns) }}) as varchar) as _sum",
-        f"from {{{{ {relation} }}}} group by all",
+        f"from {{{{ {relation} }}}}",
+        "group by",
+        ",\n".join(f"  {value}" for value in given.values()),
     ]
     if one.from_files:
         lines += [
             f"{{% if covenant_is_carried({one.name!r}) %}}",
-            f"union all by name select * from {{{{ covenant_beside('{one.name}{KNOWN}') }}}}",
+            "union all by name",
+            "select",
+            *(f"  {name}," for name in [*given, "_rows"]),
+            "  _sum",
+            f"from {{{{ covenant_beside('{one.name}{KNOWN}') }}}}",
             "{% endif %}",
         ]
     return "\n".join(lines)

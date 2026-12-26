@@ -59,7 +59,7 @@ _WORD = re.compile(r"\w+")
 _OWN_MACRO = re.compile(r"\{%-?\s*macro\s+(\w+)")
 # dbt puts the name of a contract's incremental strategy in here.
 _STRATEGY = re.compile(r"get_incremental_\w+_sql")
-_LEXER = jinja2.Environment(autoescape=False)  # noqa: S701 - reads the words, and renders nothing
+_LEXER = jinja2.Environment(autoescape=True)  # it reads the words, and renders nothing
 
 
 @dataclass(frozen=True)

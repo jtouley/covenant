@@ -287,9 +287,40 @@ class Workaround(Strict):
     kinds: list[WorkaroundKind] = Field(min_length=1)
 
 
-# What the SQL of a project may be only up to a day. `expression`: SQL in a contract, or a column of
-# a grain that is worked out on the way, where a word of the contract says it (roads.py).
-SqlKind = Literal["expression"]
+SqlKind = Literal["repeated_query", "repeated_rule", "stacked", "by_hand", "form", "sqlfluff"]
+SQL_KINDS: tuple[SqlKind, ...] = get_args(SqlKind)
+# Why a model may be written by hand: each is an algorithm, which no contract can say.
+ByHand = Literal["recursive", "parsing", "files", "package"]
+# What an exception says beside the kind and the model.
+_WHAT: dict[SqlKind, str] = {
+    "repeated_rule": "the rule as SQL",
+    "by_hand": f"one of {', '.join(get_args(ByHand))}",
+    "form": "the form's name",
+    "sqlfluff": "the rule's code",
+}
+
+
+class SqlException(Strict):
+    """A model that may break a rule of the `sql` gate, and why. One that breaks none is refused."""
+
+    kind: SqlKind
+    # A model's name, or `macro <name>`.
+    model: str = Field(min_length=1)
+    what: str | None = None
+    reason: str = Field(min_length=10)
+
+    @model_validator(mode="after")
+    def says_what(self) -> "SqlException":
+        asked = _WHAT.get(self.kind)
+        if (asked is None) != (self.what is None):
+            raise ValueError(
+                f"an exception of kind {self.kind} says in `what` {asked}"
+                if asked
+                else f"an exception of kind {self.kind} has no `what`"
+            )
+        if self.kind == "by_hand" and self.what not in get_args(ByHand):
+            raise ValueError(f"{self.what} is no reason to write a model by hand: {asked}")
+        return self
 
 
 class WarnUntil(Strict):
@@ -299,11 +330,28 @@ class WarnUntil(Strict):
 
 
 class SqlRules(Strict):
-    levels: dict[SqlKind, Literal["error"] | WarnUntil] = {}
+    """The `sql` gate of `covenant lint` (lint/sql.py)."""
 
-    def warns(self, kind: SqlKind, today: dt.date) -> bool:
-        level = self.levels.get(kind)
-        return isinstance(level, WarnUntil) and today <= level.warn_until
+    # How many queries may select one from another below a model's last one.
+    depth: int = Field(default=1, ge=0)
+    # `warn` for `by_hand` is the default, until contracts can say all that such a model does.
+    # `expression` is of the contracts, and `covenant check` holds them to it (roads.py).
+    levels: dict[SqlKind | Literal["expression"], Literal["error", "warn"] | WarnUntil] = {}
+    # More of sqlfluff's rules, by code.
+    more_rules: list[Annotated[str, Field(pattern=r"^[A-Z]{2}\d{2}$")]] = []
+    exceptions: list[SqlException] = []
+
+    @model_validator(mode="after")
+    def warnings_end(self) -> "SqlRules":
+        if endless := [k for k, level in self.levels.items() if level == "warn" and k != "by_hand"]:
+            raise ValueError(
+                f"levels: {', '.join(endless)} may be a warning up to a day: {{warn_until: <date>}}"
+            )
+        return self
+
+    def warns(self, kind: SqlKind | Literal["expression"], today: dt.date) -> bool:
+        level = self.levels.get(kind, "warn" if kind == "by_hand" else "error")
+        return today <= level.warn_until if isinstance(level, WarnUntil) else level == "warn"
 
 
 class Setting(Strict):
@@ -397,7 +445,7 @@ class Config(Strict):
     ingest: Ingest = Ingest()
     build: Build = Build()
     remote: Remote | None = None
-    # Which rules on SQL are only a warning so far, and until when.
+    # What the `sql` gate of `covenant lint` lets through, and why.
     sql: SqlRules = SqlRules()
     settings: dict[Annotated[str, Field(pattern=r"^[A-Za-z_]\w*$")], Setting] = {}
 

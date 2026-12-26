@@ -12,6 +12,7 @@ a version in a history that a load ended is listed as changed too.
 """
 
 from collections.abc import Collection, Iterator
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -29,22 +30,49 @@ SAID = {DELETE: "removed", AFTER: "changed", INSERT: "added"}
 SHOWN = 20
 
 
+@dataclass(frozen=True)
+class Side:
+    """The rows of one of two builds: the relation, and the columns to show."""
+
+    rows: str
+    columns: Collection[str]
+    where: str = ""
+
+
 def listed(
-    a: str, b: str, key: Collection[str], exact: Collection[str], loose: Collection[str]
+    was: Side, now: Side, key: Collection[str], exact: Collection[str], loose: Collection[str]
 ) -> str:
-    """The query for what changed from the rows `a` to the rows `b`: by `key`, where one of the
-    `exact` columns differs, or one of the `loose` by more than its last digits."""
+    """The query for what changed from the rows that were to those that are: by `key`, where one of
+    the `exact` columns differs, or one of the `loose` by more than its last digits."""
     rest = ", ".join(map(quote, exact)) or "0"
-    a, b = (f"(SELECT *, hash({rest}) AS {EXACT} FROM {side} AS s)" for side in (a, b))
-    same = " AND ".join(f"a.{quote(c)} IS NOT DISTINCT FROM b.{quote(c)}" for c in key)
-    changed = " OR ".join([f"a.{EXACT} <> b.{EXACT}", *map(differs, loose)])
+    same = " and ".join(f"a.{quote(c)} is not distinct from b.{quote(c)}" for c in key)
+    changed = "\n        or ".join([f"a.{EXACT} <> b.{EXACT}", *map(differs, loose)])
+    but = f"{same} and ({changed})" if loose else f"{same} and {changed}"
+
+    def held(name: str, side: Side) -> str:
+        return (
+            f"{name} as (\n  select\n    *,\n    hash({rest}) as {EXACT}\n"
+            f"  from {side.rows} as held{side.where}\n)"
+        )
+
+    def rows(change: str, side: str, columns: Collection[str], there: str, where: str) -> str:
+        other = {"a": "after as b", "b": "before as a"}[side]
+        shown = "".join(f",\n  {side}.{quote(c)}" for c in columns)
+        return (
+            f"select\n  '{change}' as {CHANGE}{shown}\n"
+            f"from {'before' if side == 'a' else 'after'} as {side}\n"
+            f"where\n  {there} (\n    select 1 from {other}\n    where\n      {where}\n  )"
+        )
+
     parts = (
-        f"SELECT '{DELETE}' AS {CHANGE}, a.* FROM {a} a ANTI JOIN {b} b ON {same}",
-        f"SELECT '{BEFORE}' AS {CHANGE}, a.* FROM {a} a SEMI JOIN {b} b ON {same} AND ({changed})",
-        f"SELECT '{AFTER}' AS {CHANGE}, b.* FROM {b} b SEMI JOIN {a} a ON {same} AND ({changed})",
-        f"SELECT '{INSERT}' AS {CHANGE}, b.* FROM {b} b ANTI JOIN {a} a ON {same}",
+        rows(DELETE, "a", was.columns, "not exists", same),
+        rows(BEFORE, "a", was.columns, "exists", but),
+        rows(AFTER, "b", now.columns, "exists", but),
+        rows(INSERT, "b", now.columns, "not exists", same),
     )
-    return f"SELECT * EXCLUDE ({EXACT}) FROM ({' UNION ALL BY NAME '.join(parts)})"
+    return f"with {held('before', was)},\n{held('after', now)}\n" + (
+        "\nunion all by name\n".join(parts)
+    )
 
 
 def write(
@@ -79,7 +107,8 @@ def write(
         ]
         recast = f" REPLACE ({', '.join(cast)})" if cast else ""
         schema, name = map(quote, table.split(".", 1))
-        a, b = f"(SELECT *{recast} FROM a_db.{schema}.{name})", f"b_db.{schema}.{name}"
+        a = Side(f"(SELECT *{recast} FROM a_db.{schema}.{name})", was)
+        b = Side(f"b_db.{schema}.{name}", now)
         rows = listed(a, b, key, [c for c in both if c not in loose], loose)
         by = ", ".join([*map(quote, key), f"{CHANGE} DESC"])
         con.execute(
