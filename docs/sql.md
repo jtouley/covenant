@@ -22,14 +22,22 @@ stays as it was.
 | `sqlfluff` | what [sqlfluff](https://docs.sqlfluff.com) finds with [covenant's configuration](../src/covenant/lint/sqlfluff.cfg) | `covenant lint --fix sql` |
 
 **A query is the same** when DuckDB reads the same out of it. Its name, aliases of tables, layout, case, comments and the
-order of its columns and conditions don't count. Columns taken from one table without a condition are no finding, and
-neither is an `exists` that only follows a key.
+order of its columns, conditions and groups don't count. A whole model is a query too: two models that say one thing are a
+finding, and so is a model that a CTE of another repeats. Columns taken from one table without a condition are no finding,
+and neither is an `exists` that only follows a key.
 
 **A rule** decides something: a comparison with a limit or a set of values, `x is not true`, conditions that hold together
 (also among others), `case`, `or`, `coalesce` with a value of its own, the row that wins, an aggregate with a `filter` or a
-parameter, and a calculation of three steps or more. No rule are how two tables are joined, `x is null`, a column compared
-with one value or with 0 or 1, `coalesce(x, 0)` and `coalesce(x, '')`, a bare aggregate, and text put together. A macro is
-one place, whoever calls it. The gate does not see
+parameter, and a calculation of three steps or more. `x between 1 and 9` is `x >= 1 and x <= 9`, and `10.0` is `10`. No rule
+are how two tables are joined, `x is null`, a column compared with one value or with 0 or 1, `coalesce(x, 0)` and
+`coalesce(x, '')`, a bare aggregate, and text put together. A macro is one place, whoever calls it.
+
+**Behind a join**, `a.amount > 10` and `b.amount > 10` are two rules, and queries that differ in this are two queries. They
+are one where `b` took its amount from `a`, which covenant follows through the models between them. A bare `amount` could be
+either's, so it counts with both. In two models that share no table the same words are one rule: name an exception if the two
+limits have nothing to do with each other.
+
+The gate does not see
 
 - a rule written in two ways that mean the same, such as `price > 100` and `not price <= 100`;
 - two sets of values that differ in one, or a value that is a variable here and a number there;

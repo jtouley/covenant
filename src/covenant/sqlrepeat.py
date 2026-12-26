@@ -17,6 +17,7 @@ from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 
 from covenant.project import SqlKind
+from covenant.sqlorigin import Origins
 from covenant.sqlread import MACRO, Place, Rendered, parsed
 from covenant.sqltree import (
     QUERIES,
@@ -52,6 +53,7 @@ class Site:
     first: int
     last: int
     text: str
+    nodes: tuple[Node, ...] = field(default=(), compare=False, repr=False)
 
     @property
     def place(self) -> Place:
@@ -88,11 +90,12 @@ class Group:
 
 
 def _site(model: Model, *parts: Node) -> Site | None:
-    spans = [span(part) for part in parts]
+    spans = list(dict.fromkeys(span(part) for part in parts))
     first, last = min(at for at, _ in spans), max(at for _, at in spans)
     if not last:
         return None
-    return Site(model, first, last, " and ".join(model.read.text(*at) for at in spans))
+    text = " and ".join(model.read.text(*at) for at in spans)
+    return Site(model, first, last, text, parts)
 
 
 # --------------------------------------------------------------------- whole queries
@@ -105,7 +108,7 @@ def _query(model: Model, query: Node) -> Site | None:
         return None
     before = model.read.sql[: found.first].lower()
     first = max(before.rfind(b"select"), before.rfind(b"with "), 0)
-    return Site(model, first, found.last, model.read.text(first, found.last))
+    return Site(model, first, found.last, model.read.text(first, found.last), (query,))
 
 
 def _only_tests_a_join(query: Node) -> bool:
@@ -133,7 +136,7 @@ def _does_something(query: Node) -> bool:
 
 def _queries(model: Model, writes_a_query: Iterable[str]) -> Iterator[tuple[str, Site | None]]:
     for part in model.parts:
-        if part.get("type") in QUERIES and part is not model.read.tree and _does_something(part):
+        if part.get("type") in QUERIES and _does_something(part):
             yield model.shape(part), _query(model, part)
         if part.get("type") == "TABLE_FUNCTION":
             called = function(part["function"])
@@ -201,8 +204,6 @@ def _decides(node: Node) -> bool:
         return _is_first(node) or _compares(node)
     if kind in ("COMPARE_IN", "COMPARE_NOT_IN"):
         return len(node["children"]) > 2 and bool(columns(node))
-    if kind == "COMPARE_BETWEEN":
-        return bool(values(node) and columns(node))
     if kind == "OPERATOR_COALESCE":
         return _stands_in(node)
     if kind == "FUNCTION" and node.get("class") == "FUNCTION":
@@ -241,12 +242,20 @@ def _rules(model: Model) -> Iterator[tuple[str, Site | None]]:
 # ------------------------------------------------------------ conditions that hold together
 
 
-def _conditions(node: Node) -> Iterator[Node]:
+_HOLD_TOGETHER = ("CONJUNCTION_AND", "COMPARE_BETWEEN")
+
+
+def _conditions(model: Model, node: Node) -> Iterator[tuple[str, Node]]:
+    """The shape of each condition, and where it stands. `between` is two of them."""
+    if node["type"] == "COMPARE_BETWEEN":
+        bounds = zip(model.halves(node), (node["lower"], node["upper"]), strict=True)
+        yield from ((half, node) for half, by in bounds if values([node["input"], by]))
+        return
     for part in node["children"]:
-        if part.get("type") == node["type"]:
-            yield from _conditions(part)
+        if part.get("type") in _HOLD_TOGETHER:
+            yield from _conditions(model, part)
         elif not _joins(part):
-            yield part
+            yield model.shape(part), part
 
 
 def _tells(node: Node) -> bool:
@@ -261,8 +270,8 @@ def _together(models: list[Model]) -> Iterator[Group]:
     held: dict[frozenset[str], list[Together]] = defaultdict(list)
     for model in models:
         for part in model.parts:
-            if part.get("type") == "CONJUNCTION_AND":
-                parts = {model.shape(each): each for each in _conditions(part)}
+            if part.get("type") in _HOLD_TOGETHER and columns(part):
+                parts = dict(_conditions(model, part))
                 if sum(map(_tells, parts.values())) > 1:
                     held[frozenset(parts)].append((model, parts))
     shared = {one & other for one, other in itertools.combinations_with_replacement(held, 2)}
@@ -290,16 +299,52 @@ def _grouped(
     return list(found.values())
 
 
+def _is_twice(group: Group) -> bool:
+    return len(group.places() if group.kind == "repeated_query" else group.models()) > 1
+
+
+def _apart(group: Group, origins: Origins) -> Iterator[Group]:
+    """A group by what its columns are of. A place where that is not told belongs to each."""
+    held = [(site, origins.words(site.model, site.nodes)) for site in group.sites]
+
+    def same(one: int, other: int) -> bool:
+        (site, mine), (another, theirs) = held[one], held[other]
+        if group.kind == "repeated_rule":
+            return origins.same_rule(mine, theirs)
+        return origins.same_query((site.model, site.nodes[0]), (another.model, another.nodes[0]))
+
+    def is_told(at: int) -> bool:
+        site, words = held[at]
+        if group.kind == "repeated_rule":
+            return all(own is not None for own, _ in words.values())
+        return origins.is_told(site.model, site.nodes[0])
+
+    told = {at for at in range(len(held)) if is_told(at)}
+    kinds: list[set[int]] = []
+    for at in sorted(told):
+        alike = [kind for kind in kinds if any(same(at, other) for other in kind)]
+        kinds = [kind for kind in kinds if kind not in alike] + [{at}.union(*alike)]
+    for at in sorted(set(range(len(held))) - told):
+        alike = [kind for kind in kinds if any(same(at, other) for other in kind)]
+        for kind in alike or [set()]:
+            kind.add(at)
+            if not alike:
+                kinds.append(kind)
+    for kind in kinds:
+        yield Group(group.kind, [group.sites[at] for at in sorted(kind)], group.shape)
+
+
 def repeated(
-    models: list[Model], generated: list[Model], writes_a_query: Iterable[str]
+    models: list[Model], generated: list[Model], writes_a_query: Iterable[str], origins: Origins
 ) -> list[Group]:
     """What stands in two places. A query counts in the models covenant writes as well, and twice
     in one model too; a rule only where someone wrote it, in two models."""
     named = frozenset(writes_a_query)
     queries = _grouped("repeated_query", [*models, *generated], lambda m: _queries(m, named))
     rules = [*_grouped("repeated_rule", models, _rules), *_together(models)]
-    found = [group for group in queries if len(group.places()) > 1]
-    found += [group for group in rules if len(group.models()) > 1]
+    found = [each for group in queries if _is_twice(group) for each in _apart(group, origins)]
+    found += [each for group in rules if _is_twice(group) for each in _apart(group, origins)]
+    found = list(filter(_is_twice, found))
     found.sort(key=Group.size, reverse=True)
     kept: list[Group] = []
     for group in found:
@@ -317,7 +362,7 @@ def rule_shape(sql: str) -> str:
     (part,) = tree["select_list"]
     if part.get("class") == "COMPARISON" and _is_first(part):
         return winner(model, of_type(part, _NUMBERED)[0])
-    if part.get("type") == "CONJUNCTION_AND":
-        shapes = {model.shape(each) for each in _conditions(part)}
+    if part.get("type") in _HOLD_TOGETHER:
+        shapes = dict(_conditions(model, part))
         return f"CONJUNCTION_AND({' & '.join(sorted(shapes))})"
     return model.shape(part)

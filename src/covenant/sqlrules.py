@@ -25,6 +25,7 @@ from covenant.incremental import PENDING
 from covenant.layers import Medallion
 from covenant.project import Project, SqlException, SqlKind
 from covenant.sqlforms import CHECKS, Keys
+from covenant.sqlorigin import Origins
 from covenant.sqlread import MACRO, Place, Reader, Rendered, parsed, written
 from covenant.sqlrepeat import Group, repeated, rule_shape
 from covenant.sqltree import Model, Node, depth, function, of_type, span, walk
@@ -200,9 +201,15 @@ class Judge:
         sources = self.sources
         written = {name for name, kind in self.reader.kinds.items() if kind in ("query", "table")}
         wrote = [*sources.by_hand, *sources.macros, *sources.contracts.values()]
-        for group in repeated(wrote, sources.generated, written):
+        for group in repeated(wrote, sources.generated, written, Origins(self._readings())):
             if stands := self._stands(group):
                 yield Finding(group.kind, next(iter(stands.values())), _told(group, stands))
+
+    def _readings(self) -> dict[str, list[Model]]:
+        found: dict[str, list[Model]] = defaultdict(list)
+        for model in [*self.sources.by_hand, *self.sources.generated]:
+            found[model.name.lower()].append(model)
+        return found
 
     def _stands(self, group: Group) -> dict[Place, str]:
         """Where a group stands, but for the models excused; nothing when that is one place."""

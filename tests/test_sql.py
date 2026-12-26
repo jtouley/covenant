@@ -105,7 +105,72 @@ def test_a_repeated_query_that_reads_nothing_is_to_be_a_variable(shop) -> None:
 def test_columns_taken_from_one_model_are_no_repeated_query(shop) -> None:
     query = "with o as (select order_id, status from STG) select status from o"
     joined = "select status from STG as o where exists (select 1 from STG as x where x.a = o.b)"
-    assert not found(shop, "repeated_query", int_a=query, int_b=query, int_c=joined, int_d=joined)
+    other = joined.replace("status", "amount")
+    assert not found(shop, "repeated_query", int_a=query, int_b=query, int_c=joined, int_d=other)
+
+
+PER_DAY = "select status, ordered_on, sum(amount) as t from STG group by status, ordered_on"
+Z = "{{ ref('int_z') }}"
+JOINED = f"from STG as a inner join {Z} as b on b.order_id = a.order_id"
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        PER_DAY,
+        f"with a as ({PER_DAY}) select status, t from a",
+        "select ordered_on, sum(s.amount) as t, s.status from STG as s group by ordered_on, status",
+    ],
+)
+def test_a_whole_model_is_a_query_like_any_other(shop, other) -> None:
+    (said,) = found(shop, "repeated_query", int_a=PER_DAY, int_b=other)
+    assert "int_a" in said and "int_b" in said and "Make it a model" in said
+
+
+def test_a_model_of_covenants_own_counts_with_one_by_hand(shop) -> None:
+    (path,) = [p for p in shop.root.rglob("fct_daily_sales.sql") if "/models/" in str(p)]
+    (said,) = found(shop, "repeated_query", int_a=path.read_text())
+    assert "int_a" in said and "fct_daily_sales" in said
+
+
+@pytest.mark.parametrize(
+    ("one", "other", "kinds"),
+    [
+        # Two sides of a join are two tables.
+        ("a.amount > 10", "b.amount > 10", set()),
+        ("a.amount > 10", "a.amount > 10", {"repeated_query"}),
+        ("10 < a.amount", "a.amount > 10.0", {"repeated_query"}),
+        # A bare name says neither.
+        ("a.amount > 10", "amount > 10", {"repeated_query"}),
+        ("a.amount > 10 and b.amount < 5", "b.amount > 10 and a.amount < 5", set()),
+        ("a.amount between 1 and 10", "a.amount >= 1 and a.amount <= 10", {"repeated_query"}),
+        ("a.amount between 1 and 10", "b.amount between 1 and 10", set()),
+        # Another table by the same name is another alias of it.
+        ("a.status in ('x', 'y')", "b.status in ('x', 'y')", set()),
+    ],
+)
+def test_behind_a_join_a_rule_is_of_the_table_it_names(shop, one, other, kinds) -> None:
+    made = {
+        name: f"with x as (select count(*) as n {JOINED} where {where}) select n from x"
+        for name, where in (("int_a", one), ("int_b", other))
+    }
+    write(shop, int_z="select 'a' as order_id, 1 as amount, 'x' as status", **made)
+    kept = [f for f in Judge(shop.project).findings() if f.kind.startswith("repeated")]
+    assert {f.kind for f in kept} == kinds
+
+
+def test_a_rule_follows_a_column_to_where_it_comes_from(shop) -> None:
+    """int_b takes its amount from the orders, by way of a CTE, a star and a cast."""
+    held = "with x as (select *, 1 as one from STG) select order_id, cast(amount as bigint) as "
+    write(shop, int_z=f"{held}amount from x")
+    rule = "select count(*) as n {} where {}.amount > 10"
+    (said,) = found(shop, "repeated_rule", int_a=rule.format(JOINED, "a"),
+                    int_b="select one from (select 1 as one, amount from {{ ref('int_z') }}) as q "
+                    "where q.amount > 10")  # fmt: skip
+    assert "int_a" in said and "int_b" in said
+    # And in models that know nothing of each other the same words are one rule.
+    write(shop, int_z="select 'a' as order_id, 1 as amount")
+    assert found(shop, "repeated_rule", int_a="select 1 as x from STG where amount > 10")
 
 
 @pytest.mark.parametrize(
@@ -133,6 +198,8 @@ def test_columns_taken_from_one_model_are_no_repeated_query(shop) -> None:
             "select k, count(*) filter (where sent) as r from STG",
         ),
         ("select a from STG where d between 1 and 9", "select b from STG where d between 1 and 9"),
+        ("select a from STG where d between 1 and 9", "select b from STG where 9 >= d and d >= 1"),
+        ("select a from STG where a > 100", "select b from STG where a > 100.0"),
         ("select a from STG where n < {{ var('m') }}", "select 1 from t where n < {{ var('m') }}"),
     ],
 )  # fmt: skip

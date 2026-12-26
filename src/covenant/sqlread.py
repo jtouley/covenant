@@ -105,11 +105,15 @@ def parsed(sql: str) -> dict[str, Any]:
 
 
 def _without_marks(tree: Any) -> Any:
-    """A text over several lines has a mark in it."""
+    """A text over several lines has a mark in it. The `type` of a node is a word; where DuckDB puts
+    a type's own tree under that name, as for a sample's size, it gets another."""
     if isinstance(tree, list):
         return [_without_marks(part) for part in tree]
     if isinstance(tree, dict):
-        return {key: _without_marks(part) for key, part in tree.items()}
+        return {
+            "of_type" if key == "type" and isinstance(part, dict) else key: _without_marks(part)
+            for key, part in tree.items()
+        }
     return unmarked(tree) if isinstance(tree, str) else tree
 
 
