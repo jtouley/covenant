@@ -10,12 +10,17 @@ of those steps and run last. How they ended is written down and never decides an
 
 `build.unit_tests: false` leaves dbt's unit tests out of every step.
 
+The first step reads the whole project anew. Each later one starts from what that one read: dbt
+hashes every file again, and reads again what changed since. So one run never takes over what an
+earlier one read.
+
 From coffee-data-tracker's cli.dbt_build.
 """
 
 import contextlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -25,6 +30,7 @@ from typing import IO, Any
 
 import duckdb
 
+from covenant.build.manifest import DBT_PARSED
 from covenant.project import Project
 
 # dbt's target folders inside a build's own: that of its tests, or of all it ran; that of its
@@ -87,6 +93,16 @@ def _said(hidden: bool, directory: Path, target: str) -> Iterator[IO[str] | None
         yield file
 
 
+def _reading(first: Path, own: Path) -> list[str]:
+    """How a step reads the project: anew, or from its own copy of what the first one left."""
+    if own == first or not first.is_file():
+        return ["--no-partial-parse"]
+    own.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(first, own)
+    # The file is named, as a variable of the environment could name another.
+    return ["--partial-parse", "--partial-parse-file-path", str(own)]
+
+
 def run(
     project: Project,
     directory: Path,
@@ -103,6 +119,7 @@ def run(
     a part (part.py), which holds no lock. `hidden` keeps dbt's words off the screen."""
     limit = project.config.build.time_limit_s
     until = None if limit is None else time.monotonic() + limit
+    first = targets(project, directory)[0] / DBT_PARSED
 
     def dbt(target: str, *command: str) -> int:
         folders = ("--target-path", str(directory / target), "--log-path", str(directory / "logs"))
@@ -115,7 +132,8 @@ def run(
                 [
                     *dbt_command(project, "--quiet", *command),
                     *folders,
-                    *("--no-partial-parse", "--no-use-colors", *given),
+                    *_reading(first, directory / target / DBT_PARSED),
+                    *("--no-use-colors", *given),
                     *_without_unit_tests(project),
                 ],
                 env=dict(env),

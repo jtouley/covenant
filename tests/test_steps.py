@@ -12,7 +12,7 @@ import pytest
 from builds import HEADER, ask, land, row, served
 from conftest import Shop, custom
 
-from covenant.build import release, run
+from covenant.build import release, run, steps
 from covenant.build.run import BuildFailed, BuildHeld, build
 from covenant.cli import main
 from covenant.sqltext import without_values
@@ -90,6 +90,43 @@ def test_two_runs_are_judged_as_one(landed, monkeypatch) -> None:
     monkeypatch.setattr(run, "_run_dbt", lost)
     landed.write("transform/models/intermediate/more.sql", "select 1 as x")
     with pytest.raises(BuildFailed, match="run record could not be read"):
+        build(landed.project)
+
+
+# What the steps of one build read ----------------------------------------------
+
+
+def test_a_build_reads_its_project_whole_once_and_takes_nothing_from_another(landed) -> None:
+    settings(landed, tests="after", report_only="report")
+    for text in (REPORT, f"{REPORT} limit 9"):
+        landed.write("transform/models/intermediate/changes.sql", text)
+        made = build(landed.project)
+        folder = landed.project.lake() / "builds" / made.build_id
+        said = (folder / "logs/dbt.log").read_text()
+        assert said.count("Running with dbt=") == 3
+        assert said.count("Partial parsing not enabled") == 1
+        assert said.count("Nothing changed, skipping partial parsing") == 2
+        assert made.report["status"] == "ok"
+
+
+@pytest.mark.parametrize("what", ["models/intermediate/int_n.sql", "tests/no_n.sql"])
+def test_a_file_that_changes_between_two_steps_holds_the_build(landed, monkeypatch, what) -> None:
+    settings(landed, tests="after")
+    landed.write("transform/models/intermediate/int_n.sql", "select 1 as n")
+    singular(landed, "no_n", "select * from {{ ref('int_n') }} where n = 0")
+    file, real = landed.root / "transform" / what, steps.subprocess.run
+    text = file.read_text()
+
+    def edited(command, **given):
+        """The file is another one while the tests run, and is back afterwards."""
+        file.write_text(text.replace("1", "2").replace("0", "3") if "test" in command else text)
+        ended = real(command, **given)
+        file.write_text(text)
+        return ended
+
+    monkeypatch.setattr(steps.subprocess, "run", edited)
+    monkeypatch.setenv("DBT_PARTIAL_PARSE_FILE_PATH", str(landed.root / "covenant.yaml"))
+    with pytest.raises(BuildFailed, match=f"{what} changed while the build ran"):
         build(landed.project)
 
 
