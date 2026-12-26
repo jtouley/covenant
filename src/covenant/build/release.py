@@ -837,8 +837,8 @@ def describe(changes: Mapping[str, Any]) -> list[str]:
             + ("" if columns == "none" else f", columns: {columns}")
         )
         if past := change.get("past"):
-            gone, changed = f"{past['gone']:,} gone", f"{past['changed']:,} changed"
-            lines.append(f"  of the rows it had: {gone}, {changed}")
+            counts = [f"{past[n]:,} {n}" for n in ("gone", "changed", "ended") if n in past]
+            lines.append(f"  of the rows it had: {', '.join(counts)}")
         if apart := change.get("expected"):
             lines.append(f"  not counted, as its contract expects it: {', '.join(apart)}")
         if by := change.get("by"):

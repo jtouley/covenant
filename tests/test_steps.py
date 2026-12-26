@@ -287,14 +287,14 @@ def test_an_image_names_its_commit_and_its_own_code(landed, monkeypatch) -> None
 
     monkeypatch.setattr(run, "git", none)
     monkeypatch.syspath_prepend(landed.root)
-    landed.write("shop_code/__init__.py", "A = 1")
-    settings(landed, commit_from="SHOP_COMMIT", packages=["shop_code"])
+    landed.write("image_code/__init__.py", "A = 1")
+    settings(landed, commit_from="SHOP_COMMIT", packages=["image_code"])
     monkeypatch.setenv("SHOP_COMMIT", "main")
     with pytest.raises(BuildFailed, match="SHOP_COMMIT.* holds no full git commit id"):
         build(landed.project)
     monkeypatch.setenv("SHOP_COMMIT", "a" * 40)
     first = build(landed.project)
     assert first.pinned["code"]["commit"] == "a" * 40
-    landed.write("shop_code/__init__.py", "A = 2")
+    landed.write("image_code/__init__.py", "A = 2")
     second = build(landed.project)
     assert first.build_id != second.build_id

@@ -100,3 +100,24 @@ def test_text_is_read_as_its_type_or_left_empty(shop, type_, logical, says, text
     unread = con.execute(problem_select(table, tolerated=False) or "").fetchall()
     said = [sent for name, _, sent, *_ in unread if name == "amount"]
     assert said == ([text] if want is None and "missingCodes" not in says else [])
+
+
+def test_a_value_is_missed_only_where_its_promise_holds(shop) -> None:
+    # One that only warns has a check of its own. What is there has to be read all the same.
+    soft = {"required": {"severity": "warning", "reason": "the shop leaves it out at times"}}
+    con = duckdb.connect()
+    con.execute(
+        "CREATE SCHEMA raw; CREATE TABLE raw.orders AS SELECT 'x' AS order_id, "
+        "'2026-01-01 00:00:00' AS updated_at, '2026-01-01' AS ordered_on, 'placed' AS status, "
+        "unnest([NULL, 'about 5']) AS amount, 'sha' AS _raw_sha256, '2026-01' AS _period"
+    )
+
+    def unread() -> list:
+        listing = problem_select(shop.tables["orders"], tolerated=False) or ""
+        return sorted(row[2] or "" for row in con.execute(listing).fetchall())
+
+    assert unread() == ["", "about 5"]
+    shop.edit(
+        "contracts/orders.odcs.yaml", lambda d: custom(columns(d)["amount"], "promises", soft)
+    )
+    assert unread() == ["about 5"]

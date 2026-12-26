@@ -82,7 +82,7 @@ customProperties:
     from: snapshots
     seen: run_date                # the source's column that dates a load
     per: [shop_id]                # optional: the part of the key that says whose load it is
-    tracks: [name, price]         # optional: what makes a new version. Without it, every column but the key
+    tracks: [name, price]         # optional: what makes a new version, [] for nothing but coming and going
     mayEnd: {limit: 80%, reason: The shop clears its list each season.}   # optional
 ```
 
@@ -99,11 +99,17 @@ Its primary key is the key of a row and `valid_from`. covenant fills these colum
 - **What changed on a day** is `where valid_from = DAY or valid_to = DAY`; **what was known then** is `where valid_from <= DAY and
   (valid_to > DAY or valid_to is null)`.
 - **It dates what was sent, not what happened.** A date of the publisher's own stays a column like any other.
+- **Without `tracks`**, every column makes a new version but the key, the `seen` column and what is said of the file (`file:`), which
+  differ in each load. Two loads are compared in this table's own types.
 - **A row that a load lacks has ended.** With `per`, a shop that was not reached that day ends nothing. A load that ends more than
-  half of the rows held is taken for a partial one and holds the build: set it aside, or raise `mayEnd`.
-- **A key twice in one load stops the build**, and names the table.
+  half of the rows that the one before it held is taken for a partial one and holds the build: set it aside, or raise `mayEnd`.
+  Each load is judged by itself, and so is each shop with `per`, and each period of the files covenant ingests.
+- **A key twice in one load stops the build**, and so does a row without a key. The message names the table and the load.
+- **A source that isn't files** has `seen` in its primary key, and no `latestBy`: it has to hold every load.
 - **Files that covenant ingests need no `seen` or `per`.** Each accepted file of a period is a load of that period, dated by when it
   was fetched. The build then reads all of them, where staging reads the newest. One set aside leaves the history too.
+- **An older file is read by today's contract.** A column that it lacks is empty there. A value that can't be read holds the
+  build, as in the newest file, and the message names the load: set it aside, or give the contract the older form too.
 
 It is worked out from the dated files in every build, so a rebuild loses nothing and gives the same rows. `covenant diff --rows`
 is the other half: what differs between two builds, a change in your own SQL included.
@@ -114,12 +120,14 @@ Four things a contract can say beyond that, each with its reason in writing:
   one key twice, and no other part may be empty. A model without a contract asks for the same in its YAML:
   `unique_key: {arguments: {columns: [a, b], may_be_empty: [b]}}`.
 - **A promise that only warns**: `promises: {required: {severity: warning, reason: ...}}` on a column, for `required`, `unique` or
-  `relationships`; on a table for `primaryKey`, or `relationships` for the foreign keys declared there.
+  `relationships`; on a table for `primaryKey`, or `relationships` for the foreign keys declared there. Nothing joins to a key
+  that only warns, since a row could come out twice. Softening one of the first three needs the version of a breaking change.
 - **A table that is a copy** other code writes of a model: `exportOf: <model>`. `covenant check` holds it to that model's columns and
   types. A column only the copy has says `notInModel: <reason>`. A second model of the same table name says `dbtModel: <name>`, and
   `exclude_tables` takes `<contract id>.<table>` where a name alone fits two.
-- **A rule another tool runs** (`type: custom`, `engine: dbt` or `pytest`): `covenant check` fails if the file, `file::test`, or
-  `{file, model, columns, test}` its `implementation` names is not there.
+- **A rule another tool runs** (`type: custom`, `engine: dbt` or `pytest`): `covenant check` fails if what its `implementation`
+  names is not there. That is a file, pytest's `file::test` or `file::Class::test`, or a dbt test in a YAML file as
+  `{file, model, columns, test}`, of which `columns` and `test` may be left out.
 
 How much of a served table a new build may lose or restate (`mayLose`, `mayChange`), and that one is never copied to a dataset
 (`keepNoCopy`), stands in its contract too: see [builds](builds.md).
@@ -180,8 +188,10 @@ metadata_properties: [askedBy]                             # some of custom_prop
 
 - `constraints` makes each required column a `not_null` constraint, so DuckDB stops the model that would break it.
 - `arrow` names your code's mapping of table name to `pyarrow.Schema`. `covenant check` names each column, type, at any depth, and
-  empty value it allows that the contract does not, and the reverse.
+  empty value it allows that the contract does not, and the reverse. `VARCHAR[]` does not say whether an item may be empty, so that
+  is compared only if the contract's `items` gives `required`.
 - `facts` is a JSON file of every contract's id, version, name, description and tags, and its tables' columns, keys, references and own properties, for code that runs without covenant.
+  `only_warns` lists the promises of a table or a column that a served build may break: `required` there means empty values can come.
   `covenant generate` writes it, and `--check` compares it.
 - A change to one of the `metadata_properties` needs a patch version only.
 
@@ -195,7 +205,7 @@ metadata_properties: [askedBy]                             # some of custom_prop
 | `logicalTypeOptions` | lengths, bounds, patterns, sizes, `multipleOf`, `uniqueItems` |
 | the same, or an `enum`, on a field inside a list or an object | each of its values, at any depth |
 | `latestBy`, `latest` | no two rows are equally late and differ |
-| `history` | no load ends more of the rows held than `mayEnd` allows |
+| `history` | no load ends more of the rows held than `mayEnd` allows, and over files, `loads_are_read`: each value of the older ones was read |
 
 Each of these holds the build. A value outside a column's `enum` only warns, because publishers add codes; `enum_severity: error`
 makes it hold too. Rules of your own go under `quality:`. Those of type `text` and `custom` are counted by `covenant generate` and
