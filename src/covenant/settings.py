@@ -1,0 +1,76 @@
+"""A value that the project keeps, such as a tolerance or the day of the build, named in a contract.
+
+`$as_of` stands for it wherever a contract takes a value, or SQL over the source's columns. Its type
+stands in covenant.yaml, and so does the dbt variable that holds it, if that has another name. The
+value stands in neither:
+
+    settings:
+      as_of: {type: DATE}
+      may_differ: {type: DOUBLE, var: pages.may_differ}    # a value inside a variable
+
+Only a whole `$name` counts: not one inside a text, as in '$5 off' or 'foo$', nor in a comment.
+What is written into the model asks for the variable by its name, so that a build knows which models
+use it (build/decided.py), and stops where it has no value, or one that the type would change
+(macros/setting.sql).
+"""
+
+import json
+import re
+from collections.abc import Callable, Mapping
+from typing import Any
+
+from covenant.column_types import holds_every
+from covenant.contracts import ContractError
+from covenant.project import Setting
+from covenant.sqltext import APART
+
+Settings = Mapping[str, Setting]
+_NAMED = re.compile(r"\$([A-Za-z_]\w*)")
+_EITHER = re.compile(f"(?:{APART.pattern})|{_NAMED.pattern}", re.DOTALL)
+
+
+def named(value: Any) -> str | None:
+    """The setting that a value of a contract is, if it is one."""
+    found = _NAMED.fullmatch(value) if isinstance(value, str) else None
+    return found[1] if found else None
+
+
+def _declared(name: str, settings: Settings) -> Setting:
+    if name not in settings:
+        raise ContractError(
+            f"${name} is no setting of this project. Declare its type in covenant.yaml, as "
+            f"settings: {{{name}: {{type: DATE}}}}, and give its value as the dbt variable {name}"
+        )
+    return settings[name]
+
+
+def as_type(name: str, kind: str, settings: Settings) -> str:
+    """A setting where a value of that type is asked for."""
+    held = _declared(name, settings).type
+    if not holds_every(held, kind):
+        raise ContractError(f"${name} is a {held} by covenant.yaml, and a {kind} is asked for here")
+    return f"CAST(${name} AS {kind})"
+
+
+def _put(sql: str, settings: Settings, what: Callable[[str, Setting], str]) -> str:
+    def put(found: re.Match[str]) -> str:
+        name = found[1]
+        return what(name, _declared(name, settings)) if name else found[0]
+
+    return _EITHER.sub(put, sql)
+
+
+def typed(sql: str, settings: Settings) -> str:
+    """The SQL with an empty value for each setting, to see that it holds together."""
+    return _put(sql, settings, lambda _, setting: f"CAST(NULL AS {setting.type})")
+
+
+def asked_of_dbt(sql: str, settings: Settings) -> str:
+    """The SQL as dbt gets it."""
+
+    def call(name: str, setting: Setting) -> str:
+        first, *rest = (setting.var or name).split(".")
+        variable = f'var("{first}")' + "".join(f'["{part}"]' for part in rest)
+        return f'{{{{ covenant_setting({variable}, "{name}", {json.dumps(setting.type)}) }}}}'
+
+    return _put(sql, settings, call)

@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from covenant.build.decided import _dbt_calls, _said
+from covenant.build.decided import _dbt_calls, _said, _vars_apart
 from covenant.build.imports import reached
 
 KIT = {
@@ -77,7 +77,7 @@ def test_a_name_that_is_worked_out_has_every_macro_or_variable_count() -> None:
         "select foo {{ adapter.dispatch('one', 'dbt')(two) }} {# var(q) #} {{ var('v', 3) }}"
     )
     assert {"one", "two"} <= said.words and "foo" not in said.words and "q" not in said.words
-    assert said.variables == {"v"} and not said.any_macro and not said.any_variable
+    assert said.variables == {("v",)} and not said.any_macro and not said.any_variable
     assert _said("{% set f = context['shop']['money'] %}").any_macro is False
     for text in (
         "{{ context[name]() }}",
@@ -88,6 +88,32 @@ def test_a_name_that_is_worked_out_has_every_macro_or_variable_count() -> None:
     assert _said("{{ var(name) }}").any_variable
     assert _said("{{ var('a' ~ name) }}").any_variable
     assert _said("{{ 'open").any_macro  # which dbt will refuse
+
+
+@pytest.mark.parametrize(
+    ("text", "path"),
+    [
+        ("var('a')", ("a",)),
+        ("f(var('a')['b'][\"c\"], 'x')", ("a", "b", "c")),
+        ("var('a')['b'][name]", ("a", "b")),
+        ("var('a').b", ("a",)),
+        ("var('a', {})['b']", ("a",)),
+    ],
+)
+def test_a_value_inside_a_variable_counts_by_itself(text, path) -> None:
+    said = _said("{{ " + text + " }}")
+    assert said.variables == {path} and not said.any_variable
+
+
+def test_the_variables_of_a_dbt_project_stand_apart_unless_one_package_has_its_own(shop) -> None:
+    given = {"limits": {"large": 5}, "day": "2026-01-01"}
+    shop.edit("transform/dbt_project.yml", lambda d: d.update(vars=given))
+    found, rest = _vars_apart(shop.project)
+    assert found == given and rest
+    shop.edit("transform/dbt_project.yml", lambda d: d["vars"].update(day="2026-01-02"))
+    assert _vars_apart(shop.project)[1] == rest
+    shop.edit("transform/dbt_project.yml", lambda d: d["vars"].update({d["name"]: {"day": "x"}}))
+    assert _vars_apart(shop.project) == ({}, None)
 
 
 @pytest.mark.parametrize(

@@ -23,6 +23,7 @@ import duckdb
 from covenant import words
 from covenant.contracts import Column, Table, Tables, pooled
 from covenant.quality import TABLE, own_checks
+from covenant.settings import typed
 from covenant.sqltext import quote
 from covenant.staging import META
 
@@ -136,6 +137,8 @@ def _refusal(node: dict[str, Any], names: frozenset[str], allowed: frozenset[str
         return "it reads a table function"
     if kind.endswith("_NODE") and kind not in NODES:
         return f"{kind} is not allowed"
+    if group == "PARAMETER":
+        return "a quality rule names no setting; compare with it in a column, and judge that"
     if isinstance(group, str) and group not in CLASSES:
         return f"{group} is not allowed"
     if node.get("sample") is not None:
@@ -294,15 +297,16 @@ def _expressions(table: Table, source: Table) -> Iterator[tuple[dict[str, str], 
     """Each expression, with the columns it may read: the source's, then those this contract
     joins, renames or derives higher in its list. DuckDB looks a name up in that order too, so a new
     column with a source column's name never stands in for it."""
-    columns = _columns(source)
+    columns, known = _columns(source), table.project.config.settings
     for column in table.columns:
-        text = column.custom("expression")
+        text = typed(str(column.custom("expression") or ""), known)
         if text:
             yield columns, [(column.name, text, _grouped(table, columns))]
         if column.says:
             columns = {column.name: column.type} | columns
     if table.custom("filter"):
-        yield _columns(source), [("filter", table.custom("filter"), _Sandbox.expression)]
+        kept = typed(str(table.custom("filter")), known)
+        yield _columns(source), [("filter", kept, _Sandbox.expression)]
 
 
 def _does(node: dict[str, Any]) -> str:
@@ -321,7 +325,7 @@ def _as_they_stand(node: dict[str, Any]) -> tuple[set[str], int] | None:
     """The columns an operand holds and how many fixed values, if it does no more than hold them."""
     if node["class"] == "COLUMN_REF":
         return {str(node["column_names"][-1]).lower()}, 0
-    if node["class"] == "CONSTANT":
+    if node["class"] in ("CONSTANT", "PARAMETER"):  # the second is a setting
         return set(), 1
     if _does(node) not in AS_FAR_APART:
         return None

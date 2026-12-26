@@ -88,6 +88,22 @@ def is_nested(kind: str) -> bool:
     return kind.endswith("]") or kind.startswith(("STRUCT", "MAP"))
 
 
+_WHOLE = ("TINYINT", "SMALLINT", "INTEGER", "BIGINT", "HUGEINT")
+
+
+def holds_every(given: str, asked: str) -> bool:
+    """Whether every value of one type is a value of its own in another."""
+    if given == asked or (given, asked) == ("DATE", "TIMESTAMP"):
+        return True
+    if given in _WHOLE and asked in _WHOLE:
+        return _WHOLE.index(given) < _WHOLE.index(asked)
+    sizes = [re.fullmatch(r"DECIMAL\((\d+), ?(\d+)\)", kind) for kind in (given, asked)]
+    if None in sizes:
+        return False
+    (before, had), (after, has) = ((int(m[1]), int(m[2])) for m in sizes if m)
+    return has >= had and after - has >= before - had
+
+
 def dbt_spelling(kind: str) -> str:
     """As an enforced dbt contract names the type; a struct's field names keep their case."""
     return kind if "STRUCT" in kind.upper() else kind.lower()

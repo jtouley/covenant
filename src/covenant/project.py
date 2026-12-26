@@ -16,7 +16,15 @@ from typing import Annotated, Any, Literal, get_args
 from urllib.parse import unquote, urlsplit
 
 import yaml
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 
 CONFIG_FILE = "covenant.yaml"
 NAME = r"^[a-z][a-z0-9_]*$"
@@ -298,6 +306,24 @@ class SqlRules(Strict):
         return isinstance(level, WarnUntil) and today <= level.warn_until
 
 
+class Setting(Strict):
+    """A value the project keeps as a dbt variable, which contracts name `$name` (settings.py)."""
+
+    type: str
+    # The variable, if it has another name; `pages.may_differ` is a value inside one.
+    var: str | None = Field(default=None, pattern=r"^[A-Za-z_]\w*(\.\w+)*$")
+
+    @field_validator("type")
+    @classmethod
+    def is_of_one_value(cls, given: str) -> str:
+        from covenant.column_types import canonical, is_nested
+
+        kind = canonical(given)
+        if is_nested(kind) or kind == "JSON":
+            raise ValueError(f"{given} holds many values; those belong in a table")
+        return kind
+
+
 class ArrowSchemas(Strict):
     """A mapping of each table's name to its pyarrow.Schema, in the project's code."""
 
@@ -373,6 +399,7 @@ class Config(Strict):
     remote: Remote | None = None
     # Which rules on SQL are only a warning so far, and until when.
     sql: SqlRules = SqlRules()
+    settings: dict[Annotated[str, Field(pattern=r"^[A-Za-z_]\w*$")], Setting] = {}
 
     @model_validator(mode="after")
     def layers_named(self) -> "Config":

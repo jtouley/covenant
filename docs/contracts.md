@@ -114,6 +114,12 @@ Each word is the only way to say its thing. **What a row is**, on the table:
 | `previous`, `next`: `{column, per, by, steps}` | it is that column of the row before or after, among the rows with the same `per`, in the order of `by`. Rows that `filter` or `matching` leaves out are no neighbours |
 | `expression: <SQL>` | none of these says it |
 
+**Where a value stands**, in `default`, `mapped`, `ranking`, `at` or the `values` of a source, and in the SQL of an `expression` or a `filter`:
+
+| Word | Use it when |
+| --- | --- |
+| `$name` | the value is a [setting](#settings) of the project: a tolerance, a threshold, the day of the build |
+
 The figures of a `measure` are `{count: rows}`; `count`, `count_distinct`, `sum`, `min`, `max`, `average` and `median` of a column, as
 in `{sum: price}`; `any` and `every` of a true or false one; `{quantile: price, at: 0.9}`; and `{last: status, by: [day]}` or `first`,
 whose `by` is never empty. `where` lists true or false columns of the source that all have to hold, or not, as `not is_returned`
@@ -127,6 +133,29 @@ says. It takes no SQL, so a rule is worked out once, in a column with a name.
   [the wrong way](#rounding).
 
 A new word is added only when a real model needs it and no word here says it.
+
+#### Settings
+
+A value that the project keeps is named in a contract and never copied there. `covenant.yaml` declares its type, and the dbt variable
+that holds it if that has another name; the value stays in `vars:` of `dbt_project.yml`, or in what `Staged(vars=...)` gives a build:
+
+```yaml
+settings:
+  as_of: {type: DATE}
+  may_differ: {type: DOUBLE, var: pages.may_differ}   # `may_differ` inside the variable `pages`
+```
+
+```yaml
+- {property: expression, value: abs(said - measured) > $may_differ}
+```
+
+- **Only a whole `$name` is one.** `'$5 off'` and a pattern such as `'foo$'` stay as they are.
+- **A name that is not declared is refused**, and so is one whose type does not fit the column. A build stops where the setting
+  has no value, or one that its type would round.
+- **Another value is a change of the tables that name it.** An [`incremental`](#rows-that-stay-while-their-input-does) one is worked out
+  again, and one that does not name it keeps its rows.
+- **It is one value.** A list of words is a table of its own, which a contract joins or matches. A quality rule and the `filter` of a
+  `history` name none.
 
 #### SQL that a word says
 

@@ -25,6 +25,7 @@ from typing import Any
 import duckdb
 
 from covenant.contracts import ORDER, Column, ContractError, Table, one_row_per_key
+from covenant.settings import Settings, as_type, named
 from covenant.sqltext import literal, quote
 
 PLAIN = ("count_distinct", "sum", "min", "max", "average", "median", "any", "every")
@@ -58,8 +59,13 @@ def _cast(text: str, kind: str) -> str | None:
     return str(found)
 
 
-def fixed(value: Any, kind: str, what: str) -> str:
-    """A fixed value as SQL of that type, or a refusal if it is no such value."""
+def fixed(value: Any, kind: str, what: str, settings: Settings) -> str:
+    """A fixed value or a setting as SQL of that type, or a refusal if it is no such value."""
+    if name := named(value):
+        try:
+            return as_type(name, kind, settings)
+        except ContractError as exc:
+            raise ContractError(f"{what}: {exc}") from exc
     if kind.endswith("[]"):
         if value != []:
             raise ContractError(f"{what}: the only fixed list is an empty one, []")
@@ -141,7 +147,8 @@ def _figure(figure: str, of: str, given: Mapping[str, Any]) -> str:
         by = ", ".join(map(src, [*given["by"], of]))
         return f"{'arg_max' if figure == 'last' else 'arg_min'}({src(of)}, row({by}))"
     if figure == "quantile":
-        return f"quantile_cont({src(of)}, {given['at']!r})"
+        at = given["at"]
+        return f"quantile_cont({src(of)}, {at if named(at) else repr(at)})"
     distinct = "distinct " if figure == "count_distinct" else ""
     return f"{_CALLS.get(figure, figure)}({distinct}{src(of)})"
 
@@ -219,8 +226,12 @@ def _check_measure(column: Column, given: Mapping[str, Any], source: Table) -> N
             )
     else:
         _check_figure(where, figure, source.column(of))
-    if figure == "quantile" and not (type(given["at"]) is float and 0 < given["at"] < 1):
-        raise ContractError(f"{where}: at is a number between 0 and 1, such as 0.9")
+    if figure == "quantile":
+        at = given["at"]
+        if name := named(at):
+            as_type(name, "DOUBLE", source.project.config.settings)
+        elif not (type(at) is float and 0 < at < 1):
+            raise ContractError(f"{where}: at is a number between 0 and 1, such as 0.9")
     if "by" in given:
         _check_by(where, given["by"], source)
     for _, rule in rules(given):
@@ -285,12 +296,12 @@ def _mapped(column: Column, source: Table) -> str:
             f"{where} is {{map: {{<value>: <value>, ...}}}}, with otherwise: <value or null> where "
             "other values may come"
         )
-    of = source.column(column.source_field)
-    asked = [(fixed(k, of.kind, where), _target(column, v)) for k, v in pairs.items()]
+    of, known = source.column(column.source_field), source.project.config.settings
+    asked = [(fixed(k, of.kind, where, known), _target(column, v, known)) for k, v in pairs.items()]
     if of.enum:
         _check_values(where, of, pairs, closed="otherwise" not in given)
     if "otherwise" in given:
-        rest = "null" if given["otherwise"] is None else _target(column, given["otherwise"])
+        rest = "null" if given["otherwise"] is None else _target(column, given["otherwise"], known)
     else:
         rest = f"error({literal(f'{column.name}: a value of {of.name} is not in mapped')})"
     of_sql = src(of.name)
@@ -298,10 +309,10 @@ def _mapped(column: Column, source: Table) -> str:
     return f"case when {of_sql} is null then null {cases} else {rest} end"
 
 
-def _target(column: Column, given: Any) -> str:
+def _target(column: Column, given: Any, known: Settings) -> str:
     if column.enum and given not in [e.value for e in column.enum]:
         raise ContractError(f"{column.name}: mapped gives {given!r}, which its enum does not list")
-    return fixed(given, column.kind, f"{column.name}: mapped")
+    return fixed(given, column.kind, f"{column.name}: mapped", known)
 
 
 def _check_values(where: str, of: Column, pairs: Mapping[Any, Any], closed: bool) -> None:
@@ -331,7 +342,7 @@ def with_default(
         if not isinstance(part, dict):
             if at < len(parts):
                 raise ContractError(f"{where}: a fixed value stands last, for none is behind it")
-            found.append(fixed(part, column.kind, where))
+            found.append(fixed(part, column.kind, where, source.project.config.settings))
         elif _shape(part, {"column"}) and isinstance(part["column"], str):
             found.append(f"CAST({src(source.column(part['column']).name)} AS {column.type})")
         elif _shape(part, {"from"}, {"via"}):
@@ -448,7 +459,8 @@ def _ranked(item: Any, source: Table) -> str:
         return f"{src(source.column(name).name)} {how}".strip()
     column = source.column(str(item["column"]))
     where = f"latest: ranking of {column.name}"
-    ranks = [fixed(value, column.kind, where) for value in item["ranking"]]
+    known = source.project.config.settings
+    ranks = [fixed(value, column.kind, where, known) for value in item["ranking"]]
     if len(set(ranks)) != len(ranks):
         raise ContractError(f"{where} names a value twice")
     if column.enum:
@@ -497,7 +509,8 @@ def _of(
         given = values[column.name]
         if given is None:
             return f"CAST(null AS {column.type})"
-        return f"CAST({fixed(given, column.kind, where)} AS {column.type})"
+        known = source.project.config.settings
+        return f"CAST({fixed(given, column.kind, where, known)} AS {column.type})"
     theirs = str(columns.get(column.name, column.name))
     if theirs not in [c.name for c in source.columns]:
         raise ContractError(

@@ -23,8 +23,10 @@ import duckdb
 import yaml
 
 from covenant import words
+from covenant.column_types import holds_every
 from covenant.contracts import Column, ContractError, Table, Tables, load_tables, model_named
 from covenant.project import Project
+from covenant.settings import named
 
 Node = Mapping[str, Any]
 Said = dict[str, Any]  # custom properties, by name
@@ -60,23 +62,7 @@ def is_taken_whole(column: Column, source: Table) -> bool:
     """Whether a column of a grain is the source's column, with nothing lost on the way."""
     if not column.is_handed_on:
         return False
-    return _holds_every(source.column(column.source_field).kind, column.kind)
-
-
-_WHOLE = ("TINYINT", "SMALLINT", "INTEGER", "BIGINT", "HUGEINT")
-
-
-def _holds_every(given: str, asked: str) -> bool:
-    """Whether every value of one type is a value of its own in another."""
-    if given == asked:
-        return True
-    if given in _WHOLE and asked in _WHOLE:
-        return _WHOLE.index(given) < _WHOLE.index(asked)
-    sizes = [re.fullmatch(r"DECIMAL\((\d+), ?(\d+)\)", kind) for kind in (given, asked)]
-    if None in sizes:
-        return False
-    (before, had), (after, has) = ((int(m[1]), int(m[2])) for m in sizes if m)
-    return has >= had and after - has >= before - had
+    return holds_every(source.column(column.source_field).kind, column.kind)
 
 
 def found(tables: Tables) -> list[Road]:
@@ -120,7 +106,7 @@ def _renamed(column: Column, source: Table) -> Said | None:
     names = {c.name.lower(): c for c in source.columns}
     text = str(column.custom("expression") or "").strip().lower()
     of = names.get(text.removeprefix("src.").strip('"'))
-    if of is None or not _holds_every(of.kind, column.kind):
+    if of is None or not holds_every(of.kind, column.kind):
         return None
     return {} if of.name == column.name else {"sourceField": of.name}
 
@@ -338,8 +324,11 @@ _READ: dict[str, Callable[[str], Any]] = {
 
 def _value(node: Any) -> Any:
     """The fixed value that a part is, as YAML has it, or None."""
+    if isinstance(node, dict) and node.get("class") == "PARAMETER":
+        return f"${node['identifier']}"  # a setting
     read = _READ.get(_kind(node))
-    return read(node["literal"]["text"]) if read else None
+    held = read(node["literal"]["text"]) if read else None
+    return None if named(held) else held  # as a value, that text would be a setting
 
 
 # ------------------------------------------------------------------- the fix

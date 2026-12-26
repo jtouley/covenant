@@ -40,6 +40,7 @@ from covenant.history_steps import history_sql
 from covenant.incremental import Incremental, incremental_of
 from covenant.layers import Medallion
 from covenant.project import Project
+from covenant.settings import asked_of_dbt
 from covenant.sqltext import latest_row, literal, plain, quote
 from covenant.staging import EVERY_LOAD, keeps_the_moment, typed
 
@@ -609,7 +610,9 @@ def schema_yaml(table: Table, resolver: Resolver) -> str:
 # ----------------------------------------------------------- the whole project
 
 
-def macro_files(lake: bool, empty_parts: bool = False, steps: bool = False) -> dict[str, str]:
+def macro_files(
+    lake: bool, empty_parts: bool = False, steps: bool = False, settings: bool = False
+) -> dict[str, str]:
     """The macros and generic tests the generated files call, for macros/covenant/."""
     mark = "{# " + MARK + ": copied from the package. Do not edit. #}\n"
     texts = {path.stem: path.read_text(encoding="utf-8") for path in sorted(MACROS.glob("*.sql"))}
@@ -617,6 +620,8 @@ def macro_files(lake: bool, empty_parts: bool = False, steps: bool = False) -> d
         del texts["pinned_files"]
     if not steps:
         del texts["incremental"]
+    if not settings:
+        del texts["setting"]
     if empty_parts:  # the test of the same name that takes may_be_empty stands in for this one
         texts["generic_tests"] = _KEY_TEST.sub("", texts["generic_tests"])
     else:
@@ -642,7 +647,8 @@ def _table_files(table: Table, tables: Tables, resolver: Resolver) -> dict[str, 
     if table.is_raw:
         files[f"{base}.sql"] = raw_sql(table)
     elif not table.hand_written:
-        files[f"{base}.sql"] = model_sql(table, resolver)
+        settings = table.project.config.settings
+        files[f"{base}.sql"] = asked_of_dbt(model_sql(table, resolver), settings)
     if one := incremental_of(table, tables):
         header = HEADER.format(path=table.relative_path)
         beside = incremental.files(one, header)
@@ -676,7 +682,8 @@ def generate(project: Project, tables: Tables) -> dict[str, str]:
         files[f"models/{project.config.raw.dir}/_raw_sources.yml"] = listed
     if project.config.views:
         files |= views.files(project, tables)
-    return macro_files(bool(read), _empty_parts(project, files), bool(steps)) | files
+    parts, named = _empty_parts(project, files), bool(project.config.settings)
+    return macro_files(bool(read), parts, bool(steps), named) | files
 
 
 def is_generated(path: Path) -> bool:

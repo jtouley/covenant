@@ -27,6 +27,7 @@ from covenant.contracts import (
     raw_sources,
 )
 from covenant.lake.store import Load, manifests, newest_per_period
+from covenant.settings import asked_of_dbt
 from covenant.sqltext import literal, quote
 from covenant.staging import EVERY_LOAD, raw_relation, typed
 
@@ -125,6 +126,9 @@ class History:
             c.name for c in table.columns if not c.is_handed_on or c.custom("default") is not None
         ]:
             raise ContractError(f"{', '.join(derived)}: history takes its source's columns as is")
+        kept = str(table.custom("filter") or "")
+        if asked_of_dbt(kept, table.project.config.settings) != kept:
+            raise ContractError("the filter of a history names no setting; filter in a model after")
         if lacking := ASKED - {c.name for c in table.columns}:
             raise ContractError(f"history needs the columns {', '.join(sorted(lacking))}")
         if FROM not in key or key & (MADE - {FROM}) or key == {FROM}:
