@@ -22,6 +22,7 @@ from typing import Any
 
 import duckdb
 import jinja2
+import jinja2.sandbox
 import yaml
 from dbt_common.clients.jinja import (
     DocumentationExtension,
@@ -131,6 +132,7 @@ class Word(str):
     """What only a build knows, under a name of its own. It has whatever is asked of it."""
 
     __slots__ = ("state",)
+    unsafe_callable = alters_data = False  # what jinja's sandbox asks before a call
     state: _State
 
     def __new__(cls, name: str, state: _State) -> "Word":
@@ -279,7 +281,7 @@ class Reader:
         self.unknown: list[str] = []  # macros that write what only a build knows
         self.half: list[str] = []  # files of which only one reading is SQL
         extensions = [TestExtension, MaterializationExtension, DocumentationExtension]
-        self.env = jinja2.Environment(  # noqa: S701 - this writes SQL, no page
+        self.env = jinja2.sandbox.SandboxedEnvironment(  # as in dbt, a template reaches no Python
             extensions=["jinja2.ext.do", "jinja2.ext.loopcontrols", *extensions],
             undefined=self._undefined(),
             keep_trailing_newline=True,
@@ -292,6 +294,8 @@ class Reader:
         state = self.state
 
         class Unknown(jinja2.ChainableUndefined):
+            unsafe_callable = alters_data = False
+
             def __str__(self) -> str:
                 return str(self._undefined_name or "unknown")
 
