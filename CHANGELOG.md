@@ -106,6 +106,8 @@ What coffee-data-tracker needed to give up its own copies of builds, releases an
 - **`rules:`** in `covenant.yaml` names a macro of the project that contracts call, as in `normalise(producer)`. It may only
   compute from its arguments, whose types are checked. The same text by hand is refused, and another text works out again only
   the incremental tables that call it.
+- **A column that is taken over as it is keeps its kind.** A number declared as a text, a time as a date, or a `DOUBLE` as a whole
+  number is refused, unless an `expression` says the change; before, it was made without a word.
 - **`mapped`** may give `null` for a value that it lists, while one that it does not list still stops the build.
 - **Every column can be read by an `expression` below it and by `keep`**, `mapped` and `matching` too, which DuckDB refused
   in the build. `covenant check` now has DuckDB read each model it writes, on empty tables, so what it would refuse is refused

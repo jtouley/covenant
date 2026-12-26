@@ -33,6 +33,7 @@ from covenant import (
     roads,
     rules,
     stacked,
+    taken,
     words,
 )
 from covenant.contracts import (
@@ -535,6 +536,7 @@ def _table_files(table: Table, tables: Tables, resolver: Resolver) -> dict[str, 
         _check_readable(table, resolver)
         settings = table.project.config.settings
         files[f"{base}.sql"] = asked_of_dbt(model_sql(table, resolver), settings)
+        taken.check(table, resolver)
     if one := incremental_of(table, tables):
         header = HEADER.format(path=table.relative_path)
         beside = incremental.files(one, header)

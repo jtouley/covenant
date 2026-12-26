@@ -135,6 +135,10 @@ says. It takes no SQL, so a rule is worked out once, in a column with a name.
   that is worked out before rows are grouped by it.
 - **What could give two answers is refused.** The order of `latest`, `previous` and `next` has to hold the source's whole primary
   key, and the message names the column to add. So is a `map` that leaves out a value of the enum, or lists one it lacks.
+- **What a column takes over keeps its kind.** By `sourceField`, `from`, `default`, `previous`, `next`, or as the `last`, `first`, `min`
+  or `max` of a `measure`, a number that becomes a text (where 10 stands before 2), a time that becomes a date, a `DOUBLE` that becomes a
+  whole number or fewer decimals are refused. Declare the type it has, or say the change: `{property: expression, value: cast(n as
+  varchar)}`. A wider number is fine, and in a narrower one a value that doesn't fit stops the build.
 - **An average, a median or a quantile in a `DECIMAL` column** is made a decimal first and then rounded, so no half cent goes
   [the wrong way](#rounding).
 

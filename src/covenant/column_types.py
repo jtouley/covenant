@@ -104,6 +104,31 @@ def holds_every(given: str, asked: str) -> bool:
     return has >= had and after - has >= before - had
 
 
+def carries(given: str, asked: str) -> bool:
+    """Whether a value of one type is the same value in another, or stops the build where it is
+    too large for it. A number, a text, a day, a time and a truth are each of their own kind."""
+    if given == asked or holds_every(given, asked) or {given, asked} == {"JSON", "VARCHAR"}:
+        return True
+    of, to = (re.fullmatch(r"(.*)\[\d*\]", kind) for kind in (given, asked))
+    if of and to:
+        return carries(of[1], to[1])
+    if asked == "VARCHAR":
+        return given == "UUID" or given.startswith("ENUM")
+    if asked == "TIMESTAMP":
+        return given in ("TIMESTAMP_S", "TIMESTAMP_MS")
+    before, after = _places(given), _places(asked)
+    return before is not None and after is not None and before <= after
+
+
+def _places(kind: str) -> float | None:
+    """How much a type of numbers holds behind the point: a DOUBLE anything, a FLOAT less."""
+    if kind.lstrip("U") in _WHOLE:
+        return 0
+    if of := re.fullmatch(r"DECIMAL\(\d+, ?(\d+)\)", kind):
+        return int(of[1])
+    return {"FLOAT": 39, "DOUBLE": 40}.get(kind)  # a DECIMAL has 38 at most
+
+
 def dbt_spelling(kind: str) -> str:
     """As an enforced dbt contract names the type; a struct's field names keep their case."""
     return kind if "STRUCT" in kind.upper() else kind.lower()
