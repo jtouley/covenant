@@ -23,8 +23,8 @@ import duckdb
 from covenant.contracts import Column, Table, Tables, pooled
 from covenant.quality import TABLE, own_checks
 from covenant.sqltext import quote
+from covenant.staging import META
 
-META = {"_snapshot_id": "VARCHAR", "_raw_sha256": "VARCHAR", "_period": "VARCHAR"}
 ROWS = "contract_rows"
 # DuckDB's names. None reads a file, a URL, a setting, a variable or the catalog.
 FUNCTIONS = frozenset(

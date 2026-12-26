@@ -42,7 +42,7 @@ import duckdb
 import yaml
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError
 
-from covenant.build import kept, lineage, moved, release, rows, steps
+from covenant.build import carry, kept, lineage, moved, release, rows, steps
 from covenant.build import manifest as build_manifest
 from covenant.build.manifest import BuildManifestError, DbtProject
 from covenant.build.manifest import sha256_file as file_sha256
@@ -148,6 +148,11 @@ class BuildManifest(BaseModel):
     notes: dict[str, Any] = {}
     # The hash of what dbt_project.yml has dbt fill into the SQL.
     settings: str | None = None
+    # Each incremental table: from which build its rows were taken over, how many were kept and how
+    # many worked out, and why none were (carry.py). No part of the build's id, nor of its outputs.
+    carried: dict[str, dict[str, Any]] = {}
+    # What decided the rows of each of these tables beside its input, with a hash (decided.py).
+    decided_by: dict[str, dict[str, str | None]] = {}
 
     @property
     def read(self) -> Mapping[str, Sequence[Load | StagedFile]]:
@@ -165,10 +170,13 @@ def served_tables(tables: Tables) -> dict[str, Table]:
 
 
 def never_copied(tables: Tables, names: Collection[str]) -> dict[str, list[str]]:
-    """Which of these served tables never leave this machine. The contracts may say otherwise by the
-    time a build is copied (kept.py)."""
+    """Which of these served tables never leave this machine, with the incremental ones. The
+    contracts may say otherwise by the time a build is copied (kept.py)."""
     served = served_tables(tables)
-    without = sorted(n for n in names if served[n].custom("keepNoCopy") is not None)
+    without = sorted(
+        {n for n in names if served[n].custom("keepNoCopy") is not None}
+        | {*carry.never_copied(tables)}
+    )
     return {"no_copy": without} if without else {}
 
 
@@ -227,6 +235,7 @@ def _run_dbt(given: "_Inputs", directory: Path, build_id: str) -> int:
     env = steps.dbt_environment(project, given.lake) | {
         "COVENANT_WAREHOUSE": str(directory / "warehouse.duckdb"),
         "COVENANT_BUILD_PIN": str(directory / "pin.json"),
+        "COVENANT_CARRIED": carry.names(given.carried),
         # For a model that writes into its rows which build made them.
         build_manifest.BUILD_ID_ENV: build_id,
         f"DBT_ENV_CUSTOM_ENV_{build_manifest.BUILD_ID_ENV}": build_id,
@@ -269,6 +278,9 @@ class _Inputs:
     staged: Prepared | None = None
     notes: Mapping[str, Any] = field(default_factory=dict)
     draft: bool = False
+    in_full: bool = False  # nothing is carried from the build in use
+    # What each incremental table holds of the build in use before dbt starts (carry.py).
+    carried: carry.Found = field(default_factory=dict)
 
 
 def _new_files(given: _Inputs, served: str | None) -> list[str]:
@@ -395,7 +407,7 @@ def _outputs(
             memory_limit=limit,
             views=served,
             expected=_expected(given.tables),
-            without=verdict.reported,
+            without=[*verdict.reported, *carry.hidden(given.tables)],
         )
     except BuildManifestError as exc:
         verdict.incomplete.append(str(exc))
@@ -405,7 +417,10 @@ def _outputs(
             f"the warehouse holds no {', '.join(absent)}, which a contract says is served; "
             "build it as a table or a view of that name"
         )
-    return outputs | {"served": sorted(served)} | never_copied(given.tables, served)
+    # What a later build may go on from (carry.py).
+    kept_on = [name for name in carry.kept_tables(given.tables) if name in outputs["tables"]]
+    goes_on = {"incremental": kept_on} if kept_on else {}
+    return outputs | {"served": sorted(served)} | never_copied(given.tables, served) | goes_on
 
 
 def _refusal(directory: Path, given: _Inputs, verdict: release.Verdict, why: list[str]) -> str:
@@ -457,13 +472,26 @@ def _run(directory: Path, given: _Inputs) -> BuildManifest:
         shutil.rmtree(directory)  # what an earlier run that failed left
     directory.mkdir(parents=True)
     _write_json(directory / "pin.json", {"build_id": build_id, **pinned})
+    found = carry.plan(
+        given.project,
+        tables,
+        given.lake,
+        pinned,
+        given.loads,
+        build_id,
+        in_full=given.in_full,
+    )
+    carry.lay(found, tables, given.lake, directory, given.project.config.build.memory_limit)
     try:
-        status = _run_dbt(given, directory, build_id)
+        status = _run_dbt(replace(given, carried=found), directory, build_id)
     except steps.TimedOut as exc:
         late = [f"{exc}, the build.time_limit_s of covenant.yaml"]
         raise _failed(directory, given, release.Verdict(incomplete=late), late) from None
     verdict = _judged(directory, given, build_id, status)
     warehouse = directory / "warehouse.duckdb"
+    if verdict.passed:
+        *_, target = steps.targets(given.project, directory)
+        verdict.incomplete += carry.judged(found, tables, directory, target, verdict.reported)
     outputs = _outputs(warehouse, given, build_id, verdict) if verdict.passed else {}
     statuses = {
         name: status
@@ -506,6 +534,8 @@ def _run(directory: Path, given: _Inputs) -> BuildManifest:
         report=report,
         unit_tests_left_out=tuple(verdict.unit_tests_left_out),
         settings=_settings(given.project),
+        carried={name: carried.record() for name, carried in found.items()},
+        decided_by={name: carried.decided_by for name, carried in found.items()},
     )
     warehouse.chmod(0o444)
     _log_run(directory, given, verdict)
@@ -600,9 +630,21 @@ def _until_it_repeats(project: Project) -> str:
     return f"It is held until {command} --rebuild gives the same tables twice. To serve it as it is"
 
 
+def _by_carrying(given: _Inputs, build_id: str) -> str:
+    """Which tables of a build that did not repeat had rows of the build before it."""
+    carried = read_manifest(given.lake, build_id).carried
+    if not (named := [name for name, said in carried.items() if said.get("from")]):
+        return ""
+    return (
+        f" ({', '.join(named)} kept rows of an earlier build, and a row that is kept may depend on "
+        "nothing but its input)"
+    )
+
+
 def _unlike(given: _Inputs, build_id: str, why: str, differs: list[str]) -> BuildFailed:
     """Log that a build did not repeat, so that no later one serves it unasked, and say so."""
     builds = given.lake / "builds"
+    why = f"{why}{_by_carrying(given, build_id)}"
     release.hold(builds, build_id, why, differs=differs)
     in_use = release.latest_id(builds) == build_id
     then = "It is the build in use. To keep it" if in_use else _until_it_repeats(given.project)
@@ -653,7 +695,7 @@ def _same_again(passed: BuildManifest, given: _Inputs) -> Path:
     build_id = passed.build_id
     scratch = given.lake / "builds" / f"{build_id}.rebuild"
     try:
-        again = _run(scratch, given)
+        again = _run(scratch, replace(given, in_full=True))
     except BuildFailed as exc:
         if broken := _broken_again(scratch):
             why = f"the same inputs passed once and then broke {', '.join(broken)}"
@@ -1327,6 +1369,7 @@ def keep_served(project: Project, lake: Path) -> None:
     limit = project.config.build.memory_limit
     if found is not None:
         kept.write(builds / found[0].build_id, limit)
+        kept.write_incremental(builds / found[0].build_id, limit)
     for directory in (builds / build_id for build_id in release.waiting(builds)):
         if not kept.is_here(directory):
             continue

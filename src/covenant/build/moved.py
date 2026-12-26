@@ -29,6 +29,24 @@ SAID = {DELETE: "removed", AFTER: "changed", INSERT: "added"}
 SHOWN = 20
 
 
+def listed(
+    a: str, b: str, key: Collection[str], exact: Collection[str], loose: Collection[str]
+) -> str:
+    """The query for what changed from the rows `a` to the rows `b`: by `key`, where one of the
+    `exact` columns differs, or one of the `loose` by more than its last digits."""
+    rest = ", ".join(map(quote, exact)) or "0"
+    a, b = (f"(SELECT *, hash({rest}) AS {EXACT} FROM {side} AS s)" for side in (a, b))
+    same = " AND ".join(f"a.{quote(c)} IS NOT DISTINCT FROM b.{quote(c)}" for c in key)
+    changed = " OR ".join([f"a.{EXACT} <> b.{EXACT}", *map(differs, loose)])
+    parts = (
+        f"SELECT '{DELETE}' AS {CHANGE}, a.* FROM {a} a ANTI JOIN {b} b ON {same}",
+        f"SELECT '{BEFORE}' AS {CHANGE}, a.* FROM {a} a SEMI JOIN {b} b ON {same} AND ({changed})",
+        f"SELECT '{AFTER}' AS {CHANGE}, b.* FROM {b} b SEMI JOIN {a} a ON {same} AND ({changed})",
+        f"SELECT '{INSERT}' AS {CHANGE}, b.* FROM {b} b ANTI JOIN {a} a ON {same}",
+    )
+    return f"SELECT * EXCLUDE ({EXACT}) FROM ({' UNION ALL BY NAME '.join(parts)})"
+
+
 def write(
     old: Path,
     new: Path,
@@ -53,7 +71,6 @@ def write(
                 )
         both = [c for c in was if c in now and c not in key and c not in apart]
         loose = [c for c in both if now[c] in LOOSE]
-        rest = ", ".join(quote(c) for c in both if c not in loose) or "0"
         # A column of another type is compared as the new type holds it.
         cast = [
             f"TRY_CAST({quote(c)} AS {now[c]}) AS {quote(c)}"
@@ -62,25 +79,12 @@ def write(
         ]
         recast = f" REPLACE ({', '.join(cast)})" if cast else ""
         schema, name = map(quote, table.split(".", 1))
-        a = f"(SELECT *{recast} FROM a_db.{schema}.{name})"
-        a, b = (
-            f"(SELECT *, hash({rest}) AS {EXACT} FROM {side})"
-            for side in (a, f"b_db.{schema}.{name}")
-        )
-        same_key = " AND ".join(f"a.{quote(c)} IS NOT DISTINCT FROM b.{quote(c)}" for c in key)
-        changed = " OR ".join([f"a.{EXACT} <> b.{EXACT}", *map(differs, loose)])
-        parts = (
-            f"SELECT '{DELETE}' AS {CHANGE}, a.* FROM {a} a ANTI JOIN {b} b ON {same_key}",
-            f"SELECT '{BEFORE}' AS {CHANGE}, a.* FROM {a} a SEMI JOIN {b} b "
-            f"ON {same_key} AND ({changed})",
-            f"SELECT '{AFTER}' AS {CHANGE}, b.* FROM {b} b SEMI JOIN {a} a "
-            f"ON {same_key} AND ({changed})",
-            f"SELECT '{INSERT}' AS {CHANGE}, b.* FROM {b} b ANTI JOIN {a} a ON {same_key}",
-        )
+        a, b = f"(SELECT *{recast} FROM a_db.{schema}.{name})", f"b_db.{schema}.{name}"
+        rows = listed(a, b, key, [c for c in both if c not in loose], loose)
         by = ", ".join([*map(quote, key), f"{CHANGE} DESC"])
         con.execute(
-            f"COPY (SELECT * EXCLUDE ({EXACT}) FROM ({' UNION ALL BY NAME '.join(parts)}) "
-            f"ORDER BY {by}) TO {literal(str(target))} (FORMAT parquet, COMPRESSION zstd)"
+            f"COPY (SELECT * FROM ({rows}) ORDER BY {by}) TO {literal(str(target))} "
+            "(FORMAT parquet, COMPRESSION zstd)"
         )
 
 

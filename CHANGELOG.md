@@ -49,6 +49,15 @@ What coffee-data-tracker needed to give up its own copies of builds, releases an
   changed, removed or came back, and in which columns ([#4](https://github.com/jtouley/covenant/issues/4)). Worked out from
   the dated files, so a rebuild gives the same rows. A build then reads every load of that source, not only the newest.
 
+**Silver that is not worked out again** ([docs](docs/builds.md#rows-that-are-not-worked-out-again))
+
+- **`incremental`** has a table keep the rows of the build in use whose input is as it was: a model you write in SQL or Python, a
+  table with `latest`, or one with `history`. What changed decides which rows are worked out, and never a date. The build's id and
+  tables are the same as in full, and `covenant build --rebuild` proves it.
+- **`<table>__changes`** has the rows that a build added, changed or removed, as a change feed.
+- With `served: true` a push also keeps these tables of the build in use, so a job that starts empty goes on from them. A contract
+  with `keepNoCopy` keeps one out.
+
 **Contracts** ([docs](docs/contracts.md))
 
 - **`keyMayBeEmpty`**: a part of the key that may be empty, with the reason

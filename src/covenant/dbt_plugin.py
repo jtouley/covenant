@@ -30,6 +30,7 @@ from dbt.adapters.duckdb.connections import DuckDBConnectionManager
 from dbt.adapters.duckdb.plugins import BasePlugin
 from dbt.adapters.duckdb.utils import SourceConfig
 
+from covenant.incremental import KNOWN_LOADS
 from covenant.lake.formats import Wanted
 from covenant.lake.reading import PinnedLoadRefused, batches, schema
 from covenant.lake.sources import load_catalog
@@ -43,6 +44,15 @@ def read_pin(path: Path) -> dict[str, list[Load]]:
         source: [Load.model_validate(entry) for entry in entries]
         for source, entries in data["inputs"].items()
     }
+
+
+def read_known(pin: Path) -> dict[str, list[str]]:
+    """The loads that each history carried from the build in use was made from (build/carry.py).
+    None in a run of dbt by hand, which carries nothing."""
+    carried = os.environ.get("COVENANT_CARRIED", "").split(",")
+    path = pin.with_name(KNOWN_LOADS)
+    known: dict[str, list[str]] = json.loads(path.read_text()) if path.is_file() else {}
+    return {name: loads for name, loads in known.items() if name in carried}
 
 
 def once(load: Callable[[str, SourceConfig], Any]) -> Callable[[str, SourceConfig], None]:
@@ -74,6 +84,7 @@ class Plugin(BasePlugin):
         self.catalog = load_catalog(self.project)
         pin = str(plugin_config.get("pin") or "")
         self.inputs = read_pin(Path(pin)) if pin else None
+        self.known = read_known(Path(pin)) if pin else {}
         if self.inputs is None:
             print(
                 "WARNING: no build pin: reading the newest file of each period. Only covenant "
@@ -91,7 +102,12 @@ class Plugin(BasePlugin):
         env = DuckDBConnectionManager.env()
         env.__dict__.setdefault("load_source", once(env.load_source))
 
-    def _entries(self, source: str, every: bool) -> list[Load]:
+    def _entries(self, source: str, every: bool, new_for: str | None = None) -> list[Load]:
+        """`every` load of each period, or its newest; less those that the history `new_for` holds
+        by now."""
+        if new_for in self.known:
+            held = set(self.known[new_for])
+            return [e for e in self._entries(source, every) if e.dataset_version not in held]
         if self.inputs is None:
             kept = manifests(self.lake, source) if every else newest_per_period(self.lake, source)
             return list(kept)
@@ -112,8 +128,8 @@ class Plugin(BasePlugin):
             fields={str(k): str(v) for k, v in meta["columns"].items()},
             may_be_absent=frozenset(meta.get("may_be_absent") or []),
         )
-        entries = self._entries(source, bool(meta.get("every_load")))
-        if not entries:
+        entries = self._entries(source, bool(meta.get("every_load")), meta.get("new_for"))
+        if not entries and not meta.get("new_for"):
             print(f"WARNING: {source} has no files in the lake", file=sys.stderr)
         # dbt may load two tables at once, so each has a folder and a cursor of its own.
         folder = self.copies / source_config.identifier

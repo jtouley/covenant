@@ -29,9 +29,15 @@ model tables (`layer` names a layer of covenant.yaml)
                             on it or after. With `after`, a source row that has none is kept and
                             those columns are empty; with `on_or_after` it is left out until the
                             model holds a later row. equal and key are that model's whole key
+    incremental             rows whose input is as it was are taken over from the build in use
+                            (incremental.py). For SQL or Python you write: {from: the model that
+                            holds everything a row is made from, key: [columns] (default: the
+                            primary key), fingerprint: the column that takes the hash of that
+                            input}. With latest: {fingerprint}. With history: true
     mayLose, mayChange      {limit, reason}: how many rows a new build may lose, or hold with other
                             values: 5%, a number of rows, or the words not judged
-    keepNoCopy              why this served table never leaves the machine that built it
+    keepNoCopy              why this served or incremental table never leaves the machine that
+                            built it
     reportOnly              why this table, raw or not, tells of the build and never holds one back.
                             In dbt it has the tag that build.report_only names
     derivedOutput           {reason, reviewed, minimumRows}: every row pools at least minimumRows
@@ -116,6 +122,7 @@ MODEL_ONLY = (
     "history",
     "asofJoin",
     "derivedOutput",
+    "incremental",
     *MOVES,
     "keepNoCopy",
 )
@@ -732,8 +739,23 @@ class Table:
 
     @cached_property
     def expected_to_change(self) -> tuple[str, ...]:
-        """The columns whose values move with every build, by the contract."""
-        return tuple(c.name for c in self.columns if c.custom("expectedToChange") is not None)
+        """The columns whose values move with every build, by the contract, and the fingerprint of
+        a row's input: that one says nothing of the row that its other columns do not."""
+        return tuple(
+            c.name
+            for c in self.columns
+            if c.custom("expectedToChange") is not None or c.name == self.fingerprint
+        )
+
+    @property
+    def fingerprint(self) -> str | None:
+        """The column of an incremental table that holds the hash of what a row is made from."""
+        given = self.custom("incremental")
+        return (
+            str(given["fingerprint"])
+            if isinstance(given, dict) and "fingerprint" in given
+            else None
+        )
 
     @cached_property
     def moves(self) -> dict[str, Allowance]:
@@ -822,6 +844,7 @@ class Table:
         self._check_rules()
         self._check_moves()
         self._check_no_copy()
+        self._check_incremental()
         self._check_reports()
         if self.is_export:
             self._check_export()
@@ -882,9 +905,31 @@ class Table:
 
     def _check_no_copy(self) -> None:
         why = self.custom("keepNoCopy")
-        if why is not None and not (isinstance(why, str) and why.strip() and self.is_served):
+        copied = self.is_served or self.custom("incremental") is not None
+        if why is not None and not (_reason(why) and copied):
             raise ContractError(
-                "keepNoCopy gives a written reason, on a served table: others are never copied"
+                "keepNoCopy gives a written reason, on a served or an incremental table: others "
+                "are never copied"
+            )
+
+    def _check_incremental(self) -> None:
+        if self.custom("incremental") is None or self.is_raw or self.is_export:
+            return
+        if self.reports_only:
+            raise ContractError("a table that only reports is of its build, so it can't keep rows")
+        if not self.key:
+            raise ContractError("an incremental table has a primary key, to say which row is which")
+        if self.fingerprint is None:
+            return
+        column = self.column(self.fingerprint)
+        if column.kind != "VARCHAR" or not column.never_empty or column.is_key:
+            raise ContractError(
+                f"{column.name}: the fingerprint of an incremental table is a VARCHAR, required, "
+                "and no part of the key"
+            )
+        if column.customs:
+            raise ContractError(
+                f"{column.name}: covenant fills the fingerprint, so no other property goes with it"
             )
 
     def _check_reports(self) -> None:

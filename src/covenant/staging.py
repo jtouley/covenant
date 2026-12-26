@@ -208,24 +208,31 @@ def _expected(column: Column) -> str:
     return _EXPECTED.get(column.logical, f"a {column.type}")
 
 
+# What a row of the publisher's text says of the file it came with.
+META = {"_snapshot_id": "VARCHAR", "_raw_sha256": "VARCHAR", "_period": "VARCHAR"}
 EVERY_LOAD = "_every_load"  # after a raw table's name: its rows in every load of each period
 
 
-def raw_relation(table: Table, every_load: bool = False) -> str:
-    """The publisher's text as the covenant dbt plugin loaded it (dbt_plugin.py)."""
-    return f"raw.{quote(table.id + (EVERY_LOAD if every_load else ''))}"
+def raw_relation(table: Table, name: str | None = None) -> str:
+    """The publisher's text as the covenant dbt plugin loaded it (dbt_plugin.py), or the raw table
+    of another `name` that has its loads for a history."""
+    return f"raw.{quote(name or table.id)}"
 
 
 def problem_select(
-    table: Table, tolerated: bool, in_every_load: Collection[str] | None = None
+    table: Table,
+    tolerated: bool,
+    in_every_load: Collection[str] | None = None,
+    loads: str | None = None,
 ) -> str | None:
     """One row per value staging could not read, or None when none could be.
 
     `tolerated` picks the columns that declare tolerateUnreadable, or the rest. One scan of the
     raw table, whatever the number of columns.
 
-    `in_every_load` asks it of these columns in every load of each period, as a history reads
-    them, and names the load. An older one may lack a column, so an empty value is no problem there.
+    `in_every_load` asks it of these columns in the raw table `loads`, which has every load that a
+    history reads, and names the load. An older one may lack a column, so an empty value is no
+    problem there.
     """
     cases, wheres = [], []
     every = in_every_load is not None
@@ -249,6 +256,6 @@ def problem_select(
     return (
         "select unread.*, _raw_sha256, _period from (\n"
         f"  select unnest([\n    {listed}\n  ]) as unread, _raw_sha256, {period}\n"
-        f"  from {raw_relation(table, every)}\n  where {any_problem}\n"
+        f"  from {raw_relation(table, loads)}\n  where {any_problem}\n"
         ") where unread is not null"
     )
