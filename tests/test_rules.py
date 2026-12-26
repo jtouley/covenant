@@ -369,3 +369,35 @@ def test_another_text_works_out_again_the_tables_that_call_it_and_no_other(shop)
     assert words() != before
     why = built_with(deep, [["a", "e"]])
     assert why == {"int_plain": None, "int_tidy": "the dbt variable name_steps is another"}
+
+
+CLOCKS = """
+{% macro here(moment) %}timezone('Europe/Paris', timezone('UTC', {{ moment }})){% endmacro %}
+{% macro to_the_minute(moment) %}strftime({{ here(moment) }}, '%H:%M'){% endmacro %}
+{% macro hour_of(moment) %}hour({{ OF_ITS_OWN }}){% endmacro %}
+"""
+OF_ITS_OWN = "timezone('Europe/Paris', timezone('UTC', {{ moment }}))"
+HERE = {"arguments": ["TIMESTAMP"], "returns": "TIMESTAMP", "macro": "here",
+        "description": "a moment as the clock on the wall there has it"}  # fmt: skip
+
+
+def test_a_macro_that_calls_a_rule_does_not_repeat_it(named) -> None:
+    """Nor does a model that calls such a macro. One that writes the text out does."""
+    named.edit("covenant.yaml", lambda d: d.update(rules={"here": HERE}))
+    table(named, "int_made", {"day": ("TIMESTAMP", {"expression": "here(cast(day as timestamp))"})},
+          source="int_cups")  # fmt: skip
+    path = "transform/models/intermediate/int_by_hand.sql"
+
+    def said(own: str) -> list[str]:
+        text = CLOCKS.replace("{{ OF_ITS_OWN }}", own)
+        named.write("transform/macros/clocks.sql", text)
+        found = Judge(named.project).findings()
+        return [str(f) for f in found if "is the rule here" in str(f)]
+
+    named.write(path, "select {{ to_the_minute('day') }} as at, {{ here('day') }} as b from days\n")
+    assert said("{{ here(moment) }}") == []
+    (again,) = said(OF_ITS_OWN)
+    assert "macros/clocks.sql:4" in again
+    named.write(path, f"select {OF_ITS_OWN.replace('{{ moment }}', 'day')} as at from days\n")
+    (by_hand,) = said("{{ here(moment) }}")
+    assert "int_by_hand.sql:1" in by_hand

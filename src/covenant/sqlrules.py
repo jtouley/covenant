@@ -346,8 +346,11 @@ class Judge:
 def _saying(
     read: Rendered, given: Iterable[str], wrote: list[Model]
 ) -> Iterator[tuple[Model, Node]]:
-    """Where models say what a macro does, whatever stands for its arguments there."""
+    """Where models say what a macro does, whatever stands for its arguments there. One that calls
+    it says nothing again, and one that only calls another says nothing of its own."""
     (said, *_) = read.tree["select_list"]
+    if function(said).startswith(MACRO):
+        return
     for model in wrote:
         if model.name != read.name:
             yield from ((model, p) for p in model.parts if rules.match(said, p, given) is not None)
