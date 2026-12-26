@@ -1153,8 +1153,12 @@ def left_out(project: Project) -> list[str]:
 
 
 def _unread(project: Project, paths: Iterable[Path]) -> list[str]:
-    """Contract files in the contracts' folders that no pattern of covenant.yaml takes in."""
-    folders = {pattern.partition("*")[0].rpartition("/")[0] for pattern in project.config.contracts}
+    """Contract files in the contracts' folders that no pattern of covenant.yaml takes in, and the
+    files it names that aren't there. A file named without a * says nothing of its folder: another
+    project of this repository may hold the rest."""
+    patterns = project.config.contracts
+    folders = {p.partition("*")[0].rpartition("/")[0] for p in patterns if "*" in p}
+    absent = [p for p in patterns if "*" not in p and not (project.root / p).is_file()]
     files = {
         path
         for folder in folders
@@ -1162,8 +1166,11 @@ def _unread(project: Project, paths: Iterable[Path]) -> list[str]:
         for path in (project.root / folder).rglob("*.odcs.y*ml")
     }
     return [
-        f"{project.relative(path)}: no pattern under contracts: takes this file in"
-        for path in sorted(files - set(paths))
+        *(f"{name}: no such file, and covenant.yaml names it under contracts:" for name in absent),
+        *(
+            f"{project.relative(path)}: no pattern under contracts: takes this file in"
+            for path in sorted(files - set(paths))
+        ),
     ]
 
 

@@ -125,6 +125,8 @@ Four things a contract can say beyond that, each with its reason in writing:
 - **A table that is a copy** other code writes of a model: `exportOf: <model>`. `covenant check` holds it to that model's columns and
   types. A column only the copy has says `notInModel: <reason>`. A second model of the same table name says `dbtModel: <name>`, and
   `exclude_tables` takes `<contract id>.<table>` where a name alone fits two.
+- **Two projects that share a folder of contracts**: name the file under `contracts:`, without a `*`, and the others there are not
+  this project's. Where a pattern has a `*`, `covenant check` names each contract of its folder that no pattern takes in.
 - **A rule another tool runs** (`type: custom`, `engine: dbt` or `pytest`): `covenant check` fails if what its `implementation`
   names is not there. That is a file, pytest's `file::test` or `file::Class::test`, or a dbt test in a YAML file as
   `{file, model, columns, test}`, of which `columns` and `test` may be left out.
