@@ -14,7 +14,8 @@ select
   {% for c in columns %}{{ adapter.quote(c) }}, {% endfor %}
   count(*) as rows_with_this_key
 from {{ model }}
-group by all
+group by {% for c in columns %}{{ adapter.quote(c) }}{{ ", " if not loop.last }}{% endfor %}
+
 having count(*) > 1
   {% if may_be_empty is not none %}{% for c in columns if c not in may_be_empty %} or {{ adapter.quote(c) }} is null{% endfor %}{% endif %}
 {% endtest %}

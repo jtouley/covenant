@@ -28,6 +28,13 @@ def test_layer_schema_and_materialization_come_from_the_config_alone(shop) -> No
     assert config["schema"] == "gold"
 
 
+def test_a_layer_without_a_schema_names_none(shop) -> None:
+    # dbt's own generate_schema_name puts a named schema behind the target's: main_main.
+    shop.edit("covenant.yaml", lambda d: d["layers"]["marts"].pop("schema", None))
+    config = model(shop.generate(), "models/marts/fct_daily_sales.yml")["config"]
+    assert config == {"contract": {"enforced": True}, "materialized": "table"}
+
+
 def test_drift_is_found_written_and_left_over_files_go(shop) -> None:
     path = shop.root / "transform/models/marts/fct_daily_sales.sql"
     path.write_text(path.read_text() + "-- edited\n")
@@ -98,8 +105,10 @@ def test_typed_files_are_read_by_the_projects_macro_latest_row_per_key(shop) -> 
     )
     files = shop.generate()
     sql = files["models/base/base_orders.sql"]
-    assert "from {{ lake('orders') }}" in sql and "TRY_CAST" not in sql
-    assert 'partition by "order_id", "updated_at" order by "updated_at" desc' in sql
+    assert "from {{ lake('orders') }}" in sql and "try_cast" not in sql
+    assert 'partition by "order_id", "updated_at" order by "updated_at" desc' in " ".join(
+        sql.split()
+    )
     assert "models/base/_raw_sources.yml" not in files
     assert not any("pinned_files" in name for name in files)
 
@@ -137,8 +146,8 @@ def with_views(shop, text=VIEWS):
 def test_a_configured_view_renames_fills_and_keeps_the_latest(shop) -> None:
     files = with_views(shop).generate()
     sql = files["models/staging/generated/stg_open_orders.sql"]
-    assert '"order_id" AS "id"' in sql and 'coalesce("status", \'placed\') AS "status"' in sql
-    assert 'partition by "order_id" order by "updated_at" desc nulls last\n' in sql
+    assert '"order_id" as "id"' in sql and 'coalesce("status", \'placed\') as "status"' in sql
+    assert 'partition by "order_id" order by "updated_at" desc nulls last,' in " ".join(sql.split())
     entry = model(files, "models/staging/generated/_views.yml")
     assert entry["columns"][0]["data_tests"] == ["unique", "not_null"]
     assert {"accepted_values"} == set(entry["columns"][2]["data_tests"][1])

@@ -99,7 +99,7 @@ def test_a_group_is_made_of_the_sources_column_even_where_a_new_one_takes_its_na
     fields = {"day": ("VARCHAR!", {"sourceField": "shop"}), "n": ("BIGINT", {"measure":
               {"count": "rows"}})}  # fmt: skip
     assert made(cups, fields, grain=["day"]) == [("a", 3), ("b", 1)]
-    assert 'group by src."shop"\n' in built(cups, "int_made")
+    assert 'group by\n  src."shop"\n' in built(cups, "int_made")
 
 
 # ----------------------------------------------------------- the row before and after

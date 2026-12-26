@@ -25,7 +25,7 @@ from typing import Any
 import duckdb
 
 from covenant.contracts import ORDER, Column, ContractError, Table, one_row_per_key
-from covenant.sqltext import literal, quote
+from covenant.sqltext import directed, literal, quote
 
 PLAIN = ("count_distinct", "sum", "min", "max", "average", "median", "any", "every")
 FIGURES = ("count", *PLAIN, "quantile", "last", "first")
@@ -139,7 +139,7 @@ def _figure(figure: str, of: str, given: Mapping[str, Any]) -> str:
     if figure in ("last", "first"):
         # Where `by` ties, the value itself decides, so rows that tie and differ give one answer.
         by = ", ".join(map(src, [*given["by"], of]))
-        return f"{'arg_max' if figure == 'last' else 'arg_min'}({src(of)}, row({by}))"
+        return f"{'arg_max' if figure == 'last' else 'arg_min'}({src(of)}, ({by}))"
     if figure == "quantile":
         return f"quantile_cont({src(of)}, {given['at']!r})"
     distinct = "distinct " if figure == "count_distinct" else ""
@@ -180,7 +180,7 @@ def _neighbour(where: str, given: Any, call: str) -> str:
         )
     per = f"partition by {', '.join(map(src, given['per']))} " if "per" in given else ""
     far = "" if steps == 1 else f", {steps}"
-    by = ", ".join(map(src, given["by"]))
+    by = ", ".join(f"{src(name)} asc" for name in given["by"])
     return f"{call}({src(given['column'])}{far}) over ({per}order by {by})"
 
 
@@ -416,7 +416,7 @@ def elements(table: Table, source: Table) -> tuple[list[str], dict[str, str]]:
         made[position.name] = f"item.{PLACE}"
     if said := [name for name in made if table.column(name).says]:
         raise ContractError(f"elements fills {said[0]}, so no other property says what it holds")
-    listed = f"unnest({src(of.name)}) with ordinality AS item({ELEMENT}, {PLACE})"
+    listed = f"unnest({src(of.name)}) with ordinality AS item ({ELEMENT}, {PLACE})"
     return [f"cross join {listed}"], made
 
 
@@ -445,7 +445,7 @@ def ordered(latest: Mapping[str, Any], source: Table) -> list[str]:
 def _ranked(item: Any, source: Table) -> str:
     if not isinstance(item, dict):
         name, _, how = str(item).partition(" ")
-        return f"{src(source.column(name).name)} {how}".strip()
+        return f"{src(source.column(name).name)} {directed(how)}"
     column = source.column(str(item["column"]))
     where = f"latest: ranking of {column.name}"
     ranks = [fixed(value, column.kind, where) for value in item["ranking"]]
@@ -454,7 +454,7 @@ def _ranked(item: Any, source: Table) -> str:
     if column.enum:
         _check_values(where, column, dict.fromkeys(item["ranking"]), closed=False)
     cases = " ".join(f"when {src(column.name)} = {v} then {n}" for n, v in enumerate(ranks, 1))
-    return f"case {cases} else {len(ranks) + 1} end"
+    return f"case {cases} else {len(ranks) + 1} end asc"
 
 
 def stacked(table: Table, model: Model) -> list[tuple[Table, dict[str, str]]]:

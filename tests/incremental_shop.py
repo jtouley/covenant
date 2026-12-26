@@ -7,21 +7,32 @@ from conftest import Shop, custom
 
 ANSWERS = "shop-answers"
 SALES = "contracts/models/fct_daily_sales.odcs.yaml"
-INPUTS = """
+INPUTS = """\
 with newest as (
-  select * from {{ ref('stg_orders') }}
-  qualify row_number() over (partition by order_id order by updated_at desc) = 1
-), said as (
-  select * from {{ ref('stg_answers') }}
-  qualify row_number() over (partition by order_id order by answered_at desc) = 1
+    select * from {{ ref('stg_orders') }}
+    qualify row_number() over (partition by order_id order by updated_at desc) = 1
+),
+said as (
+    select * from {{ ref('stg_answers') }}
+    qualify row_number() over (partition by order_id order by answered_at desc) = 1
 )
 select newest.order_id, newest.ordered_on, newest.status, newest.amount, said.answer
-from newest left join said using (order_id)
+from newest
+left join said on newest.order_id = said.order_id
+"""
+SEEN = """\
+select
+    left(order_id, 1) as shop,
+    order_id,
+    date_trunc('day', answered_at) as seen_at,
+    max(answer) as answer
+from {{ ref('stg_answers') }}
+group by left(order_id, 1), order_id, date_trunc('day', answered_at)
 """
 # What a model makes of a row. `score` stands for the hard work.
 SCORE = "cast(length(coalesce(answer, status)) * amount as decimal(18, 2)) as score"
 MADE = f"order_id, ordered_on, {SCORE}, answer"
-IN_SQL = f"select {MADE}, input_hash\nfrom {{{{ ref('int_scored__pending') }}}}\n"
+IN_SQL = f"select\n    {MADE},\n    input_hash\nfrom {{{{ ref('int_scored__pending') }}}}\n"
 IN_PYTHON = """
 import pyarrow as pa
 
@@ -41,6 +52,7 @@ def model(dbt, session):
 def contract(name: str, fields: list[str], *customs: tuple[str, object], layer="intermediate"):
     """A field is `name TYPE`, with a * for a part of the key and a ! where it is required."""
     kinds = {"DATE": "date", "TIMESTAMP": "timestamp", "BOOLEAN": "boolean", "VARCHAR[]": "array"}
+    kinds |= {"BIGINT": "integer", "TIME": "time"}
     columns = []
     for place, text in enumerate(fields, 1):
         column, kind = text.rstrip("*!").split(" ", 1)
@@ -118,11 +130,7 @@ def furnish(shop: Shop) -> Shop:
         shop.write(f"contracts/models/{name}.odcs.yaml", contract(name, columns, *given))
     seen = ["shop VARCHAR*", KEY, "seen_at TIMESTAMP*", "answer VARCHAR"]
     shop.write("contracts/models/int_seen.odcs.yaml", contract("int_seen", seen))
-    shop.write(
-        "transform/models/intermediate/int_seen.sql",
-        "select left(order_id, 1) as shop, order_id, date_trunc('day', answered_at) as seen_at, "
-        "max(answer) as answer from {{ ref('stg_answers') }} group by all",
-    )
+    shop.write("transform/models/intermediate/int_seen.sql", SEEN)
     shop.write("transform/models/intermediate/int_scored.sql", IN_SQL)
     shop.write("transform/models/intermediate/int_graded.py", IN_PYTHON)
     shop.sync()

@@ -26,7 +26,7 @@ def history_sql(one: Incremental, history: History) -> list[str]:
         *_standing(one, history),
         *history.versions("standing"),
         "select",
-        ",\n".join(f"  {_value(c, one, history)} AS {quote(c.name)}" for c in one.table.columns),
+        ",\n".join(history.named(_value(c, one, history), c) for c in one.table.columns),
         "from ended as src",
         f"left join {history.until('src.__last')}",
         "-- A version that held before and still does is there already.",
@@ -40,17 +40,20 @@ def _new_rows(one: Incremental, history: History) -> str:
     same = [f"cast(sent.{quote(c.source_field)} as {c.type}) = given.{quote(n)}" for c, n in per]
     same.append(f"sent.{quote(str(history.seen))} = given._load")
     return (
-        f"(select sent.* from {{{{ ref('{one.source}') }}}} as sent where exists (\n"
-        f"    select 1 from {{{{ ref('{one.name}{PENDING}') }}}} as given "
-        f"where {' and '.join(same)}))"
+        f"(\n    select sent.* from {{{{ ref('{one.source}') }}}} as sent\n"
+        "    where\n      exists (\n"
+        f"        select 1 from {{{{ ref('{one.name}{PENDING}') }}}} as given\n"
+        f"        where {' and '.join(same)}\n      )\n  )"
     )
 
 
-def _began(one: Incremental) -> str:
+def _began(one: Incremental, loads: str) -> list[str]:
     """The join that says of which period a version is: the load it began with does."""
-    if not one.from_files:
-        return ""
-    return f" join {{{{ ref('{one.name}{LOADS}') }}}} as began on began._load = held.{FROM}"
+    return [f"inner join {loads} as began on began._load = held.{FROM}"] if one.from_files else []
+
+
+def _loads(one: Incremental) -> str:
+    return f"{{{{ ref('{one.name}{LOADS}') }}}}"
 
 
 def _standing(one: Incremental, history: History) -> list[str]:
@@ -64,13 +67,21 @@ def _standing(one: Incremental, history: History) -> list[str]:
     differed = "changed_columns" in [c.name for c in one.table.columns]
     return [
         "standing as (",
-        "  select *, null::varchar as __began, null::varchar[] as __differed from held",
+        "  select",
+        "    *,",
+        "    cast(null as varchar) as __began,",
+        "    cast(null as varchar[]) as __differed",
+        "  from held",
         "  {% if is_incremental() %}",
         "  union all by name",
-        f"  select {', '.join(names)}, held.{FROM} as __load, 0 as __n,",
-        "    held.change as __began, "
-        f"{'held.changed_columns' if differed else 'null::varchar[]'} as __differed",
-        f"  from {{{{ this }}}} as held{_began(one)}",
+        "  select",
+        *(f"    {name}," for name in names),
+        f"    held.{FROM} as __load,",
+        "    0 as __n,",
+        "    held.change as __began,",
+        f"    {'held.changed_columns' if differed else 'cast(null as varchar[])'} as __differed",
+        "  from {{ this }} as held",
+        *(f"  {line}" for line in _began(one, _loads(one))),
         f"  where held.{TO} is null and exists (select 1 from loads as new where {whose})",
         "  {% endif %}",
         "),",
@@ -91,16 +102,32 @@ def _value(column: Column, one: Incremental, history: History) -> str:
         f"known.{'_period' if one.from_files else name} = src.{name}" for name in history.whose
     ]
     known.append("known._load < src.__load")
-    return (
-        f"CAST(case when src.__n = 0 then src.__began when src.__since > 1 then 'returned' "
-        "when src.__since = 1 then 'changed'\n"
-        "    {% if is_incremental() %}when exists (\n"
-        f"      select 1 from {{{{ this }}}} as held{_began(one)} where {' and '.join(keys)}\n"
-        "    ) then 'returned' {% endif %}when exists (\n"
-        f"      select 1 from {{{{ ref('{one.name}{LOADS}') }}}} as known "
-        f"where {' and '.join(known)}\n"
-        f"    ) then 'added' else 'first_load' end AS {column.type})"
-    )
+    lines = [
+        "CAST(",
+        "    case",
+        "      when src.__n = 0 then src.__began",
+        "      when src.__since > 1 then 'returned'",
+        "      when src.__since = 1 then 'changed'",
+        "      {% if is_incremental() %}",
+        "      when",
+        "        exists (",
+        "          select 1 from {{ this }} as held",
+        *(f"          {line}" for line in _began(one, _loads(one))),
+        f"          where {' and '.join(keys)}",
+        "        )",
+        "        then 'returned'",
+        "      {% endif %}",
+        "      when",
+        "        exists (",
+        f"          select 1 from {_loads(one)} as known",
+        f"          where {' and '.join(known)}",
+        "        )",
+        "        then 'added'",
+        "      else 'first_load'",
+        f"    end AS {column.type}",
+        "  )",
+    ]
+    return "\n".join(lines)
 
 
 def ended_at_once(one: Incremental, history: History) -> str:
@@ -112,7 +139,7 @@ def ended_at_once(one: Incremental, history: History) -> str:
         return "select 0"
     most = f"{limit.rows}" if limit.rows is not None else f"{limit.share} * __held"
     loads = f"{quote(one.table.schema)}.{quote(f'{one.name}{LOADS}')}"
-    began = f" join {loads} as began on began._load = held.{FROM}" if one.from_files else ""
+    began = "".join(f" {line}" for line in _began(one, loads))
     whose = "began._period as __period, " if one.from_files else ""
     whose += "".join(f"held.{quote(name)}, " for name in history.per)
     scope = "".join(f"{name}, " for name in history.whose)
@@ -122,13 +149,14 @@ def ended_at_once(one: Incremental, history: History) -> str:
             "with moves as (",
             f"  select {whose}held.{FROM} as __load, 1 as __more, 0 as __gone",
             f"  from {{object}} as held{began}",
-            "  union all",
-            f"  select {whose}held.{TO}, -1, case when held.ending = 'removed' then 1 else 0 end",
+            "  union all by name",
+            f"  select {whose}held.{TO} as __load, -1 as __more,",
+            "    case when held.ending = 'removed' then 1 else 0 end as __gone",
             f"  from {{object}} as held{began} where held.{TO} is not null",
             "),",
             "by_load as (",
             f"  select {scope}__load, sum(__more) as __more, sum(__gone) as __gone",
-            "  from moves group by all",
+            f"  from moves group by {scope}__load",
             ")",
             "select count(*) from (",
             f"  select __gone, sum(__more) over ({by}order by __load",

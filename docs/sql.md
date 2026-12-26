@@ -1,0 +1,239 @@
+# SQL
+
+A table is config when you can say what it is without saying how to work it out: what one row is, which tables it comes from
+and by which declared keys they join, which rows stay, which row wins, and for each column whether it is taken, renamed,
+typed, defaulted, mapped, counted or summed, or follows a named rule. A [contract](contracts.md) says that, and covenant
+writes the SQL. SQL by hand is for an algorithm, and then for that one step, in a model of its own.
+
+`covenant lint sql` holds a repository to it, for the models by hand and for those covenant writes. It is one of the gates
+of [`covenant lint`](repositories.md#the-same-checks), so the commit hook and CI run it. `covenant lint --fix sql` lays the
+models by hand out and rewrites the forms that say the same. Where DuckDB would read another query after that, the file
+stays as it was.
+
+## What it finds
+
+| Kind | A finding | What to do |
+| --- | --- | --- |
+| `repeated_query` | the same query in two places, in one model or in several, or a macro that writes a whole query called in two models | make it a model, built once; a variable or a macro where it reads nothing |
+| `repeated_rule` | the same rule in two models, macros or contracts | make it a column of the model they read, or a model; a macro only where it can be neither |
+| `stacked` | more queries selected one from another than `depth` | make the lower ones models |
+| `by_hand` | a model by hand with no exception, or a contract's `expression` or `filter` over the limit | say it in a contract, or name why it is an algorithm |
+| `form` | one of [the forms](#the-forms) written another way | write the form |
+| `sqlfluff` | what [sqlfluff](https://docs.sqlfluff.com) finds with [covenant's configuration](../src/covenant/lint/sqlfluff.cfg) | `covenant lint --fix sql` |
+
+**A query is the same** when DuckDB reads the same out of it. Its name, aliases of tables, layout, case, comments and the
+order of its columns and conditions don't count. Columns taken from one table without a condition are no finding, and
+neither is an `exists` that only follows a key.
+
+**A rule** decides something: a comparison with a limit or a set of values, `x is not true`, conditions that hold together
+(also among others), `case`, `or`, `coalesce` with a value of its own, the row that wins, an aggregate with a `filter` or a
+parameter, and a calculation of three steps or more. No rule are how two tables are joined, `x is null`, a column compared
+with one value or with 0 or 1, `coalesce(x, 0)` and `coalesce(x, '')`, a bare aggregate, and text put together. A macro is
+one place, whoever calls it. The gate does not see
+
+- a rule written in two ways that mean the same, such as `price > 100` and `not price <= 100`;
+- two sets of values that differ in one, or a value that is a variable here and a number there;
+- a rule in dbt's tests or in Python.
+
+**Depth** is the longest line of queries that select one from another below a model's last `select`. A CTE is one, and so is
+a query in brackets under `from`. A query inside a condition or a value is none, but what it reads counts as read by the
+query it stands in. So 1, the limit, means CTEs that read tables only, and a last `select` over them. It counts a CTE that
+reads itself once. `depth: 2` under `sql:` moves the limit for a project.
+
+**An expression in a contract** has no query in it, one `case` and not one in another, and at most 12 calls, casts,
+comparisons, conjunctions and choices. Of the 158 expressions measured when the number was set, half had 2 of these, nine in
+ten had 9 or fewer, and the longest 25.
+
+**dbt is not run.** What only a build knows stands for itself: `ref`, `source`, `var`, and a call of a macro. A template is
+read twice, with every variable set and with none, so that both sides of an `{% if %}` are read. A model that is no SQL
+either way fails and is named. A macro that asks the database is named under the gate's `ok`, as is a file that sqlfluff
+can't read and DuckDB can.
+
+covenant's own models and macros are judged like yours, and a test in covenant holds every kind of them to it. One exception
+stands in its code: the model of a [`history`](contracts.md#what-changed-from-one-load-to-the-next) may stack queries. Each
+step of it needs a window over the one before, and as tables every build would write them to be read once.
+
+## Exceptions
+
+An exception names a model, or `macro <name>`, with the reason. One that excuses nothing any more is an error. There is no
+baseline file.
+
+```yaml
+sql:
+  exceptions:
+    - {kind: by_hand, model: int_order_tree, what: recursive, reason: an order can be split any number of times}
+    - {kind: repeated_rule, model: mart_returns, what: "amount > 100", reason: the limit of the returns desk is another one}
+    - {kind: form, model: int_newest_price, what: one_row_per_key, reason: arg_max took 0.6 of the time on 40 million rows}
+```
+
+| Kind | `what` |
+| --- | --- |
+| `repeated_rule` | the rule as SQL |
+| `by_hand` | `recursive`, `parsing` (takes text or nested data apart beyond what a contract can say), `files` (reads files that dbt is handed) or `package` (runs a rule of the project's Python package) |
+| `form` | the form's name |
+| `sqlfluff` | the rule's code |
+| `repeated_query`, `stacked` | nothing |
+
+The reason for a model by hand is checked where that can be done: `recursive` has a recursive query, `files` a `read_…` call
+and `package` is a model in Python. `parsing` also lets the longer expressions of a table's contract through.
+
+A `noqa` comment does nothing, a `.sqlfluff` of the repository is not read, and a `-- sqlfluff:` line in a model is refused.
+For more of sqlfluff's rules, list their codes under `more_rules`.
+
+## When a repository takes this up
+
+Each kind has its own switch, and each is an error unless covenant.yaml says otherwise. `by_hand` is a warning until
+contracts can say all that such a model does; `by_hand: error` asks for it now. A repository with findings puts the kinds it
+can't mend at once under `levels`, with the last day on which they are warnings. The gate prints the lines to put there.
+
+```yaml
+sql:
+  levels: {stacked: {warn_until: 2026-12-31}, form: {warn_until: 2026-12-31}}
+```
+
+## The forms
+
+There are many ways to write the same thing. covenant keeps one, for its own models and for those by hand, and it is the one
+in the table [in the code](../src/covenant/sqlforms.py), which the gate reads and this section is written from.
+
+**To change a form**, change that table, in a pull request to covenant that brings what "What would change it" asks for: the
+two queries, the number of rows and of keys, DuckDB's version, and the times as a ratio, best of three or more. The
+generators, the check and this page change with it, and every repository gets the form with the next release. A repository
+on its own can only name an exception, with its own measurement as the reason.
+
+The ratios below are of 8 million rows with 2 million keys, on DuckDB 2.0.1 with two threads, best of three.
+
+### One row per key (`one_row_per_key`)
+
+`qualify row_number() over (partition by <key> order by <when> desc, <key of the rows>) = 1`
+
+- Why: One place says which row wins, and it wins whole. The order ends with columns no two rows share, so every build picks the same row.
+- Refused: `distinct on`; `order by … limit 1`; `row_number()` compared outside `qualify`; `any_value`, `first` and `last`, which give what came first (`min` says the same of a group that holds one value); several `arg_max` over one order, which pick a row in pieces; an order that leaves ties. One column's newest value beside other aggregates is `arg_max(x, (<when>, x))`.
+- What would change it: Another form that picks the same rows in less than 0.8 of the time or memory. `distinct on` took 1.4 times as long, and `arg_max` 1.2 to 1.4 times.
+- Found by: covenant's own check.
+
+### A matching row is there, or is not (`present_or_absent`)
+
+`exists (select 1 from … where …)`, `not exists (…)`
+
+- Why: It says what it means, and an empty value on either side changes nothing.
+- Refused: `in (select …)`; `not in (select …)`, which gives no row at all once one value is empty; `left join … where … is null`; `semi join` and `anti join`.
+- What would change it: `exists` over 1.5 times as slow as a join on the rows of a real build. It is 1.3 times as slow as `left join … is null`, and as fast as `in`.
+- Found by: covenant's own check.
+
+### Values that may be empty, compared (`empty_values_compared`)
+
+`a is distinct from b`, `a is not distinct from b`
+
+- Why: Two empty values are the same, and no value stands in for them that the data may hold.
+- Refused: `coalesce` on both sides of a comparison.
+- What would change it: Nothing about speed, where it takes 1.15 times as long: the other gives other rows.
+- Found by: covenant's own check.
+
+### A value where there is none (`default`)
+
+`coalesce(a, b)`
+
+- Why: It is standard SQL, and takes any number of values.
+- Refused: `ifnull`, `nvl`, `case when a is null then b else a end`.
+- What would change it: Nothing: DuckDB plans both alike.
+- Found by: sqlfluff's CV02, ST02.
+
+### A choice between values (`choice`)
+
+`case when … then … else … end`
+
+- Why: A second condition is one more line and not a call in a call.
+- Refused: `if(…)`, `iff(…)`.
+- What would change it: Nothing: DuckDB plans both alike.
+- Found by: covenant's own check.
+
+### An aggregate of some of the rows (`conditional_aggregate`)
+
+`sum(x) filter (where …)`, `count(*) filter (where …)`
+
+- Why: The condition is apart from what is added up, and rows left out are not counted as empty.
+- Refused: `sum(case when … then x end)`, `sum(if(…))`, `count_if(…)`.
+- What would change it: `filter` slower than the `case` on the rows of a real build. It takes 0.8 of its time.
+- Found by: covenant's own check.
+
+### A type (`type`)
+
+`cast(x as t)`; in the first typed layer `try_cast(x as t)`, where what fails is counted, and anywhere in a `case` that ends in `else error(…)`
+
+- Why: It is standard SQL and says where it begins and ends. A cast that fails stops the build.
+- Refused: `x::t`; `try_cast` in a later layer, where a bad value would be an empty one that nobody counts.
+- What would change it: Nothing: DuckDB plans both alike.
+- Found by: covenant's own check and sqlfluff's CV11.
+
+### Not equal (`not_equal`)
+
+`<>`
+
+- Why: It is standard SQL.
+- Refused: `!=`.
+- What would change it: Nothing: DuckDB plans both alike.
+- Found by: sqlfluff's CV01.
+
+### What rows are grouped and ordered by (`names_of_columns`)
+
+`group by order_id, day`
+
+- Why: A column that is added or moved changes no number, and the grain can be read.
+- Refused: `group by 1, 2`, `group by all`, `order by 1`, `order by all`.
+- What would change it: Nothing: DuckDB plans both alike.
+- Found by: covenant's own check and sqlfluff's AM06.
+
+### Rows of several queries, one below the other (`rows_below_each_other`)
+
+`union all by name`
+
+- Why: Columns are matched by what they are called, and no row goes missing.
+- Refused: `union all` by place; a bare `union`, which drops rows that are alike; group for that. DuckDB takes no `by name` in a recursive query, so that one matches by place.
+- What would change it: Nothing about speed: the others give other rows.
+- Found by: covenant's own check.
+
+### Values that differ (`distinct`)
+
+`select distinct` over one relation
+
+- Why: Over a join it hides that the join gives a row twice.
+- Refused: `select distinct` over a join: make the join give one row, or use `exists`.
+- What would change it: Nothing: it is a question of what is right.
+- Found by: covenant's own check.
+
+### The columns a model gives (`columns_named`)
+
+Each one named in the last `select`, or in the query it selects `*` from
+
+- Why: What a model gives is read in the model, and does not change with what it reads.
+- Refused: `select *` from another model as the last word.
+- What would change it: Nothing: DuckDB plans both alike.
+- Found by: sqlfluff's AM04.
+
+### The order of a model's rows (`no_order`)
+
+None. Who reads a model orders what it reads
+
+- Why: A table keeps no order that a reader may rely on, and sorting costs memory.
+- Refused: `order by` at the end of a model, without a `limit`.
+- What would change it: A file whose readers skip row groups by that order, with the time they save.
+- Found by: covenant's own check.
+
+### A join (`join`)
+
+`inner join b on a.x = b.x`, `left join`, `cross join`, `asof join`
+
+- Why: Each side keeps its own column, and what is joined is written out.
+- Refused: `using (…)`, `natural join`, `right join`, a bare `join`, a comma.
+- What would change it: Nothing: DuckDB plans both alike.
+- Found by: covenant's own check and sqlfluff's ST07, CV08, AM05, AM08.
+
+### How it is laid out (`layout`)
+
+Lower case; four spaces; a comma at the end of a line; `as` before each alias; lines of 120 characters at most in SQL written by hand
+
+- Why: There is one, and `covenant lint sql --fix` writes it.
+- Refused: Any other.
+- What would change it: Nothing.
+- Found by: sqlfluff's LT01, LT02, LT04, LT05, CP01, CP03, CP04, CP05, AL01, AL02.

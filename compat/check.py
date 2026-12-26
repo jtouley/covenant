@@ -31,7 +31,7 @@ REPOS = ("coffee-data-tracker", "health-data-registry")
 def parsed(sql: str) -> str:
     """The query in one spelling: jinja calls as table names, no quotes, lower case."""
     sql = re.sub(r"\{\{\s*config\(.*?\)\s*\}\}", "", sql)
-    sql = re.sub(r"\n  , .* -- where those tie", "", sql)
+    sql = re.sub(r",\n *-- where those tie\n.*", "", sql)
     sql = re.sub(r"'\{\{ var\(\"(\w+)\"\) \}\}'", r"'__var_\1'", sql)
     sql = re.sub(
         r"\{\{\s*(\w+)\(([^)]*)\)\s*\}\}",
