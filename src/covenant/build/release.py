@@ -524,7 +524,7 @@ def lost(builds: Path, *, alone: bool = False) -> str | None:
         return None
     last = in_use(serving_log(builds))
     if last is None:
-        if alone or not (builds / PULLING).exists():
+        if not (builds / PULLING).exists():
             return None
         return (
             "the pull that was to bring the build in use did not finish, so a new build would be "

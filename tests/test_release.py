@@ -1061,6 +1061,10 @@ def test_what_to_do_about_a_lost_latest_works(shop: Shop) -> None:
     assert release.lost(builds, alone=True) is None
     release.hold(builds, NEW, "a build that was held meanwhile")
     assert f"it named {OLD}" in str(release.lost(builds))
+    # After a pull that did not finish nobody knows what was in use, whatever the project keeps.
+    (builds / "serving_log.jsonl").unlink()
+    (builds / release.PULLING).touch()
+    assert "Pull again" in str(release.lost(builds, alone=True))
 
 
 def test_the_builds_that_were_compared_with_one() -> None:
