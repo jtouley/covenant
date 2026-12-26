@@ -7,6 +7,7 @@ from pathlib import Path
 
 import duckdb
 import pytest
+import yaml
 from conftest import Shop, columns, custom
 
 from covenant.build import part, release, run, steps
@@ -114,6 +115,36 @@ def test_what_dbt_is_told_beside_its_project_is_part_of_the_build(typed, tmp_pat
     assert len({first, made(2), made(1, "[]")}) == 3
     with duckdb.connect(str(run.latest_build(typed.project.lake())[1]), read_only=True) as con:
         assert con.execute("select distinct rate from rates").fetchall() == [(1.01,)]
+
+
+def test_an_ephemeral_model_may_read_the_staged_files_and_leaves_nothing_behind(typed) -> None:
+    """What only feeds the build and must not be kept, such as an address that is looked up once."""
+    ephemeral = "{{ config(materialized='ephemeral') }}\n"
+    typed.write(
+        "transform/models/staging/passing.sql", f"{ephemeral}select * from {{{{ lake('orders') }}}}"
+    )
+    counted = "{{ config(materialized='table') }}\nselect count(*) as n from {{ ref('passing') }}"
+    typed.write("transform/models/intermediate/n.sql", counted)
+    checks = {"name": "passing", "columns": [{"name": "order_id", "data_tests": ["not_null"]}]}
+    typed.write("transform/models/staging/p.yml", yaml.safe_dump({"models": [checks]}))
+    first = {"staging": {"dir": "staging", "schema": "staging", "reads_lake": True}}
+
+    def config(d):
+        d["layers"] = {**first, **d["layers"]}
+        d["build"] = {"tests": "after"}
+
+    typed.edit("covenant.yaml", config)
+    made = build(typed.project, staged=Staged(files(typed)))
+    with duckdb.connect(str(run.latest_build(typed.project.lake())[1]), read_only=True) as con:
+        assert con.execute("select n > 0 from n").fetchall() == [(True,)]
+        found = con.execute("select table_name from information_schema.tables").fetchall()
+    assert ("n",) in found and ("passing",) not in found
+    # Its tests count as any other.
+    checks["columns"][0]["data_tests"] = [{"accepted_values": {"arguments": {"values": ["none"]}}}]
+    typed.write("transform/models/staging/p.yml", yaml.safe_dump({"models": [checks]}))
+    with pytest.raises(BuildFailed, match="accepted_values_passing_order_id__none"):
+        build(typed.project, staged=Staged(files(typed)))
+    assert release.latest_id(typed.project.lake() / "builds") == made.build_id
 
 
 def test_a_model_is_left_out_by_name_and_never_one_a_contract_promises(typed) -> None:

@@ -254,7 +254,8 @@ nothing else of the lake is in reach. Four more things can be given:
   that a contract's rule reads.
 
 The files are linked there only while dbt runs, so whatever reads them, or a folder under `paths`, has to be a table:
-`materialized: table` under `raw:`. A view of them is refused. Keys inside `vars` have to be text.
+`materialized: table` under `raw:`. A view of them is refused. What should leave no table, such as an address that is
+looked up once, can be an ephemeral model: dbt writes it into what reads it. Keys inside `vars` have to be text.
 
 Where the lake is at a store, `covenant.lake.fixed.fetch` brings its files as they were at one moment, checks each against the
 store's list and keeps them for the next build. `build(..., notes={...})` writes what you want remembered into the manifest
