@@ -194,6 +194,8 @@ The generated model holds `{{ normalise("producer") }}`, so the text stays in th
 - **A variable is a text.** One that the macro asks for is listed under `variables`, and stands in the SQL in quotes, with each
   quote in it doubled. A number, a date or a list that stands bare in the SQL is an argument, which a contract gives as a
   `$setting`: `suspect(rows, $fewest_rows)` or `own_words(words, $too_common)`.
+- **A rule rounds with `covenant_round`**, `{{ covenant_round(price ~ ' / ' ~ grams, 2) }}`, or rounds a decimal. `round` of a
+  `DOUBLE` is [refused](#rounding).
 - **Types are checked**: what a contract gives it, and what it `returns`. Where the type can't be told, as in a `lambda`, write
   `normalise(cast(x as varchar))`.
 - **Another text is a change of the tables that call it.** An [`incremental`](#rows-that-stay-while-their-input-does) one is worked out

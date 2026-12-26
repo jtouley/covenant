@@ -417,6 +417,14 @@ def _check_name(rules: Rules, name: str) -> None:
         )
 
 
+# A rule is a macro, so it may call covenant's own, which a contract can't.
+_ROUND = (
+    " In place of round(<value>, 2) write {{ covenant_round('<value>', 2) }} in the macro, which "
+    "rounds the number as it is written out and gives a DOUBLE; or round a decimal: "
+    "round(cast(<value> as decimal(38, 8)), 2)"
+)
+
+
 def _check_text(rules: Rules, name: str, on: bool) -> None:
     rule = rules.named[name]
     given = dict(zip(stand_ins(rule), rule.arguments, strict=True))
@@ -431,6 +439,8 @@ def _check_text(rules: Rules, name: str, on: bool) -> None:
         why = str(exc)
         for at, called in enumerate(rules.writer.bodies[rule.macro].arguments, 1):
             why = why.replace(f"{_ARGUMENT}{at}", str(called))
+        if why.startswith("it rounds a "):
+            why = why.partition(" Round a decimal")[0] + _ROUND
         raise rules.fault(name, f"a rule computes from its arguments alone ({why})") from exc
     if held != canonical(rule.returns):
         raise rules.fault(name, f"it gives a {held}; write returns: {held}, or cast it there")
