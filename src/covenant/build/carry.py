@@ -40,6 +40,7 @@ from covenant.incremental import (
     Incremental,
     every,
 )
+from covenant.incremental_files import once_run
 from covenant.lake.store import Load
 from covenant.project import Project
 from covenant.sqltext import literal, quote
@@ -300,7 +301,11 @@ def judged(
     steps = every(tables)
     if not steps:
         return []
-    problems = _read_by_others(steps, target, reported)
+    nodes = _models(target)
+    problems = _read_by_others(steps, nodes, reported)
+    for one in steps:
+        own = next((node for node in nodes if node.get("name") == one.name), {})
+        problems += [f"{one.name} {what}" for what in once_run(one, own, directory.name)]
     with duckdb.connect(str(directory / kept.WAREHOUSE), read_only=True) as con:
         con.execute("SET TimeZone = 'UTC'")
         for one in steps:
@@ -369,13 +374,17 @@ def _tests_a_key(node: Mapping[str, Any]) -> bool:
     return (node.get("test_metadata") or {}).get("name") == "unique_key"
 
 
+def _models(target: Path) -> list[Mapping[str, Any]]:
+    """What dbt wrote down of each model and test, but for the tests of a key."""
+    record = json.loads((target / "manifest.json").read_text(encoding="utf-8"))
+    return [node for node in (record.get("nodes") or {}).values() if not _tests_a_key(node)]
+
+
 def _read_by_others(
-    steps: Iterable[Incremental], target: Path, reported: Collection[str]
+    steps: Iterable[Incremental], nodes: Iterable[Mapping[str, Any]], reported: Collection[str]
 ) -> list[str]:
     """The nodes that read what one build alone holds, by dbt's own record. A table made from it
     would be another one where nothing was carried."""
-    record = json.loads((target / "manifest.json").read_text(encoding="utf-8"))
-    nodes = [node for node in (record.get("nodes") or {}).values() if not _tests_a_key(node)]
     own = {one.name: {f"{one.name}{part}" for part in ("", CHANGES, LOADS)} for one in steps}
     found = []
     for node in nodes:

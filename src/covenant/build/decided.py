@@ -14,7 +14,9 @@ else of the project:
     the dbt variables and the environment variables that any of these ask for. Of a variable that
     holds several values, `var("a")["b"]` asks for that one. The `vars:` of dbt_project.yml count
     so too, and not as a part of that file, unless some are given for one package alone;
-    for a Python model, the files of the packages under build.packages that it reaches (imports.py).
+    for a Python model, the files of the packages under build.packages that it reaches (imports.py);
+    for one in SQL by hand all of them, since a plugin of dbt-duckdb can give DuckDB functions that
+    are written there. So too for one that covenant writes where `sql_functions` names any.
 
 This is read from the texts, before dbt has parsed them. dbt's own record would come too late, and
 it leaves out a macro that stands in a branch that parsing does not take. A name that stands in a
@@ -156,17 +158,8 @@ class Deciding:
         return path.is_file() and is_generated(path)
 
     def _called(self, said: Sequence[_Said]) -> list[_Macro]:
-        """The macros that these texts name and those that dbt calls, and so on from there."""
-        found = [macro for macro in self.macros if macro.by_itself]
-        texts = [*said, *(macro.said for macro in found)]
-        while not any(text.any_macro for text in texts):
-            words = frozenset[str]().union(*(text.words for text in texts))
-            more = [m for m in self.macros if m not in found and m.is_named(words)]
-            if not more:
-                return found
-            found += more
-            texts += [macro.said for macro in more]
-        return self.macros
+        """The macros that these texts name and those that dbt calls, with what they name."""
+        return _called(said, self.macros, [macro for macro in self.macros if macro.by_itself])
 
     def _variables(self, said: Sequence[_Said]) -> dict[str, str | None]:
         staged = self.pinned.get("staged") or {}
@@ -183,20 +176,54 @@ class Deciding:
         }
 
     def _modules(self, one: Incremental) -> dict[str, str | None]:
-        if not one.table.is_python:
+        in_python = one.table.is_python
+        if not in_python and not one.may_call_a_plugin:
             return {}
         packages = {
             name: build_manifest.package_at(name)
             for name in sorted({n.partition(".")[0] for n in self.project.config.build.packages})
         }
-        (model,) = self.project.models_dir.rglob(f"{one.name}.py")
-        code = reached(model, packages)
+        code: set[Path] = set()
+        if in_python:
+            (model,) = self.project.models_dir.rglob(f"{one.name}.py")
+            code = reached(model, packages)
         return {
             f"{name}/{file}".removesuffix("/."): held
             for name, at in packages.items()
             for file, held in _held(at).items()
-            if not file.endswith(".py") or at / file in code
+            if not in_python or not file.endswith(".py") or at / file in code
         }
+
+
+def _called(said: Iterable[_Said], macros: list[_Macro], found: list[_Macro]) -> list[_Macro]:
+    """`found`, and the macros that these texts and they name, and so on from there."""
+    texts = [*said, *(macro.said for macro in found)]
+    while not any(text.any_macro for text in texts):
+        words = frozenset[str]().union(*(text.words for text in texts))
+        more = [m for m in macros if m not in found and m.is_named(words)]
+        if not more:
+            return found
+        found = [*found, *more]
+        texts += [macro.said for macro in more]
+    return macros
+
+
+class MacrosByHand:
+    """The macros of a project and of its dbt packages, without those that covenant writes."""
+
+    def __init__(self, project: Project) -> None:
+        folders = (project.root / folder for folder in _folders(project)["macro"])
+        files = [file for folder in folders for file in sorted(folder.rglob("*.sql"))]
+        self.macros = [
+            macro
+            for file in dict.fromkeys(files)
+            if not is_generated(file)
+            for macro in _in(file.relative_to(project.root).as_posix(), project)
+        ]
+
+    def named_in(self, text: str) -> list[_Macro]:
+        """Those that the text of a model names, and those that they name in turn."""
+        return _called([_said(text)], self.macros, [])
 
 
 def _own_files(one: Incremental) -> set[str]:

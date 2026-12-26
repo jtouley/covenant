@@ -246,10 +246,16 @@ def model(dbt, session):
 ```
 
 - **Write it as if it ran in full.** No `is_incremental()`, no filter, no `config(materialized=...)`: covenant does that part.
-- **A row may depend on its own input row and nothing else.** `covenant generate` refuses a model that reads another
-  relation, `this`, a clock, `random()` or a file, or that imports a module no build hashes; name your own under
-  `build.packages`. It also refuses a window, an aggregate or a `limit` over rows of several keys, since only those to be worked
-  out are there: that belongs in the model before or after. What a text does not show, `covenant build --rebuild` finds.
+- **A row may depend on its own input row and nothing else.** Another relation, `this`, a clock, chance, the environment, a file or
+  a network is refused, and so is a window, an aggregate or a `limit` over rows of several keys: only those to be worked out are
+  there, so that belongs in the model before or after. A module or a plugin of dbt-duckdb that no build hashes is refused too.
+  Name your own under `build.packages`.
+- **Three looks find it, and none finds all.** `covenant generate` reads the model, the macros it names and, of Python, the syntax
+  tree of the model's own file. Once dbt has run, and before anything is served, the build reads dbt's record of the refs and the
+  SQL that DuckDB was given, so whatever a macro does is seen there. Not seen is what stands elsewhere or is worked out: a clock or
+  a file inside a function of your package or of a library, a `getattr` by a name, SQL that Python puts together, a sum that
+  Python makes over several rows, and rows of one query joined with each other. `covenant build --rebuild` finds those, if
+  what they read has changed by then.
 - **Leave out what decides nothing.** A row whose input has another value in any column is worked out again. So a model with
   `_snapshot_id`, which names the file, has every row of a file that is sent again worked out.
 - **An input that gives no row is tried again in each build**, since nothing says that it was looked at. Give it a row that says so.

@@ -81,6 +81,13 @@ class Incremental:
         """Whether it is a history of files that covenant ingested, whose loads the pin names."""
         return self.history is not None and self.history.source.reads_text
 
+    @property
+    def may_call_a_plugin(self) -> bool:
+        """Whether its SQL can call a function that a plugin of dbt-duckdb gave DuckDB. SQL that
+        covenant writes calls only what the project named under `sql_functions`."""
+        named = self.table.hand_written or bool(self.table.project.config.sql_functions)
+        return named and not self.table.is_python
+
     def beside(self, part: str) -> str:
         """One of the relations beside it, as the warehouse names it."""
         return f"{self.table.schema}.{self.name}{part}"

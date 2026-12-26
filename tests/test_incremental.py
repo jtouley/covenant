@@ -231,14 +231,64 @@ def test_a_load_that_holds_a_part_of_its_table_is_refused(silver) -> None:
 # ------------------------------------------------- when nothing may be carried
 
 
-def test_a_model_that_reads_a_clock_is_found_by_building_it_again(silver) -> None:
-    clock = IN_PYTHON.replace("import pyarrow as pa", "import time\n\nimport pyarrow as pa")
-    silver.write(GRADED, clock.replace("answer and answer.upper()", "str(time.time_ns())"))
+def with_package(shop: Shop, monkeypatch: pytest.MonkeyPatch, name: str) -> None:
+    """Have the builds hash a package of the shop's own, which they can import."""
+    shop.write(f"{name}/__init__.py", "")
+    monkeypatch.syspath_prepend(shop.root)
+    monkeypatch.setenv("PYTHONPATH", str(shop.root))
+    shop.edit("covenant.yaml", lambda c: c.setdefault("build", {}).update(packages=[name]))
+
+
+def test_a_clock_in_a_package_is_found_by_building_it_again(silver, monkeypatch) -> None:
+    """Its own import of `time` is refused before anything is built; what it calls is not read."""
+    with_package(silver, monkeypatch, "silver_clock")
+    silver.write("silver_clock/ticks.py", "import time\n\ndef tick():\n    return time.time_ns()")
+    clock = f"from silver_clock.ticks import tick\n{IN_PYTHON}"
+    silver.write(GRADED, clock.replace("answer and answer.upper()", "str(tick())"))
     run.build(silver.project)
     land(silver, HEADER + row("B1"), "2026-02")
     assert "int_graded" in carried(run.build(silver.project))
     with pytest.raises(BuildFailed, match=r"int_graded.*kept rows of an earlier build"):
         run.build(silver.project, rebuild=True)
+
+
+def test_what_a_macro_reads_is_found_in_the_record_of_dbt(silver) -> None:
+    """A text does not show it: dbt works out the name of the model, and the SQL of the macro."""
+    before = served(silver)
+    silver.write(f"{MODELS}/int_rates.sql", "select 1 as rate, 'a day' as given")
+    macros = "{% macro table_of(name) %}{{ ref(name) }}{% endmacro %}\n"
+    macros += "{% macro called(name) %}{{ name }}(){% endmacro %}"
+    silver.write(f"{MACROS}/rates.sql", macros)
+    more = "cross join {{ table_of('int_rates') }} as r where {{ called('now') }} is not null"
+    silver.write(SCORED, IN_SQL + more)
+    with pytest.raises(BuildFailed) as failed:
+        run.build(silver.project)
+    assert "int_scored reads int_rates beside its input. A row is kept" in str(failed.value)
+    assert "int_scored calls now. A row is kept" in str(failed.value)
+    assert served(silver) == before
+
+
+def test_a_function_of_a_plugin_counts_for_a_model_in_sql(silver, monkeypatch) -> None:
+    with_package(silver, monkeypatch, "silver_words")
+    code = (
+        "from dbt.adapters.duckdb.plugins import BasePlugin\n\n\n"
+        "class Plugin(BasePlugin):\n"
+        "    def configure_connection(self, conn):\n"
+        "        conn.execute(\"create or replace macro said(x) as x || '{}'\")\n"
+    )
+    silver.write("silver_words/plugin.py", code.format("!"))
+    plugin = {"module": "silver_words.plugin", "alias": "silver_words"}
+    local = "transform/profiles.yml"
+    silver.edit(local, lambda p: p["shop"]["outputs"]["local"]["plugins"].append(plugin))
+    silver.write(SCORED, IN_SQL.replace(", answer,", ", said(answer) as answer,"))
+    run.build(silver.project)
+    asked = "select distinct answer from intermediate.int_scored where answer is not null"
+    assert ask(silver, asked) == [("good!",)]
+    silver.write("silver_words/plugin.py", code.format("?"))
+    manifest = run.build(silver.project)
+    assert carried(manifest) == ALL - {"int_scored"}
+    assert why(manifest) == "silver_words/plugin.py changed"
+    assert ask(silver, asked) == [("good?",)]
 
 
 def test_rows_that_say_another_input_and_models_that_read_the_feed_are_refused(silver) -> None:
@@ -267,23 +317,20 @@ def test_other_code_of_the_model_has_its_table_worked_out_in_full(silver) -> Non
 
 
 def test_a_python_model_counts_the_modules_it_reaches(silver, monkeypatch) -> None:
-    for name in ("__init__", "loud", "apart"):
+    with_package(silver, monkeypatch, "silver_kit")
+    for name in ("loud", "apart"):
         silver.write(f"silver_kit/{name}.py", "")
     silver.write("silver_kit/words.py", "from .loud import louder")
     silver.write("silver_kit/loud.py", "def louder(word):\n    return word and word.upper()")
     model = IN_PYTHON.replace("answer and answer.upper()", "louder(answer)")
     silver.write(GRADED, f"from silver_kit.words import louder\n{model}")
-    monkeypatch.syspath_prepend(silver.root)
-    monkeypatch.setenv("PYTHONPATH", str(silver.root))
-    silver.edit(
-        "covenant.yaml", lambda c: c.setdefault("build", {}).update(packages=["silver_kit"])
-    )
     assert carried(run.build(silver.project)) == set()  # covenant.yaml is another
     silver.write("silver_kit/apart.py", "A = 1")
-    assert carried(run.build(silver.project)) == ALL
+    assert carried(run.build(silver.project)) == ALL - {"int_scored"}
     silver.write("silver_kit/loud.py", "def louder(word):\n    return word and word.lower()")
     manifest = run.build(silver.project)
-    assert carried(manifest) == ALL - {"int_graded"}
+    # Nothing tells which of them gives DuckDB a function, so all count for a model in SQL.
+    assert carried(manifest) == ALL - {"int_graded", "int_scored"}
     assert why(manifest, "int_graded") == "silver_kit/loud.py changed"
     in_full_too(silver)
 

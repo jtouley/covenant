@@ -7,8 +7,13 @@ aggregate over several keys would see those alone, and so give another figure th
 from collections.abc import Collection, Iterator
 from functools import cache
 
-from covenant.sqlread import parsed, query_of
-from covenant.sqltree import QUERIES, Node, function, of_type, walk
+from covenant.sqlread import MACRO, parsed, query_of
+from covenant.sqltree import QUERIES, Node, arguments, ctes, function, of_type, walk
+
+# What gives rows and reads nothing but what it is given.
+_FROM_ITSELF = frozenset(
+    "unnest generate_series range generate_subscripts json_each json_tree repeat repeat_row".split()
+)
 
 
 @cache
@@ -34,6 +39,26 @@ def several_rows(expression: str) -> str:
 
 
 # ------------------------------------------------------------------ a whole query
+
+
+def relations(tree: Node) -> Iterator[str]:
+    """The name of each relation that a query reads, but for its own CTEs, lists and macros: a
+    model's behind REF, a file's as it stands, and a function's with brackets."""
+    own = {name for part in walk(tree) for name, _ in ctes(part)}
+    for part in of_type(tree, "BASE_TABLE", "TABLE_FUNCTION"):
+        if part["type"] == "TABLE_FUNCTION":
+            name = function(part["function"])
+            if name not in _FROM_ITSELF and not name.startswith(MACRO):
+                yield f"{name}()"
+        elif schema := part.get("schema_name"):
+            yield f"{schema}.{part['table_name']}"
+        elif part["table_name"].lower() not in own:
+            yield str(part["table_name"])
+
+
+def asks_the_day(tree: Node) -> bool:
+    """Whether it asks how old a day is, which is another number tomorrow."""
+    return any(function(part) == "age" and len(arguments(part)) == 1 for part in walk(tree))
 
 
 def _own(query: Node) -> Iterator[Node]:
