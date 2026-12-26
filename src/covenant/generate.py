@@ -231,14 +231,17 @@ def model_sql(table: Table, resolver: Resolver) -> str:
         return "\n".join([HEADER.format(path=table.relative_path), *lines, ""])
     if table.stacked is not None:
         return "\n".join([HEADER.format(path=table.relative_path), *_stacked(table, resolver), ""])
-    return "\n".join([HEADER.format(path=table.relative_path), _checked(table, resolver), ""])
-
-
-def _checked(table: Table, resolver: Resolver) -> str:
     query = _query(table, resolver)
-    unkept = _query(table, resolver, kept=False) if table.custom("keep") else query
-    readable.check(table, resolver.tables, query, unkept)
-    return query.sql(query.selects)
+    return "\n".join([HEADER.format(path=table.relative_path), query.sql(query.selects), ""])
+
+
+def _check_readable(table: Table, resolver: Resolver) -> None:
+    """Refuse a model that DuckDB would refuse in a build. In one of several sources, or a history,
+    no column reads another."""
+    if table.stacked is None and not table.custom("history"):
+        query = _query(table, resolver)
+        unkept = _query(table, resolver, kept=False) if table.custom("keep") else query
+        readable.check(table, resolver.tables, query, unkept)
 
 
 def _query(table: Table, resolver: Resolver, kept: bool = True) -> Query:
@@ -526,6 +529,7 @@ def _table_files(table: Table, tables: Tables, resolver: Resolver) -> dict[str, 
     if table.is_raw:
         files[f"{base}.sql"] = raw_sql(table)
     elif not table.hand_written:
+        _check_readable(table, resolver)
         settings = table.project.config.settings
         files[f"{base}.sql"] = asked_of_dbt(model_sql(table, resolver), settings)
     if one := incremental_of(table, tables):

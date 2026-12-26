@@ -138,6 +138,11 @@ class _Returned(Exception):
         self.value = value
 
 
+def _some(kind: str) -> str:
+    """A number where one is asked for, since a quantile takes no empty one."""
+    return "0.5" if kind.startswith(("DECIMAL", "DOUBLE", "FLOAT")) else "null"
+
+
 class Rules:
     """The rules of one project."""
 
@@ -243,14 +248,14 @@ class Rules:
         )
 
     def rendered(self, sql: str) -> str:
-        """A model as DuckDB gets it, with an empty value for each setting."""
+        """A model as DuckDB gets it, with some value for each setting."""
         if "{{" not in (sql := _REF.sub(r"\1", sql)):
             return sql
         env = self.writer.env if self.named else jinja2.sandbox.SandboxedEnvironment()
         self.writer.asked = tuple(v for rule in self.named.values() for v in rule.variables)
         try:
             return env.from_string(sql).render(
-                var=str, covenant_setting=lambda _, name, kind: f"cast(null as {kind})"
+                var=str, covenant_setting=lambda _, name, kind: f"cast({_some(kind)} as {kind})"
             )
         finally:
             self.writer.asked = ()
