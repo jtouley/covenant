@@ -23,11 +23,13 @@ from typing import Any
 
 import yaml
 
-from covenant import facts, quality
+from covenant import facts, incremental, incremental_files, quality
 from covenant.contracts import Column, ContractError, Table, Tables, pooled
 from covenant.files import mirror
 from covenant.guard import ContractSqlRefused, guard
 from covenant.history import EVERY_LOAD, every_load, history_of
+from covenant.history_steps import history_sql
+from covenant.incremental import Incremental, incremental_of
 from covenant.layers import Medallion
 from covenant.project import Project
 from covenant.sqltext import latest_row, literal, plain, quote
@@ -118,7 +120,9 @@ def _taken(column: Column, cast: bool) -> str:
     return f"{read} AS {name}"
 
 
-def raw_sources_yaml(tables: list[Table], every: set[str]) -> str:
+def raw_sources_yaml(tables: list[Table], every: set[str], steps: list[Incremental]) -> str:
+    """`every` are the raw tables of which a history reads all loads, and `steps` the histories
+    that read only those they have not read."""
     listed: list[dict[str, Any]] = [
         {
             "name": table.id,
@@ -142,6 +146,15 @@ def raw_sources_yaml(tables: list[Table], every: set[str]) -> str:
         | {"description": f"{entry['description']} Every load of each period, not only the newest."}
         for entry in listed
         if entry["name"] in every
+    ]
+    by_name = {entry["name"]: entry for entry in listed}
+    listed += [
+        entry
+        | {"name": f"{one.name}{incremental.NEW_LOADS}"}
+        | {"meta": entry["meta"] | {"every_load": True, "new_for": one.name}}
+        | {"description": f"{entry['description']} The loads that {one.name} has yet to read."}
+        for one in steps
+        if one.history and (entry := by_name[one.history.source.id])
     ]
     source = {
         "name": "raw",
@@ -322,12 +335,16 @@ def _value(column: Column, source: Table, joins: _Joins) -> str:
 
 
 def model_sql(table: Table, resolver: Resolver) -> str:
+    one = incremental_of(table, resolver.tables)
     if history := history_of(table, resolver.tables):
-        return "\n".join([HEADER.format(path=table.relative_path), *history.sql(), ""])
+        lines = history_sql(one, history) if one else history.sql()
+        return "\n".join([HEADER.format(path=table.relative_path), *lines, ""])
     source = resolver.model(str(table.source))
     joins = _Joins(table, source, resolver)
     selects = [
         f"  CAST({_value(column, source, joins)} AS {column.type}) AS {quote(column.name)}"
+        if column.name != table.fingerprint
+        else f"  given.{quote(column.name)}"
         for column in table.columns
     ]
     lines = [
@@ -337,6 +354,9 @@ def model_sql(table: Table, resolver: Resolver) -> str:
         f"from {{{{ ref('{source.model_name}') }}}} AS src",
         *joins.sql(),
     ]
+    if one is not None:
+        same = " and ".join(f"src.{quote(theirs)} = given.{quote(own)}" for theirs, own in one.key)
+        lines.append(f"join {{{{ ref('{one.name}{incremental.PENDING}') }}}} as given on {same}")
     if table.custom("filter"):
         lines.append(f"where {table.custom('filter')}")
     return "\n".join([*lines, *_rows(table, source), ""])
@@ -491,6 +511,14 @@ def _model_config(table: Table) -> dict[str, Any]:
         # A view would group its rows again for every test and every reader, and dbt makes no view
         # of a model in Python.
         config["materialized"] = "table"
+    if table.custom("incremental") is not None:
+        # dbt asks this of a table whose columns it holds to a contract. One in Python has no
+        # types of its own: the strategy, a macro of covenant's, compares them.
+        differ = "ignore" if table.is_python else "fail"
+        config |= {"materialized": "incremental", "incremental_strategy": "covenant"}
+        config["on_schema_change"] = differ
+        if table.custom("history"):
+            config["unique_key"] = [c.name for c in table.key]
     return config
 
 
@@ -517,18 +545,22 @@ def schema_yaml(table: Table, resolver: Resolver) -> str:
         tests += [_check_test(check) for (check,) in asked.values()]
     if tests:
         model["data_tests"] = tests
-    return dump({"version": 2, "models": [model]}, table.relative_path)
+    one = incremental_of(table, resolver.tables)
+    models = [model, *(incremental.described(one) if one else [])]
+    return dump({"version": 2, "models": models}, table.relative_path)
 
 
 # ----------------------------------------------------------- the whole project
 
 
-def macro_files(lake: bool, empty_parts: bool = False) -> dict[str, str]:
+def macro_files(lake: bool, empty_parts: bool = False, steps: bool = False) -> dict[str, str]:
     """The macros and generic tests the generated files call, for macros/covenant/."""
     mark = "{# " + MARK + ": copied from the package. Do not edit. #}\n"
     texts = {path.stem: path.read_text(encoding="utf-8") for path in sorted(MACROS.glob("*.sql"))}
     if not lake:  # only a project that reads covenant's lake has pinned files to record
         del texts["pinned_files"]
+    if not steps:
+        del texts["incremental"]
     if empty_parts:  # the test of the same name that takes may_be_empty stands in for this one
         texts["generic_tests"] = _KEY_TEST.sub("", texts["generic_tests"])
     else:
@@ -555,6 +587,10 @@ def _table_files(table: Table, tables: Tables, resolver: Resolver) -> dict[str, 
         files[f"{base}.sql"] = raw_sql(table)
     elif not table.hand_written:
         files[f"{base}.sql"] = model_sql(table, resolver)
+    if one := incremental_of(table, tables):
+        header = HEADER.format(path=table.relative_path)
+        beside = incremental.files(one, header)
+        files |= {f"models/{table.folder}/{name}.sql": text for name, text in beside.items()}
     return files
 
 
@@ -570,7 +606,7 @@ def generate(project: Project, tables: Tables) -> dict[str, str]:
     files: dict[str, str] = {}
     if read:
         files[f"models/{project.config.raw.dir}/_raw_sources.yml"] = raw_sources_yaml(
-            read, every_load(tables)
+            read, every_load(tables), []
         )
     faults: list[ValueError] = []
     for table in tables.values():
@@ -581,9 +617,14 @@ def generate(project: Project, tables: Tables) -> dict[str, str]:
             faults.append(kind(f"{table.relative_path}, {table.id}: {exc}"))
     if faults:
         raise type(faults[0])("\n".join(map(str, faults)))
+    steps = incremental.every(tables)
+    if new := [one for one in steps if one.from_files]:
+        files[f"models/{project.config.raw.dir}/_raw_sources.yml"] = raw_sources_yaml(
+            read, every_load(tables), new
+        )
     if project.config.views:
         files |= views.files(project, tables)
-    return macro_files(bool(read), _empty_parts(project, files)) | files
+    return macro_files(bool(read), _empty_parts(project, files), bool(steps)) | files
 
 
 def is_generated(path: Path) -> bool:
@@ -605,7 +646,7 @@ def _missing_sql(project: Project, table: Table, paths: list[Path]) -> list[str]
 
 def _hand_written_problems(project: Project, tables: Tables, files: dict[str, str]) -> list[str]:
     """Hand-written SQL that is missing, and hand-written files where none may be."""
-    found: list[str] = []
+    found: list[str] = incremental_files.problems(project, tables)
     expected: set[Path] = set()
     for table in tables.values():
         if table.hand_written and table.folder is not None:

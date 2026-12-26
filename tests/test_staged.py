@@ -8,6 +8,7 @@ from pathlib import Path
 import duckdb
 import pytest
 from conftest import Shop, columns, custom
+from incremental_shop import keep_latest
 
 from covenant.build import part, release, run, steps
 from covenant.build.run import BuildFailed, BuildHeld, build
@@ -322,3 +323,23 @@ def test_a_part_is_run_over_files_and_nothing_is_served(typed, tmp_path) -> None
         part.run(typed.project, Staged({"refunds": {}}), asked, tmp_path / "part")
     with pytest.raises(ValueError, match="name the models and the tests"):
         part.run(typed.project, Staged(given), [], tmp_path / "part")
+
+
+def test_a_part_of_a_project_carries_no_rows(typed, tmp_path) -> None:
+    typed.edit("contracts/models/int_orders.odcs.yaml", keep_latest).sync()
+    days = files(typed)["orders"]
+    before = build(typed.project, staged=Staged({"orders": dict(list(days.items())[:-1])}))
+    found = part.run(
+        typed.project, Staged({"orders": days}), ["+fct_daily_sales"], tmp_path / "part"
+    )
+    assert found.passed
+    with duckdb.connect(str(found.warehouse), read_only=True) as con:
+        listed = {
+            name for (name,) in con.execute("select table_name from duckdb_tables()").fetchall()
+        }
+        rows = con.execute("select count(*) from intermediate.int_orders").fetchall()
+    assert "int_orders__before" not in listed
+    whole = build(typed.project, staged=Staged({"orders": days}))
+    said = whole.carried["int_orders"]
+    assert said["from"] == before.build_id
+    assert rows == [(said["kept"] + said["worked_out"],)]

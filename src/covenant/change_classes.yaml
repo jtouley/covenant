@@ -35,7 +35,7 @@ classes:
     compatible: false
     description: >-
       What is computed or checked from the same raw rows: quality rules (query, metric, threshold, severity) and
-      how a model derives its rows and columns (layer, source, filter, grain, latest, history, asofJoin, derivedOutput, from,
+      how a model derives its rows and columns (layer, source, filter, grain, latest, history, incremental, asofJoin, derivedOutput, from,
       expression), which columns the release gate expects to change (expectedToChange), which part of a key may be
       empty, which promises only warn, and which model a table is a copy of. The raw layer is unchanged, but the
       models and tests are not, so it needs a new build.
@@ -109,6 +109,7 @@ rules:
       - "**customProperties[grain].**"
       - "**customProperties[latest].**"
       - "**customProperties[history].**"
+      - "**customProperties[incremental].**"
       - "**customProperties[latestBy].**"
       - "**customProperties[asofJoin].**"
       - "**customProperties[derivedOutput].**"

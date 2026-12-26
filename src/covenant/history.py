@@ -119,7 +119,7 @@ class History:
 
     def sql(self) -> list[str]:
         """The model's SQL, below its first line."""
-        rows, seen, scope = self._read()
+        rows, seen, scope = self.read()
         keys = [quote(c.name) for c in self.key]
         whose = ", ".join([*(quote(name) for name in self.per), *scope])
         by = f"partition by {whose} " if whose else ""
@@ -178,8 +178,9 @@ class History:
             ),
         ]  # fmt: skip
 
-    def _read(self) -> tuple[str, str, list[str]]:
-        """The source's rows in every load, what dates a load, and what else says whose it is."""
+    def read(self, files: str | None = None) -> tuple[str, str, list[str]]:
+        """The source's rows in every load, what dates a load, and what else says whose it is.
+        `files` names the raw source to read, where that is not every load of each period."""
         needed = [c.source_field for c in self.table.columns if c.name not in MADE]
         kept = self.table.custom("filter") or "true"
         renamed = [
@@ -191,14 +192,14 @@ class History:
             seen = f"src.{quote(str(self.seen))}"
             relation, scope = f"{{{{ ref('{self.source.model_name}') }}}}", []
         else:
-            every = f"{{{{ source('raw', '{self.source.id}{EVERY_LOAD}') }}}}"
+            every = f"{{{{ source('raw', '{files or self.source.id + EVERY_LOAD}') }}}}"
             read = {*needed, *(c.name for c in self.source.columns)}
             columns = [
                 f"{typed(c)} AS {quote(c.name)}" for c in self.source.columns if c.name in read
             ]
             relation = f"(select {', '.join([*columns, '_snapshot_id', '_period'])} from {every})"
             # A load's version begins with the moment it was fetched, to the microsecond.
-            seen, scope = "strptime(left(src._snapshot_id, 20), '%Y%m%d%H%M%S%f')", ["__period"]
+            seen, scope = fetched_at("src._snapshot_id"), ["__period"]
             renamed.append("src._period AS __period")
         given = ", ".join([*renamed, f"{seen} AS __load", f"coalesce({kept}, false) AS __kept"])
         return f"  select {given}\n  from {relation} as src", seen, scope
@@ -232,30 +233,43 @@ class History:
         )
 
 
+def fetched_at(version: str) -> str:
+    """The moment a load was fetched, which the name of its version begins with."""
+    return f"strptime(left({version}, 20), '%Y%m%d%H%M%S%f')"
+
+
 def _names(given: Any) -> bool:
     return isinstance(given, list) and all(isinstance(name, str) for name in given)
 
 
 def history_of(table: Table, tables: Tables) -> History | None:
-    if table.custom("history") is None:
-        return None
+    return None if table.custom("history") is None else History.of(table, source_of(table, tables))
+
+
+def source_of(table: Table, tables: Tables) -> Table:
+    """The table that a generated one is worked out from."""
     named = {t.model_name: t for t in tables.values()}
     source = named.get(str(table.source)) or tables.get(str(table.source))
     if source is None:
         raise ContractError(f"No contract defines model {table.source}")
-    return History.of(table, source)
+    return source
+
+
+def _from_files(tables: Tables) -> list[History]:
+    found = (history_of(table, tables) for table in tables.values() if not table.is_raw)
+    return [history for history in found if history and history.source.reads_text]
 
 
 def every_load(tables: Tables) -> set[str]:
-    """The raw tables of which a history reads every load, and not only each period's newest."""
-    found = (history_of(table, tables) for table in tables.values() if not table.is_raw)
-    return {history.source.id for history in found if history and history.source.reads_text}
+    """The raw tables of which a history reads every load each time, and not only each period's
+    newest. One that is incremental has a source of its own (incremental.py)."""
+    return {h.source.id for h in _from_files(tables) if h.table.custom("incremental") is None}
 
 
 def loads_read(tables: Tables, lake: Path) -> dict[str, list[Load]]:
     """What a build of the lake as it is now reads of each source: the newest file of each period,
     and every accepted one, oldest first, where a history is worked out from them."""
-    every = {str(tables[name].custom("catalogSource")) for name in every_load(tables)}
+    every = {str(history.source.custom("catalogSource")) for history in _from_files(tables)}
     return {
         source: list(manifests(lake, source))
         if source in every

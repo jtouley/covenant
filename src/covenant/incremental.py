@@ -1,0 +1,337 @@
+"""Tables that keep the rows whose input did not change (`incremental` in a contract).
+
+A build is worked out from its inputs alone, so nothing it keeps may depend on the build before. A
+row can be kept all the same where one row of input decides it, and that one is as it was. So
+changes decide what is worked out, and never dates: a filter for the newest rows misses an answer
+that another table gives later for an older one.
+
+    incremental: {from: <model>, key: [...], fingerprint: <column>}    SQL or Python you write
+    incremental: {fingerprint: <column>}                               with `latest`
+    incremental: true                                                  with `history`
+
+`from` holds everything a row is made from, one row for each key. covenant writes two models beside
+the table, and for a history a third:
+
+    <table>__pending    the input that has to be worked out, with its fingerprint. The table's model
+                        reads this and nothing else, and gives the fingerprint back as it is
+    <table>__changes    the table's own rows that this build added, changed or removed, in the form
+                        of DuckLake's and Delta's change feeds. For models that only report
+    <table>__loads      the loads that a history was made from, with a sum over the rows of each
+
+With `latest` the input of a row is every row of the source with its key. A history reads the loads
+it has not read, and goes on from the versions that hold.
+
+build/carry.py puts the rows of the build in use into a new warehouse before dbt starts, once
+nothing but the data can have changed them. The macros (macros/incremental.sql) then take out those
+whose input is gone or another one, dbt's own `incremental` materialization adds the new ones, and
+`covenant build --rebuild` works everything out in full and compares.
+"""
+
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
+
+from covenant.build import moved
+from covenant.build.rows import LOOSE
+from covenant.contracts import ContractError, Table, Tables
+from covenant.history import FROM, MADE, TO, History, fetched_at, history_of, source_of
+from covenant.sqltext import quote
+
+PENDING, CHANGES, LOADS = "__pending", "__changes", "__loads"
+# What only the build that carries rows holds: the rows it took out, and the loads read before.
+BEFORE, KNOWN = "__before", "__known"
+NEW_LOADS = "__new_loads"  # among the raw sources: the rows of the loads a history has yet to read
+# In a build's folder: the loads that each carried history was made from, for the dbt plugin.
+KNOWN_LOADS = "known_loads.json"
+
+
+@dataclass(frozen=True)
+class Incremental:
+    """How one table keeps its rows. `key` pairs each part of the input's key with the table's own
+    name for it."""
+
+    table: Table
+    kind: str  # rows, latest or history
+    source: str
+    key: tuple[tuple[str, str], ...] = ()
+    fingerprint: str | None = None
+    history: History | None = None
+
+    @property
+    def name(self) -> str:
+        return self.table.model_name
+
+    @property
+    def own_key(self) -> list[str]:
+        return [own for _, own in self.key]
+
+    @property
+    def scope(self) -> list[str]:
+        """What, beside its date, says which load it is."""
+        if self.history is None:
+            return []
+        return ["_period"] if self.from_files else list(self.history.per)
+
+    @property
+    def from_files(self) -> bool:
+        """Whether it is a history of files that covenant ingested, whose loads the pin names."""
+        return self.history is not None and self.history.source.reads_text
+
+    def beside(self, part: str) -> str:
+        """One of the relations beside it, as the warehouse names it."""
+        return f"{self.table.schema}.{self.name}{part}"
+
+    @property
+    def kept(self) -> list[str]:
+        """The tables a later build goes on from."""
+        return [self.beside(""), *([self.beside(LOADS)] if self.history else [])]
+
+    @property
+    def hidden(self) -> list[str]:
+        """The tables that differ by what was carried, though the inputs are the same."""
+        raw = [f"raw.{self.name}{NEW_LOADS}"] if self.from_files else []
+        return [*map(self.beside, (PENDING, BEFORE, KNOWN)), *raw]
+
+
+def incremental_of(table: Table, tables: Tables) -> Incremental | None:
+    """What the contract's `incremental` asks for, once it can be carried out."""
+    given = table.custom("incremental")
+    if given is None:
+        return None
+    if table.hand_written:
+        return _of_rows(table, tables, given)
+    if table.custom("latest"):
+        return _of_latest(table, tables, given)
+    if table.custom("history"):
+        return _of_history(table, tables, given)
+    raise ContractError(
+        "incremental is for a table with history or latest, or one whose SQL or Python you write; "
+        "covenant works this one out in one pass over its source, so take it out"
+    )
+
+
+def every(tables: Tables) -> list[Incremental]:
+    found = (incremental_of(table, tables) for table in tables.values())
+    return [one for one in found if one is not None]
+
+
+def _of_rows(table: Table, tables: Tables, given: object) -> Incremental:
+    if not isinstance(given, dict) or not {"from", "fingerprint"} <= set(given) <= {
+        "from",
+        "key",
+        "fingerprint",
+    }:
+        raise ContractError(
+            "incremental is {from: <the model that holds everything a row is made from>, "
+            "fingerprint: <a column of this table>}, with key: [columns] where one row of it is "
+            "not one key of this table"
+        )
+    key = given.get("key") or [c.name for c in table.key]
+    if not isinstance(key, list) or not key or not all(isinstance(c, str) for c in key):
+        raise ContractError("incremental: key is a list of columns")
+    if stray := [c for c in key if c not in [own.name for own in table.columns]]:
+        raise ContractError(f"incremental: this table has no column {', '.join(stray)} to be a key")
+    found = {t.model_name: t for t in tables.values()}
+    source = found.get(str(given["from"])) or tables.get(str(given["from"]))
+    if source is not None:
+        _check_same_types(table, source, [(c, c) for c in key], "key")
+        if given["fingerprint"] in [c.name for c in source.columns]:
+            raise ContractError(
+                f"incremental: {source.id} has a column {given['fingerprint']} of its own; give "
+                "the fingerprint another name"
+            )
+    name = source.model_name if source else str(given["from"])
+    pairs = tuple((c, c) for c in key)
+    return Incremental(table, "rows", name, pairs, str(given["fingerprint"]))
+
+
+def _of_latest(table: Table, tables: Tables, given: object) -> Incremental:
+    if not isinstance(given, dict) or set(given) != {"fingerprint"}:
+        raise ContractError("with latest, incremental is {fingerprint: <a column of this table>}")
+    if taken := [c.name for c in table.columns if c.custom("from")]:
+        raise ContractError(
+            f"incremental: {', '.join(taken)} is taken from another model than the source, so a "
+            "row could change while its source stays; join it in a model that reads this one"
+        )
+    source = source_of(table, tables)
+    pairs = []
+    for theirs in table.custom("latest")["key"]:
+        same = [c.name for c in table.columns if c.source_field == theirs and _as_is(c.customs)]
+        if not same:
+            raise ContractError(f"incremental: this table has no column that is {theirs} as it is")
+        pairs.append((theirs, same[0]))
+    _check_same_types(table, source, pairs, "key")
+    return Incremental(table, "latest", source.model_name, tuple(pairs), str(given["fingerprint"]))
+
+
+def _of_history(table: Table, tables: Tables, given: object) -> Incremental:
+    if given is not True:
+        raise ContractError("with history, incremental is true: its loads say what is new")
+    history = history_of(table, tables)
+    assert history is not None  # noqa: S101 - the caller looked
+    pairs = [(c.source_field, c.name) for c in table.columns if c.name not in MADE]
+    _check_same_types(table, history.source, pairs, "version that is carried")
+    key = tuple((c.name, c.name) for c in table.key)
+    return Incremental(table, "history", history.source.model_name, key, history=history)
+
+
+def _as_is(customs: Mapping[str, object]) -> bool:
+    return not customs.get("expression") and not customs.get("from")
+
+
+def _check_same_types(
+    table: Table, source: Table, pairs: Iterable[tuple[str, str]], what: str
+) -> None:
+    for theirs, own in pairs:
+        here, there = table.column(own).kind, source.column(theirs).kind
+        if here != there:
+            raise ContractError(
+                f"incremental: {own} is {here} here and {there} in {source.id}, so a {what} could "
+                "be compared as another value; give both one type"
+            )
+
+
+# ---------------------------------------------------------- the models beside it
+
+
+def files(one: Incremental, header: str) -> dict[str, str]:
+    """The name of each model beside an incremental table, and its SQL."""
+    made = {PENDING: _pending(one), CHANGES: _changes(one)}
+    if one.history:
+        made[LOADS] = _loads(one, one.history)
+    return {f"{one.name}{part}": f"{header}\n{sql}\n" for part, sql in made.items()}
+
+
+def described(one: Incremental) -> list[dict[str, str]]:
+    """What the schema file says of each of them."""
+    said = {
+        PENDING: f"What {one.name} has to work out in this build. For that model alone.",
+        CHANGES: f"The rows of {one.name} that this build added, changed or removed, named in "
+        f"{moved.CHANGE} as change feeds do. For models that only report.",
+        LOADS: f"The loads that {one.name} is made from.",
+    }
+    return [
+        {"name": f"{one.name}{part}", "description": text}
+        for part, text in said.items()
+        if part != LOADS or one.history
+    ]
+
+
+def _config(one: Incremental, materialized: str, hook: str | None = None) -> str:
+    schema = f"schema={one.table.schema!r}, " if one.table.materialized else ""
+    after = f', post_hook="{hook}"' if hook else ""
+    return f"{{{{ config({schema}materialized={materialized}{after}) }}}}"
+
+
+def _pending(one: Incremental) -> str:
+    name = repr(one.name)
+    if one.history:
+        given = f"ref('{one.name}{LOADS}'), {name}, {one.scope!r}"
+        hook = f"{{{{ covenant_make_room_for_loads({given}) }}}}"
+        return "\n".join(
+            [
+                f"-- The loads that {one.name} has yet to read.",
+                _config(one, "'table'", hook),
+                f"{{{{ covenant_loads_pending({given}) }}}}",
+            ]
+        )
+    source = f"ref('{one.source}')"
+    pairs = repr([list(pair) for pair in one.key])
+    rows = one.kind == "rows"
+    macro, key = ("rows", one.own_key) if rows else ("keys", pairs)
+    hook = f"{{{{ covenant_make_room({source}, {name}, {pairs}, {str(rows).lower()}) }}}}"
+    what = f"rows of {one.source}" if rows else f"keys of {one.source}"
+    return "\n".join(
+        [
+            f"-- The {what} that {one.name} has to work out, each with its fingerprint.",
+            # In full it is all of them, which need no second copy.
+            _config(one, f"'table' if covenant_is_carried({name}) else 'view'", hook),
+            f"{{{{ covenant_{macro}_pending({source}, {name}, {key}, {one.fingerprint!r}) }}}}",
+        ]
+    )
+
+
+def _changes(one: Incremental) -> str:
+    """The table's own rows that are not as the build in use had them. With nothing carried every
+    row is new."""
+    own, pending = f"{{{{ ref('{one.name}') }}}}", f"{{{{ ref('{one.name}{PENDING}') }}}}"
+    inserted = f"select '{moved.INSERT}' as {moved.CHANGE}, held.* from {own} as held"
+    if one.history:
+        listed = _changed_versions(one, own, pending)
+    else:
+        apart = {*one.table.expected_to_change, *(c.name for c in one.table.key)}
+        rest = [c for c in one.table.columns if c.name not in apart]
+        now = (
+            f"(select held.* from {own} as held where exists (select 1 from {pending} as given "
+            f"where {{{{ covenant_same('held', 'given', {one.own_key!r}) }}}}))"
+        )
+        listed = moved.listed(
+            f"{{{{ covenant_beside('{one.name}{BEFORE}') }}}}",
+            now,
+            [c.name for c in one.table.key],
+            [c.name for c in rest if c.kind not in LOOSE],
+            [c.name for c in rest if c.kind in LOOSE],
+        )
+    return "\n".join(
+        [
+            f"-- What this build changed in {one.name}. Without a build to go on from, all is new.",
+            f"-- depends_on: {pending}",
+            _config(one, "'view'"),
+            f"{{% if covenant_is_carried({one.name!r}) %}}",
+            listed,
+            "{% else %}",
+            inserted,
+            "{% endif %}",
+        ]
+    )
+
+
+def _changed_versions(one: Incremental, own: str, pending: str) -> str:
+    """Of a history: the versions that began in the new loads, and those that ended there."""
+
+    def dated(column: str) -> str:
+        # The moment a file was fetched is of one period, whose name the table does not hold.
+        scope = [] if one.from_files else one.scope
+        same = [f"held.{quote(c)} is not distinct from given.{quote(c)}" for c in scope]
+        on = " and ".join([*same, f"given._load = held.{column}"])
+        return f"exists (select 1 from {pending} as given where {on})"
+
+    ended = f"from {own} as held where {dated(TO)} and not {dated(FROM)}"
+    was = {TO: "null", "ending": "null", "is_current": "true"}
+    held = [c.name for c in one.table.columns]
+    before = ", ".join(f"{was[n]} as {quote(n)}" if n in was else f"held.{quote(n)}" for n in held)
+    return "\nunion all by name\n".join(
+        [
+            f"select '{moved.INSERT}' as {moved.CHANGE}, held.* from {own} as held "
+            f"where {dated(FROM)}",
+            f"select '{moved.AFTER}' as {moved.CHANGE}, held.* {ended}",
+            f"select '{moved.BEFORE}' as {moved.CHANGE}, {before} {ended}",
+        ]
+    )
+
+
+def _loads(one: Incremental, history: History) -> str:
+    """Every load of the history's source, with how many rows it has and a sum over them, which
+    tells a load that was changed since."""
+    if one.from_files:
+        relation = f"source('raw', '{one.name}{NEW_LOADS}')"
+        given = ["_period", f"{fetched_at('_snapshot_id')} as _load"]
+    else:
+        relation = f"ref('{one.source}')"
+        per = [(one.table.column(name).source_field, name) for name in history.per]
+        given = [f"{quote(theirs)} as {quote(own)}" for theirs, own in per]
+        given.append(f"{quote(str(history.seen))} as _load")
+    lines = [
+        f"-- The loads that {one.name} is made from.",
+        _config(one, "'table'"),
+        f"{{%- set columns = adapter.get_columns_in_relation({relation}) if execute else [] %}}",
+        f"select {', '.join(given)}, count(*) as _rows,",
+        "  cast(sum({{ covenant_row_hash(columns) }}) as varchar) as _sum",
+        f"from {{{{ {relation} }}}} group by all",
+    ]
+    if one.from_files:
+        lines += [
+            f"{{% if covenant_is_carried({one.name!r}) %}}",
+            f"union all by name select * from {{{{ covenant_beside('{one.name}{KNOWN}') }}}}",
+            "{% endif %}",
+        ]
+    return "\n".join(lines)

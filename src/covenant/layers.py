@@ -23,20 +23,23 @@ _TEXT = r"'(?:[^']|'')*'|\"[^\"\n]*\""
 _COMMENT = r"\{#.*?#\}|/\*.*?\*/|--[^\n]*"
 # A dash in a text starts no comment, and a quote in a comment no text: the first of them decides.
 _COMMENTS = re.compile(f"({_TEXT})|{_COMMENT}", re.DOTALL)
-_REF = re.compile(r"\bref\(\s*(?:['\"][^'\"]+['\"]\s*,\s*)?['\"]([^'\"]+)['\"]\s*[,)]")
+REF = re.compile(r"\bref\(\s*(?:['\"][^'\"]+['\"]\s*,\s*)?['\"]([^'\"]+)['\"]\s*[,)]")
 _SOURCE = re.compile(r"\bsource\(")
 _REF_CALL = re.compile(r"\bref\(")
 _BY_SCHEMA = re.compile(r'\b(?:from|join)\s+"?(\w+)"?\s*\.\s*"?(\w+)', re.IGNORECASE)
 
 
-def _uncommented(path: Path) -> str:
+def uncommented_file(path: Path) -> str:
     return _COMMENTS.sub(lambda m: m[1] or " ", path.read_text(encoding="utf-8"))
 
 
 def reads(table: Table) -> list[str]:
-    """The models a generated model is built from, by name."""
-    if table.is_raw or table.source is None:
+    """The models that a model is built from, by name, as far as its contract says."""
+    if table.is_raw:
         return []
+    if table.source is None:
+        given = table.custom("incremental")
+        return [str(given["from"])] if isinstance(given, dict) and "from" in given else []
     names = [str(table.source)]
     names += [str(c.custom("from")).split(".", 1)[0] for c in table.columns if c.custom("from")]
     return list(dict.fromkeys(names))
@@ -148,7 +151,7 @@ class Medallion:
             "the lake past the contracts; read the raw model with ref()"
             for folder in ("tests", "macros")
             for path in sorted((self.project.dbt_dir / folder).rglob("*.sql"))
-            if not is_generated(path) and self._calls_raw(_uncommented(path))
+            if not is_generated(path) and self._calls_raw(uncommented_file(path))
         ]
 
     def _file_problems(self, name: str, path: Path, layer: str | None) -> list[str]:
@@ -156,8 +159,8 @@ class Medallion:
         config = self.project.config
         if layer is None:
             return [f"{where} is in no layer's folder"]
-        text = _uncommented(path)
-        named = _REF.findall(text)
+        text = uncommented_file(path)
+        named = REF.findall(text)
         found = [self._later(name, layer, read) for read in dict.fromkeys(named)]
         found += self._hidden(where, text)
         if len(named) != len(_REF_CALL.findall(text)):

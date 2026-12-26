@@ -63,7 +63,7 @@ OWN_ENV = frozenset(
     f"COVENANT_{name}"
     for name in (
         *("PROJECT", "CONFIG", "LAKE", "MEMORY_LIMIT", "WAREHOUSE", "BUILD_PIN", "BUILD_ID"),
-        "STAGED",
+        *("STAGED", "CARRIED"),
     )
 )
 # dbt's record of every file a run parsed, packed with msgpack.
@@ -448,7 +448,7 @@ def _rows_hash(
     return int(rows), hashlib.sha256(content).hexdigest()
 
 
-def _table_digest(
+def table_digest(
     con: Any, schema: str, table: str, expected: Collection[str] = ()
 ) -> dict[str, Any]:
     """One table's row count, its columns, and the hash of its rows. Of a table with columns that
@@ -516,7 +516,7 @@ def digests(
             "ORDER BY ALL"
         ).fetchall()
         return {
-            f"{schema}.{name}": _table_digest(
+            f"{schema}.{name}": table_digest(
                 con, schema, name, (expected or {}).get(f"{schema}.{name}", ())
             )
             for schema, name, is_view in held

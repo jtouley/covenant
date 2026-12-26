@@ -171,7 +171,11 @@ def kept(lake: Path, dataset: Dataset) -> tuple[set[str], set[str]]:
         # Each build that was in use at a push or waited for the owner, with those that a pull or
         # `adopt` brought.
         for folder in sorted((lake / "builds").glob(f"*/{kept_build.TABLES}")):
-            fixed |= {file for file in kept_build.names(folder.parent) if (lake / file).is_file()}
+            named = [
+                *kept_build.names(folder.parent),
+                *kept_build.incremental_names(folder.parent),
+            ]
+            fixed |= {file for file in named if (lake / file).is_file()}
     return fixed, _under(lake, [*growing, *dataset.files])
 
 
@@ -400,6 +404,8 @@ def _take_build(
         parts = kept_build.names(directory)
         if missing := sorted(set(parts) - there):
             raise ValueError(f"the copy of {build_id} lacks {', '.join(missing)}")
+        # What a build here goes on from. One that lacks it works those tables out in full.
+        parts += sorted({*kept_build.incremental_names(directory)} & there)
         for part in parts:
             if part != first:
                 take(part)

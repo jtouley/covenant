@@ -228,6 +228,7 @@ def _fetch(given: "Context", args: argparse.Namespace) -> None:
 
 def _build(args: argparse.Namespace) -> int:
     from covenant.build import release
+    from covenant.build.carry import describe
     from covenant.build.run import BuildFailed, BuildHeld, build
 
     if args.accept_shrink and not (args.reason or "").strip():
@@ -263,6 +264,7 @@ def _build(args: argparse.Namespace) -> int:
     print(f"{made} {manifest.build_id}; output digest {outputs.get('sha256')}")
     if args.rebuild:
         print(f"Built twice from these inputs: all {len(outputs['tables'])} tables are the same")
+    print("".join(f"  {line}\n" for line in describe(manifest.carried)), end="")
     warned = [r for r in manifest.quality if r.status == "warn"]
     print(f"{len(manifest.quality)} quality rules, {len(warned)} warned")
     print("\n".join(f"  {r.contract}.{r.rule}: {r.value} ({r.condition})" for r in warned))

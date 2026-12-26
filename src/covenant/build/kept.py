@@ -11,6 +11,8 @@ takes, and no more:
     builds/<id>/manifest.json              what it read, and the digest of every table
     builds/<id>/dbt/manifest.json          how each table was made, for what explains other values
     builds/<id>/served/<schema.table>.parquet   each served table
+    builds/<id>/incremental/<schema.table>.parquet   of the build in use, each other table that a
+                                           build there goes on from (carry.py)
 
 `covenant push` writes the tables out of the warehouse and sends them. `covenant pull` brings them
 to a lake that has no LATEST, and only once every table that the build served is there with the
@@ -29,6 +31,7 @@ is from coffee-data-tracker's quality.stage_previous_release.
 
 import json
 import re
+import sys
 import tempfile
 from collections.abc import Collection, Mapping
 from pathlib import Path
@@ -42,13 +45,15 @@ WAREHOUSE = "warehouse.duckdb"
 # What a pull made of the files below, on this machine alone.
 SERVED = "served.duckdb"
 TABLES = "served"
+# Tables that a build goes on from. Nobody is served one, and a pull does without.
+INCREMENTAL = "incremental"
 LATEST = f"builds/{release.LATEST}"
 LOG = f"builds/{release.SERVING_LOG}"
 RUNS = f"builds/{release.RUNS}"
 PARTS = ("manifest.json", "dbt/manifest.json")
 _NAME = re.compile(
     rf"builds/(?:{release.LATEST}|[\w-]+/"
-    rf"(?:{'|'.join(map(re.escape, PARTS))}|{TABLES}/[^/]+[.]parquet))"
+    rf"(?:{'|'.join(map(re.escape, PARTS))}|(?:{TABLES}|{INCREMENTAL})/[^/]+[.]parquet))"
 )
 
 
@@ -66,6 +71,66 @@ def names(directory: Path) -> list[str]:
     """The files that are kept of a build, beside LATEST and the logs, once its manifest is here."""
     parts = [*PARTS, *map(_file, sorted(served(directory)))]
     return [f"builds/{directory.name}/{part}" for part in parts]
+
+
+def _incremental(directory: Path) -> dict[str, Any]:
+    """The digest of each incremental table of a build that is not kept as a served one."""
+    outputs = json.loads((directory / "manifest.json").read_text(encoding="utf-8"))["outputs"]
+    apart = {*outputs.get("served", ()), *outputs.get("no_copy", ())}
+    return {n: outputs["tables"][n] for n in outputs.get("incremental", ()) if n not in apart}
+
+
+def incremental_names(directory: Path) -> list[str]:
+    """The files of a build's incremental tables. A dataset may lack them."""
+    return [
+        f"builds/{directory.name}/{INCREMENTAL}/{table}.parquet"
+        for table in sorted(_incremental(directory))
+    ]
+
+
+def incremental_file(directory: Path, table: str) -> Path | None:
+    """The copy of an incremental table that came with a build, whichever way it is kept."""
+    paths = (directory / part / f"{table}.parquet" for part in (INCREMENTAL, TABLES))
+    return next((path for path in paths if path.is_file()), None)
+
+
+def write_incremental(directory: Path, memory_limit: str) -> None:
+    """Write out what a build on another machine goes on from. That is no promise to anyone, so what
+    can't be kept is said, and is worked out in full there."""
+    import duckdb
+
+    target, tables = directory / INCREMENTAL, _incremental(directory)
+    if target.is_dir() or not tables:
+        return
+    with tempfile.TemporaryDirectory(dir=directory) as folder:
+        made = Path(folder) / INCREMENTAL
+        made.mkdir()
+        with duckdb.connect() as con:
+            con.execute("SET TimeZone = 'UTC'")
+            con.execute(f"SET memory_limit = '{memory_limit}'")
+            con.execute(f"ATTACH {literal(str(directory / WAREHOUSE))} AS build (READ_ONLY)")
+            for name, recorded in sorted(tables.items()):
+                schema, table = map(quote, name.split(".", 1))
+                file = made / f"{name}.parquet"
+                path = literal(str(file))
+                con.execute(
+                    f"COPY (FROM build.{schema}.{table}) TO {path} "
+                    "(FORMAT parquet, COMPRESSION zstd)"
+                )
+                con.execute(f"CREATE OR REPLACE VIEW copied AS FROM read_parquet({path})")
+                if (
+                    build_manifest.table_digest(con, "main", "copied")["sha256"]
+                    != (recorded["sha256"])
+                ):
+                    file.unlink()
+                    print(
+                        f"{name} of {directory.name} holds a type that Parquet has not, so no copy "
+                        "was kept, and a machine that starts empty works it out in full",
+                        file=sys.stderr,
+                    )
+                else:
+                    file.chmod(0o444)
+        made.replace(target)
 
 
 def held(file: Path) -> set[str]:

@@ -156,6 +156,38 @@ matched by the contract's key, and what counts as changed is what the guard coun
 compared, one that was pulled with `--build` too. So a program that follows a table keeps the id of the last build it read, and
 asks from there. This command prints values; `covenant build` prints counts only.
 
+## Rows that are not worked out again
+
+A build is a new file, and by default dbt works out every row of it. A table whose contract has
+[`incremental`](contracts.md#rows-that-stay-while-their-input-does) takes over the rows of the build in use whose input is as it
+was, and works out the others. `covenant build` says so, and so does `carried` in the build's `manifest.json`:
+
+```
+int_scored: 139,412 rows kept from build-4b1f..., 588 worked out
+int_graded: worked out in full, 140,000 rows (transform/macros/score.sql changed)
+```
+
+- **The build is the same one either way.** Its id and the digest of its tables do not say what was carried. `covenant build
+  --rebuild` works everything out in full and compares, so it is the proof. Run it now and then, and after you wrote such a model.
+- **Changes decide, and never dates.** The usual filter for the newest rows misses an answer that another table gives later for an
+  older row. Here a row is worked out again when anything it is made from is another.
+- **Nothing is carried unless all else is as it was**: the contract, the model's file, the macros, `dbt_project.yml` and
+  `profiles.yml`, `covenant.yaml`, the catalog, the packages, `uv.lock`, the versions, and each variable that those files ask for.
+  Another model's file does not count: what it changes is in the input. Neither does a commit.
+- **A copy is checked first.** The rows are held to the digest in the manifest of the build they come from. A damaged one, a build
+  that did not repeat, and a first build mean in full. So does a dbt run without `covenant build`, and `part.run`.
+- **What changed is a table too.** `<table>__changes` has the rows that this build added, changed or removed, with the
+  `_change_type` of `covenant diff --rows`. It depends on the build before, so only models with the tag of
+  [`report_only`](#settings) may read it. Where nothing was carried, every row is an `insert`.
+- **It travels.** With [`served: true`](#on-a-machine-without-earlier-builds) a push also keeps the incremental tables of the build in
+  use, under `builds/<id>/incremental/`, for a job that starts empty. They are served to nobody, but **silver is then in the
+  dataset**: `keepNoCopy: <reason>` in a contract keeps a table out, and it is worked out in full each time. A dataset from
+  before has none, so the first build after a pull is in full.
+
+It saves the work of the model alone. dbt still reads the files, builds staging and runs every test. Copying and checking the rows
+takes time of its own: for a plain `latest`, about as long as working it out. It pays for slow SQL, for Python, and for a long
+`history`.
+
 ## A draft
 
 `covenant build --draft WHY` builds and judges, and leaves `LATEST` where it is. `covenant serve BUILD --reason WHY` then
