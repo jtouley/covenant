@@ -17,14 +17,13 @@ latest-row base models and coffee-data-tracker's models over typed Parquet.
 """
 
 import re
-from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 import yaml
 
-from covenant import facts, incremental, incremental_files, keep, quality, roads, words
+from covenant import facts, incremental, incremental_files, keep, quality, roads, stacked, words
 from covenant.contracts import (
     Column,
     ContractError,
@@ -397,7 +396,10 @@ def model_sql(table: Table, resolver: Resolver) -> str:
             f"inner join {{{{ ref('{one.name}{incremental.PENDING}') }}}} as given on {same}"
         )
     kept = keep.conditions(table, source, selects)
-    if conditions := _conditions(table, source, resolver, kept["where"]):
+    filtered, matching = table.custom("filter"), table.custom("matching")
+    if conditions := words.conditions(
+        filtered, matching, source, resolver.model, more=kept["where"]
+    ):
         lines.append(f"where {' and '.join(conditions)}")
     return "\n".join([*lines, *_rows(table, source, selects, kept), ""])
 
@@ -413,19 +415,11 @@ def _selected(columns: dict[str, str]) -> str:
 def _stacked(table: Table, resolver: Resolver) -> list[str]:
     """The rows of several models, one below the other."""
     parts = [
-        f"select\n{_selected(columns)}\nfrom {{{{ ref('{source.model_name}') }}}} AS src"
-        for source, columns in words.stacked(table, resolver.model)
+        f"select\n{_selected(part.columns)}\nfrom {{{{ ref('{part.source.model_name}') }}}} AS src"
+        + (f"\nwhere {' and '.join(part.conditions)}" if part.conditions else "")
+        for part in stacked.parts(table, resolver.model)
     ]
     return ["\nunion all by name\n".join(parts)]
-
-
-def _conditions(
-    table: Table, source: Table, resolver: Resolver, more: Iterable[str] = ()
-) -> list[str]:
-    kept, others = table.custom("filter"), [*words.kept(table, source, resolver.model), *more]
-    if not kept:
-        return others
-    return [f"({kept})", *others] if others else [str(kept)]
 
 
 def _grouped_by(column: Column, source: Table, made: str) -> str:

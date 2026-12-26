@@ -20,8 +20,8 @@ from typing import Any
 
 import duckdb
 
-from covenant import words
-from covenant.contracts import Column, Table, Tables, pooled
+from covenant import stacked, words
+from covenant.contracts import Column, Table, Tables, model_named, pooled
 from covenant.quality import TABLE, own_checks
 from covenant.settings import typed
 from covenant.sqltext import quote
@@ -240,6 +240,25 @@ class _Sandbox:
             self.run(sql + by)
         self._rounds_exactly(sql, by)
 
+    def of_a_row(self, text: str) -> None:
+        """An expression that gives a value for each row, so no figure of several."""
+        self.expression(text)
+        with_rows = f"select ({text}), src.* from {ROWS} as src"
+        self._asked(with_rows, "it is a figure of several rows; roll them up in a model before")
+
+    def condition(self, text: str) -> None:
+        self.expression(text)
+        where = f"select 1 from {ROWS} as src where ({text})"
+        self._asked(
+            where, "it asks for a figure, or for other rows; work that out in a model before"
+        )
+
+    def _asked(self, sql: str, why: str) -> None:
+        try:
+            self.run(sql)
+        except ContractSqlRefused as exc:
+            raise ContractSqlRefused(f"{why} ({exc})") from exc
+
     def _rounds_exactly(self, sql: str, by: str) -> None:
         """Refuse a DOUBLE rounded to decimals: it can't hold most halves, so which way one goes
         depends on DuckDB's version (macros/round.sql). So is what may be one: a value whose type
@@ -310,6 +329,15 @@ def _expressions(table: Table, source: Table) -> Iterator[tuple[dict[str, str], 
     if table.custom("filter"):
         kept = typed(str(table.custom("filter")), known)
         yield _columns(source), [("filter", kept, _Sandbox.expression)]
+
+
+def _of_parts(table: Table, tables: Tables) -> Iterator[tuple[dict[str, str], Found]]:
+    """The SQL in each part of a source of several models, with the columns of that part's model."""
+    known = table.project.config.settings
+    for part in stacked.parts(table, partial(model_named, tables)):
+        for name, text in part.said.items():
+            check = _Sandbox.condition if name == "filter" else _Sandbox.of_a_row
+            yield _columns(part.source), [(f"{part.where}: {name}", typed(text, known), check)]
 
 
 def _does(node: dict[str, Any]) -> str:
@@ -473,6 +501,8 @@ def guard(table: Table, tables: Tables, source: Table | None) -> None:
         parts.append((read, [(check.name, text, _Sandbox.query)]))
     if source is not None:
         parts += [({ROWS: columns}, found) for columns, found in _expressions(table, source)]
+    if table.stacked is not None:
+        parts += [({ROWS: columns}, found) for columns, found in _of_parts(table, tables)]
     for read, found in parts:
         for name, text, check_text in found:
             sandbox = _Sandbox(read, allowed, frozenset(tables))

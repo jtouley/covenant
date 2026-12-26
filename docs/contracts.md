@@ -92,7 +92,7 @@ Each word is the only way to say its thing. **What a row is**, on the table:
 | Word | Use it when |
 | --- | --- |
 | `source: <model>` | the table is made from the rows of one model |
-| `source: [{model, columns: {<own>: <its column>}, values: {<own>: <value>}}, ...]` | it holds the rows of several models, one below the other. `columns` names what is called otherwise there. `values` gives what the model does not hold, a fixed value or `null`; without it a missing column is refused |
+| `source: [{model, columns: {<own>: <its column>}, values: {<own>: <value>}}, ...]` | it holds the rows of several models, one below the other. `columns` names what is called otherwise there. `values` gives what the model does not hold: a fixed value, `null` or `{expression: <SQL over its columns>}`; without it a missing column is refused. A part may have a `filter` and a `matching` of its own, and one model may stand in several |
 | `filter: <SQL>` | rows stay by what they hold themselves |
 | `matching: [{model, on: {<own>: <its column>}, rows: keep}]` | rows stay because another model has a row with the same values, or with `rows: drop` because it has none |
 | `keep: [is_sound, not is_partial]` | rows stay by true or false columns that this table works out. Each has to hold, and an empty one holds for neither. The rows are worked out first, so one that goes still counts in a `measure` and as a neighbour; with `latest`, only those that stay compete |

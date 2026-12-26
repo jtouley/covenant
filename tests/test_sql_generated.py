@@ -210,6 +210,12 @@ def test_what_every_word_writes_passes_the_sql_gate(cups, capsys) -> None:
         source=[
             {"model": "int_cups", "values": {"mark": "own"}},
             {"model": "int_along", "columns": {"price": "before"}, "values": {"mark": None}},
+            {
+                "model": "int_cups",
+                "values": {"mark": {"expression": "grade || '!'"}},
+                "filter": "price > 3 or is_big",
+                "matching": [on | {"rows": "drop"}],
+            },
         ],
     )
     made("set", {**one, "grade": ("VARCHAR", {"default": "$usual"})}, filter="day <= $as_of")

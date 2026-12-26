@@ -16,8 +16,9 @@ raw tables (no `layer`, or `layer: raw`)
 model tables (`layer` names a layer of covenant.yaml)
     source                  the model it is built from; its SQL is then generated. Without a
                             source the SQL is hand-written, and the contract is enforced on it.
-                            [{model, columns: {own: its column}, values: {own: value or null}}]:
-                            the rows of several, one below the other
+                            [{model, columns: {own: its column}, values: {own: value, null or
+                            {expression: SQL}}, filter, matching}]: the rows of several, one below
+                            the other (stacked.py)
     filter                  which source rows are kept
     matching                [{model, on: {own: its column}, rows: keep | drop}]: and which by
                             whether that model has such a row
@@ -729,7 +730,7 @@ class Table:
 
     @property
     def stacked(self) -> list[Any] | None:
-        """The models whose rows it holds one below the other (words.stacked)."""
+        """The models whose rows it holds one below the other (stacked.py)."""
         source = self.custom("source")
         return source if isinstance(source, list) else None
 
@@ -1136,6 +1137,9 @@ class Table:
         self._check_words(grain)
 
     def _check_stacked(self) -> None:
+        from covenant import stacked  # which reads this module
+
+        stacked.check(self)
         if idle := self._derivations() + [c.name for c in self.columns if c.says]:
             raise ContractError(
                 f"{', '.join(dict.fromkeys(idle))}: a table of several sources only puts their "

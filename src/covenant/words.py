@@ -3,7 +3,7 @@
 Each has one meaning and one form of SQL, and names columns and models, never SQL. What one model
 says in two steps is two models, so nothing written here selects from a query of its own.
 
-    source: [{model, columns, values}, ...]   rows of several models, one below the other
+    source: [{model, columns, values}, ...]   rows of several models (stacked.py)
     matching: [{model, on, rows}]             rows kept or dropped by whether a row matches
     elements: {of, element, position}         one row for each element of a list
     latest: {key, order}                      one row for each key (`order` may rank values)
@@ -384,9 +384,17 @@ def matches(given: Any, source: Table, model: Model, at: int, more: Collection[s
     return f"exists (select 1 from {named} where {' and '.join(asked)})"
 
 
-def kept(table: Table, source: Table, model: Model) -> list[str]:
-    """Each condition that a row of the source has to meet."""
-    given = table.custom("matching")
+def conditions(
+    kept: Any, matching: Any, source: Table, model: Model, more: Iterable[str] = ()
+) -> list[str]:
+    """Each condition that a row of the source has to meet, by a `filter` and a `matching`."""
+    others = [*_matching(matching, source, model), *more]
+    if not kept:
+        return others
+    return [f"({kept})", *others] if others else [str(kept)]
+
+
+def _matching(given: Any, source: Table, model: Model) -> list[str]:
     if given is None:
         return []
     if not isinstance(given, list) or not given:
@@ -469,57 +477,6 @@ def _ranked(item: Any, source: Table) -> str:
     return f"case {cases} else {len(ranks) + 1} end asc"
 
 
-def stacked(table: Table, model: Model) -> list[tuple[Table, dict[str, str]]]:
-    """Each model whose rows the table holds, with the SQL of every column."""
-    given = table.stacked or []
-    names = [c.name for c in table.columns]
-    found = []
-    for one in given:
-        if not _shape(one, {"model"}, {"columns", "values"}):
-            raise ContractError(
-                "each source of a list is {model: <model>}, with columns: {<own>: <its column>} "
-                "for those that have another name there, and values: {<own>: <value or null>}"
-            )
-        source = model(str(one["model"]))
-        columns, values = one.get("columns") or {}, one.get("values") or {}
-        _check_named(source, names, columns, values)
-        found.append((source, {c.name: _of(c, source, columns, values) for c in table.columns}))
-    if len(found) < 2:
-        raise ContractError("source lists two models or more; one is named by itself")
-    return found
-
-
-def _check_named(
-    source: Table, names: list[str], columns: Mapping[str, Any], values: Mapping[str, Any]
-) -> None:
-    where = f"source {source.id}"
-    if unknown := [name for name in (*columns, *values) if name not in names]:
-        raise ContractError(f"{where} names {unknown[0]}, which is no column of this table")
-    if both := {*columns} & {*values}:
-        raise ContractError(f"{where}: {min(both)} is a column or a value, not both")
-    if idle := [own for own, theirs in columns.items() if own == theirs]:
-        raise ContractError(f"{where}: {idle[0]} is taken by its own name anyway; take it out")
-
-
-def _of(
-    column: Column, source: Table, columns: Mapping[str, Any], values: Mapping[str, Any]
-) -> str:
-    where = f"source {source.id}: {column.name}"
-    if column.name in values:
-        given = values[column.name]
-        if given is None:
-            return f"CAST(null AS {column.type})"
-        known = source.project.config.settings
-        return f"CAST({fixed(given, column.kind, where, known)} AS {column.type})"
-    theirs = str(columns.get(column.name, column.name))
-    if theirs not in [c.name for c in source.columns]:
-        raise ContractError(
-            f"{where}: {source.id} has no column {theirs}. Name the one it is in columns, or give "
-            "its value, or null, in values"
-        )
-    return f"CAST({src(theirs)} AS {column.type})"
-
-
 def reads_elsewhere(column: Column) -> list[str]:
     """The models beside the source that a column reads, by the words that name one."""
     given = column.custom("default")
@@ -531,7 +488,6 @@ def reads_elsewhere(column: Column) -> list[str]:
 
 def models(table: Table) -> Iterable[str]:
     """The models that these words name, beside the source."""
-    yield from (str(one["model"]) for one in table.stacked or [] if _shape(one, {"model"}, one))
     listed = table.custom("matching")
     for one in listed if isinstance(listed, list) else []:
         if isinstance(one, dict) and "model" in one:

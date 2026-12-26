@@ -19,6 +19,7 @@ from pathlib import Path
 
 import yaml
 
+from covenant import stacked
 from covenant.contracts import ContractError, Table, Tables, load_tables
 from covenant.generate import is_generated
 from covenant.incremental import PENDING
@@ -127,6 +128,7 @@ class Judge:
         """The SQL a contract holds, by what it is for."""
         said = {c.name: c.custom("expression") for c in table.columns if c.custom("expression")}
         said |= {"filter": table.custom("filter")} if table.custom("filter") else {}
+        said |= stacked.expressions(table)
         if not said:
             return {}
         lines = _lines((self.project.root / table.relative_path).read_text(encoding="utf-8"))
