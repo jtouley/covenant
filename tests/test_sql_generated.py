@@ -190,6 +190,12 @@ def test_what_every_word_writes_passes_the_sql_gate(cups, capsys) -> None:
     ]
     made("first", {"shop": "VARCHAR!", "cup": "INTEGER"}, latest={"key": ["shop"], "order": order})
     made("opened", {"shop": "VARCHAR!"}, grain=["shop"])
+    dear = ("BOOLEAN", {"expression": "price > 4"})
+    first = "row_number() over (partition by shop order by price desc, cup asc) <= 2"
+    made("dear", {**one, "is_dear": dear, "is_hot": "BOOLEAN"}, keep=["is_dear", "not is_hot"])
+    made("two", {**one, "is_first": ("BOOLEAN", {"expression": first})}, keep=["is_first"])
+    any_hot = ("BOOLEAN", {"measure": {"any": "is_hot"}})
+    made("hot", {"shop": "VARCHAR!", "is_hot": any_hot}, grain=["shop"], keep=["is_hot"])
     on = {"model": "int_opened", "on": {"shop": "shop"}}
     made(
         "kept",

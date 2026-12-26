@@ -22,6 +22,8 @@ model tables (`layer` names a layer of covenant.yaml)
     matching                [{model, on: {own: its column}, rows: keep | drop}]: and which by
                             whether that model has such a row
     elements                {of: a list, element: column, position: column}: a row for each element
+    keep                    [column, not column]: which rows stay, by true or false columns of this
+                            table (keep.py). An empty value holds for neither
     grain                   the source's columns that rows are rolled up to
     latest                  {key: [columns], order: ["column desc", ...]}: one row per key. A part
                             of the order may be {column, ranking: [values, the best first]}
@@ -127,7 +129,7 @@ RAW_ONLY = ("catalogSource", "member", "latestBy")
 # What a table may lose, or hold with other values, from one build to the next.
 MOVES = ("mayLose", "mayChange")
 # What only a generated model can say.
-DERIVES = ("filter", "matching", "elements", "grain", "latest", "history", "asofJoin")
+DERIVES = ("filter", "matching", "keep", "elements", "grain", "latest", "history", "asofJoin")
 # What decides how many rows there are: one of them for a table.
 _ROWS = ("elements", "latest", "grain")
 # What says which value a column holds, where it does not take the source's: one of them (words.py).
@@ -136,6 +138,7 @@ MODEL_ONLY = (
     "source",
     "filter",
     "matching",
+    "keep",
     "elements",
     "grain",
     "latest",
@@ -1147,6 +1150,9 @@ class Table:
 
     def _check_words(self, grain: list[str]) -> None:
         """One model does one step, so what asks for two is two models."""
+        from covenant import keep  # which reads this module
+
+        keep.check(self)
         rows = [name for name in _ROWS if self.custom(name)]
         if len(rows) > 1:
             raise ContractError(f"{' and '.join(rows)} both decide the rows; use two models")

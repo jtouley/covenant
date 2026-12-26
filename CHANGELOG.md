@@ -86,6 +86,8 @@ What coffee-data-tracker needed to give up its own copies of builds, releases an
 
 - **More of a model is said without SQL** ([every word](docs/contracts.md#the-words-of-a-model)): `measure`, `previous`, `next`, `mapped`, `default` and
   `matching` for a column; `matching`, `elements`, a `source` of several models and a `ranking` in `latest` for a table.
+- **`keep: [name, not name]`** has rows stay by true or false columns that the table itself works out: joined, measured, or
+  one of the first of a group.
 - **`settings:`** in `covenant.yaml` declares a value that the project keeps as a dbt variable, and `$name` stands for it in a contract
   ([docs](docs/contracts.md#settings)).
 - **`keyMayBeEmpty`**: a part of the key that may be empty, with the reason

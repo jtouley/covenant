@@ -49,7 +49,7 @@ SHAPE = (
     "history is {from: snapshots, seen: <the source's column that dates a load>}, with, where "
     "needed, per: [columns of the key], tracks: [columns] and mayEnd: {limit, reason}"
 )
-ELSEWHERE = ("matching", "elements", "grain", "latest", "asofJoin", "derivedOutput")
+ELSEWHERE = ("matching", "keep", "elements", "grain", "latest", "asofJoin", "derivedOutput")
 ENDS = (TO, "is_current", "ending")  # what a later load fills in on a version that it ends
 # After the name of a history that goes on from the build in use: the loads it has yet to read.
 NEW_LOADS = "__new_loads"

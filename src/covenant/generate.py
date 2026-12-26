@@ -17,13 +17,14 @@ latest-row base models and coffee-data-tracker's models over typed Parquet.
 """
 
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 import yaml
 
-from covenant import facts, incremental, incremental_files, quality, roads, words
+from covenant import facts, incremental, incremental_files, keep, quality, roads, words
 from covenant.contracts import (
     Column,
     ContractError,
@@ -395,9 +396,10 @@ def model_sql(table: Table, resolver: Resolver) -> str:
         lines.append(
             f"inner join {{{{ ref('{one.name}{incremental.PENDING}') }}}} as given on {same}"
         )
-    if conditions := _conditions(table, source, resolver):
+    kept = keep.conditions(table, source, selects)
+    if conditions := _conditions(table, source, resolver, kept["where"]):
         lines.append(f"where {' and '.join(conditions)}")
-    return "\n".join([*lines, *_rows(table, source, selects), ""])
+    return "\n".join([*lines, *_rows(table, source, selects, kept), ""])
 
 
 def _selected(columns: dict[str, str]) -> str:
@@ -417,11 +419,13 @@ def _stacked(table: Table, resolver: Resolver) -> list[str]:
     return ["\nunion all by name\n".join(parts)]
 
 
-def _conditions(table: Table, source: Table, resolver: Resolver) -> list[str]:
-    kept, matching = table.custom("filter"), words.kept(table, source, resolver.model)
+def _conditions(
+    table: Table, source: Table, resolver: Resolver, more: Iterable[str] = ()
+) -> list[str]:
+    kept, others = table.custom("filter"), [*words.kept(table, source, resolver.model), *more]
     if not kept:
-        return matching
-    return [f"({kept})", *matching] if matching else [str(kept)]
+        return others
+    return [f"({kept})", *others] if others else [str(kept)]
 
 
 def _grouped_by(column: Column, source: Table, made: str) -> str:
@@ -432,16 +436,22 @@ def _grouped_by(column: Column, source: Table, made: str) -> str:
     return made
 
 
-def _rows(table: Table, source: Table, selects: dict[str, str]) -> list[str]:
-    """What decides how many rows there are: a grain, or the latest row per key."""
+def _rows(
+    table: Table, source: Table, selects: dict[str, str], kept: dict[str, list[str]]
+) -> list[str]:
+    """What decides how many rows there are: a grain, or the latest row per key, and what `keep`
+    asks of the rows as they are worked out."""
     lines = []
     if grain := table.custom("grain"):
         own = [c for c in table.columns if c.name in grain]
         by = [_grouped_by(column, source, selects[column.name]) for column in own]
         lines += ["group by", ",\n".join(f"  {one}" for one in by)]
+    having = kept["having"]
     if derived := table.custom("derivedOutput"):
         # A group of fewer rows is left out; _value does the same for a figure of fewer values.
-        lines.append(f"having count(*) >= {int(derived['minimumRows'])}")
+        having = [f"count(*) >= {int(derived['minimumRows'])}", *having]
+    lines += [f"having {' and '.join(having)}"] if having else []
+    lines += [f"qualify {' and '.join(kept['qualify'])}"] if kept["qualify"] else []
     if latest := table.custom("latest"):
         if empty := [name for name in latest["key"] if not source.column(name).never_empty]:
             raise ContractError(
