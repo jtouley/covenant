@@ -208,6 +208,31 @@ It saves the work of the model alone. dbt still reads the files, builds staging 
 takes time of its own: for a plain `latest`, about as long as working it out. It pays for slow SQL, for Python, and for a long
 `history`.
 
+## A dbt run while somebody waits
+
+A program that runs dbt itself, into the same warehouse each time, may leave out what nothing has changed for.
+[`covenant.build.unchanged`](../src/covenant/build/unchanged.py) works that out from dbt's own record of the last run that ended
+well. For dbt every model costs some hundredths of a second, however few rows it has, so the time goes by how many run.
+
+```python
+run = Unchanged(
+    record, warehouse, project_dir, {"staged/orders.parquet": path}, variables, environment=env
+)
+subprocess.run(["dbt", "build", ..., *run.flags()], env=env)  # and stop here if it failed
+run.remember(target)  # dbt's target folder
+```
+
+- **What counts**: the files a model's SQL reads, the variables that it, its macros and its schema file ask for, and every model it
+  reads. A test is left out on the same terms, by itself.
+- **Everything runs** after a change of any file of the project, of a version, of covenant, or of dbt's environment, after a run that
+  failed or was stopped, and when the warehouse is not the file that the last run left. So a new contract or macro is always seen.
+- **What can't be known always runs**, with all that is made from it: SQL that asks for the time, for chance or for a file that you
+  did not name, a query while dbt compiles, a source, a snapshot, a Python model, and a test that warned. DuckDB says which of
+  its functions those are, so one that a later version brings counts too.
+- A plugin, `module_paths` or `attach` in `profiles.yml` reads what lies outside the project. Give those files as `code`, or it refuses.
+
+`covenant build` has no use for this: each of its builds is a new file, so that the same inputs can be shown to give the same tables.
+
 ## A draft
 
 `covenant build --draft WHY` builds and judges, and leaves `LATEST` where it is. `covenant serve BUILD --reason WHY` then

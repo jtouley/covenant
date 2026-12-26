@@ -1,0 +1,425 @@
+"""What a dbt run over a warehouse that stays may leave out, since nothing it is made from changed.
+
+For a program that runs dbt itself while somebody waits, into the same file each time. Every model
+costs dbt some hundredths of a second, however few rows it has, so the time goes by how many run.
+`covenant build` makes a new file each time and has no use for this.
+
+    run = Unchanged(record, warehouse, project_dir, files, variables, also=...)
+    dbt build ... *run.flags()
+    run.remember(target)                      once dbt has ended well
+
+A model is left out where the last run that ended well holds it, and all of these are as they were:
+
+    the warehouse, the versions, each file of the dbt project and of covenant, the environment
+    that dbt reads for the whole project, and what `code` and `also` stand for;
+    the files that its SQL reads, by the names that `files` gives them;
+    the dbt variables that it, its macros and its schema file ask for;
+    every model that it reads.
+
+So is a test, which passed on the same rows. One that ended with a warning runs again, to say so
+again. What depends on the moment, on chance or on anything that `files` does not name is never
+left out, and neither is what is made from it.
+
+What each of them reads is taken from dbt's own record of the run, as it was compiled. The record is
+gone from the start of a run until `remember`, so after one that failed, everything runs.
+"""
+
+import hashlib
+import json
+import os
+import re
+from collections.abc import Iterable, Iterator, Mapping, Sequence
+from dataclasses import dataclass, field
+from functools import cache, partial
+from importlib import metadata
+from pathlib import Path
+from typing import Any
+
+import duckdb
+import yaml
+
+import covenant
+from covenant.sqltext import APART
+
+VERSIONS = ("dbt-core", "dbt-duckdb", "duckdb", "odcs-covenant")
+ANY = "*"  # a variable whose name is worked out
+_NODES = ("model", "seed", "snapshot", "test")
+_VARIABLE = re.compile(r"\bvar\b(?:\s*\(\s*(?:'(\w+)'|\"(\w+)\")\s*[,)])?")
+_ENVIRONMENT = re.compile(r"\benv_var\b(?:\s*\(\s*(?:'(\w+)'|\"(\w+)\"))?")
+# Where each text is a number: a call with its first argument, or a file in place of a table.
+_CALL = re.compile(r"\b(\w+)\s*\((?:\s*'(\d+)'\s*[,)])?")
+_FILE = re.compile(r"\b(?<!distinct )(?:from|join) '", re.IGNORECASE)
+_SAMPLE = re.compile(r"\b(?:tablesample|using sample)\b", re.IGNORECASE)
+# What DuckDB doesn't call consistent, though the same arguments give the same: the session's time
+# zone counts for most of these, and profiles.yml sets it. A function that a later DuckDB brings is
+# not among them until somebody has looked.
+_STEADY = frozenset(
+    "+ - century date_diff date_part date_sub date_trunc datediff datepart datesub datetrunc day "
+    "dayname dayofmonth dayofweek dayofyear decade era error generate_series hour isodow isoyear "
+    "julian last_day make_timestamptz microsecond millennium millisecond minute month monthname "
+    "quarter range second strftime time_bucket timezone timezone_hour timezone_minute week weekday "
+    "weekofyear year yearweek".split()
+)
+# The functions giving rows that read nothing beside their arguments.
+_OF_ARGUMENTS = frozenset(
+    "generate_series json_each json_tree range repeat repeat_row unnest".split()
+)
+# An extension that isn't loaded has functions of its own, which DuckDB names only then.
+_LIKE_READING = re.compile(r"(?:st_)?read_\w+|st_read|scan_\w+|\w+_(?:scan|query|attach)")
+# What dbt asks the warehouse or its surroundings while it compiles: the SQL does not say so.
+_AS_IT_COMPILES = re.compile(
+    r"\b(?:run_query|statement|env_var)\s*\(|\b(?:run_started_at|invocation_id|modules)\b|"
+    r"\badapter\.(?:execute|add_query)\b"
+)
+# Those of the moment that SQL may call without brackets.
+_BARE = frozenset(
+    "current_catalog current_date current_role current_schema current_time current_timestamp "
+    "current_user localtime localtimestamp session_user user".split()
+)
+# What profiles.yml may name that is no file of the project: Python, and other databases.
+_FROM_OUTSIDE = re.compile(r"\b(?:plugins|module_paths|attach)\s*:")
+# What dbt writes into a project's folder itself.
+_WRITTEN = ("target", "logs")
+_OF_DBT = ("dbt", "dbt_duckdb")
+
+
+@dataclass
+class _Reads:
+    """What one model or test depends on beside the project's files."""
+
+    files: set[str] = field(default_factory=set)
+    variables: set[str] = field(default_factory=set)
+    after: set[str] = field(default_factory=set)
+    always: str = ""  # why it runs each time
+
+    def record(self) -> dict[str, Any]:
+        parts = {name: sorted(getattr(self, name)) for name in ("files", "variables", "after")}
+        return {**parts, "always": self.always}
+
+    @classmethod
+    def of(cls, said: Mapping[str, Any]) -> "_Reads":
+        files, variables, after = (set(said[part]) for part in ("files", "variables", "after"))
+        return cls(files, variables, after, said["always"])
+
+
+class Unchanged:
+    """One dbt run into `warehouse`, and what of it need not be done again.
+
+    `files` gives each file of the lake that the models read, by its name as it stands in their
+    SQL. `variables` are those that dbt is given with --vars, `environment` is the one it runs in.
+    `code` are files and folders outside the project that decide a row, such as those of a plugin
+    or a database that profiles.yml attaches. `also` is anything else that does, as one text."""
+
+    def __init__(
+        self,
+        record: Path,
+        warehouse: Path,
+        project_dir: Path,
+        files: Mapping[str, Path],
+        variables: Mapping[str, Any],
+        *,
+        code: Sequence[Path] = (),
+        environment: Mapping[str, str] = os.environ,
+        also: str = "",
+    ) -> None:
+        self._record, self._warehouse, self._project = record, warehouse, project_dir
+        self._now = {
+            # Where the warehouse lies decides nothing: a lake may be moved.
+            "rests_on": _rests_on(
+                project_dir,
+                code,
+                {n: v for n, v in environment.items() if v != str(warehouse)},
+                also,
+            ),
+            "files": {name: _file(path) for name, path in files.items()},
+            "variables": {name: _hash(value) for name, value in variables.items()},
+        }
+        self._known: dict[str, _Reads] = {}
+        self.left_out: dict[str, str] = {}  # each model and test: a name for dbt, by its id
+        last = self._last()
+        record.unlink(missing_ok=True)
+        if last:
+            self._known = {uid: _Reads.of(said) for uid, said in last["nodes"].items()}
+            changed = self._changed(last)
+            self.left_out = {
+                uid: said["called"] for uid, said in last["nodes"].items() if uid not in changed
+            }
+
+    def _last(self) -> dict[str, Any] | None:
+        """The record of the last run, if the project and the warehouse still are what they were."""
+        try:
+            last = json.loads(self._record.read_text(encoding="utf-8"))
+            same = (last["rests_on"], last["warehouse"]) == (
+                self._now["rests_on"],
+                _stamp(self._warehouse),
+            )
+        except (OSError, ValueError, KeyError, TypeError):  # none yet, or one that was cut off
+            return None
+        return last if same else None
+
+    def _changed(self, last: Mapping[str, Any]) -> set[str]:
+        """What may come out otherwise now, with all that is made from it."""
+        files = _moved(last["files"], self._now["files"])
+        variables = _moved(last["variables"], self._now["variables"])
+        found = {
+            uid
+            for uid, reads in self._known.items()
+            if reads.always
+            or reads.files & files
+            or reads.variables & variables
+            or (variables and ANY in reads.variables)
+        }
+        while more := {
+            uid for uid, reads in self._known.items() if uid not in found and reads.after & found
+        }:
+            found |= more
+        return found
+
+    def flags(self) -> list[str]:
+        """What to tell `dbt build`."""
+        if not self.left_out:
+            return []
+        # Empty: a test is only left out where it is named, and not because its model is.
+        return ["--exclude", *sorted(self.left_out.values()), "--indirect-selection", "empty"]
+
+    def remember(self, target: Path) -> None:
+        """Keep what the next run needs to know of this one, which ended well, from dbt's folder."""
+        read = {
+            name: json.loads((target / f"{name}.json").read_text(encoding="utf-8"))
+            for name in ("manifest", "run_results")
+        }
+        nodes, macros = read["manifest"]["nodes"], read["manifest"]["macros"]
+        ended = {one["unique_id"]: one["status"] for one in read["run_results"]["results"]}
+        looking = _Looking(self._project, macros, self._now["files"].keys())
+        nodes = {uid: node for uid, node in nodes.items() if node["resource_type"] in _NODES}
+        self._nothing_missed(nodes, ended)
+        known = {
+            uid: {
+                "called": ".".join(node["fqn"]),
+                **(
+                    self._known[uid] if uid in self.left_out else looking.at(node, ended.get(uid))
+                ).record(),
+            }
+            for uid, node in nodes.items()
+        }
+        kept = {**self._now, "warehouse": _stamp(self._warehouse), "nodes": known}
+        aside = self._record.with_name(f"{self._record.name}.new")
+        aside.write_text(json.dumps(kept), encoding="utf-8")
+        aside.replace(self._record)
+
+    def _nothing_missed(self, nodes: Mapping[str, Any], ended: Mapping[str, str]) -> None:
+        """dbt picks by name, and one name may stand for more than was meant."""
+        missed = [
+            node["name"]
+            for uid, node in nodes.items()
+            if uid not in ended
+            and uid not in self.left_out
+            and node["config"].get("materialized") != "ephemeral"
+        ]
+        if missed:
+            raise ValueError(
+                f"dbt did not run {', '.join(sorted(missed))}, which changed or was never built"
+            )
+
+
+class _Looking:
+    """What dbt's record of a run says that its nodes read."""
+
+    def __init__(self, project: Path, macros: Mapping[str, Any], files: Iterable[str]) -> None:
+        self._project, self._macros, self._files = project, macros, frozenset(files)
+        # A project's macro in the place of one of dbt's own, which no node names.
+        own = {uid for uid, macro in macros.items() if macro["package_name"] in _OF_DBT}
+        names = {tail for uid in own for tail in _tails(macros[uid]["name"])}
+        by_dbt = [uid for uid in macros.keys() - own if names & _tails(macros[uid]["name"])]
+        self._everywhere = [self._text("dbt_project.yml"), *self._called(by_dbt)]
+
+    def _text(self, name: str) -> str:
+        """A file of the project. One of a package lies elsewhere, so it may ask for anything."""
+        path = self._project / name
+        return path.read_text(encoding="utf-8") if path.is_file() else "var"
+
+    def at(self, node: Mapping[str, Any], status: str | None) -> _Reads:
+        kind, after = node["resource_type"], set(node["depends_on"].get("nodes") or ())
+        asked_of = node["depends_on"].get("macros") or ()
+        written = [str(node.get("raw_code") or ""), *self._called(asked_of)]
+        if kind == "test":
+            given = json.dumps((node.get("test_metadata") or {}).get("kwargs"), ensure_ascii=False)
+            settings = [*self._everywhere, given.replace('\\"', '"')]
+        else:
+            schema = str(node.get("patch_path") or "").partition("://")[2]
+            settings = [*self._everywhere, self._text(schema) if schema else ""]
+        reads = _Reads(variables=_variables([*written, *settings]), after=after)
+        if status not in ("success", "pass", None):  # none: a model that stands in others' SQL
+            reads.always = f"it ended with: {status}"
+        elif why := _whatever_it_says(node, after, written, settings[1:]):
+            reads.always = why
+        elif kind != "seed":
+            self._in_sql(node, reads)
+        return reads
+
+    def _called(self, macros: Iterable[str]) -> Iterator[str]:
+        """The text of these macros and of those that they call. dbt's own ask for nothing that
+        `Unchanged` does not know of."""
+        todo, seen = list(macros), set[str]()
+        while todo:
+            macro = self._macros.get(uid := todo.pop())
+            if macro and uid not in seen and macro["package_name"] not in _OF_DBT:
+                seen.add(uid)
+                yield macro["macro_sql"]
+                todo += macro["depends_on"].get("macros") or ()
+
+    def _in_sql(self, node: Mapping[str, Any], reads: _Reads) -> None:
+        """What stands in its SQL as dbt ran it."""
+        texts: list[str] = []
+        sql = APART.sub(partial(_numbered, texts), str(node.get("compiled_code") or ""))
+        sql = " ".join(sql.split())
+        moment, reading = _functions()
+        for one in _CALL.finditer(sql):
+            called = one[1].lower()
+            name = texts[int(one[2])] if one[2] else ""
+            if called in moment:
+                reads.always = f"its SQL has {called}"
+            elif called not in reading and not _LIKE_READING.fullmatch(called):
+                continue
+            elif name in self._files:
+                reads.files.add(name)
+            else:
+                reads.always = f"it reads {name or f'what {called} is told as it runs'}"
+        if found := _FILE.search(sql) or _SAMPLE.search(sql):
+            reads.always = f"its SQL has {found[0]}"
+        elif bare := moment & _BARE & {*re.findall(r"\w+", sql.lower())}:
+            reads.always = f"its SQL has {min(bare)}"
+        if not sql:
+            reads.always = "dbt kept no SQL of it"
+
+
+def _whatever_it_says(
+    node: Mapping[str, Any], after: set[str], written: list[str], settings: list[str]
+) -> str | None:
+    """Why a node runs in each build, whatever its SQL says. `settings` leaves out what the project
+    sets, which counts for all."""
+    kind, language = node["resource_type"], node.get("language")
+    if any(uid.startswith("source.") for uid in after):
+        return "it reads a source"
+    if kind == "snapshot" or language == "python":
+        return f"it is a {language} {kind}"
+    if found := _AS_IT_COMPILES.search("\n".join(written)):
+        return f"it asks for {found[0].strip('( ')} as it compiles"
+    if any("env_var" in text for text in settings):
+        return "a file or a macro that sets it up asks for the environment"
+    return None
+
+
+def _tails(name: str) -> set[str]:
+    """The names that dbt may ask for and find this macro: duckdb__f for f."""
+    parts = name.split("__")
+    return {"__".join(parts[at:]) for at in range(len(parts))}
+
+
+def _numbered(texts: list[str], found: re.Match[str]) -> str:
+    """A number in place of a text, and nothing in place of a comment. A quoted name may be that of
+    a file too."""
+    if found[0][0] == '"':
+        return " glob( " if re.search(r"[./*:]", found[0]) else " x "
+    if found[0][0] != "'":
+        return " "
+    texts.append(found[0][1:-1].replace("''", "'"))
+    return f"'{len(texts) - 1}'"
+
+
+@cache
+def _functions() -> tuple[frozenset[str], frozenset[str]]:
+    """The names of DuckDB's functions that depend on the moment or on chance, and of those that
+    read something."""
+    with duckdb.connect() as con:
+        rows = con.execute(
+            "SELECT lower(function_name), function_type, stability, macro_definition "
+            "FROM duckdb_functions() WHERE stability IS DISTINCT FROM 'CONSISTENT'"
+        ).fetchall()
+    moment = _BARE | {name for name, _, stable, _ in rows if stable and name not in _STEADY}
+    macros = [(name, {*re.findall(r"\w+", text.lower())}) for name, _, _, text in rows if text]
+    while more := {name for name, words in macros if words & moment} - moment:
+        moment |= more
+    tables = {name for name, kind, _, _ in rows if kind in ("table", "table_macro")}
+    return frozenset(moment), frozenset(tables - _OF_ARGUMENTS)
+
+
+def _variables(texts: Iterable[str]) -> set[str]:
+    found = (one for text in texts for one in _VARIABLE.finditer(text))
+    return {one[1] or one[2] or ANY for one in found}
+
+
+def _moved(before: Mapping[str, str], now: Mapping[str, str]) -> set[str]:
+    return {name for name in before.keys() | now.keys() if before.get(name) != now.get(name)}
+
+
+def _rests_on(
+    project: Path, code: Sequence[Path], environment: Mapping[str, str], also: str
+) -> dict[str, str]:
+    """What counts for every model: the versions, the files, and what dbt is told beside them."""
+    said = {
+        name: path.read_text(encoding="utf-8") if (path := project / name).is_file() else ""
+        for name in ("dbt_project.yml", "profiles.yml")
+    }
+    if not code and (found := _FROM_OUTSIDE.search(said["profiles.yml"])):
+        raise ValueError(f"profiles.yml has {found[0]} so say in `code` which files that means")
+    asked = {one[1] or one[2] or ANY for one in _ENVIRONMENT.finditer("".join(said.values()))}
+    told = {
+        name: value
+        for name, value in environment.items()
+        if name in asked or ANY in asked or name == "TZ" or name.startswith("DBT_")
+    }
+    folders = [project, *_beside(project), Path(covenant.__file__).parent, *code]
+    return {
+        **{name: _version(name) for name in VERSIONS},
+        "files": _hash([_held(folder) for folder in folders]),
+        "environment": _hash(told),
+        "also": also,
+    }
+
+
+def _beside(project: Path) -> list[Path]:
+    """The folders outside the project that dbt_project.yml names, such as `../macros`."""
+    said = yaml.safe_load((project / "dbt_project.yml").read_text(encoding="utf-8")) or {}
+    named = [v for k, v in said.items() if k.endswith("-paths") or k == "packages-install-path"]
+    folders = {project / n for v in named for n in ([v] if isinstance(v, str) else v or [])}
+    return sorted(f for f in folders if not f.resolve().is_relative_to(project.resolve()))
+
+
+def _held(at: Path) -> list[tuple[str, str]]:
+    """Every file under a folder, with its hash; links to folders count as what they lead to."""
+    if at.is_file():
+        return [(at.name, _file(at))]
+    found = []
+    for folder, below, files in os.walk(at, followlinks=True):
+        here = Path(folder).relative_to(at)
+        below[:] = [
+            n for n in below if n != "__pycache__" and (here / n).as_posix() not in _WRITTEN
+        ]
+        found += [
+            ((here / name).as_posix(), _file(Path(folder) / name))
+            for name in files
+            if not name.startswith(".")
+        ]
+    return sorted(found)
+
+
+@cache
+def _version(name: str) -> str:
+    return metadata.version(name)
+
+
+def _hash(value: Any) -> str:
+    said = json.dumps(value, sort_keys=True, default=str)
+    return hashlib.sha256(said.encode()).hexdigest()
+
+
+def _file(path: Path) -> str:
+    with path.open("rb") as handle:
+        return hashlib.file_digest(handle, "sha256").hexdigest()
+
+
+def _stamp(warehouse: Path) -> list[int]:
+    """Whether the file is the one a run left: nobody wrote in it, or put another in its place."""
+    held = warehouse.stat()
+    return [held.st_size, held.st_mtime_ns, warehouse.with_name(f"{warehouse.name}.wal").exists()]
