@@ -28,6 +28,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import jinja2
+import jinja2.sandbox
 
 from covenant import guard, stacked
 from covenant.column_types import canonical
@@ -42,6 +43,7 @@ _VARIABLE = "covenant_variable"
 _ARGUMENT = "argument_"  # what stands for an argument where the macro's text is judged
 _MARKS = re.compile(f"(?:{APART.pattern})|([()\\[\\]{{}},])", re.DOTALL)
 _BEFORE = len("select ")
+_REF = re.compile(r"\{\{ ref\('(\w+)'\) \}\}")
 
 
 @dataclass(frozen=True)
@@ -239,6 +241,19 @@ class Rules:
             else self.text(piece.name, [self.expanded(self._alone(a)) for a in piece.arguments])
             for piece in self._pieces(sql)
         )
+
+    def rendered(self, sql: str) -> str:
+        """A model as DuckDB gets it, with an empty value for each setting."""
+        if "{{" not in (sql := _REF.sub(r"\1", sql)):
+            return sql
+        env = self.writer.env if self.named else jinja2.sandbox.SandboxedEnvironment()
+        self.writer.asked = tuple(v for rule in self.named.values() for v in rule.variables)
+        try:
+            return env.from_string(sql).render(
+                var=str, covenant_setting=lambda _, name, kind: f"cast(null as {kind})"
+            )
+        finally:
+            self.writer.asked = ()
 
     def as_macros(self, sql: str) -> str:
         """The same with the names that the sql gate has for a call of a macro."""

@@ -106,6 +106,9 @@ What coffee-data-tracker needed to give up its own copies of builds, releases an
 - **`rules:`** in `covenant.yaml` names a macro of the project that contracts call, as in `normalise(producer)`. It may only
   compute from its arguments, whose types are checked. The same text by hand is refused, and another text works out again only
   the incremental tables that call it.
+- **Every column can be read by an `expression` below it and by `keep`**, `mapped` and `matching` too, which DuckDB refused
+  in the build. `covenant check` now has DuckDB read each model it writes, on empty tables, so what it would refuse is refused
+  there.
 - **An `expression` may use the element that `elements` gives, or its place**, as in `shares[place]`; it was refused before.
 - **An element that `elements` gives, or its place, is a key**: `via`, `joins` and `matching` may name it.
 - **`settings:`** in `covenant.yaml` declares a value that the project keeps as a dbt variable, and `$name` stands for it in a contract

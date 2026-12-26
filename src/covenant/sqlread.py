@@ -102,6 +102,11 @@ def _connection() -> duckdb.DuckDBPyConnection:
     return duckdb.connect(config={"enable_external_access": "false"})
 
 
+def cursor() -> duckdb.DuckDBPyConnection:
+    """One with tables of its own, on a database that reaches nothing."""
+    return _connection().cursor()
+
+
 def query_of(sql: str) -> list[tuple[Any, ...]]:
     """What DuckDB answers, of itself: there is no data here."""
     return _connection().execute(sql).fetchall()

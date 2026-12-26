@@ -116,6 +116,9 @@ Each word is the only way to say its thing. **What a row is**, on the table:
 | `previous`, `next`: `{column, per, by, steps}` | it is that column of the row before or after, among the rows with the same `per`, in the order of `by`. Rows that `filter` or `matching` leaves out are no neighbours |
 | `expression: <SQL>` | none of these says it |
 
+**A column may be read below**, by an `expression` or by `keep`, whichever word says what it holds, and is worked out once. A
+figure of a figure, or of a row before or after, is refused with the column to read in a model after.
+
 **Where a value stands**, in `default`, `mapped`, `ranking`, `at` or the `values` of a source, and in the SQL of an `expression` or a `filter`:
 
 | Word | Use it when |

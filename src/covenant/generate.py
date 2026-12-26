@@ -28,6 +28,7 @@ from covenant import (
     incremental_files,
     keep,
     quality,
+    readable,
     roads,
     rules,
     stacked,
@@ -48,6 +49,7 @@ from covenant.incremental import Incremental, incremental_of
 from covenant.joins import Joins, Resolver
 from covenant.layers import Medallion
 from covenant.project import Project
+from covenant.readable import Beside, Query, may_stop, selected
 from covenant.settings import asked_of_dbt
 from covenant.sqllayout import laid_out
 from covenant.sqltext import latest_row, literal, plain, quote
@@ -201,12 +203,16 @@ def raw_sources_yaml(tables: list[Table], every: set[str], steps: list[Increment
 # ---------------------------------------------------------------- model tables
 
 
-def _value(column: Column, source: Table, joins: Joins) -> str:
+def _value(column: Column, source: Table, joins: Joins, beside: Beside) -> str:
     if taken := column.custom("from"):
         return joins.take(str(taken), column.custom("via"))
     if given := column.custom("matching"):
+        if column.name in beside.read:
+            return joins.matches(given)
         return words.matches(given, joins.row, joins.resolver.model, 0)
     expression = words.value(column, source) or column.custom("expression")
+    if expression and may_stop(column) and column.name in beside.read:
+        return beside.take(column, expression)
     if expression:
         derived = joins.table.custom("derivedOutput")
         if derived and column.name not in joins.table.custom("grain") and (of := pooled(column)):
@@ -225,22 +231,32 @@ def model_sql(table: Table, resolver: Resolver) -> str:
         return "\n".join([HEADER.format(path=table.relative_path), *lines, ""])
     if table.stacked is not None:
         return "\n".join([HEADER.format(path=table.relative_path), *_stacked(table, resolver), ""])
+    return "\n".join([HEADER.format(path=table.relative_path), _checked(table, resolver), ""])
+
+
+def _checked(table: Table, resolver: Resolver) -> str:
+    query = _query(table, resolver)
+    unkept = _query(table, resolver, kept=False) if table.custom("keep") else query
+    readable.check(table, resolver.tables, query, unkept)
+    return query.sql(query.selects)
+
+
+def _query(table: Table, resolver: Resolver, kept: bool = True) -> Query:
+    one = incremental_of(table, resolver.tables)
     source = resolver.model(str(table.source))
     spread, spread_columns = words.elements(table, source)
     row = words.Row(source, table, spread_columns)
-    joins = Joins(row, table, resolver)
+    joins, beside = Joins(row, table, resolver), Beside(readable.read_again(table, source))
     selects = {}
     for column in table.columns:
         if column.name == table.fingerprint:
             selects[column.name] = f"given.{quote(column.name)}"
             continue
-        made = spread_columns.get(column.name) or _value(column, source, joins)
+        made = spread_columns.get(column.name) or _value(column, source, joins, beside)
         selects[column.name] = words.with_default(column, made, source, joins.take)
     lines = [
-        HEADER.format(path=table.relative_path),
-        "select",
-        _selected(selects),
         f"from {{{{ ref('{source.model_name}') }}}} AS src",
+        *beside.sql(),
         *joins.sql(spread),
     ]
     if one is not None:
@@ -248,26 +264,18 @@ def model_sql(table: Table, resolver: Resolver) -> str:
         lines.append(
             f"inner join {{{{ ref('{one.name}{incremental.PENDING}') }}}} as given on {same}"
         )
-    kept = keep.conditions(table, source, selects)
+    asked = keep.conditions(table, source, selects if kept else None)
     filtered = table.project.rules.asked_of_dbt(str(table.custom("filter") or ""))
     matching = table.custom("matching")
-    if conditions := words.conditions(filtered, matching, row, resolver.model, more=kept["where"]):
+    if conditions := words.conditions(filtered, matching, row, resolver.model, more=asked["where"]):
         lines.append(f"where {' and '.join(conditions)}")
-    return "\n".join([*lines, *_rows(table, source, selects, kept), ""])
-
-
-def _selected(columns: dict[str, str]) -> str:
-    """Each column under its name, unless it has that name where it stands."""
-    return ",\n".join(
-        f"  {made}" if made == f"given.{quote(name)}" else f"  {made} AS {quote(name)}"
-        for name, made in columns.items()
-    )
+    return Query(selects, [*lines, *_rows(table, source, selects, asked)])
 
 
 def _stacked(table: Table, resolver: Resolver) -> list[str]:
     """The rows of several models, one below the other."""
     parts = [
-        f"select\n{_selected(part.columns)}\nfrom {{{{ ref('{part.source.model_name}') }}}} AS src"
+        f"select\n{selected(part.columns)}\nfrom {{{{ ref('{part.source.model_name}') }}}} AS src"
         + (f"\nwhere {' and '.join(part.conditions)}" if part.conditions else "")
         for part in stacked.parts(table, resolver.model)
     ]

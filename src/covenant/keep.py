@@ -81,11 +81,13 @@ def _condition(column: Column, source: Table, made: str) -> str:
     return made
 
 
-def conditions(table: Table, source: Table, selects: Mapping[str, str]) -> dict[str, list[str]]:
+def conditions(
+    table: Table, source: Table, selects: Mapping[str, str] | None
+) -> dict[str, list[str]]:
     """The conditions that `keep` asks of a row, by the clause they stand in. `selects` has the SQL
-    of each column."""
+    of each column, or is None for the rows before."""
     found: dict[str, list[str]] = {"where": [], "having": [], "qualify": []}
-    if table.custom("keep") is not None:
+    if table.custom("keep") is not None and selects is not None:
         usual = "having" if table.custom("grain") else "where"
         found["qualify" if _looks_along(table) else usual] = [
             ("" if holds else "not ") + _condition(column, source, selects[column.name])

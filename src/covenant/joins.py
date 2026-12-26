@@ -133,6 +133,7 @@ class _Join:
     empty: frozenset[str]  # the parts of the model's key that may be empty, which is a value too
     last: str | None = None  # how the last pair of an ASOF join compares, its date
     columns: list[str] = field(default_factory=list)
+    there: str = ""  # where all that is asked is whether there is such a row: "one" or "several"
 
     def hidden(self, column: str) -> str:
         """The column's name inside the join, where it can clash with nothing."""
@@ -147,7 +148,9 @@ class _Join:
         keys = [
             f"{quote(right)} AS {quote(f'__key{i}')}" for i, (_, right) in enumerate(self.pairs, 1)
         ]
-        read = ", ".join(keys + [f"{quote(c)} AS {quote(self.hidden(c))}" for c in self.columns])
+        taken = [f"{quote(c)} AS {quote(self.hidden(c))}" for c in self.columns]
+        taken += [f"true AS {quote(self.hidden('there'))}"] if self.there else []
+        read = ("distinct " if self.there == "several" else "") + ", ".join(keys + taken)
         compared = [
             " is not distinct from " if right in self.empty else " = " for _, right in self.pairs
         ]
@@ -180,6 +183,7 @@ class Joins:
         self.asof = table.custom("asofJoin") or {}
         self.named = {name: self._named(name, one) for name, one in given(table).items()}
         self.made: dict[tuple[str, str | None], _Join] = {}
+        self.matched: list[_Join] = []
         self._check_names()
 
     def take(self, reference: str, via: str | None) -> str:
@@ -192,8 +196,28 @@ class Joins:
             self.made[model, via] = self._join(model, target, via)
         return self.made[model, via].take(column)
 
+    def matches(self, given: Mapping[str, Any]) -> str:
+        """Whether a row of another model has the same values, where that is read again: DuckDB
+        reads no `exists` by its name, and works out twice what is written twice."""
+        words.matches(given, self.row, self.resolver.model, 0)  # which says what is wrong with it
+        target = self.resolver.model(given["model"])
+        pairs = [
+            (self.row.value(own)[1], target.column(theirs).name)
+            for own, theirs in given["on"].items()
+        ]
+        empty = frozenset(c.name for c in target.columns if c.may_be_empty)
+        alias, named = self._alias(), {theirs for _, theirs in pairs}
+        sure = bool(target.key) and target.severity("primaryKey") == "error"
+        there = "one" if sure and named >= {c.name for c in target.key} else "several"
+        join = _Join(alias, target.model_name, "left join", pairs, empty, there=there)
+        self.matched.append(join)
+        return f"{alias}.{quote(join.hidden('there'))} is not null"
+
+    def _alias(self) -> str:
+        return f"j{len(self.made) + len(self.matched) + 1}"
+
     def _join(self, model: str, target: Table, via: str | None) -> _Join:
-        alias = f"j{len(self.made) + 1}"
+        alias = self._alias()
         empty = frozenset(c.name for c in target.key if c.may_be_empty)
         if named := self.named.get(model):
             return _Join(alias, target.model_name, "left join", named.pairs, empty)
@@ -238,7 +262,7 @@ class Joins:
             raise ContractError(f"{self.table.id}: no column is taken from the asofJoin's model")
         if idle := [name for name in self.named if name not in used]:
             raise ContractError(f"joins: no column is taken from {idle[0]}; take it out")
-        joins = [*self.made.values()]
+        joins = [*self.made.values(), *self.matched]
         return [
             *(join.sql() for join in joins if not join.takes_an_element),
             *elements,

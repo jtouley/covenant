@@ -4,6 +4,7 @@ WORKS is the table: a word that is not beside another there is refused with it. 
 of a source of several, `joins` a named join, and `element` one that is a key.
 """
 
+import duckdb
 import jinja2
 import pytest
 from builds import HEADER, ask, land, row, served
@@ -12,6 +13,8 @@ from incremental_shop import ANY, KEY, MARK, SALES, contract
 from models import ROWS, run, table
 
 from covenant.build.run import build
+from covenant.lint import sql as gate
+from covenant.sqlrules import Judge
 
 NEW = ("keep", "part", "joins", "element", "rule")
 BESIDE = ("grain", "latest", "history", "incremental", "asofJoin", "elements", "matching",
@@ -258,3 +261,151 @@ def test_a_build_that_goes_on_keeps_and_drops_rows_as_one_in_full(shop) -> None:
     assert manifest.carried["int_open"]["from"] == before
     assert held() == ask(shop, in_full)
     assert [order for order, *_ in held()] == ["O1", "O2", "O5"]
+
+
+# ---------------------------------------------------- what stands below reads what stands above
+
+FLAGS = {
+    "int_open": "('a', true), ('b', false)) t(shop, is_open)",
+    "int_flags": "('a', date '2026-01-02', true), ('b', date '2026-01-05', null)) "
+    "t(shop, day, is_on)",
+}
+OPENED = {"joins": {"opened": {"model": "int_open", "on": {"shop": "shop"}}}}
+NEXT_FLAG = {"model": "int_flags", "equal": ["shop"], "on_or_after": "day", "key": "day"}
+IN_A_LIST = {"note": (TEXT, {"to": "int_tastes.word"})}
+BY_CUP = {"column": "is_hot", "by": ["cup"]}
+# A true or false column of each word: what it says, the properties and columns that go with it.
+EACH: dict[str, tuple[dict, dict, dict]] = {
+    "sourceField": ({"sourceField": "is_hot"}, {}, {}),
+    "default": ({"sourceField": "is_hot", "default": False}, {}, {}),
+    "setting": ({"sourceField": "is_hot", "default": "$is_usual"}, {}, {}),
+    "joins": ({"from": "opened.is_open"}, OPENED, {}),
+    "asofJoin": ({"from": "int_flags.is_on"}, {"asofJoin": NEXT_FLAG}, {}),
+    "element": ({"from": "int_tastes.is_sharp", "via": "note"}, {"elements": SPREAD}, IN_A_LIST),
+    "previous": ({"previous": BY_CUP}, {}, {}),
+    "next": ({"next": BY_CUP, "default": True}, {}, {}),
+    "window": ({"expression": "row_number() over (order by src.cup desc) > 1"}, {}, {}),
+    "expression": ({"expression": "cup > 1 and not contains(shop, 'b')"}, {}, {}),
+    "rule": ({"expression": "louder(shop) = 'A!'"}, {}, {}),
+    "mapped": ({"sourceField": "shop", "mapped": {"map": {"a": True, "b": False}}}, {}, {}),
+    "mapped or default": (
+        {"sourceField": "grade", "default": "$is_usual",
+         "mapped": {"map": {"good": True, "best": True, "bad": False}}}, {}, {}),
+    "otherwise": (
+        {"sourceField": "shop", "mapped": {"map": {"a": True}, "otherwise": None}}, {}, {}),
+    "matching": ({"matching": {"model": "int_days", "on": {"day": "day"}}}, {}, {}),
+    "matching some": ({"matching": {"model": "int_flags", "on": {"is_hot": "is_on"}}}, {}, {}),
+    "matching an element": (
+        {"matching": {"model": "int_tastes", "on": {"note": "word"}}}, {"elements": SPREAD},
+        IN_A_LIST),
+    "measure": ({"measure": {"any": "is_hot"}}, {"grain": ["shop"]}, {}),
+    "group": ({"expression": "count(*) > 1"}, {"grain": ["shop"]}, {}),
+}  # fmt: skip
+# What reads it, and the same over the rows without it.
+READERS = {
+    "expression": ({"said": (TEXT, {"expression": "concat(it, '!')"})}, {}, "concat(it, '!')", ""),
+    "twice": (
+        {"said": (TEXT, {"expression": "concat(it, '!')"}),
+         "again": (TEXT, {"expression": "coalesce(said, '') || cast(it is null as varchar)"})},
+        {}, "concat(it, '!'), concat(it, '!') || cast(it is null as varchar)", ""),
+    "keep": ({}, {"keep": ["it"]}, "", "it"),
+    "keep not": ({}, {"keep": ["not it"]}, "", "not it"),
+    "rule": (
+        {"loud": (TEXT, {"expression": "louder(cast(it as varchar))"})}, {},
+        "upper(cast(it as varchar)) || '!'", ""),
+}  # fmt: skip
+
+
+@pytest.fixture
+def shop_of_flags(shop_of_all):
+    shop = shop_of_all
+    table(shop, "int_open", {"shop": "VARCHAR!", "is_open": "BOOLEAN"})
+    table(shop, "int_flags", {"shop": "VARCHAR!", "day": "DATE!", "is_on": "BOOLEAN"})
+    settings = {"is_usual": {"type": "BOOLEAN"}, "usual": {"type": "VARCHAR"}}
+    return shop.edit("covenant.yaml", lambda d: d.update(settings=settings))
+
+
+def of_flags(shop, word: str, columns: dict, properties: dict) -> list[tuple]:
+    """The rows of a table with a column `it` of that word, and what is given besides."""
+    said, more, beside = EACH[word]
+    key = {"shop": "VARCHAR!"} if "grain" in more else {"cup": "INTEGER"}
+    placed = {"place": "INTEGER"} if beside else {}
+    fields = key | placed | beside | {"it": ("BOOLEAN", said)} | columns
+    table(shop, "int_made", fields, source="int_cups", **more, **properties)
+    named = {"louder": RULE} if "louder" in str(fields) else {}
+    shop.edit("covenant.yaml", lambda d: d.update(rules=named))
+    sql = shop.generate()["models/intermediate/int_made.sql"]
+    env = sql.replace('covenant_setting(var("is_usual"), "is_usual", "BOOLEAN")', "'true'")
+    return sorted(run(written(shop, env), ROWS | MORE | FLAGS), key=str)
+
+
+@pytest.mark.parametrize("reader", READERS)
+@pytest.mark.parametrize("word", EACH)
+def test_a_column_of_each_word_is_read_below(shop_of_flags, word, reader) -> None:
+    shop, (columns, properties, computed, held) = shop_of_flags, READERS[reader]
+    if word == "sourceField" and reader.startswith("keep"):
+        with pytest.raises(ValueError, match="keep is for columns that this table works out"):
+            of_flags(shop, word, columns, properties)
+        return
+    plain = of_flags(shop, word, {}, {})
+    assert len({row[-1] for row in plain}) > 1
+    names = [f"c{at}" for at in range(len(plain[0]) - 1)]
+    con = duckdb.connect()
+    con.execute(f"create table t ({', '.join([*(f'{n} varchar' for n in names), 'it boolean'])})")
+    con.executemany(f"insert into t values ({', '.join('?' * len(plain[0]))})", plain)
+    wanted = con.execute(
+        f"select it{', ' * bool(computed)}{computed} from t{' where ' * bool(held)}{held}"
+    ).fetchall()
+    found = [row[len(names) :] for row in of_flags(shop, word, columns, properties)]
+    assert (found or reader == "keep not") and sorted(found, key=str) == sorted(wanted, key=str)
+
+
+def test_a_column_that_is_read_below_has_the_name_of_one_of_the_source(shop_of_flags) -> None:
+    """The name is the source's there, and `keep` means the table's own."""
+    shop = shop_of_flags
+    fields = {"cup": "INTEGER!", "is_hot": ("BOOLEAN", EACH["mapped"][0]),
+              "is_big": ("BOOLEAN", EACH["matching"][0])}  # fmt: skip
+    table(shop, "int_made", fields, source="int_cups", keep=["is_hot", "not is_big"])
+    sql = shop.generate()["models/intermediate/int_made.sql"]
+    assert sorted(run(sql, ROWS | MORE)) == [(1, True, False), (2, True, False), (3, True, False)]
+
+
+def test_what_is_worked_out_beside_the_row_passes_the_sql_gate(shop_of_flags) -> None:
+    shop, columns = shop_of_flags, {}
+    for at, word in enumerate(("mapped", "mapped or default", "matching", "matching some"), 1):
+        columns[f"is_{at}"] = ("BOOLEAN", EACH[word][0])
+    said = (TEXT, {"expression": "concat(is_1, is_2, is_3, is_4)"})
+    table(shop, "int_made", {"cup": "INTEGER!", **columns, "said": said}, source="int_cups")
+    written = shop.generate()["models/intermediate/int_made.sql"]
+    assert written.count("cross join (") == 1 and written.count("select distinct") == 2
+    path = "transform/models/intermediate/int_made.sql"
+    shop.write(path, written)
+    judge = Judge(shop.project)
+    assert not judge.unread
+    assert not [f.text for f in judge.findings() if f.model == "int_made"]
+    assert not gate._lint(shop.root, "intermediate/int_made.sql")
+
+
+@pytest.mark.parametrize(
+    ("properties", "columns", "why"),
+    [
+        (
+            {},
+            {"before": ("BOOLEAN", {"previous": BY_CUP}),
+             "seen": ("BOOLEAN", {"expression": "bool_or(before) over (order by src.cup)"})},
+            r"seen: DuckDB .*window function calls cannot be nested\). Read before in a",
+        ),
+        (
+            {"grain": ["shop"]},
+            {"most": ("INTEGER", {"measure": {"max": "cup"}}),
+             "seen": ("INTEGER", {"expression": "sum(most)"})},
+            r"seen: DuckDB .*aggregate function calls cannot be nested\). Read most in a",
+        ),
+    ],
+)  # fmt: skip
+def test_what_cannot_be_read_below_is_refused(shop_of_flags, properties, columns, why) -> None:
+    key = {"shop": "VARCHAR!"} if properties else {"cup": "INTEGER!"}
+    table(shop_of_flags, "int_made", key | columns, source="int_cups", **properties)
+    with pytest.raises(ValueError, match=why) as refused:
+        shop_of_flags.generate()
+    assert "contracts/models/int_made.odcs.yaml, int_made: " in str(refused.value)
