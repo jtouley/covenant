@@ -60,6 +60,37 @@ def test_a_setting_stands_in_sql_and_wherever_a_value_does(kept) -> None:
     assert rows(kept, fields, {"share": "0.25"}, grain=["shop"]) == [("a", 2.25), ("b", 5)]
 
 
+BY_PATH = {"is_dear": ("BOOLEAN", {"expression": "price >= $dear_from"})}
+
+
+@pytest.mark.parametrize(
+    ("fields", "customs"),
+    [
+        (BY_PATH, {}),
+        (BY_PATH, {"keep": ["is_dear"]}),
+        ({"loud": ("VARCHAR", {"expression": "louder(cast($dear_from as varchar))"})}, {}),
+        ({"price": ("DECIMAL(9, 2)", {"sourceField": "grade", "mapped": {
+            "map": {"bad": "$dear_from"}}}),
+          "said": ("VARCHAR", {"expression": "concat(src.cup, price)"})}, {}),
+        ({"price": "DECIMAL(9, 2)"}, {"source": [
+            {"model": "int_cups", "filter": "price < $dear_from"},
+            {"model": "int_cups", "filter": "price > $dear_from",
+             "values": {"price": "$dear_from"}}]}),
+    ],
+)  # fmt: skip
+def test_a_setting_inside_a_variable_stands_wherever_one_does(kept, fields, customs) -> None:
+    if "loud" in fields:
+        kept.write(
+            "transform/macros/louder.sql", "{% macro louder(x) %}upper({{ x }}){% endmacro %}"
+        )
+        rule = {"arguments": ["VARCHAR"], "returns": "VARCHAR", "macro": "louder",
+                "description": "a name, but louder"}  # fmt: skip
+        kept.edit("covenant.yaml", lambda d: d.update(rules={"louder": rule}))
+    table(kept, "int_made", {"cup": "INTEGER", **fields}, **({"source": "int_cups"} | customs))
+    sql = kept.generate()["models/intermediate/int_made.sql"]
+    assert 'covenant_setting(var("limits")["dear_from"], "dear_from", "DECIMAL(9,2)")' in sql
+
+
 @pytest.mark.parametrize(
     "text",
     ["grade = '$usual off'", "regexp_matches(grade, 'foo$as_of|x$')", "cup > 0 /* $usual */"],
