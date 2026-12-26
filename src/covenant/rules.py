@@ -260,8 +260,10 @@ class Rules:
 
             return env.from_string(sql).render(
                 var=lambda _: jinja2.ChainableUndefined(),  # `var("a")["b"]` asks inside one
+                covenant_build_id=lambda: "cast(null as varchar)",
                 covenant_setting=setting,
                 covenant_setting_list=setting,
+                covenant_setting_or_null=setting,
             )
         finally:
             self.writer.asked = ()

@@ -67,7 +67,8 @@ with the reason: `{property: expectedToChange, value: "one more each week it is 
 out when it counts changed rows, and `covenant diff` names it. In the build that brings the property the column still counts,
 so no edit excuses the change it arrives with. A key can't have it. Rollbacks go by the other columns too.
 
-A model of your own SQL can write into its rows which build made them: `'{{ env_var("COVENANT_BUILD_ID", "") }}' as build_id`.
+A contract with a `source` writes into its rows which build made them by [`$build_id`](contracts.md#settings), and that column never
+counts. A model of your own SQL can do so too: `'{{ env_var("COVENANT_BUILD_ID", "") }}' as build_id`.
 Give that column `expectedToChange` as well, since every build has another id. The variable is no part of the id, and it is
 empty where dbt runs for no build.
 

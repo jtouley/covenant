@@ -84,10 +84,16 @@ def check_names(table: Table, source: Table) -> None:
     theirs = {c.name.lower() for c in source.columns}
     anew = {c.name.lower(): c.name for c in table.columns if c.name.lower() in theirs}
     anew = {name: own for name, own in anew.items() if not _is_the_same(table.column(own))}
+    built = {c.name.lower(): c.name for c in (*source.columns, *table.columns) if c.is_of_the_build}
     for column in table.columns:
         text = column.custom("expression")
-        if not text or not anew:
+        if not text or not (anew or built):
             continue
+        if named := set(_bare(parsed(f"select {text}"), False, frozenset())) & {*built}:
+            raise ContractError(
+                f"{column.name} reads {built[min(named)]}, the id of the build, which is another "
+                "in each: nothing is worked out of it"
+            )
         grouped = table.custom("grain") is not None
         read = set(_bare(parsed(f"select {text}"), grouped, frozenset()))
         if both := [own for name, own in anew.items() if name in read and own != column.name]:

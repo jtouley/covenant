@@ -173,6 +173,12 @@ settings:
   again, and one that does not name it keeps its rows.
 - **It is one value, or a list of some**, as in `not list_contains($too_common, word)`. A list whose values have more to them than
   themselves is a table of its own, which a contract joins or matches.
+- **What only some builds are given**, such as the day of a weekly run, says `may_be_empty: true`. Where `vars:` has it as null or
+  `""`, it is a null; else a build stops there.
+- **`$build_id` is the build's own**, and needs no declaring: a `VARCHAR` column with `{property: expression, value: $build_id}` says
+  which build made its row, and is empty where dbt runs for no build. It is another one each time, so
+  [no comparison of two builds](builds.md) counts the column, no table that keeps its rows may hold it, and nothing is worked
+  out of it. A table that reads this one says it too.
 - **A quality rule names none, and neither does the `filter` of a `history`.** Both are refused. For a rule, compare with the setting
   in the `expression` of a true or false column, and have the rule judge that column. For a history, put the condition in the
   `filter` of a model that reads it.

@@ -13,7 +13,15 @@ KEPT = ("last", "first", "min", "max")  # the figures that are one of the column
 
 
 def check(table: Table, resolver: Resolver) -> None:
-    held = _of_parts(table, resolver) if table.stacked is not None else _of_one(table, resolver)
+    held = list(
+        _of_parts(table, resolver) if table.stacked is not None else _of_one(table, resolver)
+    )
+    if built := [(c, of, whose) for c, of, whose, _ in held if of.is_of_the_build]:
+        column, of, whose = built[0]
+        raise ContractError(
+            f"{column.name} takes {whose}.{of.name}, which is the id of the build. Say it here "
+            "too: {property: expression, value: $build_id}"
+        )
     if said := [_refusal(table, *one) for one in held if not carries(one[1].kind, one[0].kind)]:
         raise ContractError("; ".join(said))
 

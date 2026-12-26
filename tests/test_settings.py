@@ -1,5 +1,7 @@
 """A value of the project's own that a contract names, such as a tolerance or the day of a build."""
 
+import datetime as dt
+
 import pytest
 from builds import ask, land
 from conftest import Shop, custom
@@ -69,9 +71,9 @@ BY_PATH = {"is_dear": ("BOOLEAN", {"expression": "price >= $dear_from"})}
         (BY_PATH, {}),
         (BY_PATH, {"keep": ["is_dear"]}),
         ({"loud": ("VARCHAR", {"expression": "louder(cast($dear_from as varchar))"})}, {}),
-        ({"price": ("DECIMAL(9, 2)", {"sourceField": "grade", "mapped": {
+        ({"cost": ("DECIMAL(9, 2)", {"sourceField": "grade", "mapped": {
             "map": {"bad": "$dear_from"}}}),
-          "said": ("VARCHAR", {"expression": "concat(src.cup, price)"})}, {}),
+          "said": ("VARCHAR", {"expression": "concat(cup, cost)"})}, {}),
         ({"price": "DECIMAL(9, 2)"}, {"source": [
             {"model": "int_cups", "filter": "price < $dear_from"},
             {"model": "int_cups", "filter": "price > $dear_from",
@@ -244,3 +246,24 @@ def test_a_list_is_a_setting_that_sql_a_rule_and_a_default_take(shop, capfd) -> 
 
 def test_the_macro_of_lists_is_written_where_a_setting_is_one(kept) -> None:
     assert not [name for name in kept.generate() if "setting_list" in name]
+
+
+def test_a_setting_that_only_some_builds_are_given_is_null_in_the_others(shop, capfd) -> None:
+    run_of = {"type": "DATE", "var": "as_of_run", "may_be_empty": True}
+    shop.edit("covenant.yaml", lambda d: d.update(settings={"run_of": run_of}))
+    path = "contracts/models/int_runs.odcs.yaml"
+    fields = ["order_id VARCHAR*", "run_of DATE"]
+    shop.write(path, contract("int_runs", fields, ("source", "int_orders")))
+    shop.edit(path, lambda d: custom(d["schema"][0]["properties"][1], "expression", "$run_of"))
+    shop.sync()
+    land(shop, shop.sample)
+    for value, held in (("", None), (None, None), ("2026-02-03", dt.date(2026, 2, 3))):
+        shop.edit("transform/dbt_project.yml", lambda d, v=value: d.update(vars={"as_of_run": v}))
+        build(shop.project)
+        assert ask(shop, "select distinct run_of from intermediate.int_runs") == [(held,)]
+    shop.edit("covenant.yaml", lambda d: d["settings"]["run_of"].pop("may_be_empty")).sync()
+    shop.edit("transform/dbt_project.yml", lambda d: d.update(vars={"as_of_run": None}))
+    capfd.readouterr()
+    with pytest.raises(BuildFailed):
+        build(shop.project)
+    assert "needs one value" in "".join(capfd.readouterr())

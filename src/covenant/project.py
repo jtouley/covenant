@@ -364,6 +364,8 @@ class Setting(Strict):
     type: str
     # The variable, if it has another name; `pages.may_differ` is a value inside one.
     var: str | None = Field(default=None, pattern=r"^[A-Za-z_]\w*(\.\w+)*$")
+    # Whether an empty one, null or '', is a null and no fault: what only some builds are given.
+    may_be_empty: bool = False
 
     @field_validator("type")
     @classmethod
@@ -479,6 +481,13 @@ class Config(Strict):
     sql: SqlRules = SqlRules()
     settings: dict[Annotated[str, Field(pattern=r"^[A-Za-z_]\w*$")], Setting] = {}
     rules: dict[Annotated[str, Field(pattern=NAME)], NamedRule] = {}
+
+    @field_validator("settings")
+    @classmethod
+    def leaves_the_build_its_name(cls, given: dict[str, Setting]) -> dict[str, Setting]:
+        if "build_id" in given:
+            raise ValueError("$build_id is covenant's own, the id of the build; rename yours")
+        return given
 
     @model_validator(mode="after")
     def layers_named(self) -> "Config":

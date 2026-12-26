@@ -51,7 +51,7 @@ from covenant.history_steps import history_sql
 from covenant.incremental import Incremental, incremental_of
 from covenant.joins import Joins, Resolver
 from covenant.layers import Medallion
-from covenant.project import Project
+from covenant.project import Project, Setting
 from covenant.readable import Beside, Query, may_stop, selected
 from covenant.settings import asked_of_dbt
 from covenant.sqllayout import laid_out
@@ -499,7 +499,11 @@ def schema_yaml(table: Table, resolver: Resolver) -> str:
 
 
 def macro_files(
-    lake: bool, empty_parts: bool = False, steps: bool = False, settings: Collection[str] = ()
+    lake: bool,
+    empty_parts: bool = False,
+    steps: bool = False,
+    settings: Collection[Setting] = (),
+    of_the_build: bool = False,
 ) -> dict[str, str]:
     """The macros and generic tests the generated files call, for macros/covenant/."""
     mark = "{# " + MARK + ": copied from the package. Do not edit. #}\n"
@@ -510,8 +514,12 @@ def macro_files(
         del texts["incremental"]
     if not settings:
         del texts["setting"]
-    if not any(kind.endswith("[]") for kind in settings):
+    if not any(one.type.endswith("[]") for one in settings):
         del texts["setting_list"]
+    if not any(one.may_be_empty for one in settings):
+        del texts["setting_or_null"]
+    if not of_the_build:
+        del texts["build_id"]
     if empty_parts:  # the test of the same name that takes may_be_empty stands in for this one
         texts["generic_tests"] = _KEY_TEST.sub("", texts["generic_tests"])
     else:
@@ -576,8 +584,9 @@ def generate(project: Project, tables: Tables) -> dict[str, str]:
         files[f"models/{project.config.raw.dir}/_raw_sources.yml"] = listed
     if project.config.views:
         files |= views.files(project, tables)
-    parts, kinds = _empty_parts(project, files), [s.type for s in project.config.settings.values()]
-    return macro_files(bool(read), parts, bool(steps), kinds) | {
+    parts, settings = _empty_parts(project, files), project.config.settings.values()
+    of_the_build = any(column.is_of_the_build for t in tables.values() for column in t.columns)
+    return macro_files(bool(read), parts, bool(steps), settings, of_the_build) | {
         path: laid_out(text) if path.endswith(".sql") else text for path, text in files.items()
     }
 

@@ -195,7 +195,7 @@ REFUSED = {
     frozenset({"element", "history"}): "elements: history decides the rows; use two models",
     frozenset({"rule", "history"}): "loud: history takes its source's columns as is",
     frozenset({"part", "history"}): "history: " + ONLY_ROWS,
-    frozenset({"joins", "grain"}): "joins and grain: a row is joined before rows are grouped",
+    frozenset({"joins", "grain"}): "a row is joined before rows are grouped",
     frozenset({"element", "grain"}): "elements and grain|elements.*grain",
     frozenset({"element", "latest"}): "elements and latest|elements.*latest",
     frozenset({"element", "incremental"}): "elements.*latest|elements",
