@@ -297,3 +297,6 @@ remote:
 
 Another store is a class of your own with eight short methods ([`remote.py`](../src/covenant/lake/remote.py)), named as
 `store: package.module:Class`.
+
+Where the lake is a folder, such as a mounted disk or a copy to work on, subclass `covenant.lake.folder.Folder` and say in
+`home(dataset)` where each dataset is. Push, pull and exports then work there as they do at Hugging Face.

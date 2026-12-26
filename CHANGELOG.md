@@ -23,6 +23,7 @@ What coffee-data-tracker needed to give up its own copies of builds, releases an
   DuckLake's and Delta's change feeds ([#26](https://github.com/jtouley/covenant/issues/26)).
 - **Drafts**: `covenant build --draft WHY` serves nothing, and `covenant serve BUILD --reason WHY` does so later, on this
   machine or, after a push, on another. So can a build that was held.
+- **A folder as the store** (`covenant.lake.folder`), for a mounted disk or a copy to work on.
 - **`covenant.build.part.run`** runs a few models and tests over files that are not in the lake yet, for a check of your own.
 - **`exports:`** writes files for your own readers, in the same commit as `LATEST`.
 - **`COVENANT_BUILD_ID`** is in dbt's environment, so that a model can write into its rows which build made them.
