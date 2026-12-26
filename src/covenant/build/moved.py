@@ -1,5 +1,6 @@
 """The rows that were added, removed or changed between two builds, one line for each, as a change
-feed gives them.
+feed gives them: with the names that DuckLake's table_changes and Delta's change feed use, so what
+reads this list could read theirs.
 
 BigQuery's CHANGES and DuckLake's table_changes read this from a log that the table keeps, which
 knows an update only where one was written as such: after a table was replaced, as every build here
@@ -18,8 +19,12 @@ import duckdb
 from covenant.build.rows import EXACT, LOOSE, columns_of, differs, side_by_side
 from covenant.sqltext import literal, quote
 
-# The first column of the list. A contract can't declare it.
-CHANGE = "_change"
+# The first column of the list, as Delta and BigQuery name it. A contract can't declare it.
+CHANGE = "_change_type"
+INSERT, DELETE = "insert", "delete"
+BEFORE, AFTER = "update_preimage", "update_postimage"
+# As a person is told.
+SAID = {DELETE: "removed", AFTER: "changed", INSERT: "added"}
 SHOWN = 20
 
 
@@ -33,8 +38,8 @@ def write(
     apart: Collection[str] = (),
     memory_limit: str = "6GB",
 ) -> None:
-    """Write the list of one table as Parquet, by its key. A row that changed is two: `before` and
-    `after`. `apart` are the columns that move with every build: shown, and not compared."""
+    """Write the list of one table as Parquet, by its key. A row that changed is two: as it was and
+    as it is. `apart` are the columns that move with every build: shown, and not compared."""
     with side_by_side(old, new, target.parent, memory_limit) as con:
         was, now = (columns_of(con, side, table) for side in ("a_db", "b_db"))
         for build, held in (("older", was), ("newer", now)):
@@ -64,12 +69,12 @@ def write(
         same_key = " AND ".join(f"a.{quote(c)} IS NOT DISTINCT FROM b.{quote(c)}" for c in key)
         changed = " OR ".join([f"a.{EXACT} <> b.{EXACT}", *map(differs, loose)])
         parts = (
-            f"SELECT 'removed' AS {CHANGE}, a.* FROM {a} a ANTI JOIN {b} b ON {same_key}",
-            f"SELECT 'before' AS {CHANGE}, a.* FROM {a} a SEMI JOIN {b} b "
+            f"SELECT '{DELETE}' AS {CHANGE}, a.* FROM {a} a ANTI JOIN {b} b ON {same_key}",
+            f"SELECT '{BEFORE}' AS {CHANGE}, a.* FROM {a} a SEMI JOIN {b} b "
             f"ON {same_key} AND ({changed})",
-            f"SELECT 'after' AS {CHANGE}, b.* FROM {b} b SEMI JOIN {a} a "
+            f"SELECT '{AFTER}' AS {CHANGE}, b.* FROM {b} b SEMI JOIN {a} a "
             f"ON {same_key} AND ({changed})",
-            f"SELECT 'added' AS {CHANGE}, b.* FROM {b} b ANTI JOIN {a} a ON {same_key}",
+            f"SELECT '{INSERT}' AS {CHANGE}, b.* FROM {b} b ANTI JOIN {a} a ON {same_key}",
         )
         by = ", ".join([*map(quote, key), f"{CHANGE} DESC"])
         con.execute(
@@ -84,7 +89,7 @@ def describe(path: Path, key: list[str], limit: int = SHOWN) -> Iterator[str]:
         listed = f"read_parquet({literal(str(path))})"
         counted = f"SELECT {CHANGE}, count(*) FROM {listed} GROUP BY ALL"
         found = dict(con.execute(counted).fetchall())
-        counts = [found.get(change, 0) for change in ("removed", "after", "added")]
+        counts = [found.get(change, 0) for change in (DELETE, AFTER, INSERT)]
         yield "{:,} removed, {:,} changed, {:,} added".format(*counts)
         rows = con.execute(f"FROM {listed} LIMIT {2 * limit}")
         names = [column[0] for column in rows.description or ()]
@@ -95,14 +100,13 @@ def describe(path: Path, key: list[str], limit: int = SHOWN) -> Iterator[str]:
         if shown == limit:
             break
         change = row.pop(CHANGE)
-        if change == "before":
+        if change == BEFORE:
             before = row
             continue
         shown += 1
         which = ", ".join(f"{c}={row[c]}" for c in key)
-        moved = [c for c in row if change == "after" and c not in key and row[c] != before[c]]
+        moved = [c for c in row if change == AFTER and c not in key and row[c] != before[c]]
         values = "; ".join(f"{c}: {before[c]} -> {row[c]}" for c in moved)
-        what = "changed" if change == "after" else change
-        yield f"  {what} {which}{f': {values}' if values else ''}"
+        yield f"  {SAID[change]} {which}{f': {values}' if values else ''}"
     if (left := sum(counts) - shown) > 0:
         yield f"  and {left:,} more: --out FILE.parquet writes them all"

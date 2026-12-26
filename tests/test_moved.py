@@ -36,12 +36,12 @@ def test_each_row_is_listed_as_what_happened_to_it(tmp_path) -> None:
     old = values("(1, 'a', 1.5::DOUBLE)", "(2, 'b', 2.5)", "(3, 'c', 3.5)", "(NULL, 'd', 0)")
     new = values("(1, 'a', 1.5::DOUBLE)", "(2, 'B', 2.5)", "(4, 'e', 4.5)", "(NULL, 'd', 1)")
     assert listed(tmp_path, old, new) == [
-        ("before", 2, "b", 2.5),
-        ("after", 2, "B", 2.5),
-        ("removed", 3, "c", 3.5),
-        ("added", 4, "e", 4.5),
-        ("before", None, "d", 0.0),
-        ("after", None, "d", 1.0),
+        ("update_preimage", 2, "b", 2.5),
+        ("update_postimage", 2, "B", 2.5),
+        ("delete", 3, "c", 3.5),
+        ("insert", 4, "e", 4.5),
+        ("update_preimage", None, "d", 0.0),
+        ("update_postimage", None, "d", 1.0),
     ]
     said = "\n".join(moved.describe(tmp_path / "moved.parquet", ["id"]))
     assert said.splitlines()[0] == "1 removed, 2 changed, 1 added"
@@ -54,13 +54,13 @@ def test_a_last_digit_and_a_column_that_always_moves_are_no_change(tmp_path) -> 
     old = values("(1, 'week 1', 0.3::DOUBLE)", "(2, 'week 1', 1)")
     new = values("(1, 'week 2', 0.1 + 0.2::DOUBLE)", "(2, 'week 2', 9)")
     found = listed(tmp_path, old, new, apart=["name"])
-    assert found == [("before", 2, "week 1", 1.0), ("after", 2, "week 2", 9.0)]
+    assert found == [("update_preimage", 2, "week 1", 1.0), ("update_postimage", 2, "week 2", 9.0)]
 
 
 def test_a_column_that_only_one_build_has_is_shown_and_not_compared(tmp_path) -> None:
     old = "SELECT 1 AS id, 5::INTEGER AS n, 'x' AS was"
     new = "SELECT 1 AS id, 5::BIGINT AS n, 'y' AS came UNION ALL SELECT 2, 6, 'z'"
-    assert listed(tmp_path, old, new) == [("added", 2, 6, None, "z")]
+    assert listed(tmp_path, old, new) == [("insert", 2, 6, None, "z")]
 
 
 def test_a_table_without_a_key_or_a_side_is_refused(tmp_path) -> None:
@@ -87,8 +87,8 @@ def test_the_list_agrees_with_the_guard(tmp_path, seed) -> None:
     contract = SimpleNamespace(key=[SimpleNamespace(name="id")], custom=lambda name: None)
     rows.add(changes, tmp_path / "a.duckdb", tmp_path / "b.duckdb", {TABLE: contract})
     past = changes["tables"][TABLE]["past"]
-    assert found.count("removed") == past["gone"] > 0
-    assert found.count("before") == found.count("after") == past["changed"] > 0
+    assert found.count("delete") == past["gone"] > 0
+    assert found.count("update_preimage") == found.count("update_postimage") == past["changed"] > 0
 
 
 def test_a_held_build_says_how_to_see_its_rows(built, capsys, tmp_path) -> None:

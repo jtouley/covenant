@@ -168,7 +168,8 @@ def kept(lake: Path, dataset: Dataset) -> tuple[set[str], set[str]]:
         growing += [kept_build.LOG, kept_build.RUNS]
         if release.latest_id(lake / "builds"):
             growing.append(kept_build.LATEST)
-        # Each build that was in use at a push, with those that a pull or `adopt` brought.
+        # Each build that was in use at a push or waited for the owner, with those that a pull or
+        # `adopt` brought.
         for folder in sorted((lake / "builds").glob(f"*/{kept_build.TABLES}")):
             fixed |= {file for file in kept_build.names(folder.parent) if (lake / file).is_file()}
     return fixed, _under(lake, [*growing, *dataset.files])

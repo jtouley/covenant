@@ -152,6 +152,48 @@ def test_a_reason_goes_with_a_table_that_is_never_copied(shop) -> None:
         shop.tables  # noqa: B018 - reading them is what refuses
 
 
+def test_what_waits_for_the_owner_can_be_served_from_another_machine(
+    built, kept_store, tmp_path, monkeypatch, capsys
+) -> None:
+    (first,) = weeks(built, 1)
+    land(built, HEADER + row("B1"), "2026-02")
+    draft = build(built.project, draft="new shops").build_id
+    land(built, b"".join(built.sample.splitlines(keepends=True)[:55]))
+    with pytest.raises(BuildHeld):
+        build(built.project)
+    held = log(built)[-1]["build_id"]
+    assert covenant(built, "push") == 0
+    monkeypatch.setenv("COVENANT_LAKE", str(tmp_path / "empty"))
+    assert covenant(built, "pull") == 0 and served(built) == first
+    assert covenant(built, "pull", "--build", draft) == 0
+    assert covenant(built, "serve", draft, "--reason", "looks right") == 0
+    assert covenant(built, "push") == 0 and served(built) == draft
+    # One that was held is served by its name, as on the machine that made it.
+    assert covenant(built, "pull", "--build", held) == 0
+    assert covenant(built, "rollback", held, "--reason", "a shop closed") == 0
+    assert served(built) == held and covenant(built, "push") == 0
+    # Once LATEST moved, nothing waits: a later push keeps the one in use.
+    assert release.waiting(built.project.lake() / "builds") == []
+
+
+def test_a_draft_that_no_copy_can_be_kept_of_stops_no_push(
+    built, kept_store, monkeypatch, capsys
+) -> None:
+    weeks(built, 1)
+    land(built, HEADER + row("B1"), "2026-02")
+    draft = build(built.project, draft="new shops").build_id
+    write = kept.write
+
+    def refuse(directory, limit):
+        if directory.name == draft:
+            raise ValueError("a view that reads otherwise")
+        write(directory, limit)
+
+    monkeypatch.setattr(kept, "write", refuse)
+    assert covenant(built, "push") == 0
+    assert f"{draft} can be served on this machine alone" in capsys.readouterr().err
+
+
 # What each run leaves -------------------------------------------------------------
 
 

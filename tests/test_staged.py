@@ -9,7 +9,7 @@ import duckdb
 import pytest
 from conftest import Shop, columns, custom
 
-from covenant.build import release, run, steps
+from covenant.build import part, release, run, steps
 from covenant.build.run import BuildFailed, BuildHeld, build
 from covenant.build.staged import Staged, prepare
 
@@ -298,3 +298,25 @@ def test_a_file_that_broke_a_rule_is_left_out_by_the_project_itself(typed) -> No
     with pytest.raises(BuildHeld, match="in your own code") as held:
         build(typed.project, staged=Staged(files(typed)))
     assert "covenant ingest" not in str(held.value)
+
+
+# A part of a project ----------------------------------------------------------------
+
+
+def test_a_part_is_run_over_files_and_nothing_is_served(typed, tmp_path) -> None:
+    given = files(typed)
+    found = part.run(typed.project, Staged(given), ["base_orders"], tmp_path / "part")
+    assert found.passed and found.statuses["model.shop.base_orders"] == "success"
+    assert "model.shop.fct_daily_sales" not in found.statuses
+    with duckdb.connect(str(found.warehouse), read_only=True) as con:
+        assert con.execute("select count(*) > 0 from base.base_orders").fetchall() == [(True,)]
+    assert not (typed.project.lake() / "builds").exists()
+    # A test that fails says so, and a second run starts in an empty folder.
+    typed.write("transform/tests/none_at_all.sql", "select 1 as n from {{ ref('base_orders') }}")
+    asked = ["base_orders", "none_at_all"]
+    found = part.run(typed.project, Staged(given), asked, tmp_path / "part")
+    assert not found.passed and found.statuses["test.shop.none_at_all"] == "fail"
+    with pytest.raises(ValueError, match="no raw contract is named refunds"):
+        part.run(typed.project, Staged({"refunds": {}}), asked, tmp_path / "part")
+    with pytest.raises(ValueError, match="name the models and the tests"):
+        part.run(typed.project, Staged(given), [], tmp_path / "part")

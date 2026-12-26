@@ -87,7 +87,7 @@ remote:
 ```
 
 The job then runs `covenant pull --if-there`, `covenant build` and `covenant push`. The dataset holds the serving log and, of
-each build that was in use at a push, its manifests and one Parquet file per served table under `builds/<id>/served/`. Good
+each build that was in use at a push or [waited to be served](#a-draft), its manifests and one Parquet file per served table under `builds/<id>/served/`. Good
 to know:
 
 - A pull takes them only into a lake without a build of its own, and only if every table that the build served is there with
@@ -142,8 +142,9 @@ covenant diff OLD NEW --rows marts.fct_daily_sales               # the counts, a
 covenant diff OLD NEW --rows marts.fct_daily_sales --out moved.parquet
 ```
 
-The file has the table's own columns after `_change`: `removed`, `added`, and for a row that changed `before` and `after`. Rows
-are matched by the contract's key, and what counts as changed is what the guard counts. Any two builds that are here can be
+The file has the table's own columns after `_change_type`: `insert`, `delete`, and for a row that changed two lines,
+`update_preimage` and `update_postimage`. Those are the names that DuckLake and Delta use in their change feeds. Rows are
+matched by the contract's key, and what counts as changed is what the guard counts. Any two builds that are here can be
 compared, one that was pulled with `--build` too. So a program that follows a table keeps the id of the last build it read, and
 asks from there. This command prints values; `covenant build` prints counts only.
 
@@ -151,6 +152,10 @@ asks from there. This command prints values; `covenant build` prints counts only
 
 `covenant build --draft WHY` builds and judges, and leaves `LATEST` where it is. `covenant serve BUILD --reason WHY` then
 serves that build. It is refused if another build was served since: what the draft was compared with is no longer in use.
+
+With [`served: true`](#on-a-machine-without-earlier-builds) a push keeps the drafts and the held builds since `LATEST` last
+moved, so another machine can serve one: `covenant pull`, `covenant pull --build BUILD`, then `covenant serve BUILD` for a
+draft or `covenant rollback BUILD` for a held one, each with `--reason WHY`, and `covenant push`.
 
 ## Settings
 

@@ -89,7 +89,8 @@ jobs:
           uv run covenant build
           # A new project passes its own hooks as written.
           git add -A
-          uv run pre-commit run --all-files --show-diff-on-failure
+          # The base of this pull request is no branch of that project.
+          env -u GITHUB_BASE_REF uv run pre-commit run --all-files --show-diff-on-failure
       # The other jobs test on Linux.
       - if: runner.os == 'macOS'
         run: uv run --no-sync pytest -q -n auto

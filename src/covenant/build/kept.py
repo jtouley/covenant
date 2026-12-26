@@ -1,4 +1,5 @@
-"""The served tables of each build that was in use, kept where other machines find them.
+"""The served tables of each build that was in use, or that waits for the owner to serve it, kept
+where other machines find them.
 
 A scheduled job on a hosted runner starts with an empty lake, so it has no build to hold a new one
 against, nor one to go back to. A dataset with `served: true` under `remote:` keeps what that

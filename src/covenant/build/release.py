@@ -531,6 +531,17 @@ def is_draft(builds: Path, build_id: str) -> dict[str, Any] | None:
     return None
 
 
+def waiting(builds: Path) -> list[str]:
+    """The drafts and the held builds since LATEST last moved, which the owner may yet serve."""
+    found: dict[str, None] = {}
+    for entry in reversed(serving_log(builds)):
+        if entry["action"] in MOVES:
+            break
+        if entry["action"] in ("draft", "hold"):
+            found[entry["build_id"]] = None
+    return [*found]
+
+
 def differed(builds: Path, build_id: str) -> str | None:
     """How this build came out otherwise when it was built again, unless it has come out the same
     since, or the owner served it as it was."""

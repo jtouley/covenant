@@ -435,6 +435,8 @@ def _run(directory: Path, given: _Inputs) -> BuildManifest:
             "verdict": verdict.record(),
             "quality": quality_json,
             "report": report,
+            "attached": dict(given.staged.given.attached) if given.staged else {},
+            "notes": dict(given.notes),
         }
         _log_run(directory, given, verdict)
         why = [
@@ -1243,9 +1245,17 @@ def _other_settings(lake: Path, old: str, new: str) -> bool:
 
 
 def keep_served(project: Project, lake: Path) -> None:
-    """Write the served tables of the build in use beside it, for a dataset to keep (kept.py)."""
+    """Write the served tables of the build in use beside it, and of those that wait for the owner,
+    for a dataset to keep (kept.py)."""
+    builds = lake / "builds"
     found = latest_build(lake)
-    if found is not None:
-        directory = lake / "builds" / found[0].build_id
-        if not kept.only_served(directory):
-            kept.write(directory, project.config.build.memory_limit)
+    limit = project.config.build.memory_limit
+    if found is not None and not kept.only_served(builds / found[0].build_id):
+        kept.write(builds / found[0].build_id, limit)
+    for directory in (builds / build_id for build_id in release.waiting(builds)):
+        if not (directory / "manifest.json").is_file() or kept.only_served(directory):
+            continue
+        try:
+            kept.write(directory, limit)
+        except ValueError as exc:  # no reason to send nothing at all
+            print(f"{directory.name} can be served on this machine alone: {exc}", file=sys.stderr)

@@ -85,12 +85,14 @@ def run(
     directory: Path,
     env: Mapping[str, str],
     *,
-    lock: int,
+    lock: int | None = None,
     given: Sequence[str] = (),
     leave_out: Sequence[str] = (),
+    select: Sequence[str] = (),
 ) -> int:
     """Run the steps of one build in `directory`: 0, or the status of the first that failed.
-    `given` is what dbt is told beside its project."""
+    `given` is what dbt is told beside its project. `select` names the nodes of a run that is only
+    a part (part.py), which holds no lock."""
     limit = project.config.build.time_limit_s
     until = None if limit is None else time.monotonic() + limit
 
@@ -111,13 +113,14 @@ def run(
                 check=False,
                 cwd=project.root,
                 timeout=left,
-                pass_fds=(lock,),
+                pass_fds=() if lock is None else (lock,),
                 stdout=to,
                 stderr=to,
             ).returncode
 
-    report = reported(project)
-    exclude = _excluding([*leave_out, *([report] if report else [])])
+    report = None if select else reported(project)
+    exclude = ["--select", *select] if select else []
+    exclude += _excluding([*leave_out, *([report] if report else [])])
     try:
         if project.config.build.tests == "after":
             # A model that failed stops no test of the others.
