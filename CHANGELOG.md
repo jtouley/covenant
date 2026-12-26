@@ -72,6 +72,8 @@ What coffee-data-tracker needed to give up its own copies of builds, releases an
 - **`covenant.lake.fixed.fetch`** brings a dataset's files as they were at one moment.
 - **`covenant.build.adopt.adopt`** takes in a release from before covenant, to compare with and go back to.
 - A push or a pull tries again when the store is busy, and a push also when somebody else wrote to the dataset meanwhile.
+- Less of a build's time goes to anything but the queries: dbt reads the project whole once a build and not once a step
+  (`tests: after`, `report_only`), and a contract is held to the ODCS schema once a process.
 - A manifest that a newer covenant wrote is named as that, and not as damaged.
 - A layer with `schema: null` builds into dbt's own target schema. Where a project kept dbt's `generate_schema_name`, it was `main_main`.
 

@@ -428,7 +428,8 @@ def _refusal(text: str) -> str | None:
 
 def _misplaced(tree: Node) -> str | None:
     """A variable that is more than a text, or an argument that is one."""
-    texts = [str(part["text"]) for part in walk(tree) if part.get("kind") == "STRING"]
+    # DuckDB leaves out the `text` of an empty one.
+    texts = [str(part.get("text", "")) for part in walk(tree) if part.get("kind") == "STRING"]
     names = [str(name) for part in walk(tree) for name in part.get("column_names") or []]
     names += [function(part) for part in walk(tree)]
     for said in [*(text for text in texts if "'" not in text), *names]:

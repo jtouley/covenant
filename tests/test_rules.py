@@ -36,6 +36,8 @@ MACROS = """
 
 {% macro without(items, word) %}list_filter({{ items }}, lambda note: note <> {{ word }}){% endmacro %}
 
+{% macro clean(text) %}nullif(trim({{ text }}), ''){% endmacro %}
+
 {% macro half(amount) %}cast({{ amount }} / 2 as decimal(9, 2)){% endmacro %}
 """  # noqa: E501
 WHY = "invented for these tests"
@@ -48,6 +50,8 @@ RULES = {
              "description": WHY},
     "without": {"arguments": ["VARCHAR[]", "VARCHAR"], "returns": "VARCHAR[]", "macro": "without",
                 "description": WHY},
+    "clean": {"arguments": ["VARCHAR"], "returns": "VARCHAR", "macro": "clean",
+              "description": WHY},
     "half": {"arguments": ["DECIMAL(18, 2)"], "returns": "DECIMAL(9, 2)", "macro": "half",
              "description": WHY},
 }  # fmt: skip
@@ -149,6 +153,12 @@ def test_it_stands_in_every_place_that_takes_sql(named) -> None:
     latest = {"key": ["shop"], "order": ["cup desc"]}
     fields = {"shop": "VARCHAR!", "word": ("VARCHAR", {"expression": "tidy_name(grade)"})}
     assert rows(named, fields, latest=latest) == [("a", None), ("b", "best")]
+
+
+def test_a_rule_may_hold_an_empty_text(named) -> None:
+    fields = {**ONE, "word": ("VARCHAR", {"expression": "clean(grade)"})}
+    asked = "select cup, nullif(trim(grade), '') from int_cups order by cup"
+    assert rows(named, fields) == by_hand(asked)
 
 
 def test_a_choice_for_each_value_of_a_variable(named) -> None:

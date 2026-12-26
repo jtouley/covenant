@@ -49,6 +49,7 @@ ALONG = {"per": ["shop"], "by": ["day", "cup"]}
         ),
         ("DOUBLE", "coalesce(sum(price), 0)", GROUP, {"measure": {"sum": "price"}, "default": 0}),
         ("VARCHAR", "coalesce(grade, 'none')", {}, {"sourceField": "grade", "default": "none"}),
+        ("VARCHAR", "coalesce(grade, '')", {}, {"sourceField": "grade", "default": ""}),
         (
             "VARCHAR",
             "coalesce(grade, shop, 'none')",
