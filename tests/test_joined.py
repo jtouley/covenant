@@ -1,6 +1,8 @@
 """A column of a join that SQL reads and the table does not publish, against SQL by hand."""
 
 import pytest
+from conftest import custom
+from incremental_shop import contract
 from models import ROWS, built, run, table
 
 from covenant import words
@@ -152,3 +154,22 @@ def test_the_layers_and_the_kept_rows_know_the_model(said) -> None:
     said.edit(path, lambda d: d["customProperties"][0].update(value="marts"))
     table(said, "int_made", {**ONE, "goes": ("BOOLEAN", GOES)}, source="int_cups", joins=OF_SAID)
     assert any("int_said" in problem for problem in Medallion(said.project, said.tables).problems())
+
+
+@pytest.mark.parametrize("word", ["filter", "said"])
+def test_a_table_that_keeps_its_rows_reads_no_join(shop, word) -> None:
+    fields = ["order_id VARCHAR*", "said BOOLEAN", "input_hash VARCHAR!"]
+    of_sale = {"of_sale": {"model": "int_orders", "on": {"order_id": "order_id"}}}
+    given = [
+        ("source", "stg_orders"),
+        ("latest", {"key": ["order_id"], "order": ["updated_at desc"]}),
+        ("incremental", {"fingerprint": "input_hash"}),
+        ("joins", of_sale),
+        ("filter", "of_sale.amount > 1" if word == "filter" else "true"),
+    ]
+    path = "contracts/models/int_kept.odcs.yaml"
+    shop.write(path, contract("int_kept", fields, *given))
+    asked = "of_sale.amount > 1" if word == "said" else "true"
+    shop.edit(path, lambda d: custom(d["schema"][0]["properties"][1], "expression", asked))
+    with pytest.raises(ValueError, match=f"incremental: {word} reads another model than the so"):
+        shop.generate()
