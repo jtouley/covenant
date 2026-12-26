@@ -92,6 +92,8 @@ class Verdict:
     left_out: list[str] = field(default_factory=list)
     # The tables of nodes that only report, by their name in the warehouse.
     reported: list[str] = field(default_factory=list)
+    # dbt's unit tests, where the project has its builds leave them out.
+    unit_tests_left_out: list[str] = field(default_factory=list)
     # How each test ended that the project asks for before it serves a build.
     asked: dict[str, str] = field(default_factory=dict)
     models_built: int = 0
@@ -198,19 +200,39 @@ def _apart(verdict: Verdict, nodes: Mapping[str, Any], left_out: Collection[str]
     }
 
 
+def _hooks(node: Mapping[str, Any]) -> bool:
+    config = node.get("config") or {}
+    return bool(config.get("pre-hook") or config.get("post-hook"))
+
+
 def _reporting(
-    verdict: Verdict, nodes: Mapping[str, Any], tag: str | None, contracted: Contracted
+    verdict: Verdict,
+    nodes: Mapping[str, Any],
+    tag: str | None,
+    contracted: Contracted,
+    reports: Collection[str],
 ) -> set[str]:
-    """The nodes that only report: those with the tag, and all that read one. No model or rule of
-    a contract is one, since a promise that can't hold a build is none."""
+    """The nodes that only report: those with the tag, and all that read one. A model or a rule of
+    a contract is one only where that contract says so too (`reports`)."""
     found = {uid for uid, node in nodes.items() if tag and tag in (node.get("tags") or [])}
     while more := {uid for uid, node in nodes.items() if _reads(node) & found} - found:
         found |= more
     if tag and not found:
         verdict.incomplete.append(f"build.report_only: nothing in the dbt project is tagged {tag}")
+    if hooked := sorted(_name(u, nodes[u]) for u in found if _hooks(nodes[u])):
+        verdict.incomplete.append(
+            f"{', '.join(hooked)} can't have a hook, as what only reports ({tag}) runs after the "
+            "tests, and a hook could change a table that they passed"
+        )
     if promised := sorted(_name(u, nodes[u]) for u in found if contracted(u, nodes[u])):
         verdict.incomplete.append(
-            f"{', '.join(promised)} can't only report ({tag}): a contract promises it"
+            f"{', '.join(promised)} can't only report ({tag}): a contract promises it, and says "
+            "no reportOnly"
+        )
+    if untold := sorted({*reports} - {_name(u, nodes[u]) for u in found}):
+        verdict.incomplete.append(
+            f"{', '.join(untold)}: the contract says reportOnly, and no model of that name has the "
+            f"tag {tag} in the dbt project or reads one that has (build.report_only)"
         )
     verdict.reported = sorted(
         f"{nodes[uid].get('schema')}.{nodes[uid].get('alias') or _name(uid, nodes[uid])}"
@@ -225,7 +247,8 @@ def _asked(verdict: Verdict, rows: Collection[Any], nodes: Mapping[str, Any], na
     declared = {_name(u, n) for u, n in nodes.items() if _kind(u, n) in TEST_TYPES}
     if unknown := sorted({*names} - declared):
         verdict.incomplete.append(
-            f"build.servable_if names {', '.join(unknown)}, which is no test of the dbt project"
+            f"build.servable_if names {', '.join(unknown)}, which is no test of the dbt project "
+            "that a build runs"
         )
     ended = {
         _name(uid, nodes.get(uid) or {}): str(row.get("status"))
@@ -364,16 +387,20 @@ def judge(
     left_out: Collection[str] = (),
     before: Sequence[Path] = (),
     report_only: str | None = None,
+    reports: Collection[str] = (),
     asked: Collection[str] = (),
+    unit_tests: bool = True,
 ) -> Verdict:
     """Sort one dbt build (run_results.json and manifest.json in `target`).
 
     `expected` names the test of every contract quality rule with its severity, `models` the model
-    of every contract; the other tests come from dbt's manifest. `build_id` and `project`, when
-    given, must be the ones the run record names. `left_out` names the models that dbt was told to
-    do without. `before` are the targets of dbt runs that belong to the same build and came first,
-    as where the models ran apart from the tests. `report_only` is the tag of nodes that dbt was
-    told to leave out, and `asked` names the tests whose outcome is wanted.
+    of every contract, both without those that only report; the other tests come from dbt's
+    manifest. `build_id` and `project`, when given, must be the ones the run record names.
+    `left_out` names the models that dbt was told to do without. `before` are the targets of dbt
+    runs that belong to the same build and came first, as where the models ran apart from the tests.
+    `report_only` is the tag of nodes that decide nothing, and `reports` names the models of the
+    contracts that say so of themselves. `asked` names the tests whose outcome is wanted. Without
+    `unit_tests` dbt's own decide nothing either.
     """
     verdict = Verdict()
     runs = [
@@ -385,8 +412,23 @@ def judge(
         verdict.incomplete.append("dbt's run record could not be read, so nothing was judged")
         return verdict
     manifest = whole[-1][1]
-    nodes = {**(manifest.get("nodes") or {}), **(manifest.get("unit_tests") or {})}
-    rows = [row for results, _ in whole for row in results.get("results") or []]
+    units = manifest.get("unit_tests") or {}
+    nodes = {**(manifest.get("nodes") or {}), **(units if unit_tests else {})}
+    verdict.unit_tests_left_out = (
+        [] if unit_tests else sorted(_name(u, n) for u, n in units.items())
+    )
+
+    def contracted(uid: str, node: Mapping[str, Any]) -> bool:
+        return _attached_to(node) in models or _name(uid, node) in {*expected, *models}
+
+    idle = _reporting(verdict, nodes, report_only, contracted, reports)
+    idle |= set() if unit_tests else units.keys()
+    rows = [
+        row
+        for results, _ in whole
+        for row in results.get("results") or []
+        if row.get("unique_id") not in idle
+    ]
     failed = [
         uid
         for row in rows
@@ -396,11 +438,7 @@ def judge(
     for row in rows:
         _sort_result(verdict, row, nodes.get(str(row.get("unique_id", ""))) or {}, failed)
 
-    def contracted(uid: str, node: Mapping[str, Any]) -> bool:
-        return _attached_to(node) in models or _name(uid, node) in {*expected, *models}
-
-    seen = {str(row.get("unique_id", "")) for row in rows}
-    seen |= _reporting(verdict, nodes, report_only, contracted)
+    seen = {str(row.get("unique_id", "")) for row in rows} | idle
     _unreached(verdict, nodes, seen, left_out, contracted)
     _undeclared(verdict, manifest, models, expected)
     verdict.incomplete += _changed(nodes, models, expected) + _replaced(manifest)
@@ -408,23 +446,25 @@ def judge(
     if not rows:
         verdict.incomplete.append("dbt's run record lists nothing built or tested")
     for results, parsed in whole:
-        flags = results.get("args") or {}
-        verdict.incomplete += [
-            f"dbt ran with --{flag}, so its tests judged {judged}"
-            for flag, judged in PARTIAL.items()
-            if flags.get(flag)
-        ]
-        ran, of = results.get("metadata") or {}, parsed.get("metadata") or {}
-        verdict.incomplete += _other_run(ran, of, build_id, project)
+        verdict.incomplete += _other_run(results, parsed, build_id, project)
     return verdict
 
 
 def _other_run(
-    ran: Mapping[str, Any], parsed: Mapping[str, Any], build_id: str | None, project: str | None
+    results: Mapping[str, Any],
+    manifest: Mapping[str, Any],
+    build_id: str | None,
+    project: str | None,
 ) -> list[str]:
-    """Why the run record and the manifest are not both of one dbt run: this build's, and this
-    project's."""
-    found = []
+    """Why the run record and the manifest are not both of one whole dbt run: this build's, and
+    this project's."""
+    ran, parsed = results.get("metadata") or {}, manifest.get("metadata") or {}
+    flags = results.get("args") or {}
+    found = [
+        f"dbt ran with --{flag}, so its tests judged {judged}"
+        for flag, judged in PARTIAL.items()
+        if flags.get(flag)
+    ]
     if str(ran.get("invocation_id") or "") != str(parsed.get("invocation_id") or "?"):
         found.append("dbt's run record and its manifest come from different runs")
     if build_id is not None and (ran.get("env") or {}).get(BUILD_ID_ENV) != build_id:
@@ -521,14 +561,13 @@ def adopt(builds: Path, build_id: str, reason: str) -> None:
 
 
 def is_draft(builds: Path, build_id: str) -> dict[str, Any] | None:
-    """The log's entry of a draft that nobody has served, nor any later build of the same inputs
-    been judged by the guard."""
-    for entry in reversed(serving_log(builds)):
-        if entry["to"] == build_id:
-            return None
-        if entry["build_id"] == build_id and entry["action"] != "repeat":
-            return entry if entry["action"] == "draft" else None
-    return None
+    """The log's entry of a draft that nobody has ever served, nor any later build of the same
+    inputs been judged by the guard."""
+    log = serving_log(builds)
+    if any(entry["to"] == build_id for entry in log):
+        return None
+    said = [e for e in log if e["build_id"] == build_id and e["action"] != "repeat"]
+    return said[-1] if said and said[-1]["action"] == "draft" else None
 
 
 def waiting(builds: Path) -> list[str]:
@@ -562,14 +601,21 @@ def repeated(builds: Path, build_id: str) -> None:
 
 
 def earlier(builds: Path) -> list[str]:
-    """The builds that were in use before the present one was, the newest first, without those that
-    the owner took back."""
+    """The builds that were in use before the present one took over, the one that was so last
+    first, without those that the owner took back and has not served again."""
     log, current = serving_log(builds), latest_id(builds)
-    named = (e["build_id"] if e["action"] == "adopt" else e["to"] for e in log)
-    order = list(dict.fromkeys(filter(None, named)))
-    back = {e["from"] for e, took_back in _decisions(log) if took_back}
-    before = order[: order.index(current)] if current in order else order
-    return [build_id for build_id in reversed(before) if build_id not in back]
+    took_over = [n for n, e in enumerate(log) if e["to"] == current and e["from"] != current]
+    back = [entry for entry, took_back in _decisions(log) if took_back]
+    # In the order of the last move to each.
+    found: dict[str, None] = {}
+    for entry in log[: took_over[-1] + 1] if took_over else log:
+        if any(entry is one for one in back):
+            found.pop(entry["from"], None)
+        if entry["action"] in (*MOVES, "adopt"):
+            named = entry["build_id"] if entry["action"] == "adopt" else entry["to"]
+            found.pop(named, None)
+            found[named] = None
+    return [build_id for build_id in reversed(found) if build_id != current]
 
 
 def replaced_by(builds: Path, build_id: str) -> str | None:
@@ -589,6 +635,9 @@ def _decisions(log: list[dict[str, Any]]) -> list[tuple[dict[str, Any], bool]]:
     found = []
     for n, entry in enumerate(log):
         before, after = entry["from"], entry["to"]
+        if entry["action"] == "adopt":  # it was in use, before this log began
+            first.setdefault(entry["build_id"], n)
+            continue
         if entry["action"] in NOTES:
             held.add(entry["build_id"])
             continue

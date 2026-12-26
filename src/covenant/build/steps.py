@@ -8,6 +8,8 @@ that a failed test leaves all tables there to look at; the gate judges the two r
 `build.report_only` names a dbt tag. The nodes that carry it, and all that read them, are left out
 of those steps and run last. How they ended is written down and never decides anything.
 
+`build.unit_tests: false` leaves dbt's unit tests out of every step.
+
 From coffee-data-tracker's cli.dbt_build.
 """
 
@@ -28,7 +30,8 @@ from covenant.project import Project
 # dbt's target folders inside a build's own: that of its tests, or of all it ran; that of its
 # models, where they ran apart; and that of what only reports.
 TARGET, MODELS, REPORT = "dbt", "dbt_models", "dbt_report"
-TESTS = ["--exclude-resource-type", "test", "--exclude-resource-type", "unit_test"]
+UNIT_TESTS = ["--exclude-resource-type", "unit_test"]
+TESTS = ["--exclude-resource-type", "test", *UNIT_TESTS]
 
 
 class TimedOut(RuntimeError):
@@ -60,6 +63,10 @@ def reported(project: Project) -> str | None:
     """What dbt selects the nodes that only report by."""
     tag = project.config.build.report_only
     return f"tag:{tag}+" if tag else None
+
+
+def _without_unit_tests(project: Project) -> list[str]:
+    return [] if project.config.build.unit_tests else UNIT_TESTS
 
 
 def targets(project: Project, directory: Path) -> list[Path]:
@@ -108,6 +115,7 @@ def run(
                     *dbt_command(project, "--quiet", *command),
                     *folders,
                     *("--no-partial-parse", "--no-use-colors", *given),
+                    *_without_unit_tests(project),
                 ],
                 env=dict(env),
                 check=False,

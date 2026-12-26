@@ -8,11 +8,14 @@ import json
 import sys
 import traceback
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import httpx2
 import pytest
 from conftest import Api
+from huggingface_hub import HfApi, set_client_factory
+from huggingface_hub.utils import _http
 
 from covenant.cli import main
 from covenant.lake import huggingface, remote
@@ -193,6 +196,66 @@ def test_a_key_with_a_stray_character_is_not_printed(api, store, monkeypatch) ->
     with pytest.raises(RemoteError, match="stray space or line end in HF_TOKEN") as caught:
         store.owner()
     assert "hf_madeUp" not in "".join(traceback.format_exception(caught.value))
+
+
+@pytest.fixture
+def hub(monkeypatch):
+    """The real client on answers of ours, each a status or None for a dropped line; it waits for
+    nothing. What it was asked is in `asked`."""
+    asked, answers = [], {}
+
+    def answer(request: httpx2.Request) -> httpx2.Response:
+        asked.append(f"{request.method} {request.url.path}")
+        found = next((a for path, a in answers.items() if path in str(request.url)), 404)
+        if found is None:
+            raise httpx2.ConnectError("reset", request=request)
+        if isinstance(found, int):
+            return httpx2.Response(found, request=request)
+        return httpx2.Response(200, json=found, request=request)
+
+    monkeypatch.setattr(_http.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(remote, "WAITS_S", (0, 0))
+    before = _http._GLOBAL_CLIENT_FACTORY
+    set_client_factory(lambda: httpx2.Client(transport=httpx2.MockTransport(answer)))
+    api = HfApi(token="hf_madeUp", endpoint="http://hub.invalid")  # noqa: S106
+    yield SimpleNamespace(store=HuggingFace(api), asked=asked, answers=answers)
+    set_client_factory(before)
+
+
+@pytest.mark.parametrize(("status", "again"), [(None, 3), (429, 3), (500, 3), (503, 3), (403, 1)])
+def test_a_download_is_tried_again_as_any_other_request(
+    hub, tmp_path, monkeypatch, status, again
+) -> None:
+    hub.answers["resolve"] = status
+    tried = []
+
+    def fetch():
+        tried.append(1)
+        return hub.store.fetch("o/d", "a.parquet", "0" * 40, tmp_path)
+
+    with pytest.raises(RemoteError, match="reset" if status is None else str(status)):
+        remote.steadily(fetch)
+    assert len(tried) == again
+
+
+def test_an_upload_that_fails_prints_no_address_that_is_signed(
+    hub, tmp_path, monkeypatch, caplog
+) -> None:
+    monkeypatch.setattr("huggingface_hub._commit_api.is_xet_available", lambda: False)
+    (tmp_path / "a.parquet").write_bytes(b"PAR1" * 9)
+    sha = hashlib.sha256(b"PAR1" * 9).hexdigest()
+    signed = "http://store.invalid/a?X-Amz-Signature=madeUp&X-Amz-Expires=900"
+    to = {"oid": sha, "size": 36, "actions": {"upload": {"href": signed, "header": {}}}}
+    hub.answers |= {
+        "preupload": {"files": [{"path": "a.parquet", "uploadMode": "lfs", "shouldIgnore": False}]},
+        "batch": {"objects": [to]},
+        "store.invalid": 503,
+    }
+    with pytest.raises(remote.Unsteady, match="503 .* 'http://store.invalid/a'") as caught:
+        hub.store.commit("o/d", {"a.parquet": tmp_path / "a.parquet"}, "x", "0" * 40)
+    assert "PUT /a" in hub.asked and "store.invalid/a" in caplog.text
+    said = caplog.text + "".join(traceback.format_exception(caught.value))
+    assert "madeUp" not in said
 
 
 def test_a_store_that_answers_private_in_words_is_not_believed(store, monkeypatch) -> None:

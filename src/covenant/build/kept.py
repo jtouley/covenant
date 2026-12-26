@@ -33,7 +33,7 @@ import json
 import re
 import sys
 import tempfile
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -57,9 +57,25 @@ _NAME = re.compile(
 )
 
 
+class NotKept(ValueError):
+    """The dataset keeps no copy of a build."""
+
+
 def is_name(file: str) -> bool:
     """Whether a file is LATEST or one kept of a build."""
     return _NAME.fullmatch(file) is not None
+
+
+def of_builds(files: Iterable[str]) -> set[str]:
+    """Those files of a dataset that are kept of a build, now or by covenant 0.4.0."""
+    return {file for file in files if is_name(file) or file.endswith(f"/{SERVED}")}
+
+
+def is_older_copy(there: Collection[str], build_id: str) -> bool:
+    """Whether a build is kept as covenant 0.4.0 did it: in one file, and none for each table."""
+    folder = f"builds/{build_id}"
+    apart = any(file.startswith(f"{folder}/{TABLES}/") for file in there)
+    return f"{folder}/{SERVED}" in there and not apart
 
 
 def _file(table: str) -> str:
@@ -100,7 +116,7 @@ def write_incremental(directory: Path, memory_limit: str) -> None:
     import duckdb
 
     target, tables = directory / INCREMENTAL, _incremental(directory)
-    if target.is_dir() or not tables:
+    if target.is_dir() or not tables or only_served(directory):
         return
     with tempfile.TemporaryDirectory(dir=directory) as folder:
         made = Path(folder) / INCREMENTAL
@@ -118,10 +134,8 @@ def write_incremental(directory: Path, memory_limit: str) -> None:
                     "(FORMAT parquet, COMPRESSION zstd)"
                 )
                 con.execute(f"CREATE OR REPLACE VIEW copied AS FROM read_parquet({path})")
-                if (
-                    build_manifest.table_digest(con, "main", "copied")["sha256"]
-                    != (recorded["sha256"])
-                ):
+                made_of = build_manifest.table_digest(con, "main", "copied")
+                if made_of["sha256"] != recorded["sha256"]:
                     file.unlink()
                     print(
                         f"{name} of {directory.name} holds a type that Parquet has not, so no copy "
@@ -152,6 +166,12 @@ def tables_file(directory: Path) -> Path:
     return copied if copied.is_file() and not warehouse.is_file() else warehouse
 
 
+def is_here(directory: Path) -> bool:
+    """Whether a build that passed can be read here. One whose tables are gone, as a pull that was
+    killed used to leave it, counts as absent."""
+    return (directory / "manifest.json").is_file() and tables_file(directory).is_file()
+
+
 def only_served(directory: Path) -> bool:
     """Whether a build is here without its warehouse, as a pull brings it."""
     return tables_file(directory).name == SERVED
@@ -167,6 +187,15 @@ def served(directory: Path) -> dict[str, Any]:
         )
     without = outputs.get("no_copy", ())
     return {name: outputs["tables"][name] for name in outputs["served"] if name not in without}
+
+
+def never_copied(directory: Path) -> set[str]:
+    """The tables of a build, one that failed too, that its contracts say `keepNoCopy` of."""
+    for name, part in (("manifest.json", "outputs"), ("failure.json", "")):
+        if (path := directory / name).is_file():
+            said = json.loads(path.read_text(encoding="utf-8"))
+            return {*((said.get(part) if part else said) or {}).get("no_copy", ())}
+    return set()
 
 
 def _differing(recorded: Mapping[str, Any], file: Path, limit: str) -> list[str]:
@@ -194,18 +223,29 @@ def put_together(directory: Path, tables: Collection[str], target: Path, limit: 
 
 
 def write(directory: Path, memory_limit: str) -> None:
-    """Write the served tables of a build out of its warehouse, unless that was done. They are
-    read back before they count: a type that Parquet has not would come back as another."""
+    """Write the served tables of a build out of its warehouse, unless that was done. Where covenant
+    0.4.0 pulled it, they come out of the one file that it kept of them. They are read back before
+    they count: a type that Parquet has not would come back as another."""
     import duckdb
 
-    target = directory / TABLES
-    if target.is_dir():
+    if (directory / TABLES).is_dir():
         return
-    tables = served(directory)
+    try:
+        _write(directory, served(directory), memory_limit)
+    except duckdb.Error as exc:
+        raise ValueError(
+            f"{tables_file(directory)} can't be read ({type(exc).__name__}), so no copy of "
+            f"{directory.name} was kept. Move {directory} elsewhere and build again"
+        ) from None
+
+
+def _write(directory: Path, tables: Mapping[str, Any], memory_limit: str) -> None:
+    import duckdb
+
     with tempfile.TemporaryDirectory(dir=directory) as folder:
         made = Path(folder) / TABLES
         made.mkdir()
-        with duckdb.connect(str(directory / WAREHOUSE), read_only=True) as con:
+        with duckdb.connect(str(tables_file(directory)), read_only=True) as con:
             con.execute("SET TimeZone = 'UTC'")
             con.execute(f"SET memory_limit = '{memory_limit}'")
             for table in sorted(tables):
@@ -226,7 +266,7 @@ def write(directory: Path, memory_limit: str) -> None:
             )
         for path in made.iterdir():
             path.chmod(0o444)
-        made.replace(target)
+        made.replace(directory / TABLES)
 
 
 def take(directory: Path, memory_limit: str) -> None:

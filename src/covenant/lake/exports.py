@@ -23,6 +23,11 @@ for each run, a draft's too (`event.entry["draft"]`), and for each time a build 
 that build is still the one in use (`event.in_use`) or not. Nothing here is told of a build that was
 served without a test that `build.servable_if` asks for, nor of the second run of `--rebuild`.
 
+`with: release` writes served tables only, since a machine that goes back to a build it pulled has
+no others of it; `with: run` is for the rest. A table that its contract says `keepNoCopy` of is
+never written. One of either kind that is named by hand is refused, and a pattern passes it over.
+A function reads the build by itself, so what it leaves out is up to it.
+
 They are written over and never read back: a reader's own process may change one, as when a person
 asks for their rows to be deleted, and nothing here takes that for damage or puts it back.
 
@@ -85,22 +90,51 @@ def events(lake: Path, log: bytes, runs: bytes) -> list[Event]:
     def event(kind: str, build_id: str, entry: dict[str, Any]) -> Event:
         return Event(kind, build_id, builds / build_id, entry, build_id == latest)
 
-    ran = [event("run", e["build_id"], e) for e, new in _records(lake / kept.RUNS, runs) if new]
+    ran = [
+        event("run", entry["build_id"], entry)
+        for entry, is_new in _records(lake / kept.RUNS, runs)
+        if is_new and not entry.get("rebuild")
+    ]
     moved = _moves(_records(lake / kept.LOG, log))
     return ran + [event("release", e["to"], e) for e in moved]
 
 
-def _written(event: Event, export: Export, folder: Path, limit: str) -> dict[str, Path]:
+def is_pattern(name: str) -> bool:
+    """Whether an export asks for the tables of a pattern, and not for one by its name."""
+    return any(sign in name for sign in "*?[")
+
+
+def _asked(event: Event, export: Export, never: Collection[str]) -> list[str]:
+    """The tables of a build that an export writes: none that the contracts said `keepNoCopy` of,
+    then or now."""
+    import duckdb
+
+    source = kept.tables_file(event.directory)
+    if not source.is_file():
+        return []
+    try:
+        names = kept.held(source)
+    except duckdb.Error as exc:
+        raise ValueError(
+            f"{source} can't be read ({type(exc).__name__}), so nothing of {event.build_id} can be "
+            f"exported. Move {event.directory} elsewhere and build again"
+        ) from None
+    if event.kind == "release":
+        names &= kept.served(event.directory).keys()
+    names -= kept.never_copied(event.directory) | {*never}
+    return sorted(n for n in names if any(fnmatch(n, pattern) for pattern in export.tables))
+
+
+def _written(
+    event: Event, export: Export, folder: Path, limit: str, never: Collection[str]
+) -> dict[str, Path]:
     """The tables of a build that an export asks for, each as a file under `folder`."""
     import duckdb
 
     source = kept.tables_file(event.directory)
-    names = sorted(kept.held(source)) if source.is_file() else []
     found = {}
     folder.mkdir(parents=True, exist_ok=True)
-    for name in names:
-        if not any(fnmatch(name, pattern) for pattern in export.tables):
-            continue
+    for name in _asked(event, export, never):
         schema, table = name.split(".", 1)
         day = str(event.entry["at"])[:10]
         path = export.path.format(schema=schema, table=table, build=event.build_id, date=day)
@@ -116,7 +150,10 @@ def _written(event: Event, export: Export, folder: Path, limit: str) -> dict[str
         except duckdb.Error as exc:
             # A run that failed may hold a view of what was never built.
             if event.kind == "release":
-                raise ValueError(f"{name} of {event.build_id} can't be exported: {exc}") from None
+                # Not in DuckDB's words, which may hold a value.
+                raise ValueError(
+                    f"{name} of {event.build_id} can't be exported ({type(exc).__name__})"
+                ) from None
             print(f"{name}: not exported ({type(exc).__name__})", file=sys.stderr)
             continue
         found[path] = target
@@ -138,9 +175,10 @@ def files(
     *,
     own_folders: Collection[str],
     memory_limit: str,
+    never: Collection[str] = (),
 ) -> dict[str, Path]:
     """What to send for what happened. Of several runs the last one's tables stand, where they are
-    written to one path."""
+    written to one path. `never` names the tables that are never copied."""
     found: dict[str, Path] = {}
     for n, event in enumerate(happened):
         for m, export in enumerate(e for e in exports if e.when == event.kind):
@@ -150,6 +188,6 @@ def files(
                 made = load_named(export.files, "remote")(event, into)
                 found |= {str(name): Path(path) for name, path in made.items()}
             elif event.in_use if event.kind == "release" else not event.entry.get("draft"):
-                found |= _written(event, export, into, memory_limit)
+                found |= _written(event, export, into, memory_limit, never)
     _refuse_others(found, own_folders)
     return found

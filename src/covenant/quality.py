@@ -568,10 +568,12 @@ def dbt_tests(table: Table, tables: Tables) -> dict[str, list[Check]]:
 
 
 def expected_tests(tables: Tables) -> dict[str, str]:
-    """Every dbt test a build must have run for its contracts, and its severity."""
+    """Every dbt test a build must have run for its contracts, and its severity. A table that only
+    reports asks for none."""
     return {
         name: "error" if bundle[0].severity == "error" else "warn"
         for table in built(tables)
+        if not table.reports_only
         for name, bundle in dbt_tests(table, tables).items()
     }
 
@@ -592,6 +594,8 @@ class QualityResult(BaseModel):
     condition: str
     status: Status
     value: float | None
+    # Of a table that says reportOnly: it was written down, and decided nothing.
+    reported: bool = False
 
     @property
     def broken(self) -> bool:
@@ -681,6 +685,7 @@ def results(
                         condition=check.condition,
                         status="no_data" if unread and status in SERVED else status,
                         value=value,
+                        reported=table.reports_only,
                     )
                 )
     return out
@@ -732,7 +737,7 @@ def _broken_promises(tables: Tables, warehouse: Path) -> list[str]:
     them in dbt's words; these are the contract's."""
     values = measure(warehouse, tables, promises=True)
     lines = []
-    for table in built(tables):
+    for table in (t for t in built(tables) if not t.reports_only):
         told = {check.name for check in checks(table, tables)}
         for check in checks(table, tables, promises=True):
             value = values.get(check.test_name)
@@ -756,7 +761,7 @@ def failures(
     lines = _broken_promises(tables, warehouse)
     asked = {(table.id, c.name): c for table in built(tables) for c in checks(table, tables)}
     for r in quality:
-        if r.status not in HELD:
+        if r.reported or r.status not in HELD:
             continue
         check = asked[r.contract, r.rule]
         said = {

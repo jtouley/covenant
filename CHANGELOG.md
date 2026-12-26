@@ -11,8 +11,9 @@ What coffee-data-tracker needed to give up its own copies of builds, releases an
 **To take it**
 
 - A build of the same files gets a new id once, so the first build after this one is made anew and compared as usual.
-- `served: true` now keeps one Parquet file for each table and each build, in place of one `served.duckdb`. A dataset that v0.4.0
-  filled can't be pulled: push once from the machine that has the build.
+- `served: true` now keeps one Parquet file for each table and each build, in place of one `served.duckdb`. This version can't pull
+  a dataset that v0.4.0 filled. So pull once with v0.4.0 and push that lake with this version, or push from the machine that has
+  the build.
 - Where machines share a lake or a dataset, update them together. An older covenant can't read the new lines in the serving log.
 - dbt no longer gets `HF_TOKEN`, unless a file of the dbt project asks for it.
 
@@ -28,6 +29,8 @@ What coffee-data-tracker needed to give up its own copies of builds, releases an
 - **`COVENANT_BUILD_ID`** is in dbt's environment, so that a model can write into its rows which build made them.
 - **`builds/runs.jsonl`** has a line for each run of dbt, refused ones too.
 - **`tests: after`**, **`report_only`**, **`servable_if`**, **`commit_from`**, **`packages`** and **`private`** are new under `build:`.
+- **`reportOnly`** in a contract lets a table have one and still hold no build back. **`unit_tests: false`** under `build:` leaves
+  dbt's unit tests to your CI, and the manifest says so.
 - **`mayLose`** and **`mayChange`** give one table its own limit, with the reason. **`keepNoCopy`** keeps one out of every copy.
 - **`Staged(attached=...)`** keeps the documents that decided a build in its manifest, and `build(notes=...)` what you want
   remembered of it.

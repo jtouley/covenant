@@ -166,7 +166,8 @@ Four things, each with its reason in writing:
   `{file, model, columns, test}` its `implementation` names is not there.
 
 How much of a served table a new build may lose or restate (`mayLose`, `mayChange`), and that one is never copied to a dataset
-(`keepNoCopy`), stands in its contract too: see [builds](builds.md).
+(`keepNoCopy`), stands in its contract too, and so does that a table only reports and never holds a build back (`reportOnly`): see
+[builds](builds.md).
 
 A hand-written model may be Python. dbt enforces no contract on one, so the check `columns_and_types` compares it with its
 contract instead.

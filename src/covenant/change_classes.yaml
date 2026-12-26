@@ -37,7 +37,7 @@ classes:
       What is computed or checked from the same raw rows: quality rules (query, metric, threshold, severity) and
       how a model derives its rows and columns (layer, source, filter, grain, latest, history, incremental, asofJoin, derivedOutput, from,
       expression), which columns the release gate expects to change (expectedToChange), which part of a key may be
-      empty, which promises only warn, and which model a table is a copy of. The raw layer is unchanged, but the
+      empty, which promises only warn, whether a table only reports, and which model a table is a copy of. The raw layer is unchanged, but the
       models and tests are not, so it needs a new build.
   - name: terms
     bumps: [minor, major]
@@ -57,7 +57,8 @@ classes:
     compatible: false
     description: >-
       What a reader of the table relied on is gone: a table or column taken out or renamed, another type, a column
-      that is no longer required, a key or a uniqueness dropped, another dbt model.
+      that is no longer required, a key or a uniqueness dropped, a table that only reports from now on, another dbt
+      model.
 rules:
   - class: breaking
     change: removed
@@ -75,6 +76,11 @@ rules:
       - "schema[*].physicalName"
       - "**properties[*].physicalType"
       - "**properties[*].logicalType"
+  # No reader can rely on a table whose rules hold no build back.
+  - class: breaking
+    change: added
+    paths:
+      - "**customProperties[reportOnly].**"
   - class: breaking
     paths:
       - "**customProperties[dbtModel].**"
@@ -120,6 +126,7 @@ rules:
       - "schema[*].properties[*].customProperties[keyMayBeEmpty].**"
       - "schema[*].properties[*].customProperties[notInModel].**"
       - "**customProperties[promises].**"
+      - "**customProperties[reportOnly].**"
       - "**customProperties[exportOf].**"
   - class: terms
     paths:

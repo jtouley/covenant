@@ -40,6 +40,7 @@ import time
 from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from fnmatch import fnmatch
 from functools import partial
 from pathlib import Path, PurePosixPath
@@ -48,11 +49,11 @@ from typing import Any, Protocol
 
 from covenant.build import kept as kept_build
 from covenant.build import release
-from covenant.contracts import load_tables, named_sources
+from covenant.contracts import Tables, load_tables, named_sources
 from covenant.lake import exports
 from covenant.lake.sources import load_catalog, refuse_barred
 from covenant.lake.store import atomic_write, raw_problem
-from covenant.project import Dataset, Project, Remote, load_named
+from covenant.project import Dataset, Export, Project, Remote, load_named
 
 PER_COMMIT = 500
 # The folders a source's files are in. They go to the dataset that lists the source.
@@ -175,7 +176,8 @@ def kept(lake: Path, dataset: Dataset) -> tuple[set[str], set[str]]:
                 *kept_build.names(folder.parent),
                 *kept_build.incremental_names(folder.parent),
             ]
-            fixed |= {file for file in named if (lake / file).is_file()}
+            parts = filter(kept_build.is_name, named)
+            fixed |= {file for file in parts if (lake / file).is_file()}
     return fixed, _under(lake, [*growing, *dataset.files])
 
 
@@ -324,6 +326,7 @@ def _exported(
     fetch: Callable[[str], Path],
     folder: Path,
     memory_limit: str,
+    never: Collection[str],
 ) -> dict[str, Path]:
     """The files that go with what happened here since the last push."""
     if not dataset.exports:
@@ -338,14 +341,22 @@ def _exported(
         folder,
         own_folders=OF_SOURCES,
         memory_limit=memory_limit,
+        never=never,
     )
 
 
 def push(
-    store: Store, lake: Path, name: str, dataset: Dataset, *, memory_limit: str = "6GB"
+    store: Store,
+    lake: Path,
+    name: str,
+    dataset: Dataset,
+    *,
+    memory_limit: str = "6GB",
+    never: Collection[str] = (),
 ) -> int:
     """Send what the dataset lacks; how many files were sent. A missing dataset is made even when
-    this lake has nothing for it yet, so that a pull finds one."""
+    this lake has nothing for it yet, so that a pull finds one. `never` names the tables that no
+    export may write, beside those that each build says so of."""
     fixed, growing = kept(lake, dataset)
     if not store.exists(name):
         store.create_private(name)
@@ -363,7 +374,7 @@ def push(
         if dataset.served:
             _refuse_unseen_builds(lake, name, there, fetch)
         # Before the logs are merged in place of the copies they are told from.
-        sending = _exported(lake, dataset, there, fetch, Path(folder), memory_limit)
+        sending = _exported(lake, dataset, there, fetch, Path(folder), memory_limit, never)
         sending |= {file: lake / file for file in (fixed | growing) - there}
         for file in sorted(growing & there):
             if path := _changed(lake, file, there, fetch):
@@ -381,85 +392,120 @@ def push(
     return len(sending)
 
 
+@contextmanager
+def _damaged(build_id: str) -> Iterator[None]:
+    """What the owner does about a copy that is not whole. Nothing is fetched in here: a store that
+    is busy says nothing of the copy."""
+    from covenant.build.run import ManifestNewer  # which reads the lake through this package
+
+    try:
+        yield
+    except ManifestNewer:
+        raise
+    except (ValueError, TypeError, AttributeError) as exc:
+        raise ValueError(
+            f"{exc}. Delete builds/{build_id}/ in the dataset, then covenant push from a machine "
+            "that has that build"
+        ) from None
+
+
 def _take_build(
-    lake: Path, there: set[str], fetch: Callable[[str], Path], build_id: str, limit: str
+    lake: Path,
+    there: set[str],
+    fetch: Callable[[str], Path],
+    staging: Path,
+    build_id: str,
+    limit: str,
 ) -> int:
-    """Bring the kept files of one build; how many."""
+    """Bring the kept files of one build; how many. It is put together under `staging` and moved
+    to its place whole, so a pull that is killed leaves no part of one there."""
     from covenant.build.run import read_manifest  # which reads the lake through this package
+
+    made = staging / "whole"  # laid out as a lake is
 
     def take(part: str) -> None:
         got = fetch(part)
-        (lake / part).parent.mkdir(parents=True, exist_ok=True)
-        os.replace(got, lake / part)
+        (made / part).parent.mkdir(parents=True, exist_ok=True)
+        os.replace(got, made / part)
 
     first = f"builds/{build_id}/manifest.json"
     if first not in there:
-        raise ValueError(f"the dataset names the build {build_id} and lacks {first}")
-    directory = lake / "builds" / build_id
-    if directory.exists():
-        shutil.rmtree(directory)  # a run here that did not pass, or a pull that was cut short
+        raise kept_build.NotKept(f"the dataset keeps no copy of {build_id}: it lacks {first}")
+    if kept_build.is_older_copy(there, build_id):
+        raise kept_build.NotKept(
+            f"covenant 0.4.0 kept the copy of {build_id}, as one file that this version does not "
+            "pull. Pull it with 0.4.0, and then covenant push that lake with this version"
+        )
     take(first)
-    try:
-        read_manifest(lake, build_id)
+    directory, place = (root / "builds" / build_id for root in (made, lake))
+    with _damaged(build_id):
+        read_manifest(made, build_id)
         parts = kept_build.names(directory)
         if missing := sorted(set(parts) - there):
             raise ValueError(f"the copy of {build_id} lacks {', '.join(missing)}")
         # What a build here goes on from. One that lacks it works those tables out in full.
         parts += sorted({*kept_build.incremental_names(directory)} & there)
-        for part in parts:
-            if part != first:
-                take(part)
+    for part in parts:
+        if part != first:
+            take(part)
+    with _damaged(build_id):
         kept_build.take(directory, limit)
-    except (ValueError, TypeError, AttributeError) as exc:
-        shutil.rmtree(directory)
-        raise ValueError(
-            f"{exc}. Delete builds/{build_id}/ in the dataset, then covenant push from a machine "
-            "that has that build"
-        ) from None
-    except BaseException:
-        shutil.rmtree(directory, ignore_errors=True)
-        raise
+    if place.exists():
+        shutil.rmtree(place)  # a run here that did not pass, or a build whose tables are gone
+    directory.rename(place)
     return len(parts)
 
 
 def pull_build(
     store: Store, lake: Path, name: str, build_id: str, *, memory_limit: str = "6GB"
 ) -> None:
-    """Bring one build that the dataset keeps, beside what is here, to go back to."""
-    if (lake / "builds" / build_id / "manifest.json").is_file():
+    """Bring one build that the dataset keeps, beside what is here, to go back to. No build runs
+    meanwhile, as it may be this one."""
+    from covenant.build.run import one_at_a_time  # which reads the lake through this package
+
+    if kept_build.is_here(lake / "builds" / build_id):
         return
     state = private_state(store, name)
-    there = {file for file in store.files(name, state) if kept_build.is_name(file)}
-    lake.mkdir(parents=True, exist_ok=True)
-    with TemporaryDirectory(dir=lake, prefix=".pull-") as staging:
+    there = kept_build.of_builds(store.files(name, state))
+    with one_at_a_time(lake), TemporaryDirectory(dir=lake, prefix=".pull-") as staging:
         fetch = partial(_fetched, store, name, state, Path(staging))
-        _take_build(lake, there, fetch, build_id, memory_limit)
+        _take_build(lake, there, fetch, Path(staging), build_id, memory_limit)
 
 
 def _take_served(
-    lake: Path, there: set[str], listed: set[str], fetch: Callable[[str], Path], limit: str
+    lake: Path,
+    there: set[str],
+    listed: set[str],
+    fetch: Callable[[str], Path],
+    staging: Path,
+    limit: str,
 ) -> int:
     """Bring the served tables of the dataset's build to a lake that has none, LATEST last.
     `there` are its files of a build, `listed` the others."""
+    from covenant.build.run import one_at_a_time  # which reads the lake through this package
+
     if kept_build.LATEST not in there or (lake / kept_build.LATEST).exists():
         return 0
-    passed = (path.parent for path in (lake / "builds").glob("*/manifest.json"))
-    if own := [p.name for p in passed if p.suffix != ".rebuild" and not kept_build.only_served(p)]:
-        print(
-            f"The served tables were not taken: {len(own)} build(s) are here, such as {own[0]}, "
-            "and builds/LATEST is gone. Name the one in use: covenant rollback BUILD --reason WHY",
-            file=sys.stderr,
+    with one_at_a_time(lake):
+        passed = (path.parent for path in (lake / "builds").glob("*/manifest.json"))
+        whole = [p for p in passed if (p / kept_build.WAREHOUSE).is_file()]
+        if own := [p.name for p in whole if p.suffix != ".rebuild"]:
+            print(
+                f"The served tables were not taken: {len(own)} build(s) are here, such as "
+                f"{own[0]}, and builds/LATEST is gone. Name the one in use: covenant rollback "
+                "BUILD --reason WHY",
+                file=sys.stderr,
+            )
+            return 0
+        latest = fetch(kept_build.LATEST)
+        build_id = latest.read_text(encoding="utf-8").strip()
+        parts = _take_build(lake, there, fetch, staging, build_id, limit)
+        # Before LATEST: what was taken back stays out only where the log says so.
+        grown = kept_build.LOG in listed and _grow(
+            lake / kept_build.LOG, fetch(kept_build.LOG).read_bytes()
         )
-        return 0
-    latest = fetch(kept_build.LATEST)
-    build_id = latest.read_text(encoding="utf-8").strip()
-    parts = _take_build(lake, there, fetch, build_id, limit)
-    # Before LATEST: what was taken back stays out only where the log says so.
-    grown = kept_build.LOG in listed and _grow(
-        lake / kept_build.LOG, fetch(kept_build.LOG).read_bytes()
-    )
-    os.replace(latest, lake / kept_build.LATEST)
-    return parts + 1 + grown
+        os.replace(latest, lake / kept_build.LATEST)
+        return parts + 1 + grown
 
 
 def pull(
@@ -473,9 +519,9 @@ def pull(
             "covenant push makes the dataset"
         )
     state = private_state(store, name)
-    ours = {file for file in store.files(name, state) if _belongs(file, dataset)}
-    of_build = {file for file in ours if dataset.served and kept_build.is_name(file)}
-    ours -= of_build
+    listed = store.files(name, state)
+    of_build = kept_build.of_builds(listed) if dataset.served else set()
+    ours = {file for file in listed if _belongs(file, dataset)} - of_build
     logs = {file for file in ours if file.startswith("rejected/")}
     new = {file for file in ours - logs if not (lake / file).exists()}
     lake.mkdir(parents=True, exist_ok=True)
@@ -502,7 +548,7 @@ def pull(
         refused = [f for f in sorted(ours - logs - new) if _may_go_on(lake, f)]
         further = [f for f in refused if _progress(fetch(f)) > _progress(lake / f)]
         list(pool.map(take, further))
-        taken = _take_served(lake, of_build, ours, fetch, memory_limit)
+        taken = _take_served(lake, of_build, ours, fetch, Path(staging), memory_limit)
         if logs or new or refused or of_build:
             _still_private(store, name, len(logs) + got + len(further) + taken, "the pull")
     return len(new) + len(grown) + len(further) + taken
@@ -553,9 +599,32 @@ def configured(project: Project) -> Remote:
                 "sources under sources:, so that each one's terms are asked first"
             )
     if any(held.served for held in config.datasets.values()):
-        listed |= _known(named_sources(load_tables(project)), catalog, "a contract names")
+        tables = load_tables(project)
+        listed |= _known(named_sources(tables), catalog, "a contract names")
+        for held in config.datasets.values():
+            _refuse_exports(tables, held.exports)
     refuse_barred(catalog[source] for source in sorted(listed))
     return config
+
+
+def _refuse_exports(tables: Tables, given: Iterable[Export]) -> None:
+    """An export that names a table by hand asks for one that it can always have. A pattern takes
+    what there is."""
+    from covenant.build.run import served_tables  # which reads the lake through this package
+
+    served = served_tables(tables)
+    for name, when in ((n, e.when) for e in given for n in e.tables if not exports.is_pattern(n)):
+        if name in served and served[name].custom("keepNoCopy") is not None:
+            raise ValueError(
+                f"remote: exports: {name} is never copied, as its contract says keepNoCopy. Take "
+                "it out of the export"
+            )
+        if when == "release" and name not in served:
+            raise ValueError(
+                f"remote: exports: {name} is not served, and with: release writes served tables "
+                "only, since a machine that goes back to a build has no others of it. Export it "
+                "with: run"
+            )
 
 
 def _known(sources: Collection[str], catalog: Mapping[str, Any], who: str) -> set[str]:
@@ -596,7 +665,8 @@ def left_out(lake: Path, config: Remote) -> list[str]:
 
 def _moved(project: Project, lake: Path, store: Store, action: str, name: str, there: str) -> int:
     """Push or pull one dataset, by the name it has in covenant.yaml and at the store."""
-    from covenant.build.run import keep_served  # which reads the lake through this package
+    # Which read the lake through this package.
+    from covenant.build.run import keep_served, never_copied, served_tables
 
     held = configured(project).datasets[name]
     if action == "pull":
@@ -605,7 +675,10 @@ def _moved(project: Project, lake: Path, store: Store, action: str, name: str, t
         _refuse_barred_build(project, lake)
         _refuse_unproven(lake)
         keep_served(project, lake)
-    return push(store, lake, there, held, memory_limit=project.config.build.memory_limit)
+    tables = load_tables(project) if held.exports else {}
+    never = never_copied(tables, served_tables(tables)).get("no_copy", ())
+    limit = project.config.build.memory_limit
+    return push(store, lake, there, held, memory_limit=limit, never=never)
 
 
 def _refuse_unproven(lake: Path) -> None:
@@ -622,7 +695,8 @@ def _refuse_unproven(lake: Path) -> None:
 
 def bring(project: Project, lake: Path, which: str) -> str:
     """Have a build here to go back to, by its id or as `previous`, from the dataset that keeps the
-    served tables. Its id."""
+    served tables. Its id. A lake without a build first pulls the one in use, with the log that
+    says what came before it."""
     from covenant.build.run import previous  # which reads the lake through this package
 
     config = configured(project)
@@ -637,6 +711,9 @@ def bring(project: Project, lake: Path, which: str) -> str:
         steadily(lambda: pull_build(store, lake, there, build_id, memory_limit=limit))
 
     if which == "previous":
+        if release.latest_id(lake / "builds") is None:
+            held = config.datasets[keeps[0]]
+            steadily(lambda: pull(store, lake, there, held, memory_limit=limit))
         return previous(lake, project.config.build.servable_if, fetched)
     fetched(which)
     return which
