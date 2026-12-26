@@ -128,7 +128,10 @@ class History:
             raise ContractError(f"{', '.join(derived)}: history takes its source's columns as is")
         kept = str(table.custom("filter") or "")
         if asked_of_dbt(kept, table.project.config.settings) != kept:
-            raise ContractError("the filter of a history names no setting; filter in a model after")
+            raise ContractError(
+                "the filter of a history names no setting: put that condition in the filter of a "
+                "model that reads the history"
+            )
         if lacking := ASKED - {c.name for c in table.columns}:
             raise ContractError(f"history needs the columns {', '.join(sorted(lacking))}")
         if FROM not in key or key & (MADE - {FROM}) or key == {FROM}:

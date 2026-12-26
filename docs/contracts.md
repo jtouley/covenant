@@ -154,8 +154,10 @@ settings:
   has no value, or one that its type would round.
 - **Another value is a change of the tables that name it.** An [`incremental`](#rows-that-stay-while-their-input-does) one is worked out
   again, and one that does not name it keeps its rows.
-- **It is one value.** A list of words is a table of its own, which a contract joins or matches. A quality rule and the `filter` of a
-  `history` name none.
+- **It is one value.** A list of words is a table of its own, which a contract joins or matches.
+- **A quality rule names none, and neither does the `filter` of a `history`.** Both are refused. For a rule, compare with the setting
+  in the `expression` of a true or false column, and have the rule judge that column. For a history, put the condition in the
+  `filter` of a model that reads it.
 
 #### SQL that a word says
 

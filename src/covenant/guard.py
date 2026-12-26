@@ -138,7 +138,10 @@ def _refusal(node: dict[str, Any], names: frozenset[str], allowed: frozenset[str
     if kind.endswith("_NODE") and kind not in NODES:
         return f"{kind} is not allowed"
     if group == "PARAMETER":
-        return "a quality rule names no setting; compare with it in a column, and judge that"
+        return (
+            "a quality rule names no setting: compare with it in the expression of a true or "
+            "false column, and have the rule judge that column"
+        )
     if isinstance(group, str) and group not in CLASSES:
         return f"{group} is not allowed"
     if node.get("sample") is not None:

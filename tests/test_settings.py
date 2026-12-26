@@ -3,7 +3,7 @@
 import pytest
 from builds import ask, land
 from conftest import Shop, custom
-from incremental_shop import KEY, MARK, contract
+from incremental_shop import ANY, HISTORY, KEY, MARK, contract
 from models import ROWS, built, run, table
 
 from covenant import roads
@@ -96,7 +96,16 @@ def test_a_quality_rule_names_none(kept) -> None:
     rule = {"name": "r", "type": "sql", "query": "select count(*) from {object} where 1 > $share",
             "mustBe": 0}  # fmt: skip
     kept.edit("contracts/orders.odcs.yaml", lambda d: d["schema"][0].update(quality=[rule]))
-    with pytest.raises(ValueError, match="a quality rule names no setting"):
+    with pytest.raises(ValueError, match="orders.odcs.yaml.*names no setting: compare with it in"):
+        kept.generate()
+
+
+def test_the_filter_of_a_history_names_none(kept) -> None:
+    given = [("source", "stg_orders"), ("history", {"from": "snapshots", "mayEnd": ANY})]
+    text = contract("int_past", HISTORY, *given, ("filter", "ordered_on <= $as_of"))
+    kept.write("contracts/models/int_past.odcs.yaml", text)
+    said = r"int_past.odcs.yaml.*names no setting: put that condition in the filter of a model"
+    with pytest.raises(ContractError, match=said):
         kept.generate()
 
 
