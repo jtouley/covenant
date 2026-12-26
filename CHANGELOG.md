@@ -42,6 +42,7 @@ What coffee-data-tracker needed to give up its own copies of builds, releases an
 - **`covenant.build.adopt.adopt`** takes in a release from before covenant, to compare with and go back to.
 - A push or a pull tries again when the store is busy, and a push also when somebody else wrote to the dataset meanwhile.
 - A manifest that a newer covenant wrote is named as that, and not as damaged.
+- A layer with `schema: null` builds into dbt's own target schema. Where a project kept dbt's `generate_schema_name`, it was `main_main`.
 
 **What changed in a source** ([docs](docs/contracts.md#what-changed-from-one-load-to-the-next))
 

@@ -528,7 +528,11 @@ def _key_test(table: Table) -> list[dict[str, Any]]:
 def _model_config(table: Table) -> dict[str, Any]:
     config: dict[str, Any] = {} if table.is_python else {"contract": {"enforced": True}}
     if table.materialized:
-        config |= {"schema": table.schema, "materialized": table.materialized}
+        # Without a schema of its own a model stays in the target's: naming that one here would have
+        # dbt's own generate_schema_name make main_main of it.
+        if table.named_schema:
+            config["schema"] = table.named_schema
+        config["materialized"] = table.materialized
     grouped = table.custom("grain") or table.custom("history")
     if (grouped and not table.is_served) or (table.is_python and table.materialized):
         # A view would group its rows again for every test and every reader, and dbt makes no view

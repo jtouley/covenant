@@ -706,10 +706,14 @@ class Table:
         return config.raw.dir if self.is_raw else config.layers[self.layer].dir
 
     @property
-    def schema(self) -> str:
+    def named_schema(self) -> str | None:
+        """The schema covenant.yaml names for the layer. None is the one dbt's target names."""
         config = self.project.config
-        named = config.raw.schema_ if self.is_raw else config.layers[self.layer].schema_
-        return named or "main"
+        return config.raw.schema_ if self.is_raw else config.layers[self.layer].schema_
+
+    @property
+    def schema(self) -> str:
+        return self.named_schema or "main"
 
     @property
     def materialized(self) -> str | None:
