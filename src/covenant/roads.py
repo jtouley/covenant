@@ -46,6 +46,10 @@ _FIGURES = {
     "bool_and": "every",
     "count": "count",
 }
+# The word, and whether the function passes over a row whose value is empty.
+_ENDS = {"arg_max": ("last", True), "max_by": ("last", True), "arg_max_null": ("last", False)}
+_ENDS |= {"arg_min": ("first", True), "min_by": ("first", True), "arg_min_null": ("first", False)}
+_ENDS |= {"last": ("last", False), "first": ("first", False)}
 
 
 @dataclass(frozen=True)
@@ -137,6 +141,19 @@ def _arguments(node: Node) -> list[Node]:
     return [given["expression"] for given in node["arguments"]]
 
 
+def _order_of(node: Node) -> list[Node]:
+    """What `arg_max(x, (a, b))` or `last(x order by a, b)` goes by, from the least to the most."""
+    listed, given = node["order_bys"]["orders"], _arguments(node)
+    if listed:
+        plain = all(one["type"] in ("ORDER_DEFAULT", "ASCENDING") for one in listed)
+        usual = all(one["null_order"] == "ORDER_DEFAULT" for one in listed)
+        return [o["expression"] for o in listed] if plain and usual and len(given) == 1 else []
+    if len(given) != 2:
+        return []
+    together = str(given[1].get("function_name")).lower() == "row"
+    return _arguments(given[1]) if together else [given[1]]
+
+
 def _part(sql: str, node: Node) -> str | None:
     """A part of an expression as its author wrote it."""
     start = int(node["query_location"]) - len("SELECT ")
@@ -195,6 +212,8 @@ class _Reader:
             words.with_default(there, made or "null", self.source, lambda *_: "null")
         except ContractError:
             return False
+        if {"last", "first"} & {*(said.get("measure") or {})}:
+            return True  # written another way (_last), and `changes` says where it differs
         if there.custom("measure") or there.custom("previous") or there.custom("next"):
             whole = tree["children"][0] if "default" in said else tree
             text = words.text(there)
@@ -204,6 +223,11 @@ class _Reader:
     def changes(self, said: Said, column: Column) -> str:
         """What the words may give another value of than the expression, or nothing."""
         measure = said.get("measure") or {}
+        if "by" in measure and not self._settled(measure, column):
+            return (
+                "Where rows tie the expression takes any of them, and the word the greatest value "
+                f"for last and the smallest for first, so {column.name} can change"
+            )
         figure = next((word for word in words.MADE_EXACT if word in measure), None)
         if figure and column.kind.startswith("DECIMAL"):
             of = self.source.column(measure[figure])
@@ -220,6 +244,15 @@ class _Reader:
                 f"default does not, so {column.name} can change"
             )
         return ""
+
+    def _settled(self, measure: Mapping[str, Any], column: Column) -> bool:
+        """Whether an arg_max has one answer: its order holds the key of the rows, or the value."""
+        key = {c.name for c in self.source.key}
+        if key and key <= {*measure["by"], *(self.table.custom("grain") or [])}:
+            return True
+        tree = _tree(str(column.custom("expression"))) or {}
+        taken = tree["children"][0] if tree.get("children") else tree
+        return self._column(_order_of(taken)[-1]) == self._column(_arguments(taken)[0])
 
     def _keeps_types(self, column: Column) -> bool:
         """Whether no part of a coalesce is another value once DuckDB gave them all one type."""
@@ -261,7 +294,8 @@ class _Reader:
         if tree["class"] == "WINDOW":
             return self._neighbour(tree)
         if tree["class"] == "FUNCTION" and self.grouped:
-            return self._measure(tree)
+            ends = str(tree["function_name"]).lower() in _ENDS
+            return self._last(tree) if ends else self._measure(tree)
         return None
 
     def _column(self, node: Any) -> str | None:
@@ -314,6 +348,24 @@ class _Reader:
             figure = "count_distinct" if name == "count" else None
         return {"measure": {figure: of, **only}} if figure and len(given) == 1 else None
 
+    def _last(self, tree: Node) -> Said | None:
+        """`arg_max(x, y)` is the last that is there: it passes over a row without a value, and so
+        does the word if `where` says it."""
+        word, passes = _ENDS[str(tree["function_name"]).lower()]
+        where = self._rules(tree["filter"]) if tree["filter"] else []
+        given, terms = _arguments(tree), _order_of(tree)
+        if len(given) > 2 or not terms or where is None or tree["distinct"]:
+            return None
+        of, *by = [self._column(part) for part in (given[0], *terms)]
+        if of is None or None in by:
+            return None
+        if by[1:] and by[-1] == of:
+            by.pop()  # the word ends with it anyway
+        has = f"{words.HAS}{of}"
+        if passes and not self.source.column(of).never_empty and has not in where:
+            where = [*where, has]
+        return {"measure": {word: of, "by": by, **({"where": where} if where else {})}}
+
     def _rules(self, node: Node) -> list[str] | None:
         """The names in `a and not b`."""
         if node["type"] == "CONJUNCTION_AND":
@@ -322,6 +374,9 @@ class _Reader:
         if node["type"] == "OPERATOR_NOT":
             name = self._column(node["children"][0])
             return [f"not {name}"] if name else None
+        if node["type"] == "OPERATOR_IS_NOT_NULL":
+            name = self._column(node["children"][0])
+            return [f"{words.HAS}{name}"] if name else None
         name = self._column(node)
         return [name] if name else None
 

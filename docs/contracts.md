@@ -123,7 +123,12 @@ Each word is the only way to say its thing. **What a row is**, on the table:
 The figures of a `measure` are `{count: rows}`; `count`, `count_distinct`, `sum`, `min`, `max`, `average` and `median` of a column, as
 in `{sum: price}`; `any` and `every` of a true or false one; `{quantile: price, at: 0.9}`; and `{last: status, by: [day]}` or `first`,
 whose `by` is never empty. `where` lists true or false columns of the source that all have to hold, or not, as `not is_returned`
-says. It takes no SQL, so a rule is worked out once, in a column with a name.
+says. `has price` in it takes the rows where `price` is not empty, of any type. It takes no SQL, so a rule is worked out once, in a
+column with a name.
+
+- **`last` gives what the last row holds**, empty or not, and `first` that of the first. For the newest value that is there, write
+  `{last: price, by: [day], where: [has price]}`. Where two rows tie in `by`, `last` takes the greatest of their values and `first`
+  the smallest, and an empty one counts as greater than any.
 
 - **One model does one step.** Two that both decide the rows, such as `elements` and `grain`, are two models, and so is a value
   that is worked out before rows are grouped by it.

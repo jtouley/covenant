@@ -475,6 +475,15 @@ def test_whatever_takes_a_row_by_its_place_needs_an_order_without_ties(shop, sql
          "group by order_id", 0),
         ("select status, arg_max(amount, (updated_at, ordered_on)) as x from STG "
          "group by status", 1),
+        ("select status, last(amount order by updated_at, order_id) as x from STG "
+         "group by status", 0),
+        ("select status, last(amount order by updated_at, amount) as x, count(*) as n from STG "
+         "group by status", 0),
+        ("select status, last(amount order by updated_at) as x from STG group by status", 1),
+        ("select status, last(amount) as x from STG group by status", 1),
+        ("select status, arg_max_null(amount, updated_at) as x from STG group by status", 1),
+        ("select status, last(amount order by updated_at, order_id) as x, "
+         "last(ordered_on order by updated_at, order_id) as y from STG group by status", 1),
         # Each skips the rows where its own value is empty, so two of them may take two rows.
         ("select status, arg_max(amount, (updated_at, order_id)) as x, "
          "arg_max(ordered_on, (updated_at, order_id)) as y from STG group by status", 1),

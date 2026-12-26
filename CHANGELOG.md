@@ -91,6 +91,8 @@ What coffee-data-tracker needed to give up its own copies of builds, releases an
 
 - **More of a model is said without SQL** ([every word](docs/contracts.md#the-words-of-a-model)): `measure`, `previous`, `next`, `mapped`, `default` and
   `matching` for a column; `matching`, `elements`, a `source` of several models and a `ranking` in `latest` for a table.
+  `{last: price, by: [day]}` gives what the last row holds, empty or not, where `arg_max` passes over an empty one. For the last
+  that is there, add `where: [has price]`, as `covenant lint --fix contracts` does for an `arg_max`.
 - **`settings:`** in `covenant.yaml` declares a value that the project keeps as a dbt variable, and `$name` stands for it in a contract
   ([docs](docs/contracts.md#settings)).
 - **`keyMayBeEmpty`**: a part of the key that may be empty, with the reason

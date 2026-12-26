@@ -31,7 +31,11 @@ Finding = tuple[Node, str]
 Path = tuple[str, ...]  # a column as it is written: its relation, if that is named, and its name
 
 _WHATEVER = frozenset({"any_value", "first", "last", "arbitrary"})
-_BY_ORDER = frozenset({"arg_max", "arg_min", "max_by", "min_by"})
+_ENDS = frozenset({"first", "last"})  # with an order of their own, the row at its end
+_BY_ORDER = frozenset(
+    "arg_max arg_min max_by min_by arg_max_null arg_min_null arg_max_nulls_last "
+    "arg_min_nulls_last".split()
+)
 _NUMBER = "WINDOW_ROW_NUMBER"
 _RANKS = {"WINDOW_RANK": "rank()", "WINDOW_RANK_DENSE": "dense_rank()"}
 # What gives another row's value, or a number by the order. One that takes a value may end its order
@@ -50,6 +54,23 @@ def modifiers(query: Node, kind: str) -> list[Node]:
 
 def _orders(part: Node) -> list[Node]:
     return [order["expression"] for order in part.get("orders") or []]
+
+
+def _is_by_order(part: Node) -> bool:
+    """Whether an aggregate takes the value of the row at one end of an order."""
+    if part.get("class") != "FUNCTION":
+        return False
+    if function(part) in _ENDS:
+        return bool(_orders(part.get("order_bys") or {}))
+    return function(part) in _BY_ORDER and len(arguments(part)) > 1
+
+
+def _terms(part: Node) -> list[Node]:
+    """What the order of such an aggregate goes by."""
+    if function(part) in _ENDS:
+        return _orders(part["order_bys"])
+    by = arguments(part)[1]
+    return arguments(by) if function(by) == "row" else [by]
 
 
 def _within(tree: object) -> Iterator[Node]:
@@ -353,6 +374,8 @@ class Ties:
         taken = {id(p["children"][0]) for p in own if p.get("type") in _TAKES_ONE}
         for part in own:
             name = function(part)
+            if _is_by_order(part):
+                continue
             if name in _WHATEVER and part.get("class") in ("FUNCTION", "WINDOW"):
                 yield part, f"`{name}` gives what came first; min() of one value is it"
             elif name == "mode":
@@ -372,18 +395,16 @@ class Ties:
         return self.open(query, by, orders, groups=False, picks=takes_one)
 
     def _by_order(self, query: Node) -> Iterator[Finding]:
-        """arg_max and its like, and the order each goes by."""
-        taken = [p for p in _own(query) if function(p) in _BY_ORDER and len(arguments(p)) > 1]
+        """arg_max, `last(x order by y)` and their like, and the order each goes by."""
+        taken = [part for part in _own(query) if _is_by_order(part)]
         orders = Counter(map(self._order, taken))
         for part in taken:
-            value, by = arguments(part)[:2]
-            terms = arguments(by) if function(by) == "row" else [by]
+            value, terms = arguments(part)[0], _terms(part)
             if orders[self._order(part)] > 1:
                 yield part, "several of these over one order pick a row in pieces"
-            elif not self._holds([*terms, *arguments(by)[-1:]], value) and not self._is_settled(
-                query, part, terms
-            ):
-                form = f"{function(part)}(x, (…, x))"
+            elif not self._holds(terms, value) and not self._is_settled(query, part, terms):
+                name = function(part)
+                form = f"{name}(x order by …, x)" if name in _ENDS else f"{name}(x, (…, x))"
                 yield part, f"its order may leave ties: end it with the value, {form}"
 
     def _is_settled(self, query: Node, part: Node, terms: list[Node]) -> bool:
@@ -396,10 +417,11 @@ class Ties:
         )
 
     def _order(self, part: Node) -> tuple[str, str]:
-        """What an arg_max orders by, and which rows it looks at."""
+        """What an arg_max or a `last` orders by, and which rows it looks at."""
         looked = part.get("filter")
         shape = self.model.shape
-        return shape(arguments(part)[1]), shape(looked) if looked else ""
+        by = part["order_bys"] if function(part) in _ENDS else arguments(part)[1]
+        return shape(by), shape(looked) if looked else ""
 
     def _limits(self, query: Node) -> Iterator[Finding]:
         for found in modifiers(query, "DISTINCT_MODIFIER"):

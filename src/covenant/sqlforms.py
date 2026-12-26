@@ -46,14 +46,17 @@ FORMS = (
         "share, so every build picks the same row",
         "`distinct on`; `order by … limit 1`; a sample; `row_number()` compared outside "
         "`qualify`; `rank()` or `dense_rank()` in its place, which keep every row that ties; "
-        "`any_value`, `first` and `last`, which give what came first (`min` says the same of a "
-        "group that holds one value), and `mode`, which does so among the most frequent; several "
-        "`arg_max` over one order, which pick a row in pieces, as each skips the rows where its "
-        "own value is empty; an [order that leaves ties](#an-order-that-leaves-ties). One "
-        "column's newest value beside other aggregates is `arg_max(x, (<when>, x))`, or "
-        "`arg_max(x, (<when>, <key>))` where a contract says the key",
+        "`any_value`, and `first` or `last` without an order, which give what came first (`min` "
+        "says the same of a group that holds one value), and `mode`, which does so among the most "
+        "frequent; several `arg_max` or `last` over one order, which pick a row in pieces; an "
+        "[order that leaves ties](#an-order-that-leaves-ties). One column's newest value beside "
+        "other aggregates is `last(x order by <when>, x)`, or `last(x order by <when>, <key>)` "
+        "where a contract says the key. It gives what that row holds, empty or not. `arg_max` "
+        "passes over the rows where `x` is empty: `filter (where x is not null)` says so",
         "Another form that picks the same rows in less than 0.8 of the time or memory. "
-        "`distinct on` took 1.4 times as long, and `arg_max` 1.2 to 1.4 times",
+        "`distinct on` took 1.4 times as long, and `arg_max` 1.2 to 1.4 times. For one column "
+        "`arg_max_null(x, (<when>, x))` took 1.3 to 1.7 times as long as `last`, which DuckDB "
+        "works out by the same function over a shorter key",
     ),
     Form(
         "present_or_absent",

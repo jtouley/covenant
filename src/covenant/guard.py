@@ -58,6 +58,11 @@ FUNCTIONS = frozenset(
 # In a model these would give another table from the same rows on another day, or in
 # another row order. A quality rule may still ask how old the data is.
 UNSTABLE = frozenset("current_date any_value first last arg_max arg_min mode".split())
+_SAID = (
+    ": say {measure: {%s: <column>, by: [<columns>]}}, with where: [has <column>] for the one that "
+    "is not empty. covenant lint --fix contracts writes it"
+)
+_LAST = dict.fromkeys(("arg_max", "last"), "last") | dict.fromkeys(("arg_min", "first"), "first")
 # The ways to ask whether a value is one of a few, and what leaves two values as far apart as they
 # were: a key inside one of these still names its row.
 EQUALS = frozenset(
@@ -225,12 +230,7 @@ class _Sandbox:
             raise ContractSqlRefused("it is not one expression")
         sql = f"select ({text}) from {ROWS} as src"
         for node, _ in _nodes(self.check(sql), self.names):
-            name = str(node.get("function_name", "")).lower()
-            column = [part.lower() for part in node.get("column_names") or []]
-            if len(column) == 1 and column[0] in CLOCK:
-                name = column[0]
-            if name in UNSTABLE | CLOCK:
-                raise ContractSqlRefused(f"{name} can differ between two builds")
+            _refuse_what_differs(node)
         by = f" group by {', '.join(map(quote, grouped))}" if grouped else ""
         try:
             self.run(sql)
@@ -278,6 +278,17 @@ class _Sandbox:
     def _one(self, sql: str, given: str) -> str:
         ((found,),) = self.connection.execute(sql, [given]).fetchall()
         return str(found)
+
+
+def _refuse_what_differs(node: dict[str, Any]) -> None:
+    """Refuse a clock, and what takes any row of several."""
+    name = str(node.get("function_name", "")).lower()
+    column = [part.lower() for part in node.get("column_names") or []]
+    if len(column) == 1 and column[0] in CLOCK:
+        name = column[0]
+    if name in UNSTABLE | CLOCK:
+        instead = _SAID % _LAST[name] if name in _LAST else ""
+        raise ContractSqlRefused(f"{name} can differ between two builds{instead}")
 
 
 def _columns(table: Table) -> dict[str, str]:

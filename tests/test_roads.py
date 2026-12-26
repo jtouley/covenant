@@ -48,6 +48,41 @@ ALONG = {"per": ["shop"], "by": ["day", "cup"]}
             GROUP,
             {"measure": {"quantile": "price", "at": 0.9}},
         ),
+        (
+            "DOUBLE",
+            "sum(price) filter (where grade is not null)",
+            GROUP,
+            {"measure": {"sum": "price", "where": ["has grade"]}},
+        ),
+        # arg_max passes over the last cup of shop a, which has no price.
+        (
+            "DOUBLE",
+            "arg_max(price, (day, cup))",
+            GROUP,
+            {"measure": {"last": "price", "by": ["day", "cup"], "where": ["has price"]}},
+        ),
+        (
+            "DOUBLE",
+            "coalesce(arg_min(price, (day, price)) filter (where is_big), 0)",
+            GROUP,
+            {
+                "measure": {"first": "price", "by": ["day"], "where": ["is_big", "has price"]},
+                "default": 0,
+            },
+        ),
+        ("INTEGER", "max_by(cup, cup)", GROUP, {"measure": {"last": "cup", "by": ["cup"]}}),
+        (
+            "DOUBLE",
+            "arg_max_null(price, (day, price))",
+            GROUP,
+            {"measure": {"last": "price", "by": ["day"]}},
+        ),
+        (
+            "VARCHAR",
+            "last(grade order by day, cup)",
+            GROUP,
+            {"measure": {"last": "grade", "by": ["day", "cup"]}},
+        ),
         ("DOUBLE", "coalesce(sum(price), 0)", GROUP, {"measure": {"sum": "price"}, "default": 0}),
         ("VARCHAR", "coalesce(grade, 'none')", {}, {"sourceField": "grade", "default": "none"}),
         (
@@ -100,6 +135,9 @@ def test_what_a_word_says_is_found_and_the_word_gives_the_same(
         ("DOUBLE", "sum(price) filter (where cup > 1)", GROUP),
         ("DOUBLE", "sum(distinct price)", GROUP),
         ("VARCHAR", "string_agg(grade, ',' order by grade)", GROUP),
+        # `by` has to be there in every row, and goes from the least to the most.
+        ("INTEGER", "arg_max(cup, price)", GROUP),
+        ("INTEGER", "last(cup order by day desc)", GROUP),
         # These say another thing than previous: two rows can tie, or no row may be empty.
         ("INTEGER", "lag(cup) over (partition by shop order by day)", {}),
         ("INTEGER", "lag(cup) over (order by cup desc)", {}),
@@ -298,6 +336,21 @@ def test_what_goes_through_another_type_is_told(cups, kind, expression, customs,
     assert [bool(road.changes) for road in roads.found(cups.tables)] == (
         [] if changes is None else [changes]
     )
+
+
+def test_an_order_that_ties_is_told_and_left(cups) -> None:
+    table(cups, "int_made", {"shop": "VARCHAR!", "x": ("DOUBLE", {"expression":
+          "arg_max(price, day)"})}, source="int_cups", **GROUP)  # fmt: skip
+    (road,) = roads.found(cups.tables)
+    assert road.instead == {"measure": {"last": "price", "by": ["day"], "where": ["has price"]}}
+    assert "Where rows tie the expression takes any of them" in road.changes
+
+
+def test_a_contract_that_takes_any_of_several_rows_hears_the_word_for_it(cups) -> None:
+    table(cups, "int_made", {"shop": "VARCHAR!", "x": ("DOUBLE", {"expression":
+          "arg_max(price, day)"})}, source="int_cups", **GROUP)  # fmt: skip
+    with pytest.raises(ValueError, match=r"arg_max can differ .*say \{measure: \{last: <column>"):
+        cups.generate()
 
 
 def test_of_two_cases_that_are_alike_the_first_counts(cups) -> None:

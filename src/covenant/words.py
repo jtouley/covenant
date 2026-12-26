@@ -17,6 +17,7 @@ A form that depends on how rows happen to lie is refused, naming the column that
 """
 
 import datetime as dt
+import re
 from collections.abc import Callable, Collection, Iterable, Mapping
 from decimal import Decimal, InvalidOperation
 from functools import cache
@@ -33,6 +34,8 @@ FIGURES = ("count", *PLAIN, "quantile", "last", "first")
 _CALLS = {"count_distinct": "count", "average": "avg", "any": "bool_or", "every": "bool_and"}
 MADE_EXACT = ("average", "median", "quantile")  # which DuckDB may work out as a DOUBLE
 ROWS = "rows"  # in {count: rows}
+HAS = "has "  # before a column in `where`: it is not empty
+_ASKED = re.compile(f"(not |{HAS})?(.*)", re.DOTALL)
 Model = Callable[[str], Table]
 
 
@@ -131,7 +134,7 @@ def _measure(name: str, given: Any) -> str:
             f"{name}: measure is one of {{count: rows}}, {{<figure>: <column>}} with "
             f"{', '.join(PLAIN)}, {{quantile: <column>, at: 0.9}}, and {{last: <column>, by: "
             "[columns]} or first, each with where: [names of true or false columns] if it is of "
-            "some rows only"
+            "some rows only, or [has <column>] for those where that one is not empty"
         )
     (figure,) = asked
     of = given[figure]
@@ -144,9 +147,11 @@ def _figure(figure: str, of: str, given: Mapping[str, Any]) -> str:
     if figure == "count" and of == ROWS:
         return "count(*)"
     if figure in ("last", "first"):
-        # Where `by` ties, the value itself decides, so rows that tie and differ give one answer.
-        by = ", ".join(map(src, [*given["by"], of]))
-        return f"{'arg_max' if figure == 'last' else 'arg_min'}({src(of)}, ({by}))"
+        # The value of that row, empty or not, where arg_max passes over an empty one. DuckDB works
+        # it out as arg_max_null, over a key that costs a third less than a struct. Where `by` ties
+        # the value itself decides, an empty one as the greatest, so there is one answer.
+        by = ", ".join(f"{src(name)} asc" for name in [*given["by"], of])
+        return f"{figure}({src(of)} order by {by})"
     if figure == "quantile":
         at = given["at"]
         return f"quantile_cont({src(of)}, {at if named(at) else repr(at)})"
@@ -154,13 +159,11 @@ def _figure(figure: str, of: str, given: Mapping[str, Any]) -> str:
     return f"{_CALLS.get(figure, figure)}({distinct}{src(of)})"
 
 
-def rules(given: Mapping[str, Any]) -> list[tuple[bool, str]]:
-    """The columns that `where` names, and whether each has to hold."""
+def rules(given: Mapping[str, Any]) -> list[tuple[str, str]]:
+    """The columns that `where` names, each with what it asks: `not `, `has ` or nothing."""
     named = given.get("where", [])
-    return [
-        (not name.startswith("not "), name.removeprefix("not "))
-        for name in ([named] if isinstance(named, str) else named)
-    ]
+    found = [_ASKED.fullmatch(name) for name in ([named] if isinstance(named, str) else named)]
+    return [(one[1] or "", one[2]) for one in found if one]
 
 
 def _only(name: str, given: Mapping[str, Any]) -> str:
@@ -168,9 +171,14 @@ def _only(name: str, given: Mapping[str, Any]) -> str:
     if where is None:
         return ""
     if not isinstance(where, str) and not _names(where):
-        raise ContractError(f"{name}: measure: where lists columns: [is_ok, not is_partial]")
-    asked = " and ".join(("" if holds else "not ") + src(rule) for holds, rule in rules(given))
-    return f" filter (where {asked})"
+        raise ContractError(
+            f"{name}: measure: where lists columns: [is_ok, not is_partial, has price]"
+        )
+    asked = [
+        f"{src(name)} is not null" if how == HAS else f"{how}{src(name)}"
+        for how, name in rules(given)
+    ]
+    return f" filter (where {' and '.join(asked)})"
 
 
 def _neighbour(where: str, given: Any, call: str) -> str:
@@ -235,12 +243,12 @@ def _check_measure(column: Column, given: Mapping[str, Any], source: Table) -> N
             raise ContractError(f"{where}: at is a number between 0 and 1, such as 0.9")
     if "by" in given:
         _check_by(where, given["by"], source)
-    for _, rule in rules(given):
-        if source.column(rule).kind != "BOOLEAN":
+    for how, rule in rules(given):
+        if source.column(rule).kind != "BOOLEAN" and how != HAS:
             raise ContractError(
                 f"{where}: where names columns that are true or false, and {source.id}.{rule} is "
                 f"a {source.column(rule).kind}. Say the rule once, as a BOOLEAN column of "
-                f"{source.id}"
+                f"{source.id}, or `has {rule}` for the rows where it is not empty"
             )
 
 
