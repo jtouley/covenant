@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+from incremental_shop import contract
 from pydantic import ValidationError
 from sqlfluff.core import Linter
 
@@ -328,22 +329,74 @@ def test_an_order_that_misses_the_known_key_leaves_ties_however_long_it_is(shop)
     assert not found(shop, "form", int_a=newest.format("order_id"))
 
 
+ORDERS = "{{ ref('int_orders') }} as o on"
+LAST = "qualify row_number() over (partition by {} order by {}) = 1"
+
+
 @pytest.mark.parametrize(
     ("join", "ties"),
     [
-        ("left join {{ ref('int_orders') }} as o on o.order_id = s.order_id", False),
-        ("inner join {{ ref('int_orders') }} as o on s.order_id = o.order_id and o.status = 'x'",
-         False),
-        ("left join {{ ref('int_orders') }} as o on o.status = s.status", True),
-        ("left join {{ ref('int_orders') }} as o on o.order_id > s.order_id", True),
+        (f"left join {ORDERS} o.order_id = s.order_id", False),
+        (f"inner join {ORDERS} s.order_id = o.order_id and o.status = 'x'", False),
+        (f"left join {ORDERS} o.status = s.status", True),
+        (f"left join {ORDERS} o.order_id > s.order_id", True),
+        # Which of the two has the second name is not said.
+        (f"left join {ORDERS} o.order_id = status", True),
         ("left join {{ ref('int_unknown') }} as o on o.order_id = s.order_id", True),
     ],
-)  # fmt: skip
+)
 def test_a_key_holds_through_a_join_that_adds_no_row(shop, join, ties) -> None:
-    """stg_orders holds one row for each order_id and updated_at."""
-    sql = f"""select s.order_id from STG as s {join}
-        qualify row_number() over (partition by s.order_id order by s.updated_at desc) = 1"""
-    assert bool([text for text in found(shop, "form", int_a=sql) if "order" in text]) is ties
+    """stg_orders holds one row for each order_id and updated_at, and int_orders for order_id."""
+    sql = f"select s.order_id from STG as s {join} {LAST.format('s.order_id', 's.updated_at desc')}"
+    assert bool(_ties(shop, sql)) is ties
+
+
+def _ties(shop, sql: str) -> list[str]:
+    return [text for text in found(shop, "form", int_a=sql) if "its order" in text]
+
+
+@pytest.mark.parametrize(
+    ("kind", "per", "order", "said"),
+    [
+        ("left", "s.status", "s.updated_at desc, s.order_id", None),
+        # The other side's column of that name is no key of these rows.
+        ("left", "s.status", "o.updated_at desc, o.order_id", "leaves ties"),
+        ("inner", "s.status", "o.updated_at desc, o.order_id", "leaves ties"),
+        # Nor is one that is equal to the key, if it may be empty.
+        ("inner", "s.status", "s.updated_at desc, o.id", None),
+        ("left", "s.status", "s.updated_at desc, o.id", "leaves ties"),
+        # A bare name says neither.
+        ("left", "status", "updated_at desc, order_id", None),
+        ("left", "order_id", "updated_at desc", "has one term"),
+        ("left", "status", "s.amount desc, order_id", "leaves ties"),
+    ],
+)
+def test_behind_a_join_a_column_counts_for_the_relation_it_is_of(
+    shop, kind, per, order, said
+) -> None:
+    text = contract("int_ids", ["id VARCHAR*", "order_id VARCHAR", "updated_at TIMESTAMP"])
+    shop.write("contracts/models/int_ids.odcs.yaml", text)
+    join = f"{kind} join {{{{ ref('int_ids') }}}} as o on s.order_id = o.id"
+    ties = _ties(shop, f"select s.status from STG as s {join} {LAST.format(per, order)}")
+    assert (said in ties[0]) if said else not ties
+
+
+@pytest.mark.parametrize(
+    ("chosen", "ties"),
+    [
+        ("s.order_id, s.updated_at", False),
+        ("s.*", False),
+        ("*, o.status as other", False),
+        ("o.order_id, s.updated_at", True),
+        ("o.status as order_id, s.order_id, s.updated_at", True),
+        ("o.*, s.order_id, s.updated_at", True),
+        ("s.* exclude (order_id), o.order_id", True),
+    ],
+)
+def test_a_query_over_a_join_gives_a_key_on_only_as_it_is(shop, chosen, ties) -> None:
+    held = f"select {chosen} from STG as s left join {ORDERS} o.order_id = s.order_id"
+    sql = f"with a as ({held}) select order_id from a {LAST.format('order_id', 'updated_at desc')}"
+    assert bool(_ties(shop, sql)) is ties
 
 
 def test_a_cast_that_may_fail_belongs_in_the_first_typed_layer(shop) -> None:
