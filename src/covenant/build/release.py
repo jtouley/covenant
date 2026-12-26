@@ -40,6 +40,7 @@ from covenant.build.manifest import BUILD_ID_ENV, node_name
 from covenant.contracts import Allowance
 from covenant.files import append_record, read_records, run_url, who
 from covenant.lake.store import atomic_write
+from covenant.sqltext import without_values
 
 LATEST = "LATEST"
 SERVING_LOG = "serving_log.jsonl"
@@ -151,14 +152,17 @@ def _sort_result(
     result: Mapping[str, Any],
     node: Mapping[str, Any],
     failed: Collection[str],
+    hidden: bool,
 ) -> None:
-    """`failed` are the models that did not build, so a test of one had nothing to judge."""
+    """`failed` are the models that did not build, so a test of one had nothing to judge. dbt's
+    message may repeat a value, which `hidden` leaves out."""
     uid = str(result.get("unique_id", ""))
     kind, status = _kind(uid, node), str(result.get("status", ""))
+    message = str(result.get("message") or "")
     item = {
         "node": _name(uid, node),
         "status": status,
-        "message": str(result.get("message") or "")[:500],
+        "message": (without_values(message) if hidden else message)[:500],
     }
     untested = kind in TEST_TYPES and status == "error" and _reads(node) & {*failed}
     if status == "skipped" or untested:
@@ -406,6 +410,7 @@ def judge(
     reports: Collection[str] = (),
     asked: Collection[str] = (),
     unit_tests: bool = True,
+    hidden: bool = False,
 ) -> Verdict:
     """Sort one dbt build (run_results.json and manifest.json in `target`).
 
@@ -416,7 +421,7 @@ def judge(
     runs that belong to the same build and came first, as where the models ran apart from the tests.
     `report_only` is the tag of nodes that decide nothing, and `reports` names the models of the
     contracts that say so of themselves. `asked` names the tests whose outcome is wanted. Without
-    `unit_tests` dbt's own decide nothing either.
+    `unit_tests` dbt's own decide nothing either. `hidden` says that no value of a row may be told.
     """
     verdict = Verdict()
     runs = [
@@ -453,7 +458,7 @@ def judge(
     ]
     for row in rows:
         node = nodes.get(str(row.get("unique_id", ""))) or {}
-        _sort_result(verdict, row, node, failed)
+        _sort_result(verdict, row, node, failed, hidden)
 
     seen = {str(row.get("unique_id", "")) for row in rows} | idle | _written_in(nodes, contracted)
     _unreached(verdict, nodes, seen, left_out, contracted)

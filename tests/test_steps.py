@@ -15,6 +15,7 @@ from conftest import Shop, custom
 from covenant.build import release, run
 from covenant.build.run import BuildFailed, BuildHeld, build
 from covenant.cli import main
+from covenant.sqltext import without_values
 from covenant.status import lines
 
 MART = "marts.fct_daily_sales"
@@ -530,3 +531,67 @@ def test_an_image_names_its_commit_and_its_own_code(landed, monkeypatch) -> None
     landed.write("image_code/__init__.py", "A = 2")
     second = build(landed.project)
     assert first.build_id != second.build_id
+
+
+# What may not be told ------------------------------------------------------------
+
+
+@pytest.mark.parametrize("why", ["a private build", "a table that is never copied", "a source"])
+def test_an_error_names_the_model_the_column_and_its_kind_and_no_value(landed, why, capfd) -> None:
+    if why == "a private build":
+        settings(landed, private=True)
+    elif why == "a source":
+        landed.edit("catalog/shop-orders.yaml", lambda d: d.update(access="private"))
+    else:
+        landed.edit(PER_DAY, lambda d: custom(d["schema"][0], "keepNoCopy", "names of people"))
+    bad = "select cast(order_id as decimal(18, 2)) as score from {{ ref('stg_orders') }}"
+    head = "{{ config(materialized='table') }} "
+    landed.write("transform/models/intermediate/int_broken.sql", head + bad)
+    singular(landed, "scored", f"select * from ({bad}) as s where score < 0")
+    settings(landed, tests="after")
+    capfd.readouterr()
+    with pytest.raises(BuildFailed) as refused:
+        build(landed.project)
+    for node in ("int_broken", "scored"):
+        assert f"{node}: Conversion Error in the column order_id" in str(refused.value)
+    told = capfd.readouterr()
+    builds = landed.project.lake() / "builds"
+    (logs,) = builds.glob("*/logs")
+    assert f"dbt's own words, which may repeat a value, are in {logs}" in str(refused.value)
+    record = _read(refused.value)
+    assert json.loads(record)["verdict"]["model_errors"][0]["message"].startswith("Conversion")
+    for text in (
+        str(refused.value),
+        told.out,
+        told.err,
+        record,
+        (builds / "runs.jsonl").read_text(),
+    ):
+        assert not re.search(r"\bA0\d\d\d", text)
+
+
+@pytest.mark.parametrize(
+    ("message", "told"),
+    [
+        ("Got 3 results, configured to fail if != 0", "Got 3 results, configured to fail if != 0"),
+        (
+            "Runtime Error in model int_x (models/int_x.sql)\n  Conversion Error: date field value "
+            'out of range: "2026-13-01" when casting from source column day\n  \n  LINE 1: x',
+            "Conversion Error in the column day",
+        ),
+        (
+            'Constraint Error: Duplicate key "name: Ann" violates primary key constraint.',
+            "Constraint Error in the column name",
+        ),
+        ("Constraint Error: NOT NULL constraint failed: t.n", "Constraint Error in the column t.n"),
+        ("Invalid Input Error: Catalog Error of Ann", "Invalid Input Error"),
+        ("Out of Range Error: Overflow in addition of INT32 (7 + 5)!", "Out of Range Error"),
+        ("Compilation Error in model x\n  Ann is no number", "Compilation Error"),
+        ("Ann", "Unknown Error"),
+        ("", ""),
+        ('Binder Error: Referenced column "nope" not found', None),
+    ],
+)
+def test_what_is_told_of_an_error(message, told) -> None:
+    """What speaks of the SQL alone stays as it is."""
+    assert without_values(message) == (message if told is None else told)

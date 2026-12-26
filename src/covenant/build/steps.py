@@ -76,9 +76,9 @@ def targets(project: Project, directory: Path) -> list[Path]:
 
 
 @contextlib.contextmanager
-def _said(project: Project, directory: Path, target: str) -> Iterator[IO[str] | None]:
-    """Where dbt's own words go: to the screen, or for a private build to a file beside it."""
-    if not project.config.build.private:
+def _said(hidden: bool, directory: Path, target: str) -> Iterator[IO[str] | None]:
+    """Where dbt's own words go: to the screen, or to a file where no value may be shown."""
+    if not hidden:
         yield None
         return
     path = directory / "logs" / f"{target}.txt"
@@ -96,17 +96,18 @@ def run(
     given: Sequence[str] = (),
     leave_out: Sequence[str] = (),
     select: Sequence[str] = (),
+    hidden: bool,
 ) -> int:
     """Run the steps of one build in `directory`: 0, or the status of the first that failed.
     `given` is what dbt is told beside its project. `select` names the nodes of a run that is only
-    a part (part.py), which holds no lock."""
+    a part (part.py), which holds no lock. `hidden` keeps dbt's words off the screen."""
     limit = project.config.build.time_limit_s
     until = None if limit is None else time.monotonic() + limit
 
     def dbt(target: str, *command: str) -> int:
         folders = ("--target-path", str(directory / target), "--log-path", str(directory / "logs"))
         left = None if until is None else max(until - time.monotonic(), 0.001)
-        with _said(project, directory, target) as to:
+        with _said(hidden, directory, target) as to:
             # dbt runs in its own process, so DuckDB has closed and checkpointed the warehouse
             # before it is hashed. It holds the lock too: where this process is stopped dbt goes
             # on, and until it ends another build is refused.

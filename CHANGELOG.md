@@ -17,6 +17,8 @@ What coffee-data-tracker needed to give up its own copies of builds, releases an
 - `covenant build` refuses where the serving log names a build in use and `builds/LATEST` is gone, if a dataset has `served: true`,
   and after a pull that failed. Before, it was compared with nothing and served. The refusal says how to go on.
 - `covenant push` refuses a build that was served here without being compared with the one in use in the dataset.
+- Where a contract says `keepNoCopy` or a source has `access: private`, dbt's own words go to `logs/` in the build's folder and no
+  longer to the screen, as with `private: true`. The refusal names the model, the column and the kind of error.
 - Where machines share a lake or a dataset, update them together. An older covenant can't read the new lines in the serving log.
 - dbt no longer gets `HF_TOKEN`, unless a file of the dbt project asks for it.
 - A model written by hand (`.sql` or `.py`) in the folder of the raw models or the views is refused, with `handwritten: allow`

@@ -69,6 +69,7 @@ from covenant.quality import (
     built,
     expected_tests,
     failures,
+    hides_values,
     measure,
     read_run_results,
     results,
@@ -267,6 +268,7 @@ def _run_dbt(given: "_Inputs", directory: Path, build_id: str) -> int:
             lock=given.lock,
             given=staged.arguments() if staged else (),
             leave_out=sorted(staged.given.leave_out) if staged else (),
+            hidden=hides_values(given.tables),
         )
     finally:
         # Links into this machine's lake, which say nothing once dbt has read them.
@@ -370,6 +372,7 @@ def _judged(directory: Path, given: _Inputs, build_id: str, status: int) -> rele
         reports=reports,
         unit_tests=given.project.config.build.unit_tests,
         asked=given.project.config.build.servable_if,
+        hidden=hides_values(tables),
     )
     if status != 0 and verdict.passed:
         verdict.incomplete.append(f"dbt exited with status {status}")
@@ -525,8 +528,9 @@ def _run(directory: Path, given: _Inputs) -> BuildManifest:
     _write_json(directory / "quality.json", [r.model_dump(mode="json") for r in quality])
     if not verdict.passed:
         why = [
-            *failures(quality, tables, warehouse, private=given.project.config.build.private),
+            *failures(quality, tables, warehouse),
             f"dbt: {verdict.reason()}",
+            *(_unsaid(directory, verdict) if hides_values(tables) else []),
         ]
         raise _failed(directory, given, verdict, why, quality, report)
     manifest = BuildManifest(
@@ -557,6 +561,15 @@ def _run(directory: Path, given: _Inputs) -> BuildManifest:
         directory / "manifest.json", manifest.model_dump_json(indent=2, exclude_defaults=True)
     )
     return manifest
+
+
+def _unsaid(directory: Path, verdict: release.Verdict) -> list[str]:
+    """What dbt would have said on the screen of what did not run, less the values."""
+    lines = [
+        f"{item['node']}: {next(iter(item['message'].splitlines()), item['status'])}"
+        for item in (*verdict.model_errors, *verdict.rule_errors)
+    ]
+    return [*lines, f"dbt's own words, which may repeat a value, are in {directory / 'logs'}"]
 
 
 def _log_run(directory: Path, given: _Inputs, verdict: release.Verdict) -> None:

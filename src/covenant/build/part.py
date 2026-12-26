@@ -20,6 +20,7 @@ from covenant.build.run import STORE_KEYS
 from covenant.build.staged import FOLDER, Staged, prepare
 from covenant.contracts import load_tables
 from covenant.project import Project
+from covenant.quality import hides_values
 
 
 @dataclass(frozen=True)
@@ -44,7 +45,8 @@ def run(
     no files for is refused only if a selected model reads it, as dbt then finds no file."""
     if not select:
         raise ValueError("name the models and the tests to run; covenant build runs them all")
-    raw = {t.id for t in load_tables(project).values() if t.is_raw}
+    tables = load_tables(project)
+    raw = {t.id for t in tables.values() if t.is_raw}
     if unknown := staged.files.keys() - raw:
         raise BuildManifestError(f"no raw contract is named {', '.join(sorted(unknown))}")
     ready = prepare(staged)
@@ -68,6 +70,7 @@ def run(
         given=[*ready.arguments(), *flags],
         leave_out=sorted(staged.leave_out),
         select=select,
+        hidden=hides_values(tables),
     )
     found: dict[str, str] = {}
     for target in steps.targets(project, folder):

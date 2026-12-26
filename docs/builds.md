@@ -248,8 +248,9 @@ build:
 - **`servable_if`** names tests that may warn. The build passes, and `LATEST` stays. To serve one all the same:
   `covenant rollback BUILD --without verdicts --reason WHY`. Such a build stays on this machine: a push refuses it.
 - **`commit_from`** is refused when it names another commit than the checkout.
-- **`private`** sends dbt's own words to `logs/` in the build's folder, since they may repeat a value. An error of DuckDB is
-  named by its kind alone.
+- **`private`** shows no value of a row, on the screen or in a record. dbt's own words may repeat one, so they go to `logs/` in
+  the build's folder, and a refusal names the model, the column and the kind of error. The same holds without the setting where
+  a contract says `keepNoCopy` or a source of the catalog has `access: private`.
 
 How much a served table may lose or change is set for all by `shrink_limit`. One that moves more by its nature says so in its
 own contract, with the reason:
