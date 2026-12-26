@@ -23,8 +23,16 @@ from typing import Any
 
 import yaml
 
-from covenant import facts, incremental, incremental_files, quality
-from covenant.contracts import Column, ContractError, Table, Tables, model_named, pooled
+from covenant import facts, incremental, incremental_files, quality, roads, words
+from covenant.contracts import (
+    Column,
+    ContractError,
+    Table,
+    Tables,
+    model_named,
+    one_row_per_key,
+    pooled,
+)
 from covenant.files import mirror
 from covenant.guard import ContractSqlRefused, guard
 from covenant.history import NEW_LOADS, every_load, history_of
@@ -202,7 +210,7 @@ class Resolver:
         """
         if not target.key:
             raise ContractError(f"{target.id} has no key to be joined to")
-        _one_row_per_key(target)
+        one_row_per_key(target)
         if len(target.key) == 1:
             return [(_foreign_key(source, target, via), target.key[0].name)]
         if via is not None:
@@ -213,15 +221,6 @@ class Resolver:
             if own is None or own.kind != key.kind:
                 raise ContractError(f"{source.id} lacks key column {key.name} of {target.id}")
         return [(key.name, key.name) for key in target.key]
-
-
-def _one_row_per_key(target: Table) -> None:
-    if target.severity("primaryKey") != "error":
-        raise ContractError(
-            f"{target.id} promises its primary key as a warning, so a key may be there twice, and "
-            "a join to it would give a row twice. Take the key's promise out of promises there, or "
-            "join a model that keeps the latest row of each"
-        )
 
 
 def _foreign_key(source: Table, target: Table, via: str | None) -> str:
@@ -260,7 +259,7 @@ def _asof_pairs(table: Table, source: Table, target: Table) -> list[tuple[str, s
             f"asofJoin takes one row of {target.id} by its whole primary key, in equal and key "
             f"(missing: {missing})"
         )
-    _one_row_per_key(target)
+    one_row_per_key(target)
     return pairs
 
 
@@ -348,12 +347,15 @@ class _Joins:
 def _value(column: Column, source: Table, joins: _Joins) -> str:
     if taken := column.custom("from"):
         return joins.take(str(taken), column.custom("via"))
-    if expression := column.custom("expression"):
+    if given := column.custom("matching"):
+        return words.matches(given, source, joins.resolver.model, 0)
+    expression = words.value(column, source) or column.custom("expression")
+    if expression:
         derived = joins.table.custom("derivedOutput")
         if derived and column.name not in joins.table.custom("grain") and (of := pooled(column)):
             least = int(derived["minimumRows"])
             return f"CASE WHEN count({of}) >= {least} THEN {expression} END"
-        return f"({expression})"
+        return expression if column.custom("expression") is None else f"({expression})"
     return f"src.{quote(source.column(column.source_field).name)}"
 
 
@@ -362,35 +364,69 @@ def model_sql(table: Table, resolver: Resolver) -> str:
     if history := history_of(table, resolver.tables):
         lines = history_sql(one, history) if one else history.sql()
         return "\n".join([HEADER.format(path=table.relative_path), *lines, ""])
+    if table.stacked is not None:
+        return "\n".join([HEADER.format(path=table.relative_path), *_stacked(table, resolver), ""])
     source = resolver.model(str(table.source))
     joins = _Joins(table, source, resolver)
-    selects = [
-        f"  CAST({_value(column, source, joins)} AS {column.type}) AS {quote(column.name)}"
-        if column.name != table.fingerprint
-        else f"  given.{quote(column.name)}"
-        for column in table.columns
-    ]
+    spread, spread_columns = words.elements(table, source)
+    selects = {}
+    for column in table.columns:
+        if column.name == table.fingerprint:
+            selects[column.name] = f"given.{quote(column.name)}"
+            continue
+        made = spread_columns.get(column.name) or _value(column, source, joins)
+        selects[column.name] = words.with_default(column, made, source, joins.take)
     lines = [
         HEADER.format(path=table.relative_path),
         "select",
-        ",\n".join(selects),
+        _selected(selects),
         f"from {{{{ ref('{source.model_name}') }}}} AS src",
         *joins.sql(),
+        *spread,
     ]
     if one is not None:
         same = " and ".join(f"src.{quote(theirs)} = given.{quote(own)}" for theirs, own in one.key)
         lines.append(f"join {{{{ ref('{one.name}{incremental.PENDING}') }}}} as given on {same}")
-    if table.custom("filter"):
-        lines.append(f"where {table.custom('filter')}")
-    return "\n".join([*lines, *_rows(table, source), ""])
+    if conditions := _conditions(table, source, resolver):
+        lines.append(f"where {' and '.join(conditions)}")
+    return "\n".join([*lines, *_rows(table, source, selects), ""])
 
 
-def _rows(table: Table, source: Table) -> list[str]:
+def _selected(columns: dict[str, str]) -> str:
+    return ",\n".join(f"  {made} AS {quote(name)}" for name, made in columns.items())
+
+
+def _stacked(table: Table, resolver: Resolver) -> list[str]:
+    """The rows of several models, one below the other."""
+    parts = [
+        f"select\n{_selected(columns)}\nfrom {{{{ ref('{source.model_name}') }}}} AS src"
+        for source, columns in words.stacked(table, resolver.model)
+    ]
+    return ["\nunion all by name\n".join(parts)]
+
+
+def _conditions(table: Table, source: Table, resolver: Resolver) -> list[str]:
+    kept, matching = table.custom("filter"), words.kept(table, source, resolver.model)
+    if not kept:
+        return matching
+    return [f"({kept})", *matching] if matching else [str(kept)]
+
+
+def _grouped_by(column: Column, source: Table, made: str) -> str:
+    """A column of the grain is the source's own, and rows are grouped by that one. DuckDB would
+    take a name for the source's column too, so what is worked out is grouped as it stands."""
+    if roads.is_taken_whole(column, source):
+        return f"src.{quote(column.source_field)}"
+    return made
+
+
+def _rows(table: Table, source: Table, selects: dict[str, str]) -> list[str]:
     """What decides how many rows there are: a grain, or the latest row per key."""
     lines = []
     if grain := table.custom("grain"):
-        positions = [str(i) for i, c in enumerate(table.columns, 1) if c.name in grain]
-        lines.append("group by " + ", ".join(positions))
+        own = [c for c in table.columns if c.name in grain]
+        by = [_grouped_by(column, source, selects[column.name]) for column in own]
+        lines.append("group by " + ", ".join(by))
     if derived := table.custom("derivedOutput"):
         # A group of fewer rows is left out; _value does the same for a figure of fewer values.
         lines.append(f"having count(*) >= {int(derived['minimumRows'])}")
@@ -400,11 +436,8 @@ def _rows(table: Table, source: Table) -> list[str]:
                 f"latest would take all rows of {source.id} without {' or '.join(empty)} for one, "
                 "and keep one: its key columns are required there"
             )
-        ordered = [str(item).partition(" ") for item in latest["order"]]
-        order = [f"src.{quote(name)} {how}".strip() for name, _, how in ordered]
-        decided = {*latest["key"], *(name for name, _, _ in ordered)}
-        rest = [f"src.{quote(c.name)}" for c in source.columns if c.name not in decided]
-        lines.append(latest_row((f"src.{quote(name)}" for name in latest["key"]), order, rest))
+        key = [f"src.{quote(name)}" for name in latest["key"]]
+        lines.append(latest_row(key, words.ordered(latest, source), ()))
     return lines
 
 

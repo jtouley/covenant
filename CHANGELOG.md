@@ -19,6 +19,14 @@ What coffee-data-tracker needed to give up its own copies of builds, releases an
 - A model written by hand (`.sql` or `.py`) in the folder of the raw models or the views is refused, with `handwritten: allow`
   too. Move it to a folder of its own. Notes and YAML may stay.
 
+- `covenant check` refuses an `expression` that only says what a word says, such as `sum(price)`, and a column of a `grain` that is
+  worked out on the way. `covenant lint --fix contracts` writes most of them. For warnings until a day, write
+  `sql: {levels: {expression: {warn_until: <date>}}}` in `covenant.yaml`.
+- The order of `latest` has to hold the source's whole primary key, or the contract is refused with the column to add. The test
+  `latest_is_one_row` is gone from those tables, since no two rows can tie.
+- Generated models group by the source's columns, no longer by position. No row changes.
+- If `custom_properties` lists one of the new words, a model's column can't use it: give your own another name. On a raw table it stays yours.
+
 **Builds** ([docs](docs/builds.md))
 
 - **Go back from any machine**: `covenant pull --build previous`, then `covenant rollback previous --reason WHY`.
@@ -60,6 +68,8 @@ What coffee-data-tracker needed to give up its own copies of builds, releases an
 
 **Contracts** ([docs](docs/contracts.md))
 
+- **More of a model is said without SQL** ([every word](docs/contracts.md#the-words-of-a-model)): `measure`, `previous`, `next`, `mapped`, `default` and
+  `matching` for a column; `matching`, `elements`, a `source` of several models and a `ranking` in `latest` for a table.
 - **`keyMayBeEmpty`**: a part of the key that may be empty, with the reason
   ([#30](https://github.com/jtouley/covenant/issues/30)).
 - **`promises`**: a required, unique or related column that only warns.

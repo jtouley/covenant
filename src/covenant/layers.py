@@ -18,6 +18,7 @@ from pathlib import Path
 
 from covenant.contracts import Table, Tables
 from covenant.project import Project
+from covenant.words import models
 
 _TEXT = r"'(?:[^']|'')*'|\"[^\"\n]*\""
 _COMMENT = r"\{#.*?#\}|/\*.*?\*/|--[^\n]*"
@@ -37,10 +38,11 @@ def reads(table: Table) -> list[str]:
     """The models that a model is built from, by name, as far as its contract says."""
     if table.is_raw:
         return []
-    if table.source is None:
+    if table.hand_written:
         given = table.custom("incremental")
         return [str(given["from"])] if isinstance(given, dict) and "from" in given else []
-    names = [str(table.source)]
+    names = [table.source] if table.source else []
+    names += models(table)
     names += [str(c.custom("from")).split(".", 1)[0] for c in table.columns if c.custom("from")]
     return list(dict.fromkeys(names))
 

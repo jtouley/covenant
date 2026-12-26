@@ -20,6 +20,7 @@ from typing import Any
 
 import duckdb
 
+from covenant import words
 from covenant.contracts import Column, Table, Tables, pooled
 from covenant.quality import TABLE, own_checks
 from covenant.sqltext import quote
@@ -291,14 +292,14 @@ def _grouped(table: Table, columns: Collection[str]) -> Callable[[_Sandbox, str]
 
 def _expressions(table: Table, source: Table) -> Iterator[tuple[dict[str, str], Found]]:
     """Each expression, with the columns it may read: the source's, then those this contract
-    joins or derives higher in its list. DuckDB looks a name up in that order too, so a new
+    joins, renames or derives higher in its list. DuckDB looks a name up in that order too, so a new
     column with a source column's name never stands in for it."""
     columns = _columns(source)
     for column in table.columns:
         text = column.custom("expression")
         if text:
             yield columns, [(column.name, text, _grouped(table, columns))]
-        if text or column.custom("from"):
+        if column.says:
             columns = {column.name: column.type} | columns
     if table.custom("filter"):
         yield _columns(source), [("filter", table.custom("filter"), _Sandbox.expression)]
@@ -354,6 +355,11 @@ class _Origins:
         self.levels = [table]
         while level := models.get(str(self.levels[-1].source)):
             self.levels.append(level)
+        if self.levels[-1].stacked is not None:
+            raise ContractSqlRefused(
+                f"a derived output is not followed through {self.levels[-1].id}, which has several "
+                "sources: whether a figure is one row's could not be told"
+            )
 
     def above(self, table: Table) -> Table | None:
         at = next(n for n, level in enumerate(self.levels) if level is table)
@@ -362,7 +368,7 @@ class _Origins:
     def of(self, table: Table, name: str) -> tuple[str, str]:
         """The table and column where a column that is only handed on was first given."""
         above, column = self.above(table), _named(table, name)
-        if above and column and not column.custom("expression") and not column.custom("from"):
+        if above and column and column.is_handed_on:
             return self.of(above, column.source_field)
         return table.id, name.lower()
 
@@ -378,10 +384,11 @@ class _Origins:
     def picked(self, table: Table, name: str) -> set[tuple[str, str]]:
         """Each column that is compared with fixed values on the way to this one."""
         above, column = self.above(table), _named(table, name)
-        if not above or not column or column.custom("from"):
+        if not above or not column or column.custom("from") or column.custom("matching"):
             return set()
-        if not (text := column.custom("expression")):
+        if column.is_handed_on:
             return self.picked(above, column.source_field)
+        text = words.text(column) or words.value(column, above)
         found: set[tuple[str, str]] = set()
         for node, _ in _nodes(_tree(self.connection, f"select {text}"), frozenset()):
             compared = [self.read(table, column, read) for read in _picked(node, self.least)]

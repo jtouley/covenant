@@ -1,0 +1,417 @@
+"""One way to say a thing: an `expression` that is only what a word of the contract says.
+
+Two ways to say one thing are two things to read, to check and to change. So `covenant check`
+refuses the SQL where a word says it (words.py), and gives the lines to put. It is an error, or a
+warning up to a day that covenant.yaml gives:
+
+    sql: {levels: {expression: {warn_until: 2027-03-31}}}
+
+An expression is read as DuckDB reads it, and is left alone if a word would not give the same. So
+is one whose word would be refused, such as a figure `where` a condition that no column holds.
+"""
+
+import datetime as dt
+import json
+import re
+from collections.abc import Callable, Iterator, Mapping
+from dataclasses import dataclass, field
+from functools import cache
+from pathlib import Path
+from typing import Any
+
+import duckdb
+import yaml
+
+from covenant import words
+from covenant.contracts import Column, ContractError, Table, Tables, load_tables, model_named
+from covenant.project import Project
+
+Node = Mapping[str, Any]
+Said = dict[str, Any]  # custom properties, by name
+_FIGURES = {
+    "sum": "sum",
+    "min": "min",
+    "max": "max",
+    "avg": "average",
+    "median": "median",
+    "bool_or": "any",
+    "bool_and": "every",
+    "count": "count",
+}
+
+
+@dataclass(frozen=True)
+class Road:
+    """A property that says what another one says."""
+
+    table: Table
+    column: Column
+    why: str
+    instead: Said | None = field(default=None)  # what to put for `expression`
+
+    def __str__(self) -> str:
+        where = f"{self.table.relative_path}, {self.table.id}.{self.column.name}"
+        if self.instead is None:
+            return f"{where}: {self.why}"
+        return f"{where}: {self.why}. Instead of expression, put: {_written(self.instead)}"
+
+
+def is_taken_whole(column: Column, source: Table) -> bool:
+    """Whether a column of a grain is the source's column, with nothing lost on the way."""
+    if not column.is_handed_on:
+        return False
+    return _holds_every(source.column(column.source_field).kind, column.kind)
+
+
+_WHOLE = ("TINYINT", "SMALLINT", "INTEGER", "BIGINT", "HUGEINT")
+
+
+def _holds_every(given: str, asked: str) -> bool:
+    """Whether every value of one type is a value of its own in another."""
+    if given == asked:
+        return True
+    if given in _WHOLE and asked in _WHOLE:
+        return _WHOLE.index(given) < _WHOLE.index(asked)
+    sizes = [re.fullmatch(r"DECIMAL\((\d+), ?(\d+)\)", kind) for kind in (given, asked)]
+    if None in sizes:
+        return False
+    (before, had), (after, has) = ((int(m[1]), int(m[2])) for m in sizes if m)
+    return has >= had and after - has >= before - had
+
+
+def found(tables: Tables) -> list[Road]:
+    return [
+        road
+        for table in tables.values()
+        if table.source is not None and table.custom("history") is None
+        for road in _of(table, model_named(tables, table.source))
+    ]
+
+
+def told(project: Project, tables: Tables) -> tuple[list[str], list[str]]:
+    """What is refused, and what is only a warning so far."""
+    listed = [str(road) for road in found(tables)]
+    return ([], listed) if project.config.sql.warns("expression", dt.date.today()) else (listed, [])
+
+
+def _of(table: Table, source: Table) -> Iterator[Road]:
+    grain = table.custom("grain") or []
+    for column in table.columns:
+        text = str(column.custom("expression") or "").strip()
+        if column.name in grain:
+            if not is_taken_whole(column, source):
+                yield _in_a_grain(table, column, source)
+        elif text and (said := _Reader(table, source).of(column)) is not None:
+            yield Road(table, column, f"{text!r} is what a word says", said)
+
+
+def _in_a_grain(table: Table, column: Column, source: Table) -> Road:
+    if (renamed := _renamed(column, source)) is not None:
+        return Road(table, column, f"{column.custom('expression')!r} is a name", renamed)
+    why = (
+        f"a grain is made of the source's own columns, and {column.name} is worked out on the "
+        "way. Work it out in a model before, and take it as it is"
+    )
+    return Road(table, column, why)
+
+
+def _renamed(column: Column, source: Table) -> Said | None:
+    """What an expression says that is only the name of a source's column of the same type."""
+    names = {c.name.lower(): c for c in source.columns}
+    text = str(column.custom("expression") or "").strip().lower()
+    of = names.get(text.removeprefix("src.").strip('"'))
+    if of is None or not _holds_every(of.kind, column.kind):
+        return None
+    return {} if of.name == column.name else {"sourceField": of.name}
+
+
+# ---------------------------------------------------------------- what SQL says
+
+
+@cache
+def _tree(sql: str) -> Node | None:
+    ((told,),) = duckdb.execute("SELECT json_serialize_sql(?)", [f"SELECT {sql}"]).fetchall()
+    parsed = json.loads(told)
+    if parsed.get("error") or len(parsed["statements"]) != 1:
+        return None
+    listed = parsed["statements"][0]["node"]["select_list"]
+    return listed[0] if len(listed) == 1 else None
+
+
+def _arguments(node: Node) -> list[Node]:
+    return [given["expression"] for given in node["arguments"]]
+
+
+def _part(sql: str, node: Node) -> str | None:
+    """A part of an expression as its author wrote it."""
+    start = int(node["query_location"]) - len("SELECT ")
+    text = sql.encode()[start : start + int(node["query_location_length"])].decode(errors="ignore")
+    tree = _tree(text) if text else None
+    return text if tree and _alike(tree, node) else None
+
+
+def _alike(one: Any, other: Any) -> bool:
+    """Whether two trees say the same, wherever their parts stand in the text."""
+    return bool(_bare(one) == _bare(other))
+
+
+def _bare(node: Any) -> Any:
+    if isinstance(node, list):
+        return [_bare(one) for one in node]
+    if not isinstance(node, dict):
+        return node
+    if node.get("class") == "COLUMN_REF":
+        return str(node["column_names"][-1]).lower()
+    left_out = ("query_location", "query_location_length", "alias")
+    return {
+        k: "ORDER_DEFAULT" if v == "ASCENDING" else _bare(v)
+        for k, v in node.items()
+        if k not in left_out
+    }
+
+
+class _Reader:
+    """Reads an expression over one source as the words that say it."""
+
+    def __init__(self, table: Table, source: Table) -> None:
+        self.table, self.source = table, source
+        self.grouped = bool(table.custom("grain"))
+        self.columns = {c.name.lower(): c for c in source.columns}
+
+    def of(self, column: Column) -> Said | None:
+        if column.custom("sourceField") is not None:
+            return None
+        tree = _tree(str(column.custom("expression")))
+        said = self._said(tree, column) if tree else None
+        if tree is None or said is None:
+            return None
+        return said if self._holds(said, column, tree) else None
+
+    def _holds(self, said: Said, column: Column, tree: Node) -> bool:
+        """Whether covenant takes the words, and works out what the expression did."""
+        kept = [
+            c for c in column.doc.get("customProperties") or [] if c["property"] != "expression"
+        ]
+        listed = [*kept, *({"property": word, "value": value} for word, value in said.items())]
+        there = Column({**column.doc, "customProperties": listed})
+        try:
+            there.check()
+            made = words.value(there, self.source)
+            words.with_default(there, made or "null", self.source, lambda *_: "null")
+        except ContractError:
+            return False
+        if there.custom("measure") or there.custom("previous") or there.custom("next"):
+            whole = tree["children"][0] if "default" in said else tree
+            text = words.text(there)
+            return text is not None and _alike(_tree(text), whole)
+        return True
+
+    def _said(self, tree: Node, column: Column) -> Said | None:
+        if name := self._column(tree):
+            return self._taken(name, column)
+        if tree["type"] == "OPERATOR_COALESCE":
+            return self._default(tree, column)
+        if tree["class"] == "CASE":
+            return self._mapped(tree, column)
+        if tree["class"] == "WINDOW":
+            return self._neighbour(tree)
+        if tree["class"] == "FUNCTION" and self.grouped:
+            return self._measure(tree)
+        return None
+
+    def _column(self, node: Any) -> str | None:
+        """The source's column that a part is, with nothing done to it."""
+        if not isinstance(node, dict) or node.get("class") != "COLUMN_REF":
+            return None
+        *of, name = node["column_names"]
+        found = self.columns.get(str(name).lower()) if of in ([], ["src"]) else None
+        return found.name if found else None
+
+    def _taken(self, name: str, column: Column) -> Said | None:
+        if self.grouped:
+            return None  # it stands alone only in a group, where DuckDB refuses it
+        return {} if name == column.name else {"sourceField": name}
+
+    def _default(self, tree: Node, column: Column) -> Said | None:
+        first, *rest = tree["children"]
+        sql = str(column.custom("expression"))
+        parts: list[Any] = []
+        for at, part in enumerate(rest, 1):
+            name = self._column(part)
+            if name and self.source.column(name).kind == column.kind:
+                parts.append({"column": name})
+            elif at == len(rest) and (held := _value(part)) is not None:
+                parts.append(held)
+            else:
+                return None
+        said = self._said(first, column)
+        if said is None:
+            if (written := _part(sql, first)) is None:
+                return None
+            said = {"expression": written}
+        return {**said, "default": parts[0] if len(parts) == 1 else parts}
+
+    def _measure(self, tree: Node) -> Said | None:
+        name, given = str(tree["function_name"]).lower(), _arguments(tree)
+        where = self._rules(tree["filter"]) if tree["filter"] else []
+        if where is None or tree["order_bys"]["orders"]:
+            return None
+        only = {"where": where} if where else {}
+        if name in ("count_star", "count") and not given:
+            return {"measure": {"count": words.ROWS, **only}}
+        of = self._column(given[0]) if given else None
+        if of is None:
+            return None
+        if name == "quantile_cont" and len(given) == 2:
+            return {"measure": {"quantile": of, "at": _value(given[1]), **only}}
+        figure = _FIGURES.get(name)
+        if tree["distinct"]:
+            figure = "count_distinct" if name == "count" else None
+        return {"measure": {figure: of, **only}} if figure and len(given) == 1 else None
+
+    def _rules(self, node: Node) -> list[str] | None:
+        """The names in `a and not b`."""
+        if node["type"] == "CONJUNCTION_AND":
+            parts = [self._rules(part) for part in node["children"]]
+            return None if None in parts else [name for part in parts for name in part or []]
+        if node["type"] == "OPERATOR_NOT":
+            name = self._column(node["children"][0])
+            return [f"not {name}"] if name else None
+        name = self._column(node)
+        return [name] if name else None
+
+    def _neighbour(self, tree: Node) -> Said | None:
+        word = {"lag": "previous", "lead": "next"}.get(str(tree["function_name"]).lower())
+        given = _arguments(tree)
+        if word is None or not 0 < len(given) < 3:
+            return None
+        of = self._column(given[0])
+        per = [self._column(part) for part in tree["partitions"]]
+        by = [self._column(order["expression"]) for order in tree["orders"]]
+        if None in (of, *per, *by):
+            return None
+        steps = _value(given[1]) if len(given) == 2 else 1
+        said: Said = {"column": of, **({"per": per} if per else {}), "by": by}
+        return {word: said if steps == 1 else {**said, "steps": steps}}
+
+    def _mapped(self, tree: Node, column: Column) -> Said | None:
+        """`case x when 'a' then 'b' ... else 'c' end`, of one column and fixed values."""
+        pairs: dict[Any, Any] = {}
+        of = set()
+        for check in tree["case_checks"]:
+            when = check["when_expr"]
+            if when["type"] != "COMPARE_EQUAL":
+                return None
+            of.add(self._column(when["left"]))
+            pairs[_value(when["right"])] = _value(check["then_expr"])
+        rest = tree["else_expr"]
+        otherwise = None if _is_null(rest) else _value(rest)
+        if len(of) != 1 or None in (*of, *pairs, *pairs.values()):
+            return None
+        (name,) = of
+        # `else` takes a value that is empty too, and mapped leaves that one empty.
+        if not _is_null(rest) and (
+            otherwise is None or not self.source.column(str(name)).never_empty
+        ):
+            return None
+        taken = {} if name == column.name else {"sourceField": name}
+        return {**taken, "mapped": {"map": pairs, "otherwise": otherwise}}
+
+
+def _kind(node: Any) -> str:
+    """What fixed value a part is: STRING, INTEGER, NUMERIC, BOOLEAN, NULL_LITERAL or none."""
+    fixed = isinstance(node, dict) and node.get("class") == "CONSTANT"
+    return str(node["literal"]["kind"]) if fixed else ""
+
+
+def _is_null(node: Node) -> bool:
+    return _kind(node) == "NULL_LITERAL"
+
+
+_READ: dict[str, Callable[[str], Any]] = {
+    "STRING": str,
+    "INTEGER": int,
+    "NUMERIC": float,
+    "BOOLEAN": "true".__eq__,
+}
+
+
+def _value(node: Any) -> Any:
+    """The fixed value that a part is, as YAML has it, or None."""
+    read = _READ.get(_kind(node))
+    return read(node["literal"]["text"]) if read else None
+
+
+# ------------------------------------------------------------------- the fix
+
+
+def _written(said: Said) -> str:
+    listed = [{"property": word, "value": value} for word, value in said.items()]
+    if not listed:
+        return "nothing, since the source's column of that name is taken anyway"
+    return ", ".join(map(_line, listed))
+
+
+def _line(one: Said) -> str:
+    text = yaml.safe_dump(one, default_flow_style=True, sort_keys=False, width=10**6)
+    return str(text).strip()
+
+
+def fix(root: Path) -> None:
+    """Put the words where the expressions stand, and leave the rest of each file as it is."""
+    project = Project.load(root)
+    by_file: dict[Path, list[Road]] = {}
+    for road in found(load_tables(project)):
+        if road.instead is not None:
+            by_file.setdefault(root / road.table.relative_path, []).append(road)
+    for path, listed in by_file.items():
+        text = path.read_text(encoding="utf-8")
+        spans = [_span(text, road) for road in listed]
+        for start, end, put in sorted(spans, reverse=True):
+            text = text[:start] + put + text[end:]
+        path.write_text(text, encoding="utf-8")
+        print(f"{project.relative(path)}: {len(listed)} expressions are words now")
+    if by_file:
+        print("Give each contract its new version, and run covenant generate")
+
+
+def _span(text: str, road: Road) -> tuple[int, int, str]:
+    """Where the property stands in the file, and what to put there."""
+    tables = _entry(yaml.compose(text, Loader=yaml.SafeLoader), "schema").value
+    names = [_entry(table, "name").value for table in tables]
+    table = tables[names.index(road.table.doc["name"])]
+    columns = _entry(table, "properties").value
+    column = next(c for c in columns if _entry(c, "name").value == road.column.name)
+    listed = _entry(column, "customProperties")
+    at = [_entry(one, "property").value for one in listed.value].index("expression")
+    old, instead = listed.value[at], road.instead or {}
+    lines = [_line({"property": word, "value": value}) for word, value in instead.items()]
+    if not lines:
+        return _without(text, column, listed, at)
+    between = ", " if listed.flow_style else "\n" + " " * (old.start_mark.column - 2) + "- "
+    return old.start_mark.index, _end(text, old), between.join(lines)
+
+
+def _without(text: str, column: Any, listed: Any, at: int) -> tuple[int, int, str]:
+    """Take the property out, and its list where nothing else is in it."""
+    if len(listed.value) == 1:
+        # An empty list says the same, whatever the file's layout is.
+        name = next(key for key, value in column.value if value is listed)
+        return name.end_mark.index, _end(text, listed), ": []"
+    old = listed.value[at]
+    if listed.flow_style:
+        if at:
+            return _end(text, listed.value[at - 1]), _end(text, old), ""
+        return old.start_mark.index, listed.value[1].start_mark.index, ""
+    start = text.rindex("\n", 0, old.start_mark.index)
+    return start, _end(text, old), ""
+
+
+def _end(text: str, node: Any) -> int:
+    """A block ends for YAML where the next thing begins; here, with its last word."""
+    end = int(node.end_mark.index)
+    return end - len(text[:end]) + len(re.sub(r"(\s|#[^\n]*\n)*\Z", "", text[:end]))
+
+
+def _entry(node: Any, name: str) -> Any:
+    return next(value for key, value in node.value if key.value == name)

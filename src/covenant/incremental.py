@@ -28,15 +28,16 @@ whose input is gone or another one, dbt's own `incremental` materialization adds
 """
 
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable
 from dataclasses import dataclass
 
 from covenant.build import moved
 from covenant.build.rows import LOOSE
-from covenant.contracts import ContractError, Table, Tables, model_named
+from covenant.contracts import WAYS, Column, ContractError, Table, Tables, model_named
 from covenant.history import FROM, NEW_LOADS, TO, History, fetched_at, history_of
 from covenant.sqltext import quote
 from covenant.staging import META
+from covenant.words import order_names, reads_elsewhere
 
 PENDING, CHANGES, LOADS = "__pending", "__changes", "__loads"
 # What only the build that carries rows holds: the rows it took out, and the loads read before.
@@ -150,15 +151,15 @@ def _of_rows(table: Table, tables: Tables, given: object) -> Incremental:
 def _of_latest(table: Table, tables: Tables, given: object) -> Incremental:
     if not isinstance(given, dict) or set(given) != {"fingerprint"}:
         raise ContractError("with latest, incremental is {fingerprint: <a column of this table>}")
-    if taken := [c.name for c in table.columns if c.custom("from")]:
+    if taken := [*(["matching"] if table.custom("matching") else []), *_from_elsewhere(table)]:
         raise ContractError(
-            f"incremental: {', '.join(taken)} is taken from another model than the source, so a "
+            f"incremental: {', '.join(taken)} reads another model than the source, so a "
             "row could change while its source stays; join it in a model that reads this one"
         )
     source = model_named(tables, table.source)
     pairs = []
     for theirs in table.custom("latest")["key"]:
-        same = [c.name for c in table.columns if c.source_field == theirs and _as_is(c.customs)]
+        same = [c.name for c in table.columns if c.source_field == theirs and _as_is(c)]
         if not same:
             raise ContractError(f"incremental: this table has no column that is {theirs} as it is")
         pairs.append((theirs, same[0]))
@@ -175,8 +176,13 @@ def _of_history(table: Table, tables: Tables, given: object) -> Incremental:
     return Incremental(table, "history", history.source.model_name, key, history=history)
 
 
-def _as_is(customs: Mapping[str, object]) -> bool:
-    return not customs.get("expression") and not customs.get("from")
+def _as_is(column: Column) -> bool:
+    return column.is_handed_on and column.custom("default") is None
+
+
+def _from_elsewhere(table: Table) -> list[str]:
+    """The columns that read another model, in part or as a whole."""
+    return [c.name for c in table.columns if c.custom("from") or reads_elsewhere(c)]
 
 
 def _check_same_types(
@@ -256,16 +262,10 @@ def _pending(one: Incremental) -> str:
 def _unread(table: Table) -> list[str]:
     """What staging says of the file a row came with, as far as this table does not ask for it. A
     file that is sent again would otherwise have each of its rows worked out again."""
-    asked = " ".join(
-        str(sql)
-        for sql in [table.custom("filter"), *(c.custom("expression") for c in table.columns)]
-        if sql
-    ).lower()
-    taken = {c.source_field for c in table.columns} | {
-        str(item).partition(" ")[0]
-        for part in ("key", "order")
-        for item in table.custom("latest")[part]
-    }
+    said = [c.custom(way) for c in table.columns for way in (*WAYS, "default")]
+    asked = " ".join(str(one) for one in [table.custom("filter"), *said] if one).lower()
+    latest = table.custom("latest")
+    taken = {c.source_field for c in table.columns} | {*latest["key"], *order_names(latest)}
     if _ALL.search(asked):
         return []
     return [name for name in META if name not in asked and name not in taken]

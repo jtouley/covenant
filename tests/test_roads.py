@@ -1,0 +1,241 @@
+"""An expression that only says what a word says, the lines to put for it, and what is let stand."""
+
+from datetime import date, timedelta
+
+import pytest
+import yaml
+from conftest import custom
+from models import ROWS, built, run, table
+
+from covenant import roads
+from covenant.cli import main
+
+MADE = "contracts/models/int_made.odcs.yaml"
+
+
+def instead(shop, kind: str, expression: str, **customs) -> dict | None:
+    """What covenant says to put for an expression, or None where it lets it stand."""
+    key = {"shop": "VARCHAR!"} if "grain" in customs else {"cup": "INTEGER!"}
+    fields = {**key, "x": (kind, {"expression": expression})}
+    table(shop, "int_made", fields, source="int_cups", **customs)
+    found = roads.found(shop.tables)
+    assert len(found) < 2
+    return found[0].instead if found else None
+
+
+GROUP = {"grain": ["shop"]}
+ALONG = {"per": ["shop"], "by": ["day", "cup"]}
+
+
+@pytest.mark.parametrize(
+    ("kind", "expression", "customs", "said"),
+    [
+        ("VARCHAR", "shop", {}, {"sourceField": "shop"}),
+        ("VARCHAR", 'src."shop"', {}, {"sourceField": "shop"}),
+        ("BIGINT", "count(*)", GROUP, {"measure": {"count": "rows"}}),
+        ("BIGINT", "COUNT(DISTINCT day)", GROUP, {"measure": {"count_distinct": "day"}}),
+        ("BOOLEAN", "bool_or(is_hot)", GROUP, {"measure": {"any": "is_hot"}}),
+        (
+            "DOUBLE",
+            "sum(price) filter (where is_hot and not is_big)",
+            GROUP,
+            {"measure": {"sum": "price", "where": ["is_hot", "not is_big"]}},
+        ),
+        (
+            "DOUBLE",
+            "quantile_cont(price, 0.9)",
+            GROUP,
+            {"measure": {"quantile": "price", "at": 0.9}},
+        ),
+        ("DOUBLE", "coalesce(sum(price), 0)", GROUP, {"measure": {"sum": "price"}, "default": 0}),
+        ("VARCHAR", "coalesce(grade, 'none')", {}, {"sourceField": "grade", "default": "none"}),
+        (
+            "VARCHAR",
+            "coalesce(grade, shop, 'none')",
+            {},
+            {"sourceField": "grade", "default": [{"column": "shop"}, "none"]},
+        ),
+        (
+            "VARCHAR",
+            "coalesce(upper(grade), 'none')",
+            {},
+            {"expression": "upper(grade)", "default": "none"},
+        ),
+        (
+            "INTEGER",
+            "lag(cup) over (partition by shop order by day, cup asc)",
+            {},
+            {"previous": {"column": "cup", **ALONG}},
+        ),
+        (
+            "INTEGER",
+            "lead(src.cup, 2) over (partition by shop order by day, cup)",
+            {},
+            {"next": {"column": "cup", **ALONG, "steps": 2}},
+        ),
+        (
+            "INTEGER",
+            "case grade when 'good' then 1 when 'best' then 2 end",
+            {},
+            {"sourceField": "grade", "mapped": {"map": {"good": 1, "best": 2}, "otherwise": None}},
+        ),
+    ],
+)
+def test_what_a_word_says_is_found_and_the_word_gives_the_same(
+    cups, kind, expression, customs, said
+) -> None:
+    assert instead(cups, kind, expression, **customs) == said
+    before = run(built(cups, "int_made"), ROWS)
+    roads.fix(cups.root)
+    assert roads.found(cups.tables) == []
+    assert sorted(run(built(cups, "int_made"), ROWS), key=str) == sorted(before, key=str)
+
+
+@pytest.mark.parametrize(
+    ("kind", "expression", "customs"),
+    [
+        ("DOUBLE", "sum(price * 2)", GROUP),
+        ("DOUBLE", "sum(price) / count(*)", GROUP),
+        ("DOUBLE", "sum(price) filter (where cup > 1)", GROUP),
+        ("DOUBLE", "sum(distinct price)", GROUP),
+        ("VARCHAR", "string_agg(grade, ',' order by grade)", GROUP),
+        # These say another thing than previous: two rows can tie, or no row may be empty.
+        ("INTEGER", "lag(cup) over (partition by shop order by day)", {}),
+        ("INTEGER", "lag(cup) over (order by cup desc)", {}),
+        ("INTEGER", "lag(cup, 1, 0) over (order by cup)", {}),
+        ("INTEGER", "lag(cup ignore nulls) over (order by cup)", {}),
+        # `else` takes an empty value too, and `mapped` leaves it empty.
+        ("INTEGER", "case grade when 'good' then 1 else 0 end", {}),
+        ("INTEGER", "case when grade = 'good' then cup end", {}),
+        ("INTEGER", "case when grade = 'good' or is_hot then 1 end", {}),
+        ("INTEGER", "cup + 1", {}),
+        ("INTEGER", "coalesce(cup + 1, cup * 2)", {}),
+    ],
+)
+def test_what_no_word_says_stands(cups, kind, expression, customs) -> None:
+    assert instead(cups, kind, expression, **customs) is None
+
+
+def test_a_group_by_what_is_worked_out_is_refused_and_keeps_its_rows(cups) -> None:
+    """`grade` is a column of the source too, and DuckDB groups by that one where it reads a name:
+    then a cup without a grade and one of the grade 'bad' are two rows of one key."""
+    fields = {
+        "grade": ("VARCHAR!", {"expression": "coalesce(grade, 'bad')"}),
+        "n": ("BIGINT", {"measure": {"count": "rows"}}),
+    }
+    table(cups, "int_made", fields, source="int_cups", grain=["grade"])
+    (found,) = roads.found(cups.tables)
+    assert found.instead is None and "Work it out in a model before" in str(found)
+    rows = sorted(run(built(cups, "int_made"), ROWS))
+    assert rows == [("bad", 2), ("best", 1), ("good", 1)]
+
+
+@pytest.mark.parametrize(
+    ("given", "asked", "whole"),
+    [
+        ("INTEGER", "BIGINT", True),
+        ("BIGINT", "INTEGER", False),
+        ("DECIMAL(9, 2)", "DECIMAL(12, 4)", True),
+        ("DECIMAL(9, 2)", "DECIMAL(9, 4)", False),
+        ("TIMESTAMP", "DATE", False),
+    ],
+)
+def test_a_group_loses_nothing_of_the_sources_column(shop, given, asked, whole) -> None:
+    table(shop, "int_cups", {"cup": "INTEGER!", "x": f"{given}*"})
+    table(shop, "int_made", {"x": f"{asked}!"}, source="int_cups", grain=["x"])
+    assert (roads.found(shop.tables) == []) is whole
+
+
+def second_road(shop) -> None:
+    """The scaffold's own count of orders, as SQL again."""
+
+    def change(d):
+        d["schema"][0]["properties"][1]["customProperties"] = [
+            {"property": "expression", "value": "count(*)"}
+        ]
+
+    shop.edit("contracts/models/fct_daily_sales.odcs.yaml", change)
+    shop.sync()
+
+
+def test_check_refuses_it_until_the_project_writes_down_a_day(shop, capsys) -> None:
+    second_road(shop)
+    line = "fct_daily_sales.orders: 'count(*)' is what a word says. Instead of expression, put: "
+    line += "{property: measure, value: {count: rows}}"
+    check = ["--root", str(shop.root), "check"]
+    assert main(check) == 1
+    assert line in capsys.readouterr().err
+
+    def until(day):
+        rule = {"levels": {"expression": {"warn_until": day}}}
+        return lambda d: d.update(sql=rule)
+
+    shop.edit("covenant.yaml", until(date.today()))
+    assert main(check) == 0
+    assert "WARN" in (said := capsys.readouterr().err) and line in said
+    shop.edit("covenant.yaml", until(date.today() - timedelta(days=1)))
+    assert main(check) == 1
+
+
+def test_a_warning_without_a_day_is_refused(shop) -> None:
+    shop.edit("covenant.yaml", lambda d: d.update(sql={"levels": {"expression": "warn"}}))
+    with pytest.raises(ValueError, match="levels"):
+        _ = shop.project
+
+
+def test_lint_fix_puts_the_words_and_leaves_the_rest_of_the_file(shop, capsys) -> None:
+    path = shop.root / "contracts/models/fct_daily_sales.odcs.yaml"
+    text = path.read_text()
+    flow = "    - {property: measure, value: {count: rows}}"
+    assert flow in text
+    text = text.replace(flow, "    - {property: expression, value: count(*)}  # each once")
+    text = text.replace(
+        "    - {property: measure, value: {sum: amount}}",
+        "    - property: expression\n      value: >-\n        coalesce(sum(amount),\n"
+        "          0)\n    # Said by the till.\n    - {property: expectedToChange, value: late}",
+    )
+    path.write_text(text)
+    assert main(["--root", str(shop.root), "lint", "--fix", "contracts"]) in (0, 1)
+    assert "2 expressions are words now" in capsys.readouterr().out
+    fixed = path.read_text()
+    assert flow + "  # each once" in fixed
+    assert (
+        "    - {property: measure, value: {sum: amount}}\n    - {property: default, value: 0}\n"
+        "    # Said by the till.\n    - {property: expectedToChange, value: late}" in fixed
+    )
+    assert roads.found(shop.tables) == []
+
+
+def test_a_name_that_says_nothing_leaves_its_list(cups) -> None:
+    late = "the till is late"
+    fields = {
+        "cup": ("INTEGER!", {"expression": "src.cup"}),
+        "shop": ("VARCHAR", {"expression": "shop", "expectedToChange": late}),
+    }
+    table(cups, "int_made", fields, source="int_cups")
+    roads.fix(cups.root)
+    first, second = yaml.safe_load((cups.root / MADE).read_text())["schema"][0]["properties"]
+    assert not first["customProperties"]
+    assert second["customProperties"] == [{"property": "expectedToChange", "value": late}]
+
+
+def test_an_expression_reads_a_renamed_column_of_the_same_table(cups) -> None:
+    """The guard knows it as DuckDB does, so the word does not break the expression after it."""
+    fields = {
+        "id": ("INTEGER!", {"sourceField": "cup"}),
+        "twice": ("INTEGER", {"expression": "id * 2"}),
+    }
+    table(cups, "int_made", fields, source="int_cups")
+    sql = cups.generate()["models/intermediate/int_made.sql"]
+    assert sorted(run(sql, ROWS))[:2] == [(1, 2), (2, 4)]
+
+
+def test_a_projects_own_word_stays_its_own_on_raw_and_is_refused_in_a_model(shop) -> None:
+    shop.edit("covenant.yaml", lambda d: d.update(custom_properties=["default"]))
+    shop.edit("contracts/orders.odcs.yaml",
+              lambda d: custom(d["schema"][0]["properties"][4], "default", 11))  # fmt: skip
+    assert shop.generate()
+    shop.edit("contracts/models/int_orders.odcs.yaml",
+              lambda d: custom(d["schema"][0]["properties"][3], "default", 0))  # fmt: skip
+    with pytest.raises(Exception, match="amount: default is covenant's word in a model"):
+        shop.generate()

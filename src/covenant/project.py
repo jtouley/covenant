@@ -4,6 +4,7 @@ Everything that differs between two repositories using this library is here or i
 contracts, never a branch in the library. Unknown keys are refused, so a typo is an error.
 """
 
+import datetime as dt
 import json
 import os
 import re
@@ -278,6 +279,25 @@ class Workaround(Strict):
     kinds: list[WorkaroundKind] = Field(min_length=1)
 
 
+# What the SQL of a project may be only up to a day. `expression`: SQL in a contract, or a column of
+# a grain that is worked out on the way, where a word of the contract says it (roads.py).
+SqlKind = Literal["expression"]
+
+
+class WarnUntil(Strict):
+    """What a kind finds is a warning up to and with this day, and an error after it."""
+
+    warn_until: dt.date
+
+
+class SqlRules(Strict):
+    levels: dict[SqlKind, Literal["error"] | WarnUntil] = {}
+
+    def warns(self, kind: SqlKind, today: dt.date) -> bool:
+        level = self.levels.get(kind)
+        return isinstance(level, WarnUntil) and today <= level.warn_until
+
+
 class ArrowSchemas(Strict):
     """A mapping of each table's name to its pyarrow.Schema, in the project's code."""
 
@@ -351,6 +371,8 @@ class Config(Strict):
     ingest: Ingest = Ingest()
     build: Build = Build()
     remote: Remote | None = None
+    # Which rules on SQL are only a warning so far, and until when.
+    sql: SqlRules = SqlRules()
 
     @model_validator(mode="after")
     def layers_named(self) -> "Config":

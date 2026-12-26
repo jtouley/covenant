@@ -6,24 +6,12 @@ import duckdb
 import pytest
 import yaml
 from conftest import columns, custom, keyed
+from models import built, run
 
 from covenant.contracts import ContractError
-from covenant.generate import Resolver, model_sql, raw_sql
+from covenant.generate import raw_sql
 from covenant.guard import ContractSqlRefused
-from covenant.quality import TABLE, checks
-
-
-def run(sql: str, rows: dict[str, str]) -> list[tuple]:
-    """The model's rows, with each model it reads made of `rows`."""
-    con = duckdb.connect()
-    for name, values in rows.items():
-        con.execute(f"create table {name} as from (values {values}")
-    return con.execute(re.sub(r"\{\{ \w+\('(\w+)'\) \}\}", r"\1", sql)).fetchall()
-
-
-def built(shop, name: str) -> str:
-    tables = shop.tables
-    return model_sql(tables[name], Resolver(tables))
+from covenant.quality import checks
 
 
 def int_model(shop, name: str, customs: list, fields: list[str]) -> None:
@@ -322,7 +310,14 @@ def test_a_key_of_several_columns_names_a_row_by_those_the_group_leaves(
 ) -> None:
     given_theirs(shop, f"CASE WHEN {status} THEN amount ELSE 0 END")
     shop.edit("contracts/models/int_orders.odcs.yaml", keyed(*key))
-    shop.edit(ORDERS, keyed(*key, *({"order_id"} - set(key)), "updated_at"))
+    whole = [*key, *({"order_id"} - set(key))]
+    shop.edit(ORDERS, keyed(*whole, "updated_at"))
+    order = ["updated_at desc", *(name for name in whole if name != "order_id")]
+    latest = {"key": ["order_id"], "order": order}
+    shop.edit(
+        "contracts/models/int_orders.odcs.yaml",
+        lambda d: d["customProperties"][2].update(value=latest),
+    )
     derived(shop, "sum(theirs)")
     if refused:
         with pytest.raises(ContractSqlRefused, match="so this figure of a derived output may be"):
@@ -359,36 +354,11 @@ def test_the_last_time_of_a_derived_output_is_there_when_a_row_lacks_one(shop) -
     assert [last.day for *_, last in run(built(shop, "fct_daily_sales"), rows)] == [5]
 
 
-TIED = """('k', timestamp '2026-01-02', '{}', 1), ('k', timestamp '2026-01-02', '{}', 1),
-('k', timestamp '2026-01-01', 'old', 1)) t(order_id, updated_at, status, amount)"""
-
-
-def test_rows_that_are_equally_late_are_named_and_decided_alike(shop) -> None:
-    tables = shop.tables
-    sql = built(shop, "int_orders").replace('src."ordered_on"', "NULL")
-    first, second = (run(sql, {"stg_orders": TIED.format(*two)}) for two in ("ab", "ba"))
-    assert first == second and first[0][2] == "a"
-    asked = {c.name: c for c in checks(tables["int_orders"], tables)}["latest_is_one_row"]
-
-    def value(rows: str) -> int:
-        con = duckdb.connect()
-        con.execute(f"create table t as select *, null as ordered_on from (values {rows}")
-        return con.execute(asked.sql({TABLE: "t", "stg_orders": "t"})).fetchone()[0]
-
-    assert value(TIED.format("a", "b")) == 1
-    assert value(TIED.format("a", "a")) == 0, "one row sent twice is one row"
-
-
-def test_the_latest_row_is_judged_in_the_table_the_model_reads(shop) -> None:
-    # A source is named by its model first, and by its contract's id after that.
-    other = yaml.safe_load((shop.root / ORDERS).read_text()) | {"id": "stg_orders"}
-    other["schema"][0]["name"] = "stg_orders"
-    custom(other, "dbtModel", "stg_others")
-    shop.write("contracts/a_first.odcs.yaml", yaml.safe_dump(other))
-    tables = shop.tables
-    read = re.findall(r"ref\('(\w+)'\)", built(shop, "int_orders"))
-    asked = {c.name: c for c in checks(tables["int_orders"], tables)}["latest_is_one_row"]
-    assert read == [*asked.reads.values()] == ["stg_orders"]
+def test_an_order_of_latest_that_can_tie_is_refused_before_a_build(shop) -> None:
+    shop.edit(ORDERS, keyed("order_id", "updated_at", "status"))
+    said = "two rows of orders can tie, and either could be taken. Add status to order"
+    with pytest.raises(ContractError, match=said):
+        built(shop, "int_orders")
 
 
 def test_the_latest_row_of_a_source_that_may_lack_its_key_is_refused(shop) -> None:

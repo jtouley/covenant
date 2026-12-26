@@ -485,39 +485,31 @@ def _reference(
     return [replace(check, reads={f"{{{parent}}}": tables[parent].model_name})]
 
 
-def _latest_check(table: Table, tables: Tables) -> list[Check]:
-    """That the order of a `latest` row decides. The rows of a file that carries types are read
-    by the project's own macro, which no check can name, so those are not asked."""
-    reads, kept = {}, ""
-    if table.custom("latestBy") and table.reads_text:
-        key, order = [c.name for c in table.key], [f"{quote(table.custom('latestBy'))} desc"]
-        typed_columns = ", ".join(f"{typed(c)} as {quote(c.name)}" for c in table.columns)
-        rows, held = f"(select {typed_columns} from {raw_relation(table)})", table
-    elif latest := table.custom("latest"):
-        held = model_named(tables, table.source)
-        key, rows = latest["key"], f"{{{held.id}}}"
-        ordered = [str(item).partition(" ") for item in latest["order"]]
-        order = [f"{quote(name)} {how}".strip() for name, _, how in ordered]
-        reads = {rows: held.model_name}
-        kept = f" where {table.custom('filter')}" if table.custom("filter") else ""
-    else:
+def _latest_check(table: Table) -> list[Check]:
+    """That the order of `latestBy` decides, among rows of a file, which have no key to say so.
+    `latest` is refused where its order could tie (words.ordered). The rows of a file that carries
+    types are read by the project's own macro, which no check can name, so those are not asked."""
+    if not table.custom("latestBy") or not table.reads_text:
         return []
-    every = ", ".join(quote(c.name) for c in held.columns)
-    by = ", ".join(map(quote, key))
+    order = f"{quote(table.custom('latestBy'))} desc"
+    every = ", ".join(quote(c.name) for c in table.columns)
+    by = ", ".join(quote(c.name) for c in table.key)
+    listed = ", ".join(f"{typed(c)} as {quote(c.name)}" for c in table.columns)
     first = (
-        f"select {by}, hash({every}) as held from {rows} as src{kept} "
-        f"qualify rank() over (partition by {by} order by {', '.join(order)}) = 1"
+        f"select {by}, hash({every}) as held from (select {listed} from {raw_relation(table)}) "
+        f"as src qualify rank() over (partition by {by} order by {order}) = 1"
     )
-    tied = f"select 1 from ({first}) group by {by} having count(distinct held) > 1"
-    check = _none(
-        table,
-        "latest_is_one_row",
-        f"select count(*) from ({tied})",
-        "consistency",
-        f"No two rows of one {', '.join(key)} are equally late by {', '.join(order)} and differ. "
-        "Order by one more column where they are.",
-    )
-    return [replace(check, reads=reads)]
+    return [
+        _none(
+            table,
+            "latest_is_one_row",
+            f"select count(*) from (select 1 from ({first}) group by {by} "
+            "having count(distinct held) > 1)",
+            "consistency",
+            f"No two rows of one {', '.join(c.name for c in table.key)} are equally late by "
+            f"{order} and differ. Order by one more column where they are.",
+        )
+    ]
 
 
 def _shape_check(table: Table) -> Check:
@@ -570,7 +562,7 @@ def checks(table: Table, tables: Tables, promises: bool | None = None) -> list[C
     warns is always among them: the gate knows a warning by its name."""
     found = _load_checks(table) if table.reads_text else []
     found += [_shape_check(table)] if table.is_python else []
-    found += _latest_check(table, tables)
+    found += _latest_check(table)
     found += _history_check(table, tables)
     every = table.project.config.tests_per == "table" if promises is None else promises
     found += [c for c in _promises(table, tables) if every or c.severity == "warning"]
