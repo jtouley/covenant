@@ -139,6 +139,8 @@ class BuildManifest(BaseModel):
     servable: dict[str, str] = {}
     # How the nodes of `build.report_only` ended (steps.report).
     report: dict[str, Any] | None = None
+    # dbt's unit tests, where `build.unit_tests: false` left them out.
+    unit_tests_left_out: tuple[str, ...] = ()
     # The documents that a repository gave the build, such as the owner's decisions it applied. The
     # pin holds the hash of each.
     attached: dict[str, Any] = {}
@@ -328,7 +330,8 @@ def _judged(directory: Path, given: _Inputs, build_id: str, status: int) -> rele
     """The gate on the run in `directory`, whose dbt ended with `status`."""
     tables = given.tables
     *before, target = steps.targets(given.project, directory)
-    models = [t.model_name for t in built(tables)]
+    reports = [t.model_name for t in built(tables) if t.reports_only]
+    models = [t.model_name for t in built(tables) if not t.reports_only]
     warehouse = directory / "warehouse.duckdb"
     left_out = given.staged.given.leave_out if given.staged else ()
     verdict = release.judge(
@@ -339,6 +342,8 @@ def _judged(directory: Path, given: _Inputs, build_id: str, status: int) -> rele
         left_out=left_out,
         before=before,
         report_only=given.project.config.build.report_only,
+        reports=reports,
+        unit_tests=given.project.config.build.unit_tests,
         asked=given.project.config.build.servable_if,
     )
     if status != 0 and verdict.passed:
@@ -460,14 +465,19 @@ def _run(directory: Path, given: _Inputs) -> BuildManifest:
     verdict = _judged(directory, given, build_id, status)
     warehouse = directory / "warehouse.duckdb"
     outputs = _outputs(warehouse, given, build_id, verdict) if verdict.passed else {}
-    statuses = read_run_results(directory / "dbt" / "run_results.json")
+    statuses = {
+        name: status
+        for target in (steps.REPORT, steps.TARGET)
+        for name, status in read_run_results(directory / target / "run_results.json").items()
+    }
     unread = [source for source, entries in given.inputs.items() if not entries]
     quality = results(tables, statuses, measure(warehouse, tables), unread)
+    judged = [r for r in quality if not r.reported]
     for said, statuses_held in (
         ("dbt passed rules that the warehouse breaks", HELD),
         ("contract rules never ran", ("not_run", "skipped")),
     ):
-        if verdict.passed and (broken := [r for r in quality if r.status in statuses_held]):
+        if verdict.passed and (broken := [r for r in judged if r.status in statuses_held]):
             named = ", ".join(f"{r.contract}.{r.rule}" for r in broken)
             verdict.incomplete.append(f"{said}: {named}")
     report = steps.report(directory) if given.project.config.build.report_only else None
@@ -494,6 +504,7 @@ def _run(directory: Path, given: _Inputs) -> BuildManifest:
         notes=dict(given.notes),
         servable=verdict.asked,
         report=report,
+        unit_tests_left_out=tuple(verdict.unit_tests_left_out),
         settings=_settings(given.project),
     )
     warehouse.chmod(0o444)
@@ -520,6 +531,7 @@ def _log_run(directory: Path, given: _Inputs, verdict: release.Verdict) -> None:
         "tests_passed": verdict.tests_passed,
         "warned": sorted(w["node"] for w in verdict.warnings),
         "commit": given.pinned["code"]["commit"],
+        **({"unit_tests_left_out": len(units)} if (units := verdict.unit_tests_left_out) else {}),
         **({"draft": True} if given.draft else {}),
         **({"rebuild": True} if directory.suffix == REBUILD else {}),
         **({"notes": dict(given.notes)} if given.notes else {}),

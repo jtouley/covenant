@@ -4,6 +4,8 @@ dbt."""
 
 import json
 import re
+import shutil
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -13,6 +15,7 @@ from conftest import Shop, custom
 from covenant.build import release, run
 from covenant.build.run import BuildFailed, BuildHeld, build
 from covenant.cli import main
+from covenant.status import lines
 
 MART = "marts.fct_daily_sales"
 PER_DAY = "contracts/models/fct_daily_sales.odcs.yaml"
@@ -135,6 +138,180 @@ def test_a_promise_can_not_only_report(landed) -> None:
     )
     with pytest.raises(BuildFailed, match=r"fct_daily_sales.* can't only report \(report\)"):
         build(landed.project)
+
+
+CHECKS = """
+apiVersion: v3.2.0
+kind: DataContract
+id: int_checks
+name: Orders to look at
+version: 1.0.0
+status: active
+customProperties:
+- {property: layer, value: intermediate}
+- {property: source, value: stg_orders}
+- {property: reportOnly, value: a person reads it after the release}
+schema:
+- name: int_checks
+  quality:
+  - name: nothing_to_look_at
+    type: sql
+    severity: error
+    description: No order is left to look at.
+    query: select count(*) from {object}
+    mustBe: 0
+  properties:
+  - name: order_id
+    physicalType: VARCHAR
+    logicalType: string
+    required: true
+    primaryKey: true
+    primaryKeyPosition: 1
+    description: The publisher's number.
+  - name: amount
+    description: What it cost.
+    physicalType: DECIMAL(12, 2)
+    logicalType: number
+    required: true
+    logicalTypeOptions: {minimum: 100000}
+"""
+CONTRACT = "contracts/models/int_checks.odcs.yaml"
+
+
+def tagged(shop: Shop, model: str, tags: list[str]) -> None:
+    def change(d) -> None:
+        layer = d["models"].setdefault(d["name"], {}).setdefault("intermediate", {})
+        layer[model] = {"+tags": tags}
+
+    shop.edit("transform/dbt_project.yml", change)
+
+
+@pytest.fixture
+def checked(landed: Shop) -> Shop:
+    """With a table that has a contract, breaks two rules of it and only reports."""
+    settings(landed, report_only="report")
+    landed.write(CONTRACT, CHECKS)
+    tagged(landed, "int_checks", ["report"])
+    landed.sync()
+    return landed
+
+
+@pytest.mark.parametrize("tests", ["with", "after"])
+def test_a_contracted_table_that_only_reports_decides_nothing(checked, tests) -> None:
+    settings(checked, tests=tests)
+    made = build(checked.project)
+    assert served(checked) == made.build_id
+    told = {r.rule: r.status for r in made.quality if r.reported}
+    assert told["nothing_to_look_at"] == "fail" and "not_run" not in told.values()
+    assert {r.contract for r in made.quality if r.reported} == {"int_checks"}
+    ended = {uid.split(".")[2]: status for uid, status in made.report["nodes"].items()}
+    assert ended["int_checks"] == "success" and "fail" in ended.values()
+    assert "intermediate.int_checks" not in made.outputs["tables"]
+    folder = checked.project.lake() / f"builds/{made.build_id}"
+    written = json.loads((folder / "quality.json").read_text())
+    assert {r["contract"] for r in written if r["reported"]} == {"int_checks"}
+    said = "\n".join(lines(checked.project, date(2026, 3, 1)))
+    assert "  reported int_checks.nothing_to_look_at: 73.0" in said
+    # Where it did not run either, or another table holds the build, it is no reason.
+    checked.write("transform/tests/late.sql", "select * from {{ ref('stg_orders') }}")
+    with pytest.raises(BuildFailed) as refused:
+        build(checked.project)
+    assert "late" in str(refused.value) and "int_checks" not in str(refused.value)
+
+
+def test_a_report_that_never_ran_holds_no_build(checked, monkeypatch) -> None:
+    real = run._run_dbt
+
+    def lost(given, directory, build_id):
+        status = real(given, directory, build_id)
+        (directory / "dbt_report/run_results.json").unlink()
+        return status
+
+    monkeypatch.setattr(run, "_run_dbt", lost)
+    made = build(checked.project)
+    assert served(checked) == made.build_id and made.report["status"] == "did not run"
+    assert {r.status for r in made.quality if r.reported} >= {"not_run"}
+
+
+def test_the_contract_and_dbt_say_alike_what_only_reports(checked) -> None:
+    tagged(checked, "int_checks", [])
+    tagged(checked, "int_orders", ["report"])
+    with pytest.raises(BuildFailed) as refused:
+        build(checked.project)
+    said = str(refused.value)
+    assert "int_checks: the contract says reportOnly, and no model of that name has the tag" in said
+    # What reads a table that only reports can promise nothing either.
+    assert re.search(r"fct_daily_sales, int_orders.* can't only report .* says no reportOnly", said)
+
+
+@pytest.mark.parametrize(
+    ("change", "said"),
+    [
+        (lambda d: custom(d["schema"][0], "reportOnly", True), "reportOnly gives a written reason"),
+        (lambda d: custom(d["schema"][0], "reportOnly", " "), "reportOnly gives a written reason"),
+        (lambda d: custom(d["schema"][0], "reportOnly", "a look"), "on a table that is not served"),
+    ],
+)
+def test_what_only_reports_is_not_served_and_says_why(shop, change, said) -> None:
+    settings(shop, report_only="report")
+    file = PER_DAY if "served" in said else "contracts/models/int_orders.odcs.yaml"
+    with pytest.raises(ValueError, match=said):
+        _ = shop.edit(file, change).tables
+
+
+def test_report_only_in_a_contract_needs_the_tag_of_the_build(checked) -> None:
+    settings(checked, report_only=None)
+    with pytest.raises(ValueError, match="reportOnly needs build.report_only"):
+        _ = checked.tables
+
+
+def test_the_gate_asks_nothing_of_what_only_reports_either(checked) -> None:
+    """Of a project that runs dbt itself, all of it at once."""
+    folder = checked.project.lake() / f"builds/{build(checked.project).build_id}"
+    ran = [json.loads((folder / d / "run_results.json").read_text()) for d in ("dbt", "dbt_report")]
+    assert {"fail"} < {r["status"] for r in ran[1]["results"]}
+    ran[0]["results"] += ran[1]["results"]
+    target = checked.root / "transform/target"
+    shutil.copytree(folder / "dbt", target)
+    (target / "run_results.json").write_text(json.dumps(ran[0]))
+    assert main(["--root", str(checked.root), "gate"]) == 0
+
+
+# dbt's own unit tests ------------------------------------------------------------
+
+UNIT = """
+unit_tests:
+- name: suspected_bug
+  model: {model}
+  given: [{{input: ref('stg_orders'), rows: [{{ordered_on: 2026-01-01}}]}}]
+  expect: {{rows: [{{ordered_on: 2026-01-02}}]}}
+"""
+
+
+@pytest.mark.parametrize("tests", ["with", "after"])
+def test_a_build_may_leave_out_the_unit_tests(landed, capsys, tests) -> None:
+    settings(landed, tests=tests, report_only="report")
+    landed.write("transform/models/intermediate/days.sql", REPORT.partition("}} ")[2])
+    landed.write("transform/models/intermediate/changes.sql", REPORT)
+    landed.write("transform/models/intermediate/units.yml", UNIT.format(model="days"))
+    with pytest.raises(BuildFailed, match="suspected_bug"):
+        build(landed.project)
+    also = UNIT.format(model="changes").replace("suspected", "reported")
+    landed.write("transform/models/intermediate/reported.yml", also)
+    settings(landed, unit_tests=False)
+    lake = landed.project.lake()
+    assert main(["--root", str(landed.root), "build"]) == 0
+    assert "2 unit tests of dbt were left out (build.unit_tests)" in capsys.readouterr().out
+    made = run.read_manifest(lake, served(landed))
+    assert made.unit_tests_left_out == ("reported_bug", "suspected_bug")
+    assert release.read_records(lake / "builds" / release.RUNS)[-1]["unit_tests_left_out"] == 2
+    for results in (lake / f"builds/{made.build_id}").glob("dbt*/run_results.json"):
+        assert "unit_test." not in results.read_text()
+    # The setting is part of what a build is, and no test that is left out can be asked for.
+    settings(landed, servable_if=["suspected_bug"])
+    with pytest.raises(BuildFailed, match="names suspected_bug, which is no test") as refused:
+        build(landed.project)
+    assert json.loads(_read(refused.value))["verdict"]["unit_tests_left_out"]
 
 
 # Tests that must have passed ---------------------------------------------------

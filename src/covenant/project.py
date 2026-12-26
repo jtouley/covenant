@@ -171,6 +171,9 @@ class Build(Strict):
     tests: Literal["with", "after"] = "with"
     # The dbt tag of nodes that run last and never decide whether a build passes.
     report_only: str | None = Field(default=None, pattern=r"^[\w-]+$")
+    # Whether a build runs dbt's unit tests, which judge the SQL over rows written by hand and say
+    # nothing of its data. A project whose CI runs them may leave them out.
+    unit_tests: bool = True
     # dbt tests that must have run and passed before a build is served. One that warned, or was
     # turned off, leaves the build recorded and not servable.
     servable_if: list[str] = []

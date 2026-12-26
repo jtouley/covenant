@@ -31,6 +31,8 @@ model tables (`layer` names a layer of covenant.yaml)
     mayLose, mayChange      {limit, reason}: how many rows a new build may lose, or hold with other
                             values: 5%, a number of rows, or the words not judged
     keepNoCopy              why this served table never leaves the machine that built it
+    reportOnly              why this table, raw or not, tells of the build and never holds one back.
+                            In dbt it has the tag that build.report_only names
     derivedOutput           {reason, reviewed, minimumRows}: every row pools at least minimumRows
                             rows. A figure is count(*); a count, sum or avg of one column or its sum
                             of squares, empty where fewer rows have a value; or the last of its days
@@ -116,7 +118,9 @@ MODEL_ONLY = (
     *MOVES,
     "keepNoCopy",
 )
-TABLE_PROPERTIES = frozenset(("layer", "dbtModel", "promises", "exportOf", *RAW_ONLY, *MODEL_ONLY))
+TABLE_PROPERTIES = frozenset(
+    ("layer", "dbtModel", "promises", "exportOf", "reportOnly", *RAW_ONLY, *MODEL_ONLY)
+)
 READING = ("dateFormat", "booleanValues", "missingCodes", "mayBeAbsent", "tolerateUnreadable")
 COLUMN_PROPERTIES = frozenset(
     ("sourceField", "from", "via", "expression", "expectedToChange", "keyMayBeEmpty")
@@ -716,6 +720,11 @@ class Table:
         return self.layer in self.project.config.build.served_layers
 
     @property
+    def reports_only(self) -> bool:
+        """Whether no rule of its ever decides if a build passes."""
+        return self.custom("reportOnly") is not None
+
+    @property
     def reads_text(self) -> bool:
         raw = self.project.config.raw
         return self.is_raw and raw.read == "text" and raw.dir is not None
@@ -811,6 +820,7 @@ class Table:
         self._check_rules()
         self._check_moves()
         self._check_no_copy()
+        self._check_reports()
         if self.is_export:
             self._check_export()
             return
@@ -863,6 +873,20 @@ class Table:
                 "keepNoCopy gives a written reason, on a served table: others are never copied"
             )
 
+    def _check_reports(self) -> None:
+        if not self.reports_only:
+            return
+        if self.is_served or not _reason(self.custom("reportOnly")):
+            raise ContractError(
+                "reportOnly gives a written reason, on a table that is not served: what is served "
+                "has to hold"
+            )
+        if self.project.config.build.report_only is None:
+            raise ContractError(
+                "reportOnly needs build.report_only in covenant.yaml, the dbt tag of what runs "
+                "after the tests"
+            )
+
     def _check_moves(self) -> None:
         if self.moves and not self.is_served:
             raise ContractError(
@@ -893,7 +917,7 @@ class Table:
 
     def _check_export(self) -> None:
         """What only a model can say, or a build check, is said in its model's contract."""
-        named = ("layer", "dbtModel", "promises", *RAW_ONLY, *MODEL_ONLY)
+        named = ("layer", "dbtModel", "promises", "reportOnly", *RAW_ONLY, *MODEL_ONLY)
         idle = [name for name in named if self.custom(name) is not None]
         idle += ["relationships"] if self.foreign_keys else []
         for column in self.columns:

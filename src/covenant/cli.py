@@ -263,13 +263,18 @@ def _build(args: argparse.Namespace) -> int:
     print(f"{made} {manifest.build_id}; output digest {outputs.get('sha256')}")
     if args.rebuild:
         print(f"Built twice from these inputs: all {len(outputs['tables'])} tables are the same")
-    warned = [r for r in manifest.quality if r.status == "warn"]
-    print(f"{len(manifest.quality)} quality rules, {len(warned)} warned")
+    judged = [r for r in manifest.quality if not r.reported]
+    warned = [r for r in judged if r.status == "warn"]
+    print(f"{len(judged)} quality rules, {len(warned)} warned")
     print("\n".join(f"  {r.contract}.{r.rule}: {r.value} ({r.condition})" for r in warned))
-    unread = Counter(r.contract for r in manifest.quality if r.status == "no_data")
+    unread = Counter(r.contract for r in judged if r.status == "no_data")
     _say(
         [f"{name}: no file in the lake, so {n} rules judged nothing" for name, n in unread.items()]
     )
+    if told := [r for r in manifest.quality if r.reported]:
+        print(f"{len(told)} more only report, {sum(r.broken for r in told)} of them broken")
+    if units := manifest.unit_tests_left_out:
+        print(f"{len(units)} unit tests of dbt were left out (build.unit_tests)")
     return 0
 
 
@@ -351,8 +356,16 @@ def _gate(args: argparse.Namespace) -> int:
         )
     target = args.target or project.dbt_dir / "target"
     name = str(read_yaml(project.dbt_dir / "dbt_project.yml").get("name"))
-    models = [t.model_name for t in built(tables)]
-    verdict = release.judge(target, expected_tests(tables), models=models, project=name)
+    build = project.config.build
+    verdict = release.judge(
+        target,
+        expected_tests(tables),
+        models=[t.model_name for t in built(tables) if not t.reports_only],
+        project=name,
+        report_only=build.report_only,
+        reports=[t.model_name for t in built(tables) if t.reports_only],
+        unit_tests=build.unit_tests,
+    )
     if verdict.passed and (other := not_as_read(target, files)):
         verdict.incomplete.append(
             f"dbt ran on other files than these are now ({', '.join(other)}); run dbt again"

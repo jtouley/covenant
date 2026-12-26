@@ -182,6 +182,7 @@ build:
   time_limit_s: 3600            # dbt is stopped after this; without it, never
   tests: after                  # all models first, then the tests; with, the default, stops at the first bad table
   report_only: reporting        # models with this tag run last, and no failure of theirs holds a build
+  unit_tests: false             # dbt's unit tests are left to your CI; without it, a build runs them
   servable_if: [verdicts]       # a build where this test only warned is kept, and never served
   commit_from: SHOP_COMMIT      # the variable with the commit, where there is no Git checkout
   packages: [shop]              # your own Python packages whose code decides what a build is
@@ -190,6 +191,12 @@ build:
 
 - **`report_only`** is for tables about the build itself. A served table can't be one of them, nor read one. They run after the
   tests, so a hook on one is refused: it could change a table that the tests had passed.
+- A table with a contract is one of them only if that says so too, with the reason:
+  `{property: reportOnly, value: "a person reads it after the release"}`. A build is refused where dbt and the contract disagree,
+  or where a contract without `reportOnly` promises something about a table that reads one. How its rules ended is in `report` and,
+  marked `reported`, in `quality.json` and the manifest; `covenant status` names those that are broken.
+- **`unit_tests: false`** is for a project whose CI runs dbt's unit tests, which judge the SQL over rows written by hand and say
+  nothing of a build's data. No step runs them then, and the manifest names each under `unit_tests_left_out`.
 - **`servable_if`** names tests that may warn. The build passes, and `LATEST` stays. To serve one all the same:
   `covenant rollback BUILD --without verdicts --reason WHY`. Such a build stays on this machine: a push refuses it.
 - **`commit_from`** is refused when it names another commit than the checkout.
@@ -253,7 +260,7 @@ Name your command under `build.command`, so that messages point to it. A bad fil
 build is then another one. If other tables came with the bad build, that one is held once, as after a mended contract.
 
 Without this, run `dbt build` yourself, then `covenant gate
---target DIR`, which judges the rules and promises nothing else above. The gate reads the record of dbt's last command, so `dbt run`
+--target DIR`, which judges the rules, with `report_only` and `unit_tests` as set, and promises nothing else above. The gate reads the record of dbt's last command, so `dbt run`
 and then `dbt test` leaves it no model built. It holds a run whose files are not the ones the contracts give
 now, one without a model or a test the contracts ask for, and one made with `--empty` or `--sample`.
 

@@ -29,6 +29,8 @@ What coffee-data-tracker needed to give up its own copies of builds, releases an
 - **`COVENANT_BUILD_ID`** is in dbt's environment, so that a model can write into its rows which build made them.
 - **`builds/runs.jsonl`** has a line for each run of dbt, refused ones too.
 - **`tests: after`**, **`report_only`**, **`servable_if`**, **`commit_from`**, **`packages`** and **`private`** are new under `build:`.
+- **`reportOnly`** in a contract lets a table have one and still hold no build back. **`unit_tests: false`** under `build:` leaves
+  dbt's unit tests to your CI, and the manifest says so.
 - **`mayLose`** and **`mayChange`** give one table its own limit, with the reason. **`keepNoCopy`** keeps one out of every copy.
 - **`Staged(attached=...)`** keeps the documents that decided a build in its manifest, and `build(notes=...)` what you want
   remembered of it.

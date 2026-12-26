@@ -202,7 +202,8 @@ def lines(project: Project, today: date) -> list[str]:
     out += [f"  PROBLEM {problem}" for problem in build_problems(tables, lake)]
     if found:
         out += [
-            f"  warning {r.contract}.{r.rule}: {r.value}, expected {r.condition}"
+            f"  {'reported' if r.reported else 'warning'} {r.contract}.{r.rule}: {r.value}, "
+            f"expected {r.condition}"
             for r in found[0].quality
             if r.broken
         ]
