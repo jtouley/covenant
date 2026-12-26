@@ -597,7 +597,7 @@ def _differing(passed: BuildManifest, given: _Inputs, again: BuildManifest) -> l
             return bool(change["same"])
         kept_shape = change["rows"]["old"] == change["rows"]["new"]
         kept_shape &= not any(change["columns"].values())
-        return kept_shape and not past["gone"] and not past["changed"]
+        return kept_shape and not any(past.get(what) for what in ("gone", "changed", "ended"))
 
     return [name for name, change in found.items() if not alike(change)]
 

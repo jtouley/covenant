@@ -375,3 +375,30 @@ def test_a_name_that_a_history_gives_is_no_contracts(shop) -> None:
     shop.write("contracts/orders_every_load.odcs.yaml", yaml.safe_dump(other))
     with pytest.raises(ContractError, match="orders_every_load: covenant gives that name"):
         shop.generate()
+
+
+def test_a_served_history_goes_on_from_build_to_build(shop) -> None:
+    """Each load ends versions of the build before, and gives none of them another beginning."""
+    history(shop, {"from": "snapshots", "tracks": ["amount"]}, LOADED)
+    shop.edit("covenant.yaml", lambda d: d["build"].update(served_layers=["intermediate", "marts"]))
+    ports = [
+        {"name": name, "version": "1.0.0", "contractId": name}
+        for name in ("int_orders", "int_order_history")
+    ]
+    shop.edit("products/sales.odps.yaml", lambda d: d["outputPorts"].extend(ports))
+    shop.sync()
+    first = land(shop, HEADER + b"".join(order(f"A{n}") for n in range(9)))
+    run.build(shop.project)
+    land(shop, HEADER + b"".join(order(f"A{n}", amount="6.00") for n in range(9)))
+    # The orders hold other amounts, and are held for it. The history is not.
+    with pytest.raises(run.BuildHeld, match="int_orders changed 9 of 9 rows") as held:
+        run.build(shop.project)
+    assert "int_order_history" not in str(held.value)
+    run.build(shop.project, accept_id=held.value.build_id, accept_shrink="the shop's own")
+    changes = run.build_diff(shop.project, shop.tables, shop.project.lake())
+    past = changes["tables"]["intermediate.int_order_history"]["past"]
+    assert past == {"gone": 0, "changed": 0, "ended": 9, "pooled": False}
+    # Without the first load, each version of the build before is another one.
+    store.decide(shop.project.lake(), "shop-orders", first.dataset_version, "reject", "by hand")
+    with pytest.raises(run.BuildHeld, match="int_order_history lost 9 of 18 rows"):
+        run.build(shop.project)

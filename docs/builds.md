@@ -58,6 +58,10 @@ promises the table, or accept the build.
 
 Tables with `derivedOutput` are never held for changed rows, since old rows move as new events join them.
 
+In a table with [`history`](contracts.md#what-changed-from-one-load-to-the-next), a version that a new load ended is not a changed
+row: `covenant diff` counts it as ended, and `--rows` lists it. A version that is gone, or that began at another time, ended
+at another time or holds other values, counts as in any table.
+
 A column that moves with every build, such as a count of weeks, would make every row a changed one. Say so in its contract,
 with the reason: `{property: expectedToChange, value: "one more each week it is listed"}`. The guard then leaves that column
 out when it counts changed rows, and `covenant diff` names it. In the build that brings the property the column still counts,
