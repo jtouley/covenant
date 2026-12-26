@@ -11,8 +11,9 @@ What coffee-data-tracker needed to give up its own copies of builds, releases an
 **To take it**
 
 - A build of the same files gets a new id once, so the first build after this one is made anew and compared as usual.
-- `served: true` now keeps one Parquet file for each table and each build, in place of one `served.duckdb`. A dataset that v0.4.0
-  filled can't be pulled: push once from the machine that has the build.
+- `served: true` now keeps one Parquet file for each table and each build, in place of one `served.duckdb`. This version can't pull
+  a dataset that v0.4.0 filled. So pull once with v0.4.0 and push that lake with this version, or push from the machine that has
+  the build.
 - Where machines share a lake or a dataset, update them together. An older covenant can't read the new lines in the serving log.
 - dbt no longer gets `HF_TOKEN`, unless a file of the dbt project asks for it.
 

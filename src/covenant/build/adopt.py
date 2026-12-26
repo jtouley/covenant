@@ -5,6 +5,9 @@ The repository gives its tables as Parquet files, by the names that its contract
 They are copied, digested and logged once; nothing is said of what they were built from, since
 nothing here can check it. A test that `build.servable_if` asks for is given as it ended then, and
 left out it counts as one that never ran.
+
+The release that is in use now stays so, whatever its tests said: covenant serves nothing by taking
+it in. A push refuses only a build that was served here without a test, so it is sent too.
 """
 
 import shutil
@@ -20,7 +23,8 @@ from covenant.build.run import (
     FORMAT,
     BuildManifest,
     _expected,
-    _one_at_a_time,
+    never_copied,
+    one_at_a_time,
     served_tables,
 )
 from covenant.contracts import load_tables
@@ -47,7 +51,7 @@ def adopt(
     builds, limit = lake / "builds", project.config.build.memory_limit
     if unknown := sorted(tables.keys() - served_tables(contracts).keys()):
         raise ValueError(f"no contract serves {', '.join(unknown)}")
-    with _one_at_a_time(lake):
+    with one_at_a_time(lake):
         directory = builds / build_id
         if directory.exists():
             raise ValueError(f"{directory} is there already")
@@ -75,7 +79,7 @@ def adopt(
                 contracts={},
                 inputs={},
                 warehouse_sha256=sha256_file(made / kept.SERVED),
-                outputs=outputs | {"served": sorted(tables)},
+                outputs=outputs | {"served": sorted(tables)} | never_copied(contracts, tables),
                 servable=dict(servable or {}),
                 notes={"adopted": reason},
             )

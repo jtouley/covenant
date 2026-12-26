@@ -198,6 +198,11 @@ def _apart(verdict: Verdict, nodes: Mapping[str, Any], left_out: Collection[str]
     }
 
 
+def _hooks(node: Mapping[str, Any]) -> bool:
+    config = node.get("config") or {}
+    return bool(config.get("pre-hook") or config.get("post-hook"))
+
+
 def _reporting(
     verdict: Verdict, nodes: Mapping[str, Any], tag: str | None, contracted: Contracted
 ) -> set[str]:
@@ -208,6 +213,11 @@ def _reporting(
         found |= more
     if tag and not found:
         verdict.incomplete.append(f"build.report_only: nothing in the dbt project is tagged {tag}")
+    if hooked := sorted(_name(u, nodes[u]) for u in found if _hooks(nodes[u])):
+        verdict.incomplete.append(
+            f"{', '.join(hooked)} can't have a hook, as what only reports ({tag}) runs after the "
+            "tests, and a hook could change a table that they passed"
+        )
     if promised := sorted(_name(u, nodes[u]) for u in found if contracted(u, nodes[u])):
         verdict.incomplete.append(
             f"{', '.join(promised)} can't only report ({tag}): a contract promises it"
@@ -521,14 +531,13 @@ def adopt(builds: Path, build_id: str, reason: str) -> None:
 
 
 def is_draft(builds: Path, build_id: str) -> dict[str, Any] | None:
-    """The log's entry of a draft that nobody has served, nor any later build of the same inputs
-    been judged by the guard."""
-    for entry in reversed(serving_log(builds)):
-        if entry["to"] == build_id:
-            return None
-        if entry["build_id"] == build_id and entry["action"] != "repeat":
-            return entry if entry["action"] == "draft" else None
-    return None
+    """The log's entry of a draft that nobody has ever served, nor any later build of the same
+    inputs been judged by the guard."""
+    log = serving_log(builds)
+    if any(entry["to"] == build_id for entry in log):
+        return None
+    said = [e for e in log if e["build_id"] == build_id and e["action"] != "repeat"]
+    return said[-1] if said and said[-1]["action"] == "draft" else None
 
 
 def waiting(builds: Path) -> list[str]:
@@ -562,14 +571,21 @@ def repeated(builds: Path, build_id: str) -> None:
 
 
 def earlier(builds: Path) -> list[str]:
-    """The builds that were in use before the present one was, the newest first, without those that
-    the owner took back."""
+    """The builds that were in use before the present one took over, the one that was so last
+    first, without those that the owner took back and has not served again."""
     log, current = serving_log(builds), latest_id(builds)
-    named = (e["build_id"] if e["action"] == "adopt" else e["to"] for e in log)
-    order = list(dict.fromkeys(filter(None, named)))
-    back = {e["from"] for e, took_back in _decisions(log) if took_back}
-    before = order[: order.index(current)] if current in order else order
-    return [build_id for build_id in reversed(before) if build_id not in back]
+    took_over = [n for n, e in enumerate(log) if e["to"] == current and e["from"] != current]
+    back = [entry for entry, took_back in _decisions(log) if took_back]
+    # In the order of the last move to each.
+    found: dict[str, None] = {}
+    for entry in log[: took_over[-1] + 1] if took_over else log:
+        if any(entry is one for one in back):
+            found.pop(entry["from"], None)
+        if entry["action"] in (*MOVES, "adopt"):
+            named = entry["build_id"] if entry["action"] == "adopt" else entry["to"]
+            found.pop(named, None)
+            found[named] = None
+    return [build_id for build_id in reversed(found) if build_id != current]
 
 
 def replaced_by(builds: Path, build_id: str) -> str | None:
@@ -589,6 +605,9 @@ def _decisions(log: list[dict[str, Any]]) -> list[tuple[dict[str, Any], bool]]:
     found = []
     for n, entry in enumerate(log):
         before, after = entry["from"], entry["to"]
+        if entry["action"] == "adopt":  # it was in use, before this log began
+            first.setdefault(entry["build_id"], n)
+            continue
         if entry["action"] in NOTES:
             held.add(entry["build_id"])
             continue

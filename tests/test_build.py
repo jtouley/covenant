@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 from datetime import date
+from pathlib import Path
 
 import duckdb
 import msgpack
@@ -921,14 +922,47 @@ def test_a_job_that_starts_empty_holds_a_build_that_lost_rows(built, elsewhere) 
         remote.push(elsewhere, built.root / "lake", KEPT, SERVED)
 
 
-def test_the_build_in_use_is_made_whole_from_the_same_files(built, elsewhere) -> None:
-    lake, first = built.project.lake(), served(built)
+def same_files(shop: Shop) -> Path:
+    """The files of the first machine in the lake of another; that lake."""
+    lake = shop.project.lake()
     for folder in ("raw", "manifests", "landing"):
-        shutil.copytree(built.root / "lake" / folder, lake / folder)
+        shutil.copytree(shop.root / "lake" / folder, lake / folder)
+    return lake
+
+
+def test_the_build_in_use_is_made_whole_from_the_same_files(built, elsewhere) -> None:
+    lake, first = same_files(built), served(built)
     assert main(["--root", str(built.root), "status"]) == 0
     assert run.build(built.project, rebuild=True).build_id == first == served(built)
     assert ask(built, "select count(*) > 0 from marts.fct_daily_sales") == [(True,)]
     assert (lake / "builds" / first / "served.duckdb").is_file()
+
+
+@pytest.mark.parametrize("away", [True, False])
+def test_a_build_made_whole_is_there_or_not_whenever_it_is_stopped(
+    built, elsewhere, monkeypatch, away
+) -> None:
+    lake, first = same_files(built), served(built)
+    here, rename, remove = lake / "builds" / first, Path.rename, shutil.rmtree
+
+    def renames(path, target):
+        if here == (path if away else target):
+            raise KeyboardInterrupt
+        return rename(path, target)
+
+    def removes(path, *args, **kw):
+        if here == path:
+            raise KeyboardInterrupt
+        return remove(path, *args, **kw)
+
+    with monkeypatch.context() as stopped:
+        stopped.setattr(Path, "rename", renames)
+        stopped.setattr(shutil, "rmtree", removes)
+        with pytest.raises(KeyboardInterrupt):
+            run.build(built.project)
+    assert here.exists() == away
+    assert run.build(built.project).build_id == first == served(built)
+    assert ask(built, "select count(*) > 0 from marts.fct_daily_sales") == [(True,)]
 
 
 def not_taken(there, lake, said: str) -> None:

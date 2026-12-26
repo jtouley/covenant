@@ -110,6 +110,16 @@ def test_what_only_reports_never_holds_a_build(landed, tests) -> None:
     assert not [name for name in made.outputs["tables"] if "changes" in name]
 
 
+def test_what_only_reports_changes_no_table_after_the_tests(landed) -> None:
+    """dbt runs it once they have passed, so a hook of its could change what they judged."""
+    settings(landed, report_only="report")
+    hook = 'post_hook="update marts.fct_daily_sales set orders = orders + 1"'
+    sql = REPORT.replace("tags=", f"{hook}, tags=")
+    landed.write("transform/models/intermediate/changes.sql", sql)
+    with pytest.raises(BuildFailed, match="changes can't have a hook"):
+        build(landed.project)
+
+
 def test_a_promise_can_not_only_report(landed) -> None:
     settings(landed, report_only="report")
     with pytest.raises(BuildFailed, match="nothing in the dbt project is tagged report"):
@@ -152,6 +162,40 @@ def test_a_build_is_not_served_before_the_named_tests_passed(landed, capsys) -> 
     assert main([*back, "--without", "verdict"]) == 1
     assert main([*back, "--without", "verdicts"]) == 0
     assert log(landed)[-1]["without"] == {"verdicts": "warn"}
+
+
+@pytest.mark.parametrize("asked_first", [True, False])
+def test_a_draft_is_served_without_a_test_by_the_command_it_is_told(
+    landed, capsys, asked_first
+) -> None:
+    root = ["--root", str(landed.root)]
+    settings(landed, servable_if=["verdicts"])
+    singular(landed, "verdicts", "{{ config(severity='warn') }} select 1 as x")
+    draft = build(landed.project, draft="a look").build_id
+    said = f"covenant rollback {draft} --without verdicts --reason WHY"
+    if asked_first:
+        assert main([*root, "serve", draft, "--reason", "x"]) == 1
+        assert said in capsys.readouterr().err
+        assert main([*root, "rollback", draft, "--reason", "x"]) == 1
+        assert "--without TEST" in capsys.readouterr().err
+    assert main([*root, *said.replace("WHY", "x").split()[1:]]) == 0
+    assert served(landed) == draft and log(landed)[-1]["without"] == {"verdicts": "warn"}
+
+
+def test_a_draft_that_was_taken_back_before_is_served_by_the_command_it_is_told(
+    built, capsys
+) -> None:
+    """Another build with the tables of one that was rolled back."""
+    root, first = ["--root", str(built.root)], served(built)
+    land(built, HEADER + row("9001", day="2026-03-01"), "2026-03")
+    build(built.project)
+    assert main([*root, "rollback", first, "--reason", "wrong"]) == 0
+    built.edit("transform/dbt_project.yml", lambda d: d.update(version="9.9.9"))
+    draft = build(built.project, draft="a look").build_id
+    capsys.readouterr()
+    assert main([*root, "serve", draft, "--reason", "x"]) == 1
+    assert f"covenant rollback {draft} --reason WHY" in capsys.readouterr().err
+    assert main([*root, "rollback", draft, "--reason", "x"]) == 0 and served(built) == draft
 
 
 def test_what_the_project_asks_for_later_holds_for_older_builds_too(built) -> None:
@@ -202,6 +246,17 @@ def test_a_draft_is_refused_once_another_build_is_in_use(built) -> None:
     assert served(built) == newer
     # Built again without --draft it is a build as any other.
     assert not release.is_draft(built.project.lake() / "builds", newer)
+
+
+def test_a_draft_that_is_no_first_is_gone_back_to(built, capsys) -> None:
+    root, first = ["--root", str(built.root)], served(built)
+    for n in (1, 2):
+        land(built, HEADER + row(f"900{n}", day=f"2026-03-0{n}"), f"2026-0{n + 2}")
+        build(built.project)
+    release.draft(built.project.lake() / "builds", first, "looked at once more")
+    assert main([*root, "serve", first, "--reason", "x"]) == 1
+    assert f"covenant rollback {first} --reason WHY" in capsys.readouterr().err
+    assert main([*root, "rollback", first, "--reason", "x"]) == 0 and served(built) == first
 
 
 def test_a_draft_that_lost_rows_waits_for_the_owner_as_any_build(built) -> None:

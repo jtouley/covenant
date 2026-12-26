@@ -29,6 +29,7 @@ import json
 import re
 import shutil
 import sys
+import tempfile
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
@@ -83,6 +84,9 @@ BUILD_ID = rf"^([0-9]{{8}}T[0-9]{{6}}Z?-(?:[0-9a-f]{{6}}){{1,2}}|{PINNED_ID})$"
 # for it by name.
 STORE_KEYS = {"HF_TOKEN", "HUGGING_FACE_HUB_TOKEN"}
 
+# What ends the name of the folder that a build's inputs are built in once more.
+REBUILD = ".rebuild"
+
 # How many new files a refusal names; a first build of a long history has hundreds.
 NEW_FILES_SHOWN = 5
 
@@ -101,6 +105,10 @@ class BuildHeld(RuntimeError):
 
 class ManifestUnreadable(ValueError):
     """A build's manifest.json holds no whole manifest."""
+
+
+class ManifestNewer(ValueError):
+    """A newer covenant wrote this manifest.json."""
 
 
 # Of manifest.json. One with a higher number was written by a newer covenant.
@@ -152,6 +160,14 @@ class BuildManifest(BaseModel):
 def served_tables(tables: Tables) -> dict[str, Table]:
     """Each served table by its name in the warehouse."""
     return {f"{t.schema}.{t.model_name}": t for t in built(tables) if t.is_served}
+
+
+def never_copied(tables: Tables, names: Collection[str]) -> dict[str, list[str]]:
+    """Which of these served tables never leave this machine. The contracts may say otherwise by the
+    time a build is copied (kept.py)."""
+    served = served_tables(tables)
+    without = sorted(n for n in names if served[n].custom("keepNoCopy") is not None)
+    return {"no_copy": without} if without else {}
 
 
 def _allowed(tables: Tables) -> release.Allowed:
@@ -228,10 +244,6 @@ def _run_dbt(given: "_Inputs", directory: Path, build_id: str) -> int:
             given=staged.arguments() if staged else (),
             leave_out=sorted(staged.given.leave_out) if staged else (),
         )
-    except steps.TimedOut as exc:
-        raise BuildFailed(
-            f"{exc}, the build.time_limit_s of covenant.yaml; nothing was served"
-        ) from None
     finally:
         # Links into this machine's lake, which say nothing once dbt has read them.
         shutil.rmtree(directory / FOLDER, ignore_errors=True)
@@ -371,22 +383,24 @@ def _outputs(
     nothing could tell what a later one lost of it."""
     served = served_tables(given.tables)
     limit = given.project.config.build.memory_limit
-    outputs = build_manifest.output_digest(
-        warehouse,
-        build_id=build_id,
-        memory_limit=limit,
-        views=served,
-        expected=_expected(given.tables),
-        without=verdict.reported,
-    )
+    try:
+        outputs = build_manifest.output_digest(
+            warehouse,
+            build_id=build_id,
+            memory_limit=limit,
+            views=served,
+            expected=_expected(given.tables),
+            without=verdict.reported,
+        )
+    except BuildManifestError as exc:
+        verdict.incomplete.append(str(exc))
+        return {}
     if absent := sorted(served.keys() - outputs["tables"].keys()):
         verdict.incomplete.append(
             f"the warehouse holds no {', '.join(absent)}, which a contract says is served; "
             "build it as a table or a view of that name"
         )
-    # The contracts may say otherwise by the time a copy of these is kept (kept.py).
-    without = sorted(n for n, t in served.items() if t.custom("keepNoCopy") is not None)
-    return outputs | {"served": sorted(served)} | ({"no_copy": without} if without else {})
+    return outputs | {"served": sorted(served)} | never_copied(given.tables, served)
 
 
 def _refusal(directory: Path, given: _Inputs, verdict: release.Verdict, why: list[str]) -> str:
@@ -403,6 +417,32 @@ def _refusal(directory: Path, given: _Inputs, verdict: release.Verdict, why: lis
     )
 
 
+def _failed(
+    directory: Path,
+    given: _Inputs,
+    verdict: release.Verdict,
+    why: list[str],
+    quality: Sequence[QualityResult] = (),
+    report: dict[str, Any] | None = None,
+) -> BuildFailed:
+    """Write down a run that did not pass, in the log and in its folder, and say why."""
+    _log_run(directory, given, verdict)
+    record = {
+        "build_id": build_manifest.build_id_of(given.pinned),
+        "failed_at": given.built_at.isoformat(),
+        "pinned": given.pinned,
+        "verdict": verdict.record(),
+        "quality": [r.model_dump(mode="json") for r in quality],
+        "report": report,
+        "attached": dict(given.staged.given.attached) if given.staged else {},
+        "notes": dict(given.notes),
+        "why": why,
+    }
+    without = never_copied(given.tables, served_tables(given.tables))
+    _write_json(directory / "failure.json", record | without)
+    return BuildFailed(_refusal(directory, given, verdict, why))
+
+
 def _run(directory: Path, given: _Inputs) -> BuildManifest:
     """Run dbt in `directory` and judge it. A pass writes manifest.json; a
     failure writes failure.json and raises BuildFailed."""
@@ -412,7 +452,11 @@ def _run(directory: Path, given: _Inputs) -> BuildManifest:
         shutil.rmtree(directory)  # what an earlier run that failed left
     directory.mkdir(parents=True)
     _write_json(directory / "pin.json", {"build_id": build_id, **pinned})
-    status = _run_dbt(given, directory, build_id)
+    try:
+        status = _run_dbt(given, directory, build_id)
+    except steps.TimedOut as exc:
+        late = [f"{exc}, the build.time_limit_s of covenant.yaml"]
+        raise _failed(directory, given, release.Verdict(incomplete=late), late) from None
     verdict = _judged(directory, given, build_id, status)
     warehouse = directory / "warehouse.duckdb"
     outputs = _outputs(warehouse, given, build_id, verdict) if verdict.passed else {}
@@ -427,26 +471,13 @@ def _run(directory: Path, given: _Inputs) -> BuildManifest:
             named = ", ".join(f"{r.contract}.{r.rule}" for r in broken)
             verdict.incomplete.append(f"{said}: {named}")
     report = steps.report(directory) if given.project.config.build.report_only else None
-    quality_json = [r.model_dump(mode="json") for r in quality]
-    _write_json(directory / "quality.json", quality_json)
+    _write_json(directory / "quality.json", [r.model_dump(mode="json") for r in quality])
     if not verdict.passed:
-        record = {
-            "build_id": build_id,
-            "failed_at": given.built_at.isoformat(),
-            "pinned": pinned,
-            "verdict": verdict.record(),
-            "quality": quality_json,
-            "report": report,
-            "attached": dict(given.staged.given.attached) if given.staged else {},
-            "notes": dict(given.notes),
-        }
-        _log_run(directory, given, verdict)
         why = [
             *failures(quality, tables, warehouse, private=given.project.config.build.private),
             f"dbt: {verdict.reason()}",
         ]
-        _write_json(directory / "failure.json", {**record, "why": why})
-        raise BuildFailed(_refusal(directory, given, verdict, why))
+        raise _failed(directory, given, verdict, why, quality, report)
     manifest = BuildManifest(
         build_id=build_id,
         built_at=given.built_at,
@@ -476,14 +507,13 @@ def _run(directory: Path, given: _Inputs) -> BuildManifest:
 
 def _log_run(directory: Path, given: _Inputs, verdict: release.Verdict) -> None:
     """One line for each run of dbt, passed or not; a failed build's folder is replaced when the
-    same inputs run again. Names and numbers only: no value of any row."""
-    if directory.suffix == ".rebuild":
-        return
+    same inputs run again. Names and numbers only: no value of any row. `rebuild` marks a run
+    beside a build that is there or was, by --rebuild or to make a pulled one whole."""
     record = {
         "at": given.built_at.isoformat(timespec="seconds"),
         "who": who(),
         **run_url(),
-        "build_id": directory.name,
+        "build_id": directory.name.removesuffix(REBUILD),
         "outcome": "passed" if verdict.passed else "failed",
         "why": verdict.reason(),
         "models": verdict.models_built,
@@ -491,6 +521,7 @@ def _log_run(directory: Path, given: _Inputs, verdict: release.Verdict) -> None:
         "warned": sorted(w["node"] for w in verdict.warnings),
         "commit": given.pinned["code"]["commit"],
         **({"draft": True} if given.draft else {}),
+        **({"rebuild": True} if directory.suffix == REBUILD else {}),
         **({"notes": dict(given.notes)} if given.notes else {}),
     }
     append_record(directory.parent / release.RUNS, record)
@@ -632,10 +663,12 @@ def _made_whole(directory: Path, given: _Inputs) -> BuildManifest:
     if json.loads((beside / "manifest.json").read_text(encoding="utf-8"))["outputs"] == (
         passed.outputs
     ):
-        for part in (kept.SERVED, kept.TABLES):
-            (directory / part).replace(beside / part)
-    shutil.rmtree(directory)
-    beside.rename(directory)
+        shutil.copy2(directory / kept.SERVED, beside / kept.SERVED)
+        shutil.copytree(directory / kept.TABLES, beside / kept.TABLES)
+    # Whenever this is stopped, the folder is there whole or not at all, and then it is built again.
+    with tempfile.TemporaryDirectory(dir=directory.parent, prefix=".pulled-") as old:
+        directory.rename(Path(old) / directory.name)
+        beside.rename(directory)
     return read_manifest(given.lake, directory.name)
 
 
@@ -732,6 +765,9 @@ def _promote(
             f"{build_id} passed its tests, but {gone}. "
             f"To serve it as it is: covenant rollback {build_id} --reason WHY",
         )
+    # A draft that lost rows stays one, to be served once that is accepted. For all else the owner
+    # names the build to `covenant rollback`, which takes no draft.
+    stays = draft is not None and held is None
     if held is None and lost and accept_shrink is None:
         command = f"{project.config.build.command or 'covenant build'} --accept-shrink {build_id}"
         if draft is not None:
@@ -744,8 +780,7 @@ def _promote(
             f"If that is right: {command} --reason WHY",
         )
     if held is not None:
-        # A draft that is refused stays one, to be served once what was asked is given.
-        if draft is None:
+        if not stays:
             release.hold(builds, build_id, held[0])
         raise BuildHeld(build_id, held[1])
     action, reason = _how_served(changes, limit, served, (lost, accept_shrink, draft))
@@ -822,7 +857,7 @@ def _move(draft: str | None, why: str) -> tuple[str, str]:
 
 
 @contextmanager
-def _one_at_a_time(lake: Path) -> Iterator[int]:
+def one_at_a_time(lake: Path) -> Iterator[int]:
     """Hold builds/.lock: two builds would write one folder, or move LATEST by turns. What dbt is
     started with holds it as well."""
     builds = lake / "builds"
@@ -846,6 +881,14 @@ def _check_asked(accept_shrink: str | None, accept_id: str | None, draft: str | 
         raise ValueError(
             "a draft is made with a reason, and what it lost is accepted when it is served"
         )
+
+
+def _noted(notes: Mapping[str, Any]) -> dict[str, Any]:
+    """The notes as the log will have them. What it can't hold is refused before dbt has run."""
+    try:
+        return dict(json.loads(json.dumps(dict(notes), allow_nan=False)))
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"notes can't be written as JSON: {exc}") from None
 
 
 def build(
@@ -873,14 +916,15 @@ def build(
     `notes` are kept with the run and the build, and are no part of its id.
     """
     _check_asked(accept_shrink, accept_id, draft)
+    noted = _noted(notes or {})
     lake, tables = lake or project.lake(), _checked(project, staged)
     builds = lake / "builds"
-    with _one_at_a_time(lake) as lock:
+    with one_at_a_time(lake) as lock:
         if lost := release.lost(builds):
             raise BuildFailed(lost)
         try:
             given = _pinned(project, tables, lake, now, lock, staged)
-            given = replace(given, notes=notes or {}, draft=draft is not None)
+            given = replace(given, notes=noted, draft=draft is not None)
             build_id = build_manifest.build_id_of(given.pinned)
             if accept_id not in (None, build_id):
                 raise BuildFailed(
@@ -915,7 +959,7 @@ def serve(
     lake, tables = lake or project.lake(), load_tables(project)
     builds = lake / "builds"
     manifest = read_manifest(lake, build_id)
-    with _one_at_a_time(lake):
+    with one_at_a_time(lake):
         current = release.latest_id(builds)
         if current == build_id:
             return manifest
@@ -941,24 +985,41 @@ def previous(lake: Path, asked: Collection[str], bring: Callable[[str], None]) -
     `bring` has it here, or raises."""
     passed_over = []
     for build_id in release.earlier(lake / "builds"):
-        bring(build_id)
-        if unproven := _unproven(read_manifest(lake, build_id), asked):
-            passed_over.append(f"{build_id}, without {_ended(unproven)}")
-            print(f"Passed over: {passed_over[-1]}", file=sys.stderr)
-            continue
-        return build_id
+        try:
+            bring(build_id)
+            why = _amiss(lake, read_manifest(lake, build_id), asked)
+        except kept.NotKept:
+            why = "of which no copy is kept"
+        if not why:
+            return build_id
+        passed_over.append(f"{build_id}, {why}")
+        print(f"Passed over: {passed_over[-1]}", file=sys.stderr)
     more = f". Passed over: {'; '.join(passed_over)}" if passed_over else ""
     raise ValueError(f"no build was in use before this one that can be served again{more}")
 
 
+def _amiss(lake: Path, manifest: BuildManifest, asked: Collection[str]) -> str:
+    """Why an earlier build is not one to go back to unasked; empty if it is."""
+    if unproven := _unproven(manifest, asked):
+        return f"without {_ended(unproven)}"
+    for source, loads in manifest.inputs.items():
+        if aside := {e.dataset_version for e in loads} & store.rejected(lake, source).keys():
+            return f"with a file of {source} that was set aside since: {min(aside)}"
+    return ""
+
+
 def is_here(lake: Path, build_id: str) -> None:
-    if not (lake / "builds" / build_id / "manifest.json").is_file():
-        raise ValueError(f"{build_id} is not here: covenant pull --build {build_id}")
+    if not kept.is_here(lake / "builds" / build_id):
+        raise ValueError(
+            f"{build_id} is not here: covenant pull --build {build_id}. If the dataset has no copy "
+            "of it: covenant pull --build previous, which names the one before it, and then "
+            "covenant rollback with that id"
+        )
 
 
 def reexport(lake: Path, reason: str) -> str:
     """Log that the build in use is served once more, so that a push writes its exports again."""
-    with _one_at_a_time(lake):
+    with one_at_a_time(lake):
         found = latest_build(lake)
         if found is None:
             raise ValueError("no build is in use yet")
@@ -997,7 +1058,7 @@ def read_manifest(lake: Path, build_id: str) -> BuildManifest:
         manifest = BuildManifest.model_validate_json(path.read_bytes())
     except ValidationError:
         if (written := _format(path)) > FORMAT:
-            raise ValueError(
+            raise ManifestNewer(
                 f"{path} was written by a newer covenant (format {written}, and this one reads "
                 f"{FORMAT}); raise covenant here to the version that built it"
             ) from None
@@ -1057,7 +1118,7 @@ def rollback(
     settled = release.latest_id(builds) == build_id and (not log or log[-1]["to"] == build_id)
     if settled and not release.differed(builds, build_id):
         raise ValueError(f"{build_id} is already the build LATEST names")
-    if release.is_draft(builds, build_id):
+    if release.is_draft(builds, build_id) and not without:
         raise ValueError(
             f"{build_id} is a draft that was never served: covenant serve {build_id} --reason WHY"
         )
@@ -1070,7 +1131,7 @@ def rollback(
     if unknown := {*without} - unproven.keys():
         raise ValueError(f"nothing is done without {', '.join(sorted(unknown))}: it is not amiss")
     _whole_warehouse(lake, manifest)
-    with _one_at_a_time(lake):
+    with one_at_a_time(lake):
         left = release.latest_id(builds)
         held = {name: _held(lake, name, tables or {}) for name in (left, build_id) if name}
         unknown = served_tables(tables or {}).keys() - held[left].keys() if left else set()
@@ -1252,10 +1313,10 @@ def keep_served(project: Project, lake: Path) -> None:
     builds = lake / "builds"
     found = latest_build(lake)
     limit = project.config.build.memory_limit
-    if found is not None and not kept.only_served(builds / found[0].build_id):
+    if found is not None:
         kept.write(builds / found[0].build_id, limit)
     for directory in (builds / build_id for build_id in release.waiting(builds)):
-        if not (directory / "manifest.json").is_file() or kept.only_served(directory):
+        if not kept.is_here(directory):
             continue
         try:
             kept.write(directory, limit)

@@ -509,6 +509,21 @@ def parser() -> argparse.ArgumentParser:
     return top
 
 
+def _is_duckdbs(exc: Exception) -> bool:
+    """Asked without loading DuckDB, which most commands do without."""
+    return "duckdb" in sys.modules and isinstance(exc, sys.modules["duckdb"].Error)
+
+
+def _duckdbs_words(args: argparse.Namespace, exc: Exception) -> str:
+    """They may repeat a value, so a private project gets the kind of error alone."""
+    kind = type(exc).__name__
+    try:
+        private = _project(args).config.build.private
+    except (OSError, ValueError):
+        private = True
+    return kind if private else next(iter(str(exc).splitlines()), kind)
+
+
 def main(argv: list[str] | None = None) -> int:
     from covenant.lake.checkpoint import TimeUp
 
@@ -519,6 +534,15 @@ def main(argv: list[str] | None = None) -> int:
         _say([f"Stopped: {exc}. Run it again to go on."])
     except (OSError, ValueError, RuntimeError) as exc:
         _say([f"covenant {args.command}: {exc}"])
+    except Exception as exc:
+        if not _is_duckdbs(exc):
+            raise
+        _say(
+            [
+                f"covenant {args.command}: DuckDB stopped ({_duckdbs_words(args, exc)}). If a "
+                "build's file is damaged, move that build's folder elsewhere and build again"
+            ]
+        )
     return 1
 
 
