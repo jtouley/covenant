@@ -4,6 +4,7 @@ import hashlib
 import shutil
 import subprocess
 from collections.abc import Callable, Iterator
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -12,7 +13,9 @@ import httpx
 import httpx2
 import pytest
 import yaml
+from huggingface_hub.errors import LocalEntryNotFoundError
 from huggingface_hub.hf_api import RepoFile, RepoFolder
+from models import CUPS, table
 
 from covenant.contracts import Tables, load_tables
 from covenant.generate import generate, sync
@@ -81,6 +84,13 @@ def shop(template: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Ite
 
 
 @pytest.fixture
+def cups(shop: Shop) -> Shop:
+    """A shop with a model of a few cups (models.CUPS, and models.ROWS for its rows)."""
+    table(shop, "int_cups", CUPS)
+    return shop
+
+
+@pytest.fixture
 def no_pause(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(fetch, "_wait", lambda source, started: None)
     monkeypatch.setattr(fetch.time, "sleep", lambda seconds: None)
@@ -93,6 +103,19 @@ def columns(contract: dict[str, Any]) -> dict[str, dict[str, Any]]:
 
 def custom(holder: dict[str, Any], key: str, value: Any) -> None:
     holder.setdefault("customProperties", []).append({"property": key, "value": value})
+
+
+def keyed(*names: str) -> Edit:
+    """A change that makes these columns a contract's whole primary key."""
+
+    def change(d: dict[str, Any]) -> None:
+        for column in columns(d).values():
+            column.pop("primaryKey", None)
+            column.pop("primaryKeyPosition", None)
+        for place, name in enumerate(names, 1):
+            columns(d)[name].update(primaryKey=True, primaryKeyPosition=place, required=True)
+
+    return change
 
 
 Answer = bytes | int | httpx.Response
@@ -133,6 +156,9 @@ class Api:
         self.repos: dict[str, dict[str, bytes]] = {}
         self.commits: list[list[str]] = []
         self.states: dict[tuple[str, str], dict[str, bytes]] = {}
+        # What the next downloads fail with, and the names of all that were asked for.
+        self.trouble: list[Exception] = []
+        self.fetched: list[str] = []
 
     def whoami(self) -> dict[str, str]:
         return {"name": "owner"}
@@ -174,7 +200,48 @@ class Api:
     def hf_hub_download(
         self, repo: str, name: str, repo_type: str, revision: str, local_dir: Path
     ) -> str:
+        self.fetched.append(name)
+        if self.trouble:
+            # The real client says only that the file is in no cache, and keeps why beneath.
+            raise LocalEntryNotFoundError("we cannot find it locally") from self.trouble.pop()
         path = local_dir / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(self.states[repo, revision][name])
         return str(path)
+
+
+@pytest.fixture(scope="session")
+def built_once(template, tmp_path_factory):
+    root = tmp_path_factory.mktemp("built") / "shop"
+    shutil.copytree(template, root)
+    shop = Shop(root)
+    from builds import land
+
+    from covenant.build import run
+
+    land(shop, shop.sample)
+    run.build(shop.project, now=datetime(2026, 2, 2, tzinfo=UTC))
+    return root
+
+
+@pytest.fixture
+def built(built_once, tmp_path, monkeypatch):
+    for name in ("COVENANT_LAKE", "COVENANT_BUILD_PIN", "COVENANT_PROJECT"):
+        monkeypatch.delenv(name, raising=False)
+    shutil.copytree(built_once, tmp_path / "shop")
+    return Shop(tmp_path / "shop")
+
+
+@pytest.fixture
+def elsewhere(built, tmp_path, monkeypatch):
+    """The lake of a machine that starts empty, once it pulled what the first one pushed. It lands
+    the shop's files itself."""
+    from builds import KEPT, SERVED, pushed
+
+    from covenant.lake import remote
+
+    there = pushed(built)
+    lake = tmp_path / "elsewhere"
+    remote.pull(there, lake, KEPT, SERVED)
+    monkeypatch.setenv("COVENANT_LAKE", str(lake))
+    return there

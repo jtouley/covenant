@@ -2,6 +2,151 @@
 
 What each release asks of a repository on covenant. [Releases](docs/repositories.md#releases) says what the numbers promise.
 
+## v0.5.0
+
+What coffee-data-tracker needed to give up its own copies of builds, releases and contract checks
+([#35](https://github.com/jtouley/covenant/issues/35)). Everything here is off until you ask for it, except what stands under
+"To take it".
+
+**To take it**
+
+- A build of the same files gets a new id once, so the first build after this one is made anew and compared as usual.
+- `served: true` now keeps one Parquet file for each table and each build, in place of one `served.duckdb`. There is nothing to do:
+  `covenant pull` reads what v0.4.0 kept, the first build is compared with it, and the next push writes the new files. The same
+  holds for a lake that v0.4.0 built. A dataset that v0.3.0 or older filled needs one build and one push with v0.4.0 first.
+- `covenant build` refuses where the serving log names a build in use and `builds/LATEST` is gone, if a dataset has `served: true`,
+  and after a pull that failed. Before, it was compared with nothing and served. The refusal says how to go on.
+- `covenant push` refuses a build that was served here without being compared with the one in use in the dataset.
+- Where a contract says `keepNoCopy` or a source has `access: private`, dbt's own words go to `logs/` in the build's folder and no
+  longer to the screen, as with `private: true`. The refusal names the model, the column and the kind of error.
+- Where machines share a lake or a dataset, update them together. An older covenant can't read the new lines in the serving log.
+- dbt no longer gets `HF_TOKEN`, unless a file of the dbt project asks for it.
+- A model written by hand (`.sql` or `.py`) in the folder of the raw models or the views is refused, with `handwritten: allow`
+  too. Move it to a folder of its own. Notes and YAML may stay.
+- Run `covenant generate` once. covenant now writes its SQL in the forms it asks of yours: lower case, four spaces, the source's
+  columns under `group by` and not their numbers, and a direction for each column of an order. The rows are the same. For the
+  first build after it, a table with a `grain` or a `latest` counts as one whose SQL changed.
+- `covenant lint` has a new gate, `sql`. Run `covenant lint --fix sql` first, which lays your models out and changes no query.
+  For what is left, the gate prints the lines that make it a warning up to a day.
+- Where you took `incremental` from a commit of `main`, the first build with this version works each such table out in full once, as
+  it does after any change of covenant itself. The next build keeps the rows again.
+- `covenant check` refuses an `expression` that only says what a word says, such as `sum(price)`, and a column of a `grain` that is
+  worked out on the way. `covenant lint --fix contracts` writes most of them, and none that changes a figure. It leaves `avg(x)`
+  in a `DECIMAL` column, and a median or a quantile of a `DOUBLE` there, and names the column: the word rounds from the exact mean, so
+  the last digit can change. Put it by hand when you can say so to your readers. For warnings until a day, write
+  `sql: {levels: {expression: {warn_until: <date>}}}` in `covenant.yaml`.
+- The order of `latest` has to hold the source's whole primary key, or the contract is refused with the column to add. The test
+  `latest_is_one_row` is gone from those tables, since no two rows can tie.
+- An `expression` that depends on how the rows of its source lie is refused: a window or a `string_agg` whose order leaves ties, or a
+  list without an order. End the order with the source's key, as the message says. So is a quality rule that does so, or that
+  takes `any_value` or a `limit` without an order. Two builds of the same files could differ by it
+  ([docs](docs/contracts.md#sql-in-a-contract)).
+- If `custom_properties` lists one of the new words, a model's column can't use it: give your own another name. On a raw table it stays yours.
+
+**SQL** ([docs](docs/sql.md))
+
+- **`covenant lint sql`** judges every model, those by hand and those covenant writes. It finds a query that stands twice, a
+  business rule in two models or contracts, queries stacked on one another, a model by hand that is no algorithm, and what is
+  written another way than the one form covenant keeps for it. sqlfluff checks the layout, with one configuration for all.
+- The gate reads each macro by itself, with its variables set and without, as it reads a model. Where a macro called another of
+  its file that uses `return()`, its own text was lost, and so was the other side of its `{% if %}`: expect a finding or two
+  more. It names each file and line that it could not judge, and why. `macro-paths` of `dbt_project.yml` is followed.
+- **One switch for each kind** under `sql:` in covenant.yaml, and exceptions by model with a reason. One that excuses nothing
+  any more is an error, and there is no baseline. A model by hand is a warning so far.
+- **[The forms](docs/sql.md#the-forms)** stand in one table, each with why, and what would change it.
+
+**Builds** ([docs](docs/builds.md))
+
+- **Go back from any machine**: `covenant pull --build previous`, then `covenant rollback previous --reason WHY`.
+- **Which rows moved**: `covenant diff OLD NEW --rows TABLE` lists each row that was added, removed or changed, in the form of
+  DuckLake's and Delta's change feeds ([#26](https://github.com/jtouley/covenant/issues/26)).
+- **Drafts**: `covenant build --draft WHY` serves nothing, and `covenant serve BUILD --reason WHY` does so later, on this
+  machine or, after a push, on another. So can a build that was held.
+- A run of GitHub Actions is recorded under the name of who started it (`GITHUB_ACTOR`), unless `COVENANT_WHO` says otherwise.
+- **A folder as the store** (`covenant.lake.folder`), for a mounted disk or a copy to work on.
+- **`covenant.build.part.run`** runs a few models and tests over files that are not in the lake yet, for a check of your own.
+- **`exports:`** writes files for your own readers, in the same commit as `LATEST`.
+- **`COVENANT_BUILD_ID`** is in dbt's environment, so that a model can write into its rows which build made them.
+- **`builds/runs.jsonl`** has a line for each run of dbt, refused ones too.
+- **`tests: after`**, **`report_only`**, **`servable_if`**, **`commit_from`**, **`packages`** and **`private`** are new under `build:`.
+- **`reportOnly`** in a contract lets a table have one and still hold no build back. **`unit_tests: false`** under `build:` leaves
+  dbt's unit tests to your CI, and the manifest says so.
+- **`mayLose`** and **`mayChange`** give one table its own limit, with the reason. **`keepNoCopy`** keeps one out of every copy,
+  also of the builds from before the contract said so. A push names the files that a dataset still has of it.
+- **`Staged(attached=...)`** keeps the documents that decided a build in its manifest, and `build(notes=...)` what you want
+  remembered of it.
+- **`covenant.lake.fixed.fetch`** brings a dataset's files as they were at one moment.
+- **`covenant.build.adopt.adopt`** takes in a release from before covenant, to compare with and go back to.
+- A push or a pull tries again when the store is busy, and a push also when somebody else wrote to the dataset meanwhile.
+- Less of a build's time goes to anything but the queries: dbt reads the project whole once a build and not once a step
+  (`tests: after`, `report_only`), and a contract is held to the ODCS schema once a process.
+- A manifest that a newer covenant wrote is named as that, and not as damaged.
+- A layer with `schema: null` builds into dbt's own target schema. Where a project kept dbt's `generate_schema_name`, it was `main_main`.
+
+**What changed in a source** ([docs](docs/contracts.md#what-changed-from-one-load-to-the-next))
+
+- **`history: {from: snapshots}`** gives a table with every version a row has had: from which load to which, whether it was added,
+  changed, removed or came back, and in which columns ([#4](https://github.com/jtouley/covenant/issues/4)). Worked out from
+  the dated files, so a rebuild gives the same rows. A build then reads every load of that source, not only the newest.
+
+**Silver that is not worked out again** ([docs](docs/builds.md#rows-that-are-not-worked-out-again))
+
+- **`incremental`** has a table keep the rows of the build in use whose input is as it was: a model you write in SQL or Python, a
+  table with `latest`, or one with `history`. What changed decides which rows are worked out, and never a date. The build's id and
+  tables are the same as in full, and `covenant build --rebuild` proves it. A window, an aggregate or a `limit` over rows of
+  several keys is refused there, since only the rows to be worked out are at hand. So is all that a model in SQL or Python, or a
+  macro it names, reads beside its input, as far as [a text or dbt's record](docs/contracts.md#rows-that-stay-while-their-input-does)
+  shows it.
+- **`<table>__changes`** has the rows that a build added, changed or removed, as a change feed. Each model beside such a table
+  has the test of its key.
+- With `served: true` a push also keeps these tables of the build in use, so a job that starts empty goes on from them. A contract
+  with `keepNoCopy` keeps one out, and what stands beside it (`__changes`, `__pending`, its loads) out of every export too.
+
+**Contracts** ([docs](docs/contracts.md))
+
+- **More of a model is said without SQL** ([every word](docs/contracts.md#the-words-of-a-model)): `measure`, `previous`, `next`, `mapped`, `default` and
+  `matching` for a column; `matching`, `elements`, a `source` of several models and a `ranking` in `latest` for a table.
+  `{last: price, by: [day]}` gives what the last row holds, empty or not, where `arg_max` passes over an empty one. For the last
+  that is there, add `where: [has price]`, as `covenant lint --fix contracts` does for an `arg_max`.
+- **`keep: [name, not name]`** has rows stay by true or false columns that the table itself works out: joined, measured, or
+  one of the first of a group.
+- **Each model of a `source` of several** may have a `filter`, a `matching` and values worked out by an `{expression: ...}` of
+  its own, and may stand in several parts.
+- **`joins:`** names a row of another model by its whole key, where no contract declares the key: a column for each part, or a
+  fixed value. `from: of_bean.body` takes a column of it. One model may be joined twice, and a source to itself.
+- **`rules:`** in `covenant.yaml` names a macro of the project that contracts call, as in `normalise(producer)`. It may only
+  compute from its arguments, whose types are checked. The same text by hand is refused, and another text works out again only
+  the incremental tables that call it.
+- **A column that is taken over as it is keeps its kind.** A number declared as a text, a time as a date, or a `DOUBLE` as a whole
+  number is refused, unless an `expression` says the change; before, it was made without a word.
+- **A name in an `expression` that could be the source's column or another value of this table is refused**: write `src.price`.
+  DuckDB takes the source's, and whoever wrote it may have meant the column above.
+- **`elements` may give the `position` alone**, without a column for the element.
+- **An `expression` and a `filter` may read a column of a join**, `of_decision.action`, which the table need not hold, and `joins` goes with a
+  `grain`: `{count: rows, where: [of_rule.is_coffee]}` ([docs](docs/contracts.md#a-join-by-a-key-that-no-contract-declares)).
+- **`matching` takes a `where`**: true or false columns of the other model, which say which of its rows count.
+- **`mapped`** may give `null` for a value that it lists, while one that it does not list still stops the build.
+- **Every column can be read by an `expression` below it and by `keep`**, `mapped` and `matching` too, which DuckDB refused
+  in the build. `covenant check` now has DuckDB read each model it writes, on empty tables, so what it would refuse is refused
+  there.
+- **An `expression` may use the element that `elements` gives, or its place**, as in `shares[place]`; it was refused before.
+- **An element that `elements` gives, or its place, is a key**: `via`, `joins` and `matching` may name it.
+- **`settings:`** in `covenant.yaml` declares a value that the project keeps as a dbt variable, and `$name` stands for it in a contract
+  ([docs](docs/contracts.md#settings)). It is one value or a list, `VARCHAR[]`,
+  and with `may_be_empty: true` a null where a build is given none.
+- **`$build_id`** in the `expression` of a column says which build made its row, as it does in the `values` of a part
+  of a source. No comparison of two builds counts the column.
+- **`keyMayBeEmpty`**: a part of the key that may be empty, with the reason
+  ([#30](https://github.com/jtouley/covenant/issues/30)).
+- **`promises`**: a required, unique or related column that only warns.
+- **`dbtModel`** and **`exportOf`**: a model under another name, and a table that is a copy of one.
+- **`constraints: true`** on a layer has DuckDB check required columns as dbt writes a table.
+- **Data products** may follow ODPS v1.1.0 and name inputs that no contract describes.
+- `covenant check` finds a `dbt` or `pytest` rule whose test is not there, an Arrow schema in your code that differs from its
+  contract, and a test or a macro that reads the lake by itself.
+- The contracts can be written out as JSON, for code that runs without covenant
+  ([#32](https://github.com/jtouley/covenant/issues/32)).
+
 ## v0.4.0
 
 Two readers who had not written v0.2.0 and v0.3.0 went through them. This release mends what they found, eight of them ways in

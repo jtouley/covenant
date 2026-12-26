@@ -48,6 +48,7 @@ src/covenant/skills/odcs-context and odcs-data-contracts
 
 src/covenant/standards/odcs-json-schema-v3.2.0.json
     Open Data Contract Standard, https://github.com/bitol-io/open-data-contract-standard
-src/covenant/standards/odps-json-schema-v1.0.0.json
+src/covenant/standards/odps-json-schema-v1.0.0.json and odps-json-schema-v1.1.0.json
     Open Data Product Standard, https://github.com/bitol-io/open-data-product-standard
+    v1.1.0 is schema/odps-json-schema-v1.1.0.json as of its commit e2e8acc.
     Both are Bitol projects of the LF AI & Data Foundation, Apache-2.0.

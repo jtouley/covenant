@@ -182,8 +182,8 @@ def test_lint_runs_the_gates_and_names_a_wrong_one(shop, capsys) -> None:
     text = path.read_text()
     path.write_text(text + "--")
     assert run(shop, "lint", "contracts") == 1
-    assert run(shop, "lint", "--fix", "contracts") == 1  # only `generate` writes a model
-    assert "--fix does nothing for contracts" in capsys.readouterr().err
+    assert run(shop, "lint", "--fix", "types") == 1
+    assert "--fix does nothing for types" in capsys.readouterr().err
     path.write_text(text)
     assert run(shop, "lint", "contracts") == 0
     assert run(shop, "lint", "contrats") != 0

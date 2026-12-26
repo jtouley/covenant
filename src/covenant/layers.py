@@ -16,25 +16,34 @@ named under `layer_exceptions`, with the reason.
 import re
 from pathlib import Path
 
+from covenant import stacked
 from covenant.contracts import Table, Tables
 from covenant.project import Project
+from covenant.words import models
 
 _TEXT = r"'(?:[^']|'')*'|\"[^\"\n]*\""
 _COMMENT = r"\{#.*?#\}|/\*.*?\*/|--[^\n]*"
 # A dash in a text starts no comment, and a quote in a comment no text: the first of them decides.
 _COMMENTS = re.compile(f"({_TEXT})|{_COMMENT}", re.DOTALL)
-_REF = re.compile(r"\bref\(\s*(?:['\"][^'\"]+['\"]\s*,\s*)?['\"]([^'\"]+)['\"]\s*[,)]")
+REF = re.compile(r"\bref\(\s*(?:['\"][^'\"]+['\"]\s*,\s*)?['\"]([^'\"]+)['\"]\s*[,)]")
 _SOURCE = re.compile(r"\bsource\(")
 _REF_CALL = re.compile(r"\bref\(")
 _BY_SCHEMA = re.compile(r'\b(?:from|join)\s+"?(\w+)"?\s*\.\s*"?(\w+)', re.IGNORECASE)
 
 
+def uncommented_file(path: Path) -> str:
+    return _COMMENTS.sub(lambda m: m[1] or " ", path.read_text(encoding="utf-8"))
+
+
 def reads(table: Table) -> list[str]:
-    """The models a generated model is built from, by name."""
-    if table.is_raw or table.source is None:
+    """The models that a model is built from, by name, as far as its contract says."""
+    if table.is_raw:
         return []
-    names = [str(table.source)]
-    names += [str(c.custom("from")).split(".", 1)[0] for c in table.columns if c.custom("from")]
+    if table.hand_written:
+        given = table.custom("incremental")
+        return [str(given["from"])] if isinstance(given, dict) and "from" in given else []
+    names = [table.source] if table.source else []
+    names += [*stacked.models(table), *models(table)]
     return list(dict.fromkeys(names))
 
 
@@ -50,6 +59,7 @@ class Medallion:
             self.folders[config.views_dir] = config.views_layer or "raw"
         self.folders |= {layer.dir: name for name, layer in config.layers.items() if layer.dir}
         self.of_model = {t.model_name: t.layer for t in tables.values()}
+        self.contracted = {*tables, *self.of_model}
 
     def rank(self, layer: str) -> int:
         return self.names.index(layer)
@@ -129,26 +139,45 @@ class Medallion:
             if schema.lower() in ours
         ]
 
+    def _calls_raw(self, text: str) -> bool:
+        macro = self.project.config.raw.macro
+        return macro is not None and re.search(rf"(?<!macro )\b{macro}\(", text) is not None
+
+    def past_the_models(self) -> list[str]:
+        """The dbt tests and macros that read the lake themselves: what they read is typed by no
+        contract, and dbt does not know that they read it."""
+        from covenant.generate import is_generated
+
+        return [
+            f"{self.project.relative(path)} calls {self.project.config.raw.macro}(), which reads "
+            "the lake past the contracts; read the raw model with ref()"
+            for folder in ("tests", "macros")
+            for path in sorted((self.project.dbt_dir / folder).rglob("*.sql"))
+            if not is_generated(path) and self._calls_raw(uncommented_file(path))
+        ]
+
     def _file_problems(self, name: str, path: Path, layer: str | None) -> list[str]:
         where = self.project.relative(path)
         config = self.project.config
         if layer is None:
             return [f"{where} is in no layer's folder"]
-        text = _COMMENTS.sub(lambda m: m[1] or " ", path.read_text(encoding="utf-8"))
-        named = _REF.findall(text)
+        text = uncommented_file(path)
+        named = REF.findall(text)
         found = [self._later(name, layer, read) for read in dict.fromkeys(named)]
         found += self._hidden(where, text)
         if len(named) != len(_REF_CALL.findall(text)):
             found.append(
                 f"{where}: write the model's name inside ref(), so that a check can read it"
             )
-        macro = config.raw.macro
-        lake = _SOURCE.search(text) or (macro and re.search(rf"\b{macro}\(", text))
-        if lake and layer != "raw" and not config.layers[layer].reads_lake:
+        if (
+            (_SOURCE.search(text) or self._calls_raw(text))
+            and layer != "raw"
+            and not config.layers[layer].reads_lake
+        ):
             found.append(f"{where} reads the lake, which {layer} models do not")
         contracted = config.contracted_layers
         if contracted is None:
             contracted = config.build.served_layers
-        if layer in contracted and name not in self.tables:
+        if layer in contracted and name not in self.contracted:
             found.append(f"{where} is in {layer} and has no contract")
         return [f for f in found if f]

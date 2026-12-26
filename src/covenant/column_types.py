@@ -21,7 +21,7 @@ ARROW = {
     "string": "VARCHAR", "large_string": "VARCHAR", "bool": "BOOLEAN", "binary": "BLOB",
     "date32[day]": "DATE",
 }  # fmt: skip
-_ARROW_TIMESTAMP = re.compile(r"timestamp\[(s|ms|us|ns)(, tz=[^\]]+)?\]")
+ARROW_TIMESTAMP = re.compile(r"timestamp\[(s|ms|us|ns)(, tz=[^\]]+)?\]")
 # A type's own words, so the text can be handed to DuckDB to judge: no quote-breaking, no comment.
 _TYPE_TEXT = re.compile(r"""[A-Za-z][A-Za-z0-9_ ,()\[\]"]*""")
 
@@ -61,7 +61,7 @@ def duckdb_type(prop: Mapping[str, Any]) -> str:
     logical = prop.get("logicalType")
     if physical in ARROW:
         return ARROW[physical]
-    if match := _ARROW_TIMESTAMP.fullmatch(physical):
+    if match := ARROW_TIMESTAMP.fullmatch(physical):
         return "TIMESTAMP WITH TIME ZONE" if match[2] else "TIMESTAMP"
     if physical.startswith(("list<", "large_list<")):
         return duckdb_type(prop["items"]) + "[]"
@@ -88,6 +88,65 @@ def is_nested(kind: str) -> bool:
     return kind.endswith("]") or kind.startswith(("STRUCT", "MAP"))
 
 
+_WHOLE = ("TINYINT", "SMALLINT", "INTEGER", "BIGINT", "HUGEINT")
+
+
+def holds_every(given: str, asked: str) -> bool:
+    """Whether every value of one type is a value of its own in another."""
+    if given == asked or (given, asked) == ("DATE", "TIMESTAMP"):
+        return True
+    if given in _WHOLE and asked in _WHOLE:
+        return _WHOLE.index(given) < _WHOLE.index(asked)
+    sizes = [re.fullmatch(r"DECIMAL\((\d+), ?(\d+)\)", kind) for kind in (given, asked)]
+    if None in sizes:
+        return False
+    (before, had), (after, has) = ((int(m[1]), int(m[2])) for m in sizes if m)
+    return has >= had and after - has >= before - had
+
+
+def carries(given: str, asked: str) -> bool:
+    """Whether a value of one type is the same value in another, or stops the build where it is
+    too large for it. A number, a text, a day, a time and a truth are each of their own kind."""
+    if given == asked or holds_every(given, asked) or {given, asked} == {"JSON", "VARCHAR"}:
+        return True
+    of, to = (re.fullmatch(r"(.*)\[\d*\]", kind) for kind in (given, asked))
+    if of and to:
+        return carries(of[1], to[1])
+    if asked == "VARCHAR":
+        return given == "UUID" or given.startswith("ENUM")
+    if asked == "TIMESTAMP":
+        return given in ("TIMESTAMP_S", "TIMESTAMP_MS")
+    before, after = _places(given), _places(asked)
+    return before is not None and after is not None and before <= after
+
+
+def _places(kind: str) -> float | None:
+    """How much a type of numbers holds behind the point: a DOUBLE anything, a FLOAT less."""
+    if kind.lstrip("U") in _WHOLE:
+        return 0
+    if of := re.fullmatch(r"DECIMAL\(\d+, ?(\d+)\)", kind):
+        return int(of[1])
+    return {"FLOAT": 39, "DOUBLE": 40}.get(kind)  # a DECIMAL has 38 at most
+
+
 def dbt_spelling(kind: str) -> str:
     """As an enforced dbt contract names the type; a struct's field names keep their case."""
     return kind if "STRUCT" in kind.upper() else kind.lower()
+
+
+def differences(
+    asked: Mapping[str, str], held: Mapping[str, str], whose: str, in_a_file: bool = False
+) -> list[str]:
+    """How the columns that were `asked` for, by name with DuckDB's type, differ from those `whose`
+    table holds. The order says nothing. A file has no JSON type, so there JSON is text."""
+
+    def same(one: str, other: str) -> bool:
+        return one == other or (in_a_file and {one, other} == {"JSON", "VARCHAR"})
+
+    found = [f"{whose} has no {name}" for name in asked if name not in held]
+    found += [f"{whose} has {name}, which is not listed" for name in held if name not in asked]
+    return found + [
+        f"{name} is {held[name]} in {whose}, not {kind}"
+        for name, kind in asked.items()
+        if name in held and not same(kind, held[name])
+    ]

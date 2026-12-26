@@ -10,7 +10,7 @@ From QuantFlux's staging.py, itself ported from health-data-registry's.
 """
 
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 
 import duckdb
 from duckdb.sqltypes import DuckDBPyType
@@ -177,13 +177,14 @@ def _is(value: str, kind: DuckDBPyType) -> str:
     return f"({read}) IS NOT NULL"
 
 
-def _problem(column: Column) -> tuple[str, str] | None:
-    """The one way a column's value can be unreadable: (reason, condition)."""
+def _problem(column: Column, expected: bool) -> tuple[str, str] | None:
+    """The one way a column's value can be unreadable: (reason, condition). Where one is
+    `expected`, an empty value is one too."""
     raw, empty = f"trim({quote(column.name)})", f"({typed(column)}) IS NULL"
     if column.kind in _PLAIN and not column.custom("missingCodes"):
         plain = literal(_PLAIN[column.kind])
         empty = f"CASE WHEN regexp_full_match({raw}, {plain}) THEN false ELSE {empty} END"
-    if column.required:
+    if expected:
         want = "" if column.kind == "VARCHAR" else f" that is {_expected(column)}"
         return f"a value is always expected here, and the publisher sent none{want}", empty
     if column.kind == "VARCHAR":
@@ -207,20 +208,38 @@ def _expected(column: Column) -> str:
     return _EXPECTED.get(column.logical, f"a {column.type}")
 
 
-def raw_relation(table: Table) -> str:
-    """The publisher's text as the covenant dbt plugin loaded it (dbt_plugin.py)."""
-    return f"raw.{quote(table.id)}"
+# What a row of the publisher's text says of the file it came with.
+META = {"_snapshot_id": "VARCHAR", "_raw_sha256": "VARCHAR", "_period": "VARCHAR"}
+EVERY_LOAD = "_every_load"  # after a raw table's name: its rows in every load of each period
 
 
-def problem_select(table: Table, tolerated: bool) -> str | None:
+def raw_relation(table: Table, name: str | None = None) -> str:
+    """The publisher's text as the covenant dbt plugin loaded it (dbt_plugin.py), or the raw table
+    of another `name` that has its loads for a history."""
+    return f"raw.{quote(name or table.id)}"
+
+
+def problem_select(
+    table: Table,
+    tolerated: bool,
+    in_every_load: Collection[str] | None = None,
+    loads: str | None = None,
+) -> str | None:
     """One row per value staging could not read, or None when none could be.
 
     `tolerated` picks the columns that declare tolerateUnreadable, or the rest. One scan of the
     raw table, whatever the number of columns.
+
+    `in_every_load` asks it of these columns in the raw table `loads`, which has every load that a
+    history reads, and names the load. An older one may lack a column, so an empty value is no
+    problem there.
     """
     cases, wheres = [], []
+    every = in_every_load is not None
     for column in table.columns:
-        found = _problem(column)
+        if in_every_load is not None and column.name not in in_every_load:
+            continue
+        found = _problem(column, expected=column.never_empty and not every)
         if found is None or bool(column.custom("tolerateUnreadable")) != tolerated:
             continue
         reason, where = found
@@ -233,9 +252,10 @@ def problem_select(table: Table, tolerated: bool) -> str | None:
         return None
     listed = ",\n    ".join(cases)
     any_problem = "\n    OR ".join(wheres)
+    period = "_period || ', load ' || _snapshot_id AS _period" if every else "_period"
     return (
         "select unread.*, _raw_sha256, _period from (\n"
-        f"  select unnest([\n    {listed}\n  ]) as unread, _raw_sha256, _period\n"
-        f"  from {raw_relation(table)}\n  where {any_problem}\n"
+        f"  select unnest([\n    {listed}\n  ]) as unread, _raw_sha256, {period}\n"
+        f"  from {raw_relation(table, loads)}\n  where {any_problem}\n"
         ") where unread is not null"
     )

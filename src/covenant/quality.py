@@ -17,10 +17,12 @@ runs all of a table's checks, those of its columns' promises too; where it does 
 check's outcome is told from its measured value.
 
 Beside the contract's own rules, some checks are generated. Every raw table read from the lake
-gets has_rows, rows_raw_to_staging, columns_have_values and values_are_read (staging.py). A
+gets has_rows, rows_raw_to_staging, columns_have_values and values_are_read (staging.py), and a
+history (history.py) rows_ended_at_once and, over files, loads_are_read. A
 column with an `enum` gets a check that it holds only the listed values, and each limit of its
 logicalTypeOptions, each part of a list or an object that promises something (promises.py), and
-each foreign key of the table a check of its own.
+each foreign key of the table a check of its own. A model in Python, on which dbt enforces no
+contract, gets columns_and_types.
 
 {object} in a query is the model; {property} its column; {<name>} a reference of covenant.yaml;
 and another table of the project may be read by its bare name after FROM or JOIN.
@@ -42,7 +44,20 @@ from typing import Any, Literal, get_args
 from pydantic import BaseModel, ConfigDict
 
 from covenant.build.manifest import node_name
-from covenant.contracts import OPERATORS, Column, ContractError, Rule, Severity, Table, Tables
+from covenant.column_types import differences
+from covenant.contracts import (
+    OPERATORS,
+    Column,
+    ContractError,
+    Rule,
+    Severity,
+    Table,
+    Tables,
+    model_named,
+)
+from covenant.history import history_of
+from covenant.history_steps import ended_at_once
+from covenant.incremental import incremental_of
 from covenant.sqltext import literal, quote
 from covenant.staging import problem_select, raw_relation, typed
 
@@ -64,6 +79,7 @@ COMPARE: dict[str, Callable[[float, float], bool]] = {
     "mustBeLessOrEqualTo": operator.le,
 }
 EXAMPLES = 3
+SHAPE = "columns_and_types"
 NO_NAME = re.compile(r"[^\w.:-]+")
 # A file this small says nothing by a column it leaves empty.
 EMPTY_COLUMN_ROWS = 20
@@ -328,26 +344,30 @@ def _load_checks(table: Table) -> list[Check]:
         )
     empty = _empty_columns(table)
     found += [empty] if empty else []
-    readings: tuple[tuple[bool, str, Severity], ...] = (
-        (False, "values_are_read", "error"),
-        (True, "values_are_read_tolerated", "warning"),
+    said = (
+        "Staging could read every value as its contract's type. Lists each one it could not: "
+        "column, reason, value as sent and file."
     )
-    for tolerated, name, severity in readings:
-        listing = problem_select(table, tolerated)
-        if listing is not None:
-            found.append(
-                _none(
-                    table,
-                    name,
-                    f"select count(*) from ({listing}) as unread",
-                    "conformity",
-                    "Staging could read every value as its contract's type. Lists each one it "
-                    "could not: column, reason, value as sent and file.",
-                    severity=severity,
-                    listing=listing,
-                )
-            )
-    return found
+    listings = [problem_select(table, tolerated) for tolerated in (False, True)]
+    return found + _read_checks(table, "values_are_read", said, listings)
+
+
+def _read_checks(table: Table, name: str, said: str, listings: list[str | None]) -> list[Check]:
+    """That every value was read: an error, and a warning where the contract tolerates it."""
+    severities: tuple[Severity, ...] = ("error", "warning")
+    return [
+        _none(
+            table,
+            name if severity == "error" else f"{name}_tolerated",
+            f"select count(*) from ({listing}) as unread",
+            "conformity",
+            said,
+            severity=severity,
+            listing=listing,
+        )
+        for listing, severity in zip(listings, severities, strict=True)
+        if listing is not None
+    ]
 
 
 def _count_where(broken: str) -> str:
@@ -393,35 +413,50 @@ def _asked_as_bounds(column: Column) -> tuple[str, ...]:
     return ("minimum", "maximum") if column.logical in ("integer", "number") else ()
 
 
+def _key_check(table: Table) -> Check:
+    """One row per key. Where a part of it may be empty, no other part may."""
+    key = ", ".join(quote(c.name) for c in table.key)
+    broken, said = "count(*) > 1", f"One row per {key}."
+    if empty := [c.name for c in table.key if c.may_be_empty]:
+        broken += "".join(f" or {quote(c.name)} is null" for c in table.key if not c.may_be_empty)
+        said += f" Only {' and '.join(empty)} may be empty, which counts as a value."
+    query = f"select count(*) from (select 1 from {TABLE} group by {key} having {broken})"
+    severity = table.severity("primaryKey")
+    return _none(table, "unique_key", query, "conformity", said, severity=severity)
+
+
 def _promises(table: Table, tables: Tables) -> list[Check]:
     """The key, and each column's nulls, bounds and references: what dbt's generic tests ask."""
     found = []
 
-    def ask(name: str, query: str, description: str, column: str | None = None) -> None:
-        found.append(_none(table, name, query, "conformity", description, column=column))
+    def ask(name: str, query: str, said: str, column: str, severity: Severity = "error") -> None:
+        kept = _none(table, name, query, "conformity", said, column=column, severity=severity)
+        found.append(kept)
 
     if table.key:
-        key = ", ".join(quote(c.name) for c in table.key)
-        repeated = f"select 1 from {TABLE} group by {key} having count(*) > 1"
-        ask("unique_key", f"select count(*) from ({repeated})", f"One row per {key}.")
+        found.append(_key_check(table))
     for column in table.columns:
         name, col = column.name, quote(column.name)
         if column.required:
             query = f"select count(*) from {TABLE} where {col} is null"
-            ask(f"not_null_{name}", query, f"Every row has a {name}.", name)
+            said = f"Every row has a {name}."
+            ask(f"not_null_{name}", query, said, name, column.severity("required"))
         if column.unique and list(table.key) != [column]:
             query = f"select count({col}) - count(distinct {col}) from {TABLE}"
-            ask(f"unique_{name}", query, f"No two rows share a {name}.", name)
+            said = f"No two rows share a {name}."
+            ask(f"unique_{name}", query, said, name, column.severity("unique"))
         if bounds := [x for x in column.limits if x.option in _asked_as_bounds(column)]:
             query = f"select count(*) from {TABLE} where {' or '.join(x.broken for x in bounds)}"
             said = " and ".join(limit.said for limit in bounds).replace("and is", "and")
             ask(f"between_{name}", query, f"Every {name} {said}.", name)
         for to in column.parents:
-            found += _reference(table, ((name, to),), tables)
+            found += _reference(table, ((name, to),), tables, column.severity("relationships"))
     return found
 
 
-def _reference(table: Table, pairs: tuple[tuple[str, str], ...], tables: Tables) -> list[Check]:
+def _reference(
+    table: Table, pairs: tuple[tuple[str, str], ...], tables: Tables, severity: Severity
+) -> list[Check]:
     """That each row's foreign key is a row of its parent, unless a part of it is missing."""
     parent = pairs[0][1].partition(".")[0]
     if parent not in tables:
@@ -445,57 +480,97 @@ def _reference(table: Table, pairs: tuple[tuple[str, str], ...], tables: Tables)
         "consistency",
         f"Every {own} is a {to} of {parent}.",
         column=own if len(named) == 1 else None,
+        severity=severity,
     )
     return [replace(check, reads={f"{{{parent}}}": tables[parent].model_name})]
 
 
-def _latest_check(table: Table, tables: Tables) -> list[Check]:
-    """That the order of a `latest` row decides. The rows of a file that carries types are read
-    by the project's own macro, which no check can name, so those are not asked."""
-    reads, kept = {}, ""
-    if table.custom("latestBy") and table.reads_text:
-        key, order = [c.name for c in table.key], [f"{quote(table.custom('latestBy'))} desc"]
-        typed_columns = ", ".join(f"{typed(c)} as {quote(c.name)}" for c in table.columns)
-        rows, held = f"(select {typed_columns} from {raw_relation(table)})", table
-    elif latest := table.custom("latest"):
-        held = next(t for t in tables.values() if table.source in (t.model_name, t.id))
-        key, rows = latest["key"], f"{{{held.id}}}"
-        ordered = [str(item).partition(" ") for item in latest["order"]]
-        order = [f"{quote(name)} {how}".strip() for name, _, how in ordered]
-        reads = {rows: held.model_name}
-        kept = f" where {table.custom('filter')}" if table.custom("filter") else ""
-    else:
+def _latest_check(table: Table) -> list[Check]:
+    """That the order of `latestBy` decides, among rows of a file, which have no key to say so.
+    `latest` is refused where its order could tie (words.ordered). The rows of a file that carries
+    types are read by the project's own macro, which no check can name, so those are not asked."""
+    if not table.custom("latestBy") or not table.reads_text:
         return []
-    every = ", ".join(quote(c.name) for c in held.columns)
-    by = ", ".join(map(quote, key))
+    order = f"{quote(table.custom('latestBy'))} desc"
+    every = ", ".join(quote(c.name) for c in table.columns)
+    by = ", ".join(quote(c.name) for c in table.key)
+    listed = ", ".join(f"{typed(c)} as {quote(c.name)}" for c in table.columns)
     first = (
-        f"select {by}, hash({every}) as held from {rows} as src{kept} "
-        f"qualify rank() over (partition by {by} order by {', '.join(order)}) = 1"
+        f"select {by}, hash({every}) as held from (select {listed} from {raw_relation(table)}) "
+        f"as src qualify rank() over (partition by {by} order by {order}) = 1"
     )
-    tied = f"select 1 from ({first}) group by {by} having count(distinct held) > 1"
-    check = _none(
+    return [
+        _none(
+            table,
+            "latest_is_one_row",
+            f"select count(*) from (select 1 from ({first}) group by {by} "
+            "having count(distinct held) > 1)",
+            "consistency",
+            f"No two rows of one {', '.join(c.name for c in table.key)} are equally late by "
+            f"{order} and differ. Order by one more column where they are.",
+        )
+    ]
+
+
+def _shape_check(table: Table) -> Check:
+    """What dbt's enforced contract asks of a model in SQL, and refuses to ask of one in Python."""
+    listed = ", ".join(f"({literal(c.name)}, {literal(c.kind)})" for c in table.columns)
+    query = (
+        f"select count(*) from (values {listed}) as asked(name, kind) "
+        f"full join (select column_name, column_type from (describe {TABLE})) as held "
+        "on held.column_name = asked.name where held.column_type is distinct from asked.kind"
+    )
+    said = "It has the contract's columns and no other, each with its type."
+    return _none(table, SHAPE, query, "conformity", said)
+
+
+def _history_check(table: Table, tables: Tables) -> list[Check]:
+    history = history_of(table, tables)
+    if history is None:
+        return []
+    source, one = history.source, incremental_of(table, tables)
+    query, reads = (ended_at_once(one, history), {}) if one else history.lost()
+    whose = ", ".join(history.per) or ("period" if source.reads_text else "")
+    ended = _none(
         table,
-        "latest_is_one_row",
-        f"select count(*) from ({tied})",
+        "rows_ended_at_once",
+        query,
         "consistency",
-        f"No two rows of one {', '.join(key)} are equally late by {', '.join(order)} and differ. "
-        "Order by one more column where they are.",
+        f"No load of {source.id} lacks more than {history.may_end} of the rows that the one before "
+        f"it held{f', each {whose} by itself' if whose else ''}. A load that holds a part of the "
+        "table would end the rest of its rows. Set it aside, or raise history.mayEnd with a "
+        "reason.",
     )
-    return [replace(check, reads=reads)]
+    found = [replace(ended, reads=reads)]
+    if source.reads_text:
+        said = (
+            f"Every load of {source.id} could be read as its contract's types. Lists each value "
+            "that could not: column, reason, value as sent, file and load. Set that load aside "
+            "with covenant ingest --reject, or mend how the contract reads it."
+        )
+        listings = [
+            problem_select(source, tolerated, history.read, history.raw_loads)
+            for tolerated in (False, True)
+        ]
+        found += _read_checks(table, "loads_are_read", said, listings)
+    return found
 
 
 def checks(table: Table, tables: Tables, promises: bool | None = None) -> list[Check]:
     """The generated checks and the contract's own rules, names unique. The promises of the
-    columns are among them unless dbt's own tests ask for them (tests_per: rule)."""
+    columns are among them unless dbt's own tests ask for them (tests_per: rule). One that only
+    warns is always among them: the gate knows a warning by its name."""
     found = _load_checks(table) if table.reads_text else []
-    found += _latest_check(table, tables)
-    if table.project.config.tests_per == "table" if promises is None else promises:
-        found += _promises(table, tables)
+    found += [_shape_check(table)] if table.is_python else []
+    found += _latest_check(table)
+    found += _history_check(table, tables)
+    every = table.project.config.tests_per == "table" if promises is None else promises
+    found += [c for c in _promises(table, tables) if every or c.severity == "warning"]
     found += own_checks(table, tables)
     for column in table.columns:
         found += _column_checks(table, column)
     for pairs in table.foreign_keys:
-        found += _reference(table, pairs, tables)
+        found += _reference(table, pairs, tables, table.severity("relationships"))
     names = [check.name for check in found]
     if len(set(names)) != len(names):
         raise ContractError(f"{table.id}: a rule takes a generated check's name")
@@ -516,10 +591,12 @@ def dbt_tests(table: Table, tables: Tables) -> dict[str, list[Check]]:
 
 
 def expected_tests(tables: Tables) -> dict[str, str]:
-    """Every dbt test a build must have run for its contracts, and its severity."""
+    """Every dbt test a build must have run for its contracts, and its severity. A table that only
+    reports asks for none."""
     return {
         name: "error" if bundle[0].severity == "error" else "warn"
         for table in built(tables)
+        if not table.reports_only
         for name, bundle in dbt_tests(table, tables).items()
     }
 
@@ -540,6 +617,8 @@ class QualityResult(BaseModel):
     condition: str
     status: Status
     value: float | None
+    # Of a table that says reportOnly: it was written down, and decided nothing.
+    reported: bool = False
 
     @property
     def broken(self) -> bool:
@@ -629,6 +708,7 @@ def results(
                         condition=check.condition,
                         status="no_data" if unread and status in SERVED else status,
                         value=value,
+                        reported=table.reports_only,
                     )
                 )
     return out
@@ -642,13 +722,29 @@ def _is_private(table: Table) -> bool:
     return source is not None and source.access == "private"
 
 
-def unreadable(warehouse: Path, table: Table) -> list[str]:
-    """Per column, how many values staging could not read, why, and a few of them. A private
-    source's values are only counted: what this says is printed, and kept in a CI log."""
+def hides_values(tables: Tables) -> bool:
+    """Whether no value of a row may be printed or written into a record: the project is `private`,
+    a table is never copied, or a source is private. What a model says of its rows it may say of
+    those of the tables that it reads, so this holds for all of them."""
+    project = next(iter(tables.values())).project
+    return (
+        project.config.build.private
+        or any(table.custom("keepNoCopy") is not None for table in tables.values())
+        or (
+            project.config.catalog is not None
+            and any(_is_private(table) for table in tables.values() if table.is_raw)
+        )
+    )
+
+
+def unreadable(warehouse: Path, table: Table, listing: str | None = None) -> list[str]:
+    """Per column, how many values staging could not read, why, and a few of them; or those of
+    another `listing` of the same source. A private source's values are only counted: what this
+    says is printed, and kept in a CI log."""
     import duckdb
 
     private = _is_private(table)
-    listing = problem_select(table, tolerated=False)
+    listing = listing or problem_select(table, tolerated=False)
     with duckdb.connect(str(warehouse), read_only=True) as connection:
         rows = connection.execute(
             "select column_name, reason, count(*), "
@@ -665,12 +761,22 @@ def unreadable(warehouse: Path, table: Table) -> list[str]:
     ]
 
 
+def _shape(warehouse: Path, table: Table) -> str:
+    """How a table's columns differ from its contract's."""
+    import duckdb
+
+    with duckdb.connect(str(warehouse), read_only=True) as connection:
+        held = connection.execute(f"describe {relation(table)}").fetchall()
+    asked = {c.name: c.kind for c in table.columns}
+    return "; ".join(differences(asked, {row[0]: row[1] for row in held}, "the model"))
+
+
 def _broken_promises(tables: Tables, warehouse: Path) -> list[str]:
     """The columns' promises a refused build breaks. dbt's own generic tests ask them, and name
     them in dbt's words; these are the contract's."""
     values = measure(warehouse, tables, promises=True)
     lines = []
-    for table in built(tables):
+    for table in (t for t in built(tables) if not t.reports_only):
         told = {check.name for check in checks(table, tables)}
         for check in checks(table, tables, promises=True):
             value = values.get(check.test_name)
@@ -686,20 +792,30 @@ def _broken(check: Check, value: float) -> str:
     return f"{check.description} Measured {value:,g}; needs {check.condition}."
 
 
+def _why(r: QualityResult, check: Check, tables: Tables, warehouse: Path, hidden: bool) -> str:
+    """Why one rule held a build."""
+    if r.status == "error":
+        return "could not run or returned no number, so nothing was judged"
+    if r.status == "not_evaluated":
+        return f"no row has a value in {r.column}, so nothing was judged"
+    if r.rule == SHAPE:
+        return _shape(warehouse, tables[r.contract])
+    if check.listing is not None and not hidden:
+        sent = tables[r.contract]
+        sent = sent if sent.is_raw else model_named(tables, sent.source)
+        return "; ".join(unreadable(warehouse, sent, check.listing))
+    return check.description if r.value is None else _broken(check, r.value)
+
+
 def failures(quality: list[QualityResult], tables: Tables, warehouse: Path) -> list[str]:
-    """The rules that held a build, one line each. release.judge names every node."""
+    """The rules that held a build, one line each. release.judge names every node. No line repeats
+    a value where those are not to be shown (hides_values)."""
+    hidden = hides_values(tables)
     lines = _broken_promises(tables, warehouse)
     asked = {(table.id, c.name): c for table in built(tables) for c in checks(table, tables)}
     for r in quality:
-        if r.status not in HELD:
+        if r.reported or r.status not in HELD:
             continue
-        check = asked[r.contract, r.rule]
-        said = {
-            "fail": check.description if r.value is None else _broken(check, r.value),
-            "error": "could not run or returned no number, so nothing was judged",
-            "not_evaluated": f"no row has a value in {r.column}, so nothing was judged",
-        }[r.status]
-        if r.rule == "values_are_read" and r.status == "fail":
-            said = "; ".join(unreadable(warehouse, tables[r.contract]))
-        lines.append(f"{r.contract}.{r.rule}: {said}")
+        why = _why(r, asked[r.contract, r.rule], tables, warehouse, hidden)
+        lines.append(f"{r.contract}.{r.rule}: {why}")
     return lines

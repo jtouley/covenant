@@ -24,8 +24,8 @@ from covenant.build.run import (
     BuildFailed,
     BuildHeld,
     BuildManifest,
-    _one_at_a_time,
     latest_build,
+    one_at_a_time,
     read_manifest,
     rollback,
 )
@@ -37,7 +37,7 @@ NEW = "20261102T000000Z-000000000002"
 NEXT = "20261103T000000Z-000000000003"
 LAST = "20261104T000000Z-000000000004"
 MART = "marts.fct_daily_sales"
-SERVED = {MART}
+SERVED: release.Allowed = {MART: {}}
 
 
 def target(
@@ -180,6 +180,18 @@ def test_every_test_the_project_declares_must_have_a_result(tmp_path: Path) -> N
     assert "could not run (stg_a_has_rows)" in verdict.reason()
 
 
+def test_an_ephemeral_model_has_no_result_and_is_missed_only_where_a_contract_promises_it(
+    tmp_path: Path,
+) -> None:
+    folder = target(tmp_path, GOOD, declared=("model.shop.passing",))
+    document = json.loads((folder / "manifest.json").read_text())
+    document["nodes"]["model.shop.passing"]["config"] = {"materialized": "ephemeral"}
+    (folder / "manifest.json").write_text(json.dumps(document))
+    assert judge(folder, EXPECTED, BUILD).passed
+    verdict = judge(folder, EXPECTED, BUILD, models=["passing"])
+    assert [i["node"] for i in verdict.model_errors] == ["passing"]
+
+
 def test_a_contract_rule_with_no_test_in_the_project_holds(tmp_path: Path) -> None:
     """A renamed or dropped test: dbt is content, the contracts are not."""
     expected = {**EXPECTED, "odcs__a__renamed_away": "error"}
@@ -265,6 +277,7 @@ def test_an_account_with_no_name_serves_a_build_that_others_can_read(
         raise OSError("No username set in the environment")
 
     monkeypatch.setattr(files.getpass, "getuser", nameless)
+    monkeypatch.delenv("GITHUB_ACTOR", raising=False)
     old_build(tmp_path, OLD, 3)
     builds = tmp_path / "builds"
     before = os.umask(0o022)
@@ -408,7 +421,7 @@ def test_a_missing_mart_is_a_shrink_unless_its_contract_was_removed() -> None:
     changes = {"contracts": {"removed": {}}, "tables": {MART: gone}}
     assert release.shrunk(changes, 0.01, SERVED) == [f"{MART} lost 5 of 5 rows (100.0%)"]
     # Its contract gone, it is no longer among the served tables.
-    assert release.shrunk(changes, 0.01, set()) == []
+    assert release.shrunk(changes, 0.01, {}) == []
 
 
 def test_a_shrunk_build_is_held_until_the_owner_accepts_it(shop: Shop) -> None:
@@ -500,12 +513,12 @@ def test_a_served_view_that_shrank_is_held(shop: Shop) -> None:
 
 def test_two_builds_of_one_lake_never_run_together(tmp_path: Path) -> None:
     with (
-        _one_at_a_time(tmp_path),
+        one_at_a_time(tmp_path),
         pytest.raises(BuildFailed, match="another build"),
-        _one_at_a_time(tmp_path),
+        one_at_a_time(tmp_path),
     ):
         pass
-    with _one_at_a_time(tmp_path):  # let go once the first is done
+    with one_at_a_time(tmp_path):  # let go once the first is done
         pass
 
 
@@ -628,25 +641,25 @@ def test_past_rows_that_went_or_changed_are_not_hidden_by_new_ones(
     past = changes["tables"][BARS]["past"]
     # A last digit that moved with the order of a sum is not a change.
     assert past == {"gone": 3, "changed": 3, "pooled": False}
-    assert release.shrunk(changes, 0.01, {BARS}) == [
+    assert release.shrunk(changes, 0.01, {BARS: {}}) == [
         f"{BARS} lost 3 of 200 rows (1.5%)",
         f"{BARS} changed 3 of 200 rows (1.5%)",
     ]
     # An edited contract explains nothing by being edited: what it changed of the table does, and
     # never a missing row.
     changes["contracts"]["changed"] = {"daily_bars": {"old": "1", "new": "2"}}
-    assert len(release.shrunk(changes, 0.01, {BARS})) == 2
-    assert release.let_through(changes, 0.01, {BARS}) == []
+    assert len(release.shrunk(changes, 0.01, {BARS: {}})) == 2
+    assert release.let_through(changes, 0.01, {BARS: {}}) == []
     changes["tables"][BARS]["by"] = ["daily_bars"]
-    assert release.shrunk(changes, 0.01, {BARS}) == [f"{BARS} lost 3 of 200 rows (1.5%)"]
-    assert release.let_through(changes, 0.01, {BARS}) == [
+    assert release.shrunk(changes, 0.01, {BARS: {}}) == [f"{BARS} lost 3 of 200 rows (1.5%)"]
+    assert release.let_through(changes, 0.01, {BARS: {}}) == [
         f"{BARS} changed 3 of 200 rows (1.5%): daily_bars changed how it is made"
     ]
     # Pooled rows are meant to move: never held, and always said.
     del changes["tables"][BARS]["by"]
     past["pooled"] = True
-    assert release.shrunk(changes, 0.01, {BARS}) == [f"{BARS} lost 3 of 200 rows (1.5%)"]
-    assert release.let_through(changes, 0.01, {BARS}) == [
+    assert release.shrunk(changes, 0.01, {BARS: {}}) == [f"{BARS} lost 3 of 200 rows (1.5%)"]
+    assert release.let_through(changes, 0.01, {BARS: {}}) == [
         f"{BARS} changed 3 of 200 rows (1.5%): its rows are pooled"
     ]
 
@@ -666,6 +679,35 @@ def test_only_what_both_builds_expected_to_change_is_left_out(
         changes = {"tables": tables}
         rows.add(changes, old, new, {BARS: table})
         assert tables[BARS]["past"] == {"gone": 0, "changed": changed, "pooled": False}
+
+
+@pytest.mark.parametrize(
+    ("column", "before", "after", "counts"),
+    [
+        ("valid_to", None, "2026-01-08", (0, 0, 1)),
+        ("valid_to", "2026-01-08", "2026-01-09", (0, 1, 0)),
+        ("valid_to", "2026-01-08", None, (0, 1, 0)),
+        ("ending", "removed", "changed", (0, 1, 0)),
+        ("close", 10.0, 11.0, (0, 1, 0)),
+        ("symbol", "SYNA", "SYNB", (1, 0, 0)),
+    ],
+)
+def test_a_version_that_only_ended_is_not_a_changed_one(
+    shop: Shop, tmp_path: Path, column: str, before: Any, after: Any, counts: tuple[int, ...]
+) -> None:
+    table = bars_table(shop)
+    given = {"property": "history", "value": {"from": "snapshots", "seen": "day"}}
+    table.doc.setdefault("customProperties", []).append(given)
+    old, new = (_bars(tmp_path / name, {0: 10.0}) for name in ("old", "new"))
+    for path, value in ((old, before), (new, after)):
+        with duckdb.connect(str(path)) as con:
+            con.execute(f"ALTER TABLE {BARS} ADD valid_to DATE")
+            con.execute(f"ALTER TABLE {BARS} ADD ending VARCHAR")
+            con.execute(f"UPDATE {BARS} SET {column} = ?", [value])
+    changes = _changes(1, 1)
+    rows.add(changes, old, new, {BARS: table})
+    past = changes["tables"][BARS]["past"]
+    assert (past["gone"], past["changed"], past["ended"]) == counts
 
 
 def test_a_row_whose_key_has_an_empty_column_is_matched(shop: Shop, tmp_path: Path) -> None:
@@ -840,6 +882,12 @@ def test_the_folder_of_a_build_in_its_sql_is_no_other_way_to_make_a_table(tmp_pa
     old = ran(tmp_path / "old", {}, filled={"stg_a": then})
     new = ran(tmp_path / "new", {}, filled={"stg_a": now})
     assert lineage.explained(old, new, MODELS, {"stg_a": "a"}, settings_too=True) == {}
+    # Nor is the id by itself, as a model that writes it into its rows has it.
+    of = [
+        ran(tmp_path / f"id {digit}", {}, filled={"fct_a": f"select 'build-{digit * 64}'"})
+        for digit in "01"
+    ]
+    assert lineage.explained(*of, MODELS, {"fct_a": "f"}, settings_too=True) == {}
 
 
 # What the log keeps -------------------------------------------------------------
@@ -1004,11 +1052,29 @@ def test_what_to_do_about_a_lost_latest_works(shop: Shop) -> None:
     (builds / "LATEST").unlink()
     assert f"covenant rollback {OLD}" in str(release.lost(builds))
     (builds / OLD / "warehouse.duckdb").unlink()
-    assert f"Move {builds / OLD} elsewhere and build again" in str(release.lost(builds))
+    assert f"covenant pull --build {OLD}" in str(release.lost(builds))
     with pytest.raises(ValueError, match=f"or is gone. Move {builds / OLD} elsewhere"):
         rollback(lake, OLD, "LATEST was lost")
     (builds / OLD).rename(lake / "aside")
-    assert release.lost(builds) is None
+    assert "covenant build --draft WHY" in str(release.lost(builds))
+    # What is served by nobody unasked may be built, and so may what a project keeps no copy of.
+    assert release.lost(builds, alone=True) is None
+    release.hold(builds, NEW, "a build that was held meanwhile")
+    assert f"it named {OLD}" in str(release.lost(builds))
+    # After a pull that did not finish nobody knows what was in use, whatever the project keeps.
+    (builds / "serving_log.jsonl").unlink()
+    (builds / release.PULLING).touch()
+    assert "Pull again" in str(release.lost(builds, alone=True))
+
+
+def test_the_builds_that_were_compared_with_one() -> None:
+    def move(action: str, old: str | None, new: str) -> dict[str, str | None]:
+        return {"action": action, "from": old, "to": new}
+
+    assert release.compared([move("serve", None, "b")], "a") == {"a"}
+    assert release.compared([move("serve", "a", "b"), move("serve", "b", "c")], "a") == {*"abc"}
+    assert release.compared([move("accept_shrink", "x", "b")], "a") == {"a"}
+    assert release.compared([move("rollback", "x", "b"), move("hold", "b", "b")], "a") == {*"ab"}
 
 
 @pytest.mark.parametrize(

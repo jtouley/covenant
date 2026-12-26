@@ -15,6 +15,8 @@ openssf         the files OpenSSF Scorecard looks for: security policy, updates,
                 in a repository on GitHub
 boundary        nothing built here that belongs in covenant, unless an issue there asks for it
 contracts       `covenant check`, where there is a covenant.yaml
+sql             dbt's models in SQL: one layout (sqlfluff), one form for each thing, no query or
+                rule in two places, no queries stacked, none by hand that is no algorithm
 versions        every changed contract carries the version bump it needs
 dead-fixtures   every fixture is used. It collects the whole test suite, so only when named
 
@@ -30,7 +32,7 @@ from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from pathlib import Path
 
-from covenant.lint import boundary, complexity, copies, openssf, sprawl
+from covenant.lint import boundary, complexity, copies, openssf, sprawl, sql
 from covenant.lint.base import NOTE, SKIPPED, merge_base_or_none, program, skip
 from covenant.project import CONFIG_FILE
 from covenant.skills_sync import TARGET as SKILLS
@@ -123,6 +125,7 @@ GATES: dict[str, Gate] = {
     "openssf": openssf.run,
     "boundary": _on_covenant(boundary.run),
     "contracts": _on_covenant(_module("covenant", "check")),
+    "sql": _on_covenant(sql.run),
     "versions": _on_covenant(_versions),
     "dead-fixtures": sprawl.run_dead_fixtures,
 }
@@ -136,14 +139,23 @@ def _ruff(*command: str) -> Callable[[Path], None]:
     return run
 
 
-# What --fix does for a gate and needs no thought: ruff's own fixes, and baseline entries that are
-# fixed already.
+def _words(root: Path) -> None:
+    from covenant import roads
+
+    roads.fix(root)
+
+
+# What --fix does for a gate and needs no thought: ruff's own fixes, sqlfluff's that leave a query
+# as it was, and baseline entries that are fixed already. A contract that says a thing otherwise
+# needs its new version, so `contracts` is fixed only when it is named.
 FIXES: dict[str, Callable[[Path], None]] = {
     "ruff": _ruff("check", "--fix", "--quiet", "."),
     "format": _ruff("format", "--quiet", "."),
     "sprawl": partial(sprawl.update, accept_new=False, only=sprawl.FAST),
     "dead-fixtures": partial(sprawl.update, accept_new=False, only=sprawl.SLOW),
     "copies": partial(copies.update, accept_new=False),
+    "contracts": _words,
+    "sql": sql.fix,
 }
 # What --accept-new does: add today's findings to a baseline, printing each. Say why in the pull
 # request.
@@ -166,7 +178,7 @@ def prepare(root: Path, names: list[str], fix: bool, accept_new: bool) -> None:
                 f"{option} does nothing for {', '.join(names)}; it is for {', '.join(does)}"
             )
     for does in asked.values():
-        for name in names or does:
+        for name in names or does.keys() - {"contracts"}:
             if name in does:
                 does[name](root)
 

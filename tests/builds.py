@@ -1,0 +1,49 @@
+"""What the tests of builds share: files that land in a shop's lake, and what a build made of it."""
+
+import duckdb
+from conftest import Api, Shop
+
+from covenant.build import release, run
+from covenant.lake import ingest, remote
+from covenant.lake.huggingface import HuggingFace
+from covenant.lake.sources import context, load_catalog
+from covenant.project import Dataset
+
+
+def land(shop: Shop, content: bytes, period: str = "2026-01", source: str = "shop-orders"):
+    path = shop.root / "by-hand.csv"
+    path.write_bytes(content)
+    project = shop.project
+    ctx = context(project, load_catalog(project)[source], shop.tables)
+    entry = ingest.load_file(ctx, period, path)
+    path.unlink()
+    return entry
+
+
+def served(shop: Shop) -> str | None:
+    return release.latest_id(shop.project.lake() / "builds")
+
+
+def ask(shop: Shop, sql: str):
+    _, warehouse = run.latest_build(shop.project.lake())
+    with duckdb.connect(str(warehouse), read_only=True) as con:
+        return con.execute(sql).fetchall()
+
+
+def row(order, day="2026-02-03", status="placed", amount="5.00"):
+    return f"{order},{day},{status},{amount},{day} 10:00:00\n".encode()
+
+
+HEADER = b"order_id,order_date,status,amount,updated_at\n"
+
+
+SERVED = Dataset(served=True)
+KEPT = "owner/shop-lake-served"
+
+
+def pushed(shop: Shop, there=None):
+    """The store, once the served tables of the build in use went to it."""
+    there = there or HuggingFace(Api())
+    run.keep_served(shop.project, shop.project.lake())
+    remote.push(there, shop.project.lake(), KEPT, SERVED)
+    return there

@@ -5,25 +5,13 @@ import re
 import duckdb
 import pytest
 import yaml
-from conftest import columns, custom
+from conftest import columns, custom, keyed
+from models import built, run
 
 from covenant.contracts import ContractError
-from covenant.generate import Resolver, model_sql, raw_sql
+from covenant.generate import raw_sql
 from covenant.guard import ContractSqlRefused
-from covenant.quality import TABLE, checks
-
-
-def run(sql: str, rows: dict[str, str]) -> list[tuple]:
-    """The model's rows, with each model it reads made of `rows`."""
-    con = duckdb.connect()
-    for name, values in rows.items():
-        con.execute(f"create table {name} as from (values {values}")
-    return con.execute(re.sub(r"\{\{ \w+\('(\w+)'\) \}\}", r"\1", sql)).fetchall()
-
-
-def built(shop, name: str) -> str:
-    tables = shop.tables
-    return model_sql(tables[name], Resolver(tables))
+from covenant.quality import checks
 
 
 def int_model(shop, name: str, customs: list, fields: list[str]) -> None:
@@ -44,19 +32,6 @@ def int_model(shop, name: str, customs: list, fields: list[str]) -> None:
                     "properties": [column(f) for f in fields]}],
     }  # fmt: skip
     shop.write(f"contracts/models/{name}.odcs.yaml", yaml.safe_dump(document))
-
-
-def keyed(*names: str):
-    """A change that makes these columns a contract's whole primary key."""
-
-    def change(d):
-        for column in columns(d).values():
-            column.pop("primaryKey", None)
-            column.pop("primaryKeyPosition", None)
-        for place, name in enumerate(names, 1):
-            columns(d)[name].update(primaryKey=True, primaryKeyPosition=place, required=True)
-
-    return change
 
 
 ORDERS = "contracts/orders.odcs.yaml"
@@ -108,6 +83,54 @@ def test_an_asof_join_that_could_take_the_wrong_row_is_refused(shop, change, sai
     int_model(shop, "int_next", [*INT, ("asofJoin", asof)], fields)
     with pytest.raises(ContractError, match=said):
         built(shop, "int_next")
+
+
+SOFT = {"primaryKey": {"severity": "warning", "reason": "the shop sends some twice"}}
+
+
+@pytest.mark.parametrize("asof", [True, False])
+def test_a_join_to_a_key_that_only_warns_is_refused(shop, asof) -> None:
+    shop.edit(ORDERS, keyed("status", "ordered_on") if asof else keyed("order_id"))
+    shop.edit(ORDERS, lambda d: custom(d["schema"][0], "promises", SOFT))
+    how = {"model": "stg_orders", "equal": ["status"], "after": "ordered_on", "key": "ordered_on"}
+    link = {"relationships": [{"to": "orders.order_id"}]}
+    shop.edit(
+        "contracts/models/int_orders.odcs.yaml", lambda d: columns(d)["order_id"].update(link)
+    )
+    fields = ["order_id VARCHAR", "theirs INTEGER from=stg_orders.amount"]
+    int_model(shop, "int_next", [*INT, *([("asofJoin", how)] if asof else [])], fields)
+    with pytest.raises(ContractError, match="orders promises its primary key as a warning"):
+        built(shop, "int_next")
+
+
+@pytest.mark.parametrize("asof", [True, False])
+def test_a_key_part_that_may_be_empty_is_joined_as_a_value(shop, asof) -> None:
+    def may_be_empty(d) -> None:
+        keyed("status", "ordered_on")(d)
+        columns(d)["status"].pop("required")
+        custom(columns(d)["status"], "keyMayBeEmpty", "the shop files some before it knows")
+
+    shop.edit(ORDERS, may_be_empty)
+    pair = {"from": ["int_orders.status", "int_orders.ordered_on"],
+            "to": ["orders.status", "orders.ordered_on"]}  # fmt: skip
+    if not asof:
+        shop.edit(
+            "contracts/models/int_orders.odcs.yaml",
+            lambda d: d["schema"][0].update(relationships=[pair]),
+        )
+    how = {"model": "stg_orders", "equal": ["status"], "on_or_after": "ordered_on",
+           "key": "ordered_on"}  # fmt: skip
+    fields = ["order_id VARCHAR", "theirs INTEGER from=stg_orders.amount"]
+    int_model(shop, "int_next", [*INT, *([("asofJoin", how)] if asof else [])], fields)
+    day = "date '2026-01-01'"
+    rows = {
+        "int_orders": f"('known', 'a', {day}), ('empty', null, {day}), ('none', 'b', {day})) "
+        "t(order_id, status, ordered_on)",
+        "stg_orders": f"('a', {day}, 10), (null, {day}, 20)) t(status, ordered_on, amount)",
+    }
+    found = sorted(run(built(shop, "int_next"), rows))
+    # With on_or_after, a row that finds none is left out.
+    assert found == [("empty", 20), ("known", 10), *([] if asof else [("none", None)])]
 
 
 def test_two_foreign_keys_to_one_model_are_told_apart_by_via(shop) -> None:
@@ -287,7 +310,14 @@ def test_a_key_of_several_columns_names_a_row_by_those_the_group_leaves(
 ) -> None:
     given_theirs(shop, f"CASE WHEN {status} THEN amount ELSE 0 END")
     shop.edit("contracts/models/int_orders.odcs.yaml", keyed(*key))
-    shop.edit(ORDERS, keyed(*key, *({"order_id"} - set(key)), "updated_at"))
+    whole = [*key, *({"order_id"} - set(key))]
+    shop.edit(ORDERS, keyed(*whole, "updated_at"))
+    order = ["updated_at desc", *(name for name in whole if name != "order_id")]
+    latest = {"key": ["order_id"], "order": order}
+    shop.edit(
+        "contracts/models/int_orders.odcs.yaml",
+        lambda d: d["customProperties"][2].update(value=latest),
+    )
     derived(shop, "sum(theirs)")
     if refused:
         with pytest.raises(ContractSqlRefused, match="so this figure of a derived output may be"):
@@ -324,24 +354,11 @@ def test_the_last_time_of_a_derived_output_is_there_when_a_row_lacks_one(shop) -
     assert [last.day for *_, last in run(built(shop, "fct_daily_sales"), rows)] == [5]
 
 
-TIED = """('k', timestamp '2026-01-02', '{}', 1), ('k', timestamp '2026-01-02', '{}', 1),
-('k', timestamp '2026-01-01', 'old', 1)) t(order_id, updated_at, status, amount)"""
-
-
-def test_rows_that_are_equally_late_are_named_and_decided_alike(shop) -> None:
-    tables = shop.tables
-    sql = built(shop, "int_orders").replace('src."ordered_on"', "NULL")
-    first, second = (run(sql, {"stg_orders": TIED.format(*two)}) for two in ("ab", "ba"))
-    assert first == second and first[0][2] == "a"
-    asked = {c.name: c for c in checks(tables["int_orders"], tables)}["latest_is_one_row"]
-
-    def value(rows: str) -> int:
-        con = duckdb.connect()
-        con.execute(f"create table t as select *, null as ordered_on from (values {rows}")
-        return con.execute(asked.sql({TABLE: "t", "stg_orders": "t"})).fetchone()[0]
-
-    assert value(TIED.format("a", "b")) == 1
-    assert value(TIED.format("a", "a")) == 0, "one row sent twice is one row"
+def test_an_order_of_latest_that_can_tie_is_refused_before_a_build(shop) -> None:
+    shop.edit(ORDERS, keyed("order_id", "updated_at", "status"))
+    said = "two rows of orders can tie, and either could be taken. Add status to order"
+    with pytest.raises(ContractError, match=said):
+        built(shop, "int_orders")
 
 
 def test_the_latest_row_of_a_source_that_may_lack_its_key_is_refused(shop) -> None:

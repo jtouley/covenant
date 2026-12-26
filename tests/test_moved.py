@@ -1,0 +1,109 @@
+"""The rows that moved between two builds: the list, and that it agrees with the numbers of the
+guard."""
+
+import random
+from types import SimpleNamespace
+
+import duckdb
+import pytest
+from builds import land, served
+
+from covenant.build import moved, rows
+from covenant.build.run import BuildHeld, build
+from covenant.cli import main
+
+TABLE = "marts.t"
+
+
+def warehouse(path, sql: str):
+    with duckdb.connect(str(path)) as con:
+        con.execute(f"CREATE SCHEMA marts; CREATE TABLE {TABLE} AS {sql}")
+    return path
+
+
+def listed(tmp_path, old: str, new: str, key=("id",), apart=()) -> list[tuple]:
+    target = tmp_path / "moved.parquet"
+    files = (warehouse(tmp_path / "a.duckdb", old), warehouse(tmp_path / "b.duckdb", new))
+    moved.write(*files, TABLE, [*key], target, apart=apart)
+    return duckdb.sql(f"from read_parquet('{target}')").fetchall()
+
+
+def values(*rows_: str) -> str:
+    return f"SELECT * FROM (VALUES {', '.join(rows_)}) t(id, name, price)"
+
+
+def test_each_row_is_listed_as_what_happened_to_it(tmp_path) -> None:
+    old = values("(1, 'a', 1.5::DOUBLE)", "(2, 'b', 2.5)", "(3, 'c', 3.5)", "(NULL, 'd', 0)")
+    new = values("(1, 'a', 1.5::DOUBLE)", "(2, 'B', 2.5)", "(4, 'e', 4.5)", "(NULL, 'd', 1)")
+    assert listed(tmp_path, old, new) == [
+        ("update_preimage", 2, "b", 2.5),
+        ("update_postimage", 2, "B", 2.5),
+        ("delete", 3, "c", 3.5),
+        ("insert", 4, "e", 4.5),
+        ("update_preimage", None, "d", 0.0),
+        ("update_postimage", None, "d", 1.0),
+    ]
+    said = "\n".join(moved.describe(tmp_path / "moved.parquet", ["id"]))
+    assert said.splitlines()[0] == "1 removed, 2 changed, 1 added"
+    assert "changed id=2: name: b -> B" in said and "added id=4" in said
+    short = [*moved.describe(tmp_path / "moved.parquet", ["id"], limit=1)]
+    assert short[-1] == "  and 3 more: --out FILE.parquet writes them all"
+
+
+def test_a_last_digit_and_a_column_that_always_moves_are_no_change(tmp_path) -> None:
+    old = values("(1, 'week 1', 0.3::DOUBLE)", "(2, 'week 1', 1)")
+    new = values("(1, 'week 2', 0.1 + 0.2::DOUBLE)", "(2, 'week 2', 9)")
+    found = listed(tmp_path, old, new, apart=["name"])
+    assert found == [("update_preimage", 2, "week 1", 1.0), ("update_postimage", 2, "week 2", 9.0)]
+
+
+def test_a_column_that_only_one_build_has_is_shown_and_not_compared(tmp_path) -> None:
+    old = "SELECT 1 AS id, 5::INTEGER AS n, 'x' AS was"
+    new = "SELECT 1 AS id, 5::BIGINT AS n, 'y' AS came UNION ALL SELECT 2, 6, 'z'"
+    assert listed(tmp_path, old, new) == [("insert", 2, 6, None, "z")]
+
+
+def test_a_table_without_a_key_or_a_side_is_refused(tmp_path) -> None:
+    old, new = "SELECT 1 AS id", "SELECT 1 AS id, 2 AS part"
+    with pytest.raises(ValueError, match="marts.t has no primary key that both builds hold"):
+        listed(tmp_path, old, new, key=("id", "part"))
+    bare = tmp_path / "bare.duckdb"
+    duckdb.connect(str(bare)).close()
+    with pytest.raises(ValueError, match="the newer build holds no marts.t"):
+        moved.write(tmp_path / "a.duckdb", bare, TABLE, ["id"], tmp_path / "x")
+
+
+@pytest.mark.parametrize("seed", range(8))
+def test_the_list_agrees_with_the_guard(tmp_path, seed) -> None:
+    rnd = random.Random(seed)  # noqa: S311 - invented rows
+
+    def some() -> str:
+        prices = [0.3, 0.1 + 0.2, 7]
+        ids = rnd.sample(range(300), 200)
+        return values(*(f"({i}, '{rnd.choice('ab')}', {rnd.choice(prices)}::DOUBLE)" for i in ids))
+
+    found = [line[0] for line in listed(tmp_path, some(), some())]
+    changes = {"tables": {TABLE: {"same": False, "rows": {"old": 200, "new": 200}}}}
+    contract = SimpleNamespace(key=[SimpleNamespace(name="id")], custom=lambda name: None)
+    rows.add(changes, tmp_path / "a.duckdb", tmp_path / "b.duckdb", {TABLE: contract})
+    past = changes["tables"][TABLE]["past"]
+    assert found.count("delete") == past["gone"] > 0
+    assert found.count("update_preimage") == found.count("update_postimage") == past["changed"] > 0
+
+
+def test_a_held_build_says_how_to_see_its_rows(built, capsys, tmp_path) -> None:
+    first = served(built)
+    land(built, b"".join([*built.sample.splitlines(keepends=True)][:55]))
+    with pytest.raises(BuildHeld) as held:
+        build(built.project)
+    asked = f"covenant diff {first} {held.value.build_id} --rows TABLE"
+    assert asked in str(held.value)
+    out = tmp_path / "moved.parquet"
+    args = ["diff", first, held.value.build_id, "--rows", "marts.fct_daily_sales"]
+    assert main(["--root", str(built.root), *args, "--out", str(out)]) == 0
+    said = capsys.readouterr().out
+    assert "marts.fct_daily_sales\n" in said and " removed, " in said
+    assert duckdb.sql(f"select count(*) > 0 from read_parquet('{out}')").fetchall() == [(True,)]
+    assert main(["--root", str(built.root), "diff", "--out", str(out)]) == 1
+    assert main(["--root", str(built.root), *args[:-1], "marts.none"]) == 1
+    assert "no contract promises marts.none" in capsys.readouterr().err

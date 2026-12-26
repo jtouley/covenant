@@ -21,7 +21,9 @@ import sys
 from collections import Counter
 from collections.abc import Callable
 from datetime import date
+from functools import partial
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING
 
 from covenant import __version__
@@ -30,6 +32,7 @@ from covenant.project import Project
 DESCRIPTION = "Data contracts in, a tested DuckDB warehouse out."
 
 if TYPE_CHECKING:
+    from covenant.contracts import Tables
     from covenant.lake.sources import Context
 
 
@@ -83,12 +86,13 @@ def _generate(args: argparse.Namespace) -> int:
 
 
 def _check(args: argparse.Namespace) -> int:
-    from covenant import environment, rounding, skills_sync
+    from covenant import arrow, enforcers, environment, roads, rounding, skills_sync
     from covenant.contracts import left_out, load_tables
     from covenant.generate import generate, sync
     from covenant.lake.reading import never_read
     from covenant.lake.remote import configured
     from covenant.lake.sources import adapter_type, load_catalog
+    from covenant.layers import Medallion
     from covenant.products import load_products
 
     project = _project(args)
@@ -96,7 +100,11 @@ def _check(args: argparse.Namespace) -> int:
     drift = sync(project, tables, generate(project, tables), write=False)
     products = load_products(project, tables)
     problems = [f"{name} is out of date; run covenant generate" for name in drift]
-    problems += environment.problems(project.root)
+    problems += environment.problems(project.root) + enforcers.problems(project)
+    refused, warned = roads.told(project, tables)
+    problems += refused
+    differ, unjudged = arrow.compared(project)
+    problems += differ
     if project.config.catalog:
         catalog = load_catalog(project)
         wanted = {t.custom("catalogSource") for t in tables.values() if t.reads_text}
@@ -116,6 +124,10 @@ def _check(args: argparse.Namespace) -> int:
         problems += [f"{name} is out of date; run covenant skills --write" for name in stale]
     if none := left_out(project):
         print(f"Not checked, since these are no tables: {', '.join(none)}")
+    if unjudged:
+        print(f"Not compared with the Arrow schemas: {'; '.join(unjudged)}")
+    _say([f"WARN {line}" for line in warned])
+    _say([f"WARN {line}" for line in Medallion(project, tables).past_the_models()])
     _say([f"WARN {line}" for line in rounding.by_hand(project)])
     _say([f"FAIL {line}" for line in problems])
     if not problems:
@@ -219,6 +231,7 @@ def _fetch(given: "Context", args: argparse.Namespace) -> None:
 
 def _build(args: argparse.Namespace) -> int:
     from covenant.build import release
+    from covenant.build.carry import describe
     from covenant.build.run import BuildFailed, BuildHeld, build
 
     if args.accept_shrink and not (args.reason or "").strip():
@@ -235,7 +248,11 @@ def _build(args: argparse.Namespace) -> int:
     try:
         accept = args.reason if args.accept_shrink else None
         manifest = build(
-            project, rebuild=args.rebuild, accept_shrink=accept, accept_id=args.accept_shrink
+            project,
+            rebuild=args.rebuild,
+            accept_shrink=accept,
+            accept_id=args.accept_shrink,
+            draft=args.draft,
         )
     except BuildHeld as exc:
         show(exc.build_id)
@@ -246,16 +263,23 @@ def _build(args: argparse.Namespace) -> int:
         return 1
     show(manifest.build_id)
     outputs = manifest.outputs or {}
-    print(f"Built {manifest.build_id}; output digest {outputs.get('sha256')}")
+    made = "Built the draft" if args.draft else "Built"
+    print(f"{made} {manifest.build_id}; output digest {outputs.get('sha256')}")
     if args.rebuild:
         print(f"Built twice from these inputs: all {len(outputs['tables'])} tables are the same")
-    warned = [r for r in manifest.quality if r.status == "warn"]
-    print(f"{len(manifest.quality)} quality rules, {len(warned)} warned")
+    print("".join(f"  {line}\n" for line in describe(manifest.carried)), end="")
+    judged = [r for r in manifest.quality if not r.reported]
+    warned = [r for r in judged if r.status == "warn"]
+    print(f"{len(judged)} quality rules, {len(warned)} warned")
     print("\n".join(f"  {r.contract}.{r.rule}: {r.value} ({r.condition})" for r in warned))
-    unread = Counter(r.contract for r in manifest.quality if r.status == "no_data")
+    unread = Counter(r.contract for r in judged if r.status == "no_data")
     _say(
         [f"{name}: no file in the lake, so {n} rules judged nothing" for name, n in unread.items()]
     )
+    if told := [r for r in manifest.quality if r.reported]:
+        print(f"{len(told)} more only report, {sum(r.broken for r in told)} of them broken")
+    if units := manifest.unit_tests_left_out:
+        print(f"{len(units)} unit tests of dbt were left out (build.unit_tests)")
     return 0
 
 
@@ -265,22 +289,57 @@ def _diff(args: argparse.Namespace) -> int:
     from covenant.contracts import load_tables
 
     project = _project(args)
-    changes = build_diff(project, load_tables(project), project.lake(), args.old, args.new)
+    tables, lake = load_tables(project), project.lake()
+    if args.rows:
+        return _diff_rows(args, project, tables, lake)
+    if args.out:
+        raise ValueError("--out goes with --rows TABLE")
+    changes = build_diff(project, tables, lake, args.old, args.new)
     print("\n".join(release.describe(changes)))
     return 0
 
 
+def _diff_rows(args: argparse.Namespace, project: Project, tables: "Tables", lake: Path) -> int:
+    from covenant.build import moved
+    from covenant.build.run import list_moved
+
+    with TemporaryDirectory(dir=lake) as folder:
+        target = args.out or Path(folder) / "moved.parquet"
+        key = list_moved(project, tables, lake, args.rows, target, args.old, args.new)
+        print("\n".join([args.rows, *moved.describe(target, key)]))
+    return 0
+
+
 def _rollback(args: argparse.Namespace) -> int:
-    from covenant.build.run import rollback
+    from covenant.build.run import is_here, previous, rollback
     from covenant.contracts import load_tables
 
     project = _project(args)
+    lake, asked = project.lake(), project.config.build.servable_if
+    build_id = args.build_id
+    if build_id == "previous":
+        build_id = previous(lake, asked, partial(is_here, lake))
     try:
         tables = load_tables(project)
     except ValueError:
         tables = None  # a contract that cannot be read is no reason to stay on a bad build
-    rollback(project.lake(), args.build_id, args.reason, tables)
-    print(f"LATEST now names {args.build_id}")
+    rollback(lake, build_id, args.reason, tables, asked=asked, without=args.without)
+    print(f"LATEST now names {build_id}")
+    return 0
+
+
+def _serve(args: argparse.Namespace) -> int:
+    from covenant.build.run import BuildHeld, reexport, serve
+
+    if args.build_id == "LATEST":
+        print(f"{reexport(_project(args).lake(), args.reason)} goes out again with the next push")
+        return 0
+    try:
+        serve(_project(args), args.build_id, args.reason, accept_shrink=args.accept_shrink)
+    except BuildHeld as exc:
+        _say([f"Held: {exc}"])
+        return 1
+    print(f"LATEST names {args.build_id}")
     return 0
 
 
@@ -290,7 +349,7 @@ def _gate(args: argparse.Namespace) -> int:
     from covenant.contracts import load_tables
     from covenant.generate import generate, sync
     from covenant.project import read_yaml
-    from covenant.quality import built, expected_tests
+    from covenant.quality import built, expected_tests, hides_values
 
     project = _project(args)
     tables = load_tables(project)
@@ -302,8 +361,17 @@ def _gate(args: argparse.Namespace) -> int:
         )
     target = args.target or project.dbt_dir / "target"
     name = str(read_yaml(project.dbt_dir / "dbt_project.yml").get("name"))
-    models = [t.model_name for t in built(tables)]
-    verdict = release.judge(target, expected_tests(tables), models=models, project=name)
+    build = project.config.build
+    verdict = release.judge(
+        target,
+        expected_tests(tables),
+        models=[t.model_name for t in built(tables) if not t.reports_only],
+        project=name,
+        report_only=build.report_only,
+        reports=[t.model_name for t in built(tables) if t.reports_only],
+        unit_tests=build.unit_tests,
+        hidden=hides_values(tables),
+    )
     if verdict.passed and (other := not_as_read(target, files)):
         verdict.incomplete.append(
             f"dbt ran on other files than these are now ({', '.join(other)}); run dbt again"
@@ -329,9 +397,12 @@ def _lint(args: argparse.Namespace) -> int:
 
 
 def _remote(args: argparse.Namespace) -> int:
-    from covenant.lake.remote import run
+    from covenant.lake.remote import bring, run
 
     project = _project(args)
+    if args.command == "pull" and args.build:
+        print(f"Here to go back to: {bring(project, project.lake(), args.build)}")
+        return 0
     if_there = args.command == "pull" and args.if_there
     for line in run(project, project.lake(), args.command, args.datasets, if_there=if_there):
         print(line)
@@ -408,12 +479,26 @@ def parser() -> argparse.ArgumentParser:
         "--accept-shrink", metavar="BUILD", help="serve this held build although rows went"
     )
     c.add_argument("--reason", help="why, for the serving log")
+    c.add_argument("--draft", metavar="WHY", help="build and log it, and don't serve it yet")
+    c = add("serve", _serve, "Serve a draft, unless LATEST moved since it was built")
+    c.add_argument("build_id", help="a draft, or LATEST to write what is served out once more")
+    c.add_argument("--reason", required=True, help="why, for the serving log")
+    c.add_argument("--accept-shrink", action="store_true", help="although served tables lost rows")
     c = add("diff", _diff, "Compare two builds (default: the served one and the one before)")
     c.add_argument("old", nargs="?")
     c.add_argument("new", nargs="?")
+    c.add_argument("--rows", metavar="TABLE", help="list the rows that moved, with their values")
+    c.add_argument("--out", type=Path, metavar="FILE", help="write the whole list as Parquet")
     c = add("rollback", _rollback, "Serve an earlier build that passed")
-    c.add_argument("build_id")
+    c.add_argument("build_id", help="its id, or `previous`")
     c.add_argument("--reason", required=True, help="why, for the serving log")
+    c.add_argument(
+        "--without",
+        metavar="TEST",
+        action="append",
+        default=[],
+        help="on this machine alone: although this test of build.servable_if did not pass",
+    )
     c = add("gate", _gate, "Judge a dbt run this project made itself")
     c.add_argument("--target", type=Path, help="dbt's target folder")
     for name, text in (
@@ -422,6 +507,7 @@ def parser() -> argparse.ArgumentParser:
     ):
         c = add(name, _remote, text)
         c.add_argument("datasets", nargs="*", help="only these (default: all)")
+    c.add_argument("--build", metavar="BUILD", help="bring this kept build, or `previous`")
     c.add_argument(
         "--if-there", action="store_true", help="a dataset nobody has made yet is no fault"
     )
@@ -442,6 +528,24 @@ def parser() -> argparse.ArgumentParser:
     return top
 
 
+def _is_duckdbs(exc: Exception) -> bool:
+    """Asked without loading DuckDB, which most commands do without."""
+    return "duckdb" in sys.modules and isinstance(exc, sys.modules["duckdb"].Error)
+
+
+def _duckdbs_words(args: argparse.Namespace, exc: Exception) -> str:
+    """They may repeat a value, so where none may be shown it is the kind of error alone."""
+    from covenant.contracts import load_tables
+    from covenant.quality import hides_values
+
+    kind = type(exc).__name__
+    try:
+        hidden = hides_values(load_tables(_project(args)))
+    except (OSError, ValueError):
+        hidden = True
+    return kind if hidden else next(iter(str(exc).splitlines()), kind)
+
+
 def main(argv: list[str] | None = None) -> int:
     from covenant.lake.checkpoint import TimeUp
 
@@ -452,6 +556,15 @@ def main(argv: list[str] | None = None) -> int:
         _say([f"Stopped: {exc}. Run it again to go on."])
     except (OSError, ValueError, RuntimeError) as exc:
         _say([f"covenant {args.command}: {exc}"])
+    except Exception as exc:
+        if not _is_duckdbs(exc):
+            raise
+        _say(
+            [
+                f"covenant {args.command}: DuckDB stopped ({_duckdbs_words(args, exc)}). If a "
+                "build's file is damaged, move that build's folder elsewhere and build again"
+            ]
+        )
     return 1
 
 

@@ -8,5 +8,5 @@
   build.
 #}
 {% macro covenant_round(value, places=2) -%}
-round(cast(cast({{ value }} as varchar) as decimal(38, {{ places + 6 }})), {{ places }})::double
+cast(round(cast(cast({{ value }} as varchar) as decimal(38, {{ places + 6 }})), {{ places }}) as double)
 {%- endmacro %}

@@ -49,7 +49,7 @@ from covenant.contracts import read_contract
 from covenant.project import Project, read_yaml
 from covenant.sqltext import quote
 
-MANIFEST_VERSION = 2
+MANIFEST_VERSION = 3
 OUTPUTS_VERSION = 1
 ENGINES = ("dbt-core", "dbt-duckdb", "duckdb")
 # dbt's own output and per-user files in its project: never an input.
@@ -63,7 +63,7 @@ OWN_ENV = frozenset(
     f"COVENANT_{name}"
     for name in (
         *("PROJECT", "CONFIG", "LAKE", "MEMORY_LIMIT", "WAREHOUSE", "BUILD_PIN", "BUILD_ID"),
-        "STAGED",
+        *("STAGED", "CARRIED"),
     )
 )
 # dbt's record of every file a run parsed, packed with msgpack.
@@ -100,9 +100,13 @@ def canonical(doc: Any) -> bytes:
     return json.dumps(doc, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode()
 
 
+def hash_of(doc: Any) -> str:
+    return hashlib.sha256(canonical(doc)).hexdigest()
+
+
 def build_id_of(pinned: Mapping[str, Any]) -> str:
     """The same pinned inputs always give the same id."""
-    return "build-" + hashlib.sha256(canonical(pinned)).hexdigest()
+    return "build-" + hash_of(pinned)
 
 
 # ------------------------------------------------------------- the pinned part
@@ -234,25 +238,53 @@ def _git_state(root: Path, git: Callable[..., bytes]) -> tuple[str | None, str |
     return head, digest.hexdigest()
 
 
-def package_hash(module: str) -> str:
-    """The hash of the installed package a module belongs to, whatever git says."""
+def _named_commit(variable: str) -> str | None:
+    given = os.environ.get(variable, "").strip()
+    if given and not re.fullmatch("[0-9a-f]{40}([0-9a-f]{24})?", given):
+        raise BuildManifestError(
+            f"{variable}, the build.commit_from of covenant.yaml, holds no full git commit id"
+        )
+    return given or None
+
+
+def package_at(module: str) -> Path:
+    """The folder of the installed package a module belongs to, or the file it is alone in."""
     found = import_module(module.partition(".")[0])
     if found.__file__ is None:
         raise BuildManifestError(f"{module} is in no package that can be hashed")
     path = Path(found.__file__).resolve()
-    if path.name != "__init__.py":
-        return sha256_file(path)
-    return hashlib.sha256(canonical(tree_files(path.parent))).hexdigest()
+    return path.parent if path.name == "__init__.py" else path
+
+
+def package_hash(module: str) -> str:
+    """The hash of that package, whatever git says."""
+    path = package_at(module)
+    return hash_of(tree_files(path)) if path.is_dir() else sha256_file(path)
 
 
 def code_state(
-    root: Path | None, *, git: Callable[..., bytes], adapters: Sequence[str] = ()
+    root: Path | None,
+    *,
+    git: Callable[..., bytes],
+    adapters: Sequence[str] = (),
+    packages: Sequence[str] = (),
+    commit_from: str | None = None,
 ) -> dict[str, Any]:
     """The code a build ran. `git(root, *args)` returns git's output and raises on
-    failure. A null commit means there was no git checkout to read."""
+    failure. Where there is no checkout to read, as in an image, the environment variable
+    `commit_from` names the commit; a null one means that nothing does. `packages` are the
+    project's own, hashed as they are installed."""
     commit, uncommitted = _git_state(root, git) if root else (None, None)
+    named = _named_commit(commit_from) if commit_from else None
+    if commit and named and commit != named:
+        raise BuildManifestError(
+            f"{commit_from} names the commit {named}, and the checkout here is at {commit}, so "
+            "which code this is can't be told"
+        )
+    commit = commit or named
     lock = root / "uv.lock" if root else None
     return {
+        "packages_sha256": {name: package_hash(name) for name in sorted(packages)},
         "commit": commit,
         "uncommitted_sha256": uncommitted,
         "uv_lock_sha256": sha256_file(lock) if lock and lock.is_file() else None,
@@ -424,7 +456,7 @@ def _rows_hash(
     return int(rows), hashlib.sha256(content).hexdigest()
 
 
-def _table_digest(
+def table_digest(
     con: Any, schema: str, table: str, expected: Collection[str] = ()
 ) -> dict[str, Any]:
     """One table's row count, its columns, and the hash of its rows. Of a table with columns that
@@ -463,6 +495,7 @@ def digests(
     among: Collection[str] | None = None,
     expected: Mapping[str, Collection[str]] | None = None,
     memory_limit: str = "6GB",
+    without: Collection[str] = (),
 ) -> dict[str, dict[str, Any]]:
     """The content digest of each table in a build's DuckDB file, or of those `among` the names
     given, and of each of these `views`. A view is run to be read, so only what is served is.
@@ -491,11 +524,12 @@ def digests(
             "ORDER BY ALL"
         ).fetchall()
         return {
-            f"{schema}.{name}": _table_digest(
+            f"{schema}.{name}": table_digest(
                 con, schema, name, (expected or {}).get(f"{schema}.{name}", ())
             )
             for schema, name, is_view in held
             if (among is None or f"{schema}.{name}" in among)
+            and f"{schema}.{name}" not in without
             and (not is_view or f"{schema}.{name}" in views)
         }
     except duckdb.Error as e:
@@ -513,11 +547,12 @@ def output_digest(
     memory_limit: str = "6GB",
     views: Collection[str] = (),
     expected: Mapping[str, Collection[str]] | None = None,
+    without: Collection[str] = (),
 ) -> dict[str, Any]:
     """The digest of every table a build wrote and of the `views` it serves, and one sha256 over
     them all. Other views are left out: each is a query over the tables, pinned with the
-    transform code."""
-    tables = digests(db, views=views, expected=expected, memory_limit=memory_limit)
+    transform code. So are the tables `without` names, which only report."""
+    tables = digests(db, views=views, expected=expected, memory_limit=memory_limit, without=without)
     if not tables:
         raise BuildManifestError(f"the build's database {db} holds no tables, so no build wrote it")
     return {

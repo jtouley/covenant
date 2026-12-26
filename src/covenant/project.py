@@ -4,19 +4,32 @@ Everything that differs between two repositories using this library is here or i
 contracts, never a branch in the library. Unknown keys are refused, so a typo is an error.
 """
 
+import datetime as dt
 import json
 import os
 import re
+from functools import cached_property
 from importlib import import_module, metadata
 from importlib.resources import files
 from pathlib import Path
-from typing import Annotated, Any, Literal, get_args
+from typing import TYPE_CHECKING, Annotated, Any, Literal, get_args
 from urllib.parse import unquote, urlsplit
 
 import yaml
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 
 CONFIG_FILE = "covenant.yaml"
+if TYPE_CHECKING:
+    from covenant.rules import Rules
+
 NAME = r"^[a-z][a-z0-9_]*$"
 Materialized = Literal["view", "table"]
 Share = Annotated[float, Field(gt=0, lt=1)]
@@ -39,14 +52,15 @@ class _Loader(getattr(yaml, "CSafeLoader", yaml.SafeLoader)):  # type: ignore[mi
     only true and false are flags, as in YAML 1.2, so `off`, `no` and a code `NO` are words."""
 
     def construct_mapping(self, node: yaml.MappingNode, deep: bool = False) -> dict[Any, Any]:
-        seen: set[tuple[str, str]] = set()
+        seen: set[Any] = set()
         for key, _ in node.value:
             if isinstance(key, yaml.ScalarNode) and key.tag != "tag:yaml.org,2002:merge":
-                if (key.tag, key.value) in seen:
+                # As Python holds it: 1 and 1.0 are one key there.
+                if (held := self.construct_object(key)) in seen:
                     raise yaml.MarkedYAMLError(
                         problem=f"{key.value} is given twice", problem_mark=key.start_mark
                     )
-                seen.add((key.tag, key.value))
+                seen.add(held)
         made: dict[Any, Any] = super().construct_mapping(node, deep)
         return made
 
@@ -82,11 +96,15 @@ class RawLayer(Strict):
     materialized: Materialized | None = None
     # With `typed`, cast each column to its contract's type instead of taking it as it is.
     cast: bool = True
+    # Whether a required column is a not_null constraint too: DuckDB then stops the model that would
+    # break it, where a test finds out once the table is there.
+    constraints: bool = False
 
     @model_validator(mode="after")
     def reader(self) -> "RawLayer":
         if (self.read == "typed") != (self.macro is not None):
             raise ValueError("raw.macro goes with read: typed, and only with it")
+        _tables_only(self)
         return self
 
 
@@ -99,6 +117,18 @@ class ModelLayer(Strict):
     materialized: Materialized | None = None
     # Whether hand-written models here may read the lake, as a second staging layer does.
     reads_lake: bool = False
+    # As under raw.
+    constraints: bool = False
+
+    @model_validator(mode="after")
+    def holds_constraints(self) -> "ModelLayer":
+        _tables_only(self)
+        return self
+
+
+def _tables_only(layer: RawLayer | ModelLayer) -> None:
+    if layer.constraints and layer.materialized == "view":
+        raise ValueError("a view holds no constraints; set materialized: table, or leave them out")
 
 
 class Reference(Strict):
@@ -149,11 +179,64 @@ class Build(Strict):
     memory_limit: str = Field(default="6GB", pattern=r"^[0-9]+(MB|GB)$")
     # How long dbt may take before it is stopped; unset, as long as it needs.
     time_limit_s: float | None = Field(default=None, gt=0)
+    # `with` runs a test right after its model and skips what depends on one that failed; `after`
+    # builds every model first and then runs every test (build/steps.py).
+    tests: Literal["with", "after"] = "with"
+    # The dbt tag of nodes that run last and never decide whether a build passes.
+    report_only: str | None = Field(default=None, pattern=r"^[\w-]+$")
+    # Whether a build runs dbt's unit tests, which judge the SQL over rows written by hand and say
+    # nothing of its data. A project whose CI runs them may leave them out.
+    unit_tests: bool = True
+    # dbt tests that must have run and passed before a build is served. One that warned, or was
+    # turned off, leaves the build recorded and not servable.
+    servable_if: list[str] = []
+    # The environment variable that names the commit where no git checkout is, as in an image.
+    commit_from: str | None = Field(default=None, pattern=r"^[A-Za-z_][A-Za-z0-9_]*$")
+    # Whether what is printed holds names and numbers only: dbt's own words, which may repeat a
+    # value, then go to a file beside the build.
+    private: bool = False
+    # The project's own Python packages, whose code is part of what a build is.
+    packages: list[Annotated[str, Field(pattern=NAME)]] = []
     # Other folders whose files decide what a build is, such as a semantic layer.
     pinned: list[str] = []
     # The command this project builds with, where its own code checks more and then calls
     # covenant.build.run.build. Messages name it, and `covenant build` leaves the build to it.
     command: str | None = Field(default=None, min_length=1)
+
+
+class Export(Strict):
+    """Files that a push writes for a repository's own readers (lake/exports.py): some tables, or
+    what a function of its own gives."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, populate_by_name=True)
+
+    path: str = ""
+    # By name in the warehouse, such as marts.*.
+    tables: list[str] = []
+    # `package.module:function`, which is given an exports.Event and a folder.
+    files: str | None = Field(default=None, pattern=r"^[\w.]+:\w+$")
+    when: Literal["release", "run"] = Field(default="release", alias="with")
+
+    @model_validator(mode="after")
+    def one_way(self) -> "Export":
+        if bool(self.files) == bool(self.path or self.tables) or bool(self.path) != bool(
+            self.tables
+        ):
+            raise ValueError("an export gives a path and its tables, or a function under files")
+        if self.path:
+            try:
+                named = {name: self.path.format(**{**_PLACES, name: "?"}) for name in _PLACES}
+            except (KeyError, IndexError, ValueError):
+                raise ValueError(
+                    f"{self.path!r}: a path is written with {{table}}, {{schema}}, {{build}} and "
+                    "{date}"
+                ) from None
+            if named["table"] == self.path.format(**_PLACES):
+                raise ValueError(f"{self.path!r} lacks {{table}}, so two tables would share it")
+        return self
+
+
+_PLACES = dict.fromkeys(("table", "schema", "build", "date"), "x")
 
 
 class Dataset(Strict):
@@ -166,11 +249,15 @@ class Dataset(Strict):
     fixed: list[str] = []
     # The served tables of the build in use, and the serving log (build/kept.py).
     served: bool = False
+    # What else goes there with each build, for the project's own readers.
+    exports: list[Export] = []
 
     @model_validator(mode="after")
     def one_kind(self) -> "Dataset":
         if bool(self.sources) == bool(self.files or self.fixed or self.served):
             raise ValueError("a dataset holds sources or files, one of the two")
+        if self.exports and not self.served:
+            raise ValueError("exports go with the builds, so to a dataset with served: true")
         return self
 
 
@@ -204,6 +291,129 @@ class Workaround(Strict):
     kinds: list[WorkaroundKind] = Field(min_length=1)
 
 
+SqlKind = Literal["repeated_query", "repeated_rule", "stacked", "by_hand", "form", "sqlfluff"]
+SQL_KINDS: tuple[SqlKind, ...] = get_args(SqlKind)
+# Why a model may be written by hand: each is an algorithm, which no contract can say.
+ByHand = Literal["recursive", "parsing", "files", "package"]
+# What an exception says beside the kind and the model.
+_WHAT: dict[SqlKind, str] = {
+    "repeated_rule": "the rule as SQL",
+    "by_hand": f"one of {', '.join(get_args(ByHand))}",
+    "form": "the form's name",
+    "sqlfluff": "the rule's code",
+}
+
+
+class SqlException(Strict):
+    """A model that may break a rule of the `sql` gate, and why. One that breaks none is refused."""
+
+    kind: SqlKind
+    # A model's name, or `macro <name>`.
+    model: str = Field(min_length=1)
+    what: str | None = None
+    reason: str = Field(min_length=10)
+
+    @model_validator(mode="after")
+    def says_what(self) -> "SqlException":
+        asked = _WHAT.get(self.kind)
+        if (asked is None) != (self.what is None):
+            raise ValueError(
+                f"an exception of kind {self.kind} says in `what` {asked}"
+                if asked
+                else f"an exception of kind {self.kind} has no `what`"
+            )
+        if self.kind == "by_hand" and self.what not in get_args(ByHand):
+            raise ValueError(f"{self.what} is no reason to write a model by hand: {asked}")
+        return self
+
+
+class WarnUntil(Strict):
+    """What a kind finds is a warning up to and with this day, and an error after it."""
+
+    warn_until: dt.date
+
+
+class SqlRules(Strict):
+    """The `sql` gate of `covenant lint` (lint/sql.py)."""
+
+    # How many queries may select one from another below a model's last one.
+    depth: int = Field(default=1, ge=0)
+    # `warn` for `by_hand` is the default, until contracts can say all that such a model does.
+    # `expression` is of the contracts, and `covenant check` holds them to it (roads.py).
+    levels: dict[SqlKind | Literal["expression"], Literal["error", "warn"] | WarnUntil] = {}
+    # More of sqlfluff's rules, by code.
+    more_rules: list[Annotated[str, Field(pattern=r"^[A-Z]{2}\d{2}$")]] = []
+    exceptions: list[SqlException] = []
+
+    @model_validator(mode="after")
+    def warnings_end(self) -> "SqlRules":
+        if endless := [k for k, level in self.levels.items() if level == "warn" and k != "by_hand"]:
+            raise ValueError(
+                f"levels: {', '.join(endless)} may be a warning up to a day: {{warn_until: <date>}}"
+            )
+        return self
+
+    def warns(self, kind: SqlKind | Literal["expression"], today: dt.date) -> bool:
+        level = self.levels.get(kind, "warn" if kind == "by_hand" else "error")
+        return today <= level.warn_until if isinstance(level, WarnUntil) else level == "warn"
+
+
+class Setting(Strict):
+    """A value the project keeps as a dbt variable, or a list of some, which contracts name `$name`
+    (settings.py)."""
+
+    type: str
+    # The variable, if it has another name; `pages.may_differ` is a value inside one.
+    var: str | None = Field(default=None, pattern=r"^[A-Za-z_]\w*(\.\w+)*$")
+    # Whether an empty one, null or '', is a null and no fault: what only some builds are given.
+    may_be_empty: bool = False
+
+    @field_validator("type")
+    @classmethod
+    def is_of_plain_values(cls, given: str) -> str:
+        from covenant.column_types import canonical, is_nested
+
+        kind = canonical(given)
+        if is_nested(one := kind.removesuffix("[]")) or one == "JSON":
+            raise ValueError(
+                f"{given} is no type of a setting: it is one value, or a list such as VARCHAR[]. "
+                "What has more to it belongs in a table"
+            )
+        return kind
+
+
+class NamedRule(Strict):
+    """A macro of the dbt project that contracts call as a function of that name (rules.py)."""
+
+    arguments: list[str] = Field(min_length=1)
+    returns: str
+    macro: str = Field(pattern=r"^[A-Za-z_]\w*$")
+    # The dbt variables that it asks for, each a text or a list of texts. Any other is refused.
+    variables: list[str] = []
+    description: str = Field(min_length=10)
+
+    @field_validator("returns")
+    @classmethod
+    def is_a_type(cls, given: str) -> str:
+        from covenant.column_types import canonical
+
+        return canonical(given)
+
+    @field_validator("arguments")
+    @classmethod
+    def are_types(cls, given: list[str]) -> list[str]:
+        return [cls.is_a_type(one) for one in given]
+
+
+class ArrowSchemas(Strict):
+    """A mapping of each table's name to its pyarrow.Schema, in the project's code."""
+
+    schemas: str = Field(pattern=r"^[\w.]+:\w+$")
+    # Whether a required column is one whose field is not nullable. `ignore` is for code that leaves
+    # every field nullable, so that older files read back.
+    nullable: Literal["compare", "ignore"] = "compare"
+
+
 class Config(Strict):
     version: Literal[1]
     name: str = Field(pattern=NAME)
@@ -235,6 +445,14 @@ class Config(Strict):
     exclude_tables: list[str] = []
     # customProperties the project's own code reads. Any other unknown one is refused.
     custom_properties: list[str] = []
+    # Those of them that say nothing a reader or a build relies on, such as a link: a change to one
+    # needs a patch version. It counts from the change after the one that adds it here.
+    metadata_properties: list[str] = []
+    # The Arrow schemas the project's own code writes, which `covenant check` compares with the
+    # contracts.
+    arrow: ArrowSchemas | None = None
+    # Where `covenant generate` writes what the contracts say as JSON, for code without covenant.
+    facts: str | None = Field(default=None, pattern=r"^\w[\w.-]*(/\w[\w.-]*)*\.json$")
     required: Required = Required()
     # Whether a contract holds one table, and the file, the contract and the table share a name.
     one_table_per_contract: bool = False
@@ -260,6 +478,17 @@ class Config(Strict):
     ingest: Ingest = Ingest()
     build: Build = Build()
     remote: Remote | None = None
+    # What the `sql` gate of `covenant lint` lets through, and why.
+    sql: SqlRules = SqlRules()
+    settings: dict[Annotated[str, Field(pattern=r"^[A-Za-z_]\w*$")], Setting] = {}
+    rules: dict[Annotated[str, Field(pattern=NAME)], NamedRule] = {}
+
+    @field_validator("settings")
+    @classmethod
+    def leaves_the_build_its_name(cls, given: dict[str, Setting]) -> dict[str, Setting]:
+        if "build_id" in given:
+            raise ValueError("$build_id is covenant's own, the id of the build; rename yours")
+        return given
 
     @model_validator(mode="after")
     def layers_named(self) -> "Config":
@@ -270,6 +499,11 @@ class Config(Strict):
             object.__setattr__(self, "build", self.build.model_copy(update={"served_layers": last}))
         if unknown := set(self.build.served_layers) - set(self.layers):
             raise ValueError(f"build.served_layers names no layer: {', '.join(sorted(unknown))}")
+        if unknown := set(self.metadata_properties) - set(self.custom_properties):
+            raise ValueError(
+                f"metadata_properties names {', '.join(sorted(unknown))}, which custom_properties "
+                "does not list"
+            )
         named = {self.views_layer or "raw", *(self.contracted_layers or [])}
         if unknown := named - {"raw", *self.layers}:
             raise ValueError(f"no layer is named {', '.join(sorted(unknown))}")
@@ -286,6 +520,13 @@ class Project:
     def __init__(self, root: Path, config: Config) -> None:
         self.root = root.resolve()
         self.config = config
+
+    @cached_property
+    def rules(self) -> "Rules":
+        """The rules that contracts call, with the text of their macros."""
+        from covenant.rules import Rules
+
+        return Rules(self)
 
     @classmethod
     def load(cls, root: Path | str = ".", config: Path | None = None) -> "Project":
@@ -333,6 +574,11 @@ class Project:
     @property
     def models_dir(self) -> Path:
         return self.dbt_dir / "models"
+
+    @cached_property
+    def python_models(self) -> frozenset[str]:
+        """The dbt models written in Python, by name."""
+        return frozenset(path.stem for path in self.models_dir.rglob("*.py"))
 
     def contract_paths(self) -> list[Path]:
         found: dict[Path, None] = {}

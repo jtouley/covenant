@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "odcs-covenant"
-version = "0.4.0"
+version = "0.5.0"
 description = "Contract-driven ELT: ODCS data contracts in, a tested dbt project and a gated build out."
 readme = "README.md"
 license = "Apache-2.0"
@@ -43,6 +43,7 @@ dev = [
     "pytest-xdist==3.9.0",
     "ruff==0.17.8",
     "shellcheck-py==0.12.0.1",
+    "sqlfluff[rs]==4.6.1",
     "vulture==2.16",
     "zizmor==1.33.1",
 ]

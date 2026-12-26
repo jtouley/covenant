@@ -18,8 +18,8 @@ From QuantFlux's contract_changes.py, itself ported from health-data-registry's.
 """
 
 import re
-from collections.abc import Mapping
-from dataclasses import dataclass
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -164,6 +164,15 @@ def load_config(root: Path) -> ChangeConfig:
     except (OSError, ValueError) as e:
         raise ChangeConfigError(f"{CONFIG} can't be read ({e}); nothing is classified") from e
     return parse_config(doc)
+
+
+def with_metadata(config: ChangeConfig, properties: Iterable[str]) -> ChangeConfig:
+    """The classes, where a change to one of these customProperties of the project's own asks for no
+    more than its metadata does."""
+    name = next((c.name for c in config.classes if c.compatible), config.default)
+    paths = [f"**customProperties[{p}].**" for p in properties]
+    own = tuple(Rule(name, path, pattern_regex(path)) for path in paths)
+    return replace(config, rules=(*own, *config.rules))
 
 
 def _item_names(node: list[Any]) -> list[str] | None:

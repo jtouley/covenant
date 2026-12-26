@@ -2,6 +2,7 @@
 
 import pytest
 
+from covenant.cli import main
 from covenant.contracts import ContractError
 
 INT = "contracts/models/int_orders.odcs.yaml"
@@ -83,3 +84,23 @@ def test_an_exception_needs_a_reason_and_something_to_excuse(shop) -> None:
     shop.edit("covenant.yaml", lambda d: d.update(layer_exceptions={"int_x": ""}))
     with pytest.raises(ValueError, match="layer_exceptions"):
         _ = shop.project
+
+
+def test_a_dbt_test_that_reads_the_lake_itself_is_named(shop, capsys) -> None:
+    def typed(d):
+        d["raw"].update(read="typed", macro="lake")
+        d.pop("catalog"), d.pop("products")
+
+    def plain(d):
+        for column in d["schema"][0]["properties"]:
+            column.pop("customProperties", None)
+
+    shop.edit("covenant.yaml", typed).edit("contracts/orders.odcs.yaml", plain)
+    macro = "{% macro lake(name) %}read_parquet('{{ name }}'){% endmacro %}"
+    shop.write("transform/macros/lake.sql", macro)
+    shop.write("transform/tests/fine.sql", "-- not lake('orders')\nselect 1 where false").sync()
+    assert main(["--root", str(shop.root), "check"]) == 0
+    assert "calls lake()" not in capsys.readouterr().err
+    shop.write("transform/tests/past.sql", "select 1 from {{ lake('orders') }}")
+    assert main(["--root", str(shop.root), "check"]) == 0
+    assert "WARN transform/tests/past.sql calls lake()" in capsys.readouterr().err

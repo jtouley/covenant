@@ -1,0 +1,269 @@
+"""A value of the project's own that a contract names, such as a tolerance or the day of a build."""
+
+import datetime as dt
+
+import pytest
+from builds import ask, land
+from conftest import Shop, custom
+from incremental_shop import ANY, HISTORY, beside_a_plain_one, contract
+from models import ROWS, built, run, table
+
+from covenant import roads
+from covenant.build.run import BuildFailed, build
+from covenant.contracts import ContractError
+from covenant.settings import asked_of_dbt, named
+
+KINDS = {
+    "as_of": {"type": "DATE"},
+    "dear_from": {"type": "DECIMAL(9, 2)", "var": "limits.dear_from"},
+    "usual": {"type": "VARCHAR"},
+    "share": {"type": "DOUBLE"},
+}
+
+
+@pytest.fixture
+def kept(cups) -> Shop:
+    return cups.edit("covenant.yaml", lambda d: d.update(settings=KINDS))
+
+
+def rows(shop, fields: dict, values: dict[str, str], **customs) -> list[tuple]:
+    """The rows of the model as covenant generates it, with these values for its settings."""
+    table(shop, "int_made", fields, **({"source": "int_cups"} | customs))
+    sql = shop.generate()["models/intermediate/int_made.sql"]
+    for name, value in values.items():
+        first, _, rest = str(KINDS[name].get("var", name)).partition(".")
+        asked = f'var("{first}")' + (f'["{rest}"]' if rest else "")
+        kind = KINDS[name]["type"].replace(", ", ",")
+        call = f'{{{{ covenant_setting({asked}, "{name}", "{kind}") }}}}'
+        assert call in sql, sql
+        sql = sql.replace(call, f"cast('{value}' as {kind})")
+    return sorted(run(sql, ROWS), key=str)
+
+
+def test_a_setting_stands_in_sql_and_wherever_a_value_does(kept) -> None:
+    ranked = {"key": ["shop"], "order": [{"column": "grade", "ranking": ["$usual"]}, "cup"]}
+    fields = {"shop": "VARCHAR!", "cup": "INTEGER"}
+    assert rows(kept, fields, {"usual": "bad"}, latest=ranked) == [("a", 2), ("b", 4)]
+    fields = {
+        "cup": "INTEGER!",
+        "is_dear": ("BOOLEAN", {"expression": "price >= $dear_from"}),
+        "grade": ("VARCHAR", {"default": "$usual"}),
+        "rank": ("VARCHAR", {"sourceField": "grade", "mapped": {"map": {"bad": "$usual"},
+                 "otherwise": "other"}}),
+    }  # fmt: skip
+    given = {"dear_from": "3.00", "usual": "it''s", "as_of": "2026-01-02"}
+    assert rows(kept, fields, given, filter="day <= $as_of") == [
+        (1, False, "good", "other"),
+        (2, True, "bad", "it's"),
+        (4, True, "best", "other"),
+    ]
+    fields = {"shop": "VARCHAR!", "p": ("DOUBLE", {"measure": {"quantile": "price", "at":
+              "$share"}})}  # fmt: skip
+    assert rows(kept, fields, {"share": "0.25"}, grain=["shop"]) == [("a", 2.25), ("b", 5)]
+
+
+BY_PATH = {"is_dear": ("BOOLEAN", {"expression": "price >= $dear_from"})}
+
+
+@pytest.mark.parametrize(
+    ("fields", "customs"),
+    [
+        (BY_PATH, {}),
+        (BY_PATH, {"keep": ["is_dear"]}),
+        ({"loud": ("VARCHAR", {"expression": "louder(cast($dear_from as varchar))"})}, {}),
+        ({"cost": ("DECIMAL(9, 2)", {"sourceField": "grade", "mapped": {
+            "map": {"bad": "$dear_from"}}}),
+          "said": ("VARCHAR", {"expression": "concat(cup, cost)"})}, {}),
+        ({"price": "DECIMAL(9, 2)"}, {"source": [
+            {"model": "int_cups", "filter": "price < $dear_from"},
+            {"model": "int_cups", "filter": "price > $dear_from",
+             "values": {"price": "$dear_from"}}]}),
+    ],
+)  # fmt: skip
+def test_a_setting_inside_a_variable_stands_wherever_one_does(kept, fields, customs) -> None:
+    if "loud" in fields:
+        kept.write(
+            "transform/macros/louder.sql", "{% macro louder(x) %}upper({{ x }}){% endmacro %}"
+        )
+        rule = {"arguments": ["VARCHAR"], "returns": "VARCHAR", "macro": "louder",
+                "description": "a name, but louder"}  # fmt: skip
+        kept.edit("covenant.yaml", lambda d: d.update(rules={"louder": rule}))
+    table(kept, "int_made", {"cup": "INTEGER", **fields}, **({"source": "int_cups"} | customs))
+    sql = kept.generate()["models/intermediate/int_made.sql"]
+    assert 'covenant_setting(var("limits")["dear_from"], "dear_from", "DECIMAL(9,2)")' in sql
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["grade = '$usual off'", "regexp_matches(grade, 'foo$as_of|x$')", "cup > 0 /* $usual */"],
+)
+def test_what_only_looks_like_a_setting_inside_a_text_is_none(kept, text) -> None:
+    assert asked_of_dbt(text, kept.project.config.settings) == text
+    table(kept, "int_made", {"cup": "INTEGER!"}, source="int_cups", filter=text)
+    assert "covenant_setting" not in kept.generate()["models/intermediate/int_made.sql"]
+
+
+def test_a_value_is_a_setting_only_as_a_whole(kept) -> None:
+    assert named("$usual") == "usual"
+    assert [named(text) for text in ("$5 off", "foo$", "in $usual", "$", 5)] == [None] * 5
+    fields = {"cup": "INTEGER!", "grade": ("VARCHAR", {"default": "$5 off"})}
+    assert rows(kept, fields, {})[2] == (3, "$5 off")
+
+
+@pytest.mark.parametrize(
+    ("kind", "words", "said"),
+    [
+        ("BOOLEAN", {"expression": "price > $limit"}, r"\$limit is no setting of this project. D"),
+        ("INTEGER", {"default": "$limit"}, r"covenant.yaml, as settings: {limit: {type: DATE}}"),
+        ("INTEGER", {"default": "$share"}, r"\$share is a DOUBLE by covenant.yaml, and a INTEGER"),
+    ],
+)
+def test_a_setting_that_is_not_declared_or_does_not_fit_is_refused(kept, kind, words, said) -> None:
+    table(kept, "int_made", {"cup": (kind, words)}, source="int_cups")
+    with pytest.raises(ContractError, match=said) as refused:
+        kept.generate()
+    assert "contracts/models/int_made.odcs.yaml" in str(refused.value)
+
+
+def test_a_quality_rule_names_none(kept) -> None:
+    rule = {"name": "r", "type": "sql", "query": "select count(*) from {object} where 1 > $share",
+            "mustBe": 0}  # fmt: skip
+    kept.edit("contracts/orders.odcs.yaml", lambda d: d["schema"][0].update(quality=[rule]))
+    with pytest.raises(ValueError, match="orders.odcs.yaml.*names no setting: compare with it in"):
+        kept.generate()
+
+
+def test_the_filter_of_a_history_names_none(kept) -> None:
+    given = [("source", "stg_orders"), ("history", {"from": "snapshots", "mayEnd": ANY})]
+    text = contract("int_past", HISTORY, *given, ("filter", "ordered_on <= $as_of"))
+    kept.write("contracts/models/int_past.odcs.yaml", text)
+    said = r"int_past.odcs.yaml.*names no setting: put that condition in the filter of a model"
+    with pytest.raises(ContractError, match=said):
+        kept.generate()
+
+
+@pytest.mark.parametrize(
+    "kind",
+    ["VARCHAR[][]", "JSON", "JSON[]", "STRUCT(a INTEGER)[]", "MAP(VARCHAR, INTEGER)", "NUMBERS"],
+)
+def test_a_setting_is_one_value_of_a_type_or_a_list_of_some(shop, kind) -> None:
+    shop.edit("covenant.yaml", lambda d: d.update(settings={"x": {"type": kind}}))
+    with pytest.raises(ValueError, match="type"):
+        _ = shop.project
+
+
+def test_an_expression_with_a_setting_is_still_only_a_default(kept) -> None:
+    asked = {"expression": "coalesce(grade, $usual)"}
+    table(kept, "int_made", {"grade": ("VARCHAR", asked)}, source="int_cups")
+    (found,) = roads.found(kept.tables)
+    assert found.instead == {"default": "$usual"}
+    # As a value this text would be a setting, so no word says it.
+    asked = {"expression": "coalesce(grade, '$usual')"}
+    table(kept, "int_made", {"grade": ("VARCHAR", asked)}, source="int_cups")
+    assert roads.found(kept.tables) == []
+    assert "$usual" in built(kept, "int_made")
+
+
+def test_another_value_works_out_again_the_models_that_name_it_and_no_other(shop, capfd) -> None:
+    beside_a_plain_one(shop, "int_dear", "is_dear BOOLEAN", "amount >= $dear_from")
+    shop.edit("covenant.yaml", lambda d: d.update(settings=KINDS))
+
+    def built_with(**limits) -> dict[str, str | None]:
+        shop.edit("transform/dbt_project.yml", lambda d: d.update(vars={"limits": limits}))
+        manifest = build(shop.project)
+        return {name: said.get("why") for name, said in manifest.carried.items()}
+
+    def dear() -> int:
+        return ask(shop, "select count(*) from intermediate.int_dear where is_dear")[0][0]
+
+    shop.sync()
+    land(shop, shop.sample)
+    built_with(dear_from=20)
+    before = dear()
+    assert built_with(dear_from=20, other=1) == {"int_plain": None, "int_dear": None}
+    why = "the dbt variable limits.dear_from is another"
+    assert built_with(dear_from=0, other=1) == {"int_plain": None, "int_dear": why}
+    assert dear() > before
+    said = {"needs one value": [{}, {"dear_from": [1]}], "would round": [{"dear_from": 1.005}]}
+    for why, values in said.items():
+        for value in values:
+            capfd.readouterr()
+            with pytest.raises(BuildFailed):
+                built_with(**value)
+            assert why in "".join(capfd.readouterr())
+
+
+LISTS = {
+    "too_common": {"type": "VARCHAR[]", "var": "words.common"},
+    "sizes": {"type": "INTEGER[]"},
+}
+LEFT = """{% macro left_over(words, others) %}
+list_filter({{ words }}, lambda w: not list_contains({{ others }}, w))
+{% endmacro %}"""
+
+
+def test_a_list_is_a_setting_that_sql_a_rule_and_a_default_take(shop, capfd) -> None:
+    left = {"arguments": ["VARCHAR[]", "VARCHAR[]"], "returns": "VARCHAR[]", "macro": "left_over",
+            "description": "the words that say something"}  # fmt: skip
+    shop.edit("covenant.yaml", lambda d: d.update(settings=LISTS, rules={"left_over": left}))
+    shop.write("transform/macros/left_over.sql", LEFT)
+    said = {
+        "is_rare BOOLEAN": {"expression": "not list_contains($too_common, status)"},
+        "words VARCHAR[]": {"expression": "left_over([status, 'it''s', 'new'], $too_common)"},
+        "size BIGINT": {"expression": "list_max($sizes)"},
+        "usual VARCHAR[]": {"default": "$too_common", "expression": "nullif([status], [status])"},
+    }
+    path = "contracts/models/int_words.odcs.yaml"
+    shop.write(path, contract("int_words", ["order_id VARCHAR*", *said], ("source", "int_orders")))
+
+    def says(document) -> None:
+        columns = document["schema"][0]["properties"][1:]
+        for column, words in zip(columns, said.values(), strict=True):
+            for word, value in words.items():
+                custom(column, word, value)
+
+    shop.edit(path, says)
+    assert any("setting_list.sql" in name for name in shop.sync())
+    land(shop, shop.sample)
+
+    def built_with(**values) -> None:
+        shop.edit("transform/dbt_project.yml", lambda d: d.update(vars=values))
+        build(shop.project)
+
+    built_with(words={"common": ["it's", "placed"]}, sizes=[2, 3])
+    found = ask(shop, "select distinct is_rare, words, size, usual from intermediate.int_words"
+                " join intermediate.int_orders using (order_id) where status='placed'")  # fmt: skip
+    assert found == [(False, ["new"], 3, ["it's", "placed"])]
+    built_with(words={"common": []}, sizes=[])
+    found = ask(shop, "select distinct is_rare, size, usual from intermediate.int_words")
+    assert found == [(True, None, [])]
+    for common, why in (("placed", "needs a list"), ([None], "needs one value")):
+        capfd.readouterr()
+        with pytest.raises(BuildFailed):
+            built_with(words={"common": common}, sizes=[1])
+        assert why in "".join(capfd.readouterr())
+
+
+def test_the_macro_of_lists_is_written_where_a_setting_is_one(kept) -> None:
+    assert not [name for name in kept.generate() if "setting_list" in name]
+
+
+def test_a_setting_that_only_some_builds_are_given_is_null_in_the_others(shop, capfd) -> None:
+    run_of = {"type": "DATE", "var": "as_of_run", "may_be_empty": True}
+    shop.edit("covenant.yaml", lambda d: d.update(settings={"run_of": run_of}))
+    path = "contracts/models/int_runs.odcs.yaml"
+    fields = ["order_id VARCHAR*", "run_of DATE"]
+    shop.write(path, contract("int_runs", fields, ("source", "int_orders")))
+    shop.edit(path, lambda d: custom(d["schema"][0]["properties"][1], "expression", "$run_of"))
+    shop.sync()
+    land(shop, shop.sample)
+    for value, held in (("", None), (None, None), ("2026-02-03", dt.date(2026, 2, 3))):
+        shop.edit("transform/dbt_project.yml", lambda d, v=value: d.update(vars={"as_of_run": v}))
+        build(shop.project)
+        assert ask(shop, "select distinct run_of from intermediate.int_runs") == [(held,)]
+    shop.edit("covenant.yaml", lambda d: d["settings"]["run_of"].pop("may_be_empty")).sync()
+    shop.edit("transform/dbt_project.yml", lambda d: d.update(vars={"as_of_run": None}))
+    capfd.readouterr()
+    with pytest.raises(BuildFailed):
+        build(shop.project)
+    assert "needs one value" in "".join(capfd.readouterr())

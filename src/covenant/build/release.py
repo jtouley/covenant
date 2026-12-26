@@ -37,13 +37,24 @@ from pathlib import Path
 from typing import Any
 
 from covenant.build.manifest import BUILD_ID_ENV, node_name
-from covenant.files import append_record, read_records, who
+from covenant.contracts import Allowance
+from covenant.files import append_record, read_records, run_url, who
 from covenant.lake.store import atomic_write
+from covenant.sqltext import without_values
 
 LATEST = "LATEST"
 SERVING_LOG = "serving_log.jsonl"
-ACTIONS = ("serve", "rollback", "accept_shrink", "hold", "repeat")
+# In builds/ of a lake without a build, until a pull that is to bring the one in use is done.
+PULLING = ".pull-unfinished"
+# One line for each run of dbt, whether its build passed or not.
+RUNS = "runs.jsonl"
 OWNERS_CHOICE = ("rollback", "accept_shrink")
+# `serve_draft` is what the owner looked at first, and `reexport` serves the build in use once more,
+# for what is written out of it.
+MOVES = ("serve", "serve_draft", *OWNERS_CHOICE, "reexport")
+# These say something of a build and leave LATEST where it was.
+NOTES = ("hold", "repeat", "draft", "adopt")
+ACTIONS = (*MOVES, *NOTES)
 BUILT_TYPES = ("model", "seed", "snapshot")
 TEST_TYPES = ("test", "unit_test")
 # dbt's flags that build the models without their rows, and what the tests then judged.
@@ -65,6 +76,9 @@ UNTOUCHED: Mapping[str, Any] = {
 ANY_ROW = re.compile(r"\s*(!=\s*0|<>\s*0|>\s*0|>=\s*1)\s*")
 
 
+# Whether a node is what a contract promises: its model, or a rule of it.
+Contracted = Callable[[str, Mapping[str, Any]], bool]
+
 # -------------------------------------------------------------------- the gate
 
 
@@ -79,6 +93,12 @@ class Verdict:
     warnings: list[dict[str, str]] = field(default_factory=list)
     incomplete: list[str] = field(default_factory=list)
     left_out: list[str] = field(default_factory=list)
+    # The tables of nodes that only report, by their name in the warehouse.
+    reported: list[str] = field(default_factory=list)
+    # dbt's unit tests, where the project has its builds leave them out.
+    unit_tests_left_out: list[str] = field(default_factory=list)
+    # How each test ended that the project asks for before it serves a build.
+    asked: dict[str, str] = field(default_factory=dict)
     models_built: int = 0
     tests_passed: int = 0
 
@@ -127,15 +147,25 @@ def _name(uid: str, node: Mapping[str, Any]) -> str:
     return str(node.get("name") or node_name(uid))
 
 
-def _sort_result(verdict: Verdict, result: Mapping[str, Any], node: Mapping[str, Any]) -> None:
+def _sort_result(
+    verdict: Verdict,
+    result: Mapping[str, Any],
+    node: Mapping[str, Any],
+    failed: Collection[str],
+    hidden: bool,
+) -> None:
+    """`failed` are the models that did not build, so a test of one had nothing to judge. dbt's
+    message may repeat a value, which `hidden` leaves out."""
     uid = str(result.get("unique_id", ""))
     kind, status = _kind(uid, node), str(result.get("status", ""))
+    message = str(result.get("message") or "")
     item = {
         "node": _name(uid, node),
         "status": status,
-        "message": str(result.get("message") or "")[:500],
+        "message": (without_values(message) if hidden else message)[:500],
     }
-    if status == "skipped":
+    untested = kind in TEST_TYPES and status == "error" and _reads(node) & {*failed}
+    if status == "skipped" or untested:
         verdict.skipped.append(item)
     elif kind in TEST_TYPES:
         if status == "pass":
@@ -152,6 +182,10 @@ def _sort_result(verdict: Verdict, result: Mapping[str, Any], node: Mapping[str,
 
 def _no_result(name: str, message: str) -> dict[str, str]:
     return {"node": name, "status": "no result", "message": message}
+
+
+def _reads(node: Mapping[str, Any]) -> set[str]:
+    return {*((node.get("depends_on") or {}).get("nodes") or [])}
 
 
 def _attached_to(node: Mapping[str, Any]) -> str:
@@ -171,8 +205,76 @@ def _apart(verdict: Verdict, nodes: Mapping[str, Any], left_out: Collection[str]
     return models | {
         uid
         for uid, node in nodes.items()
-        if _kind(uid, node) in TEST_TYPES
-        and models & {*((node.get("depends_on") or {}).get("nodes") or [])}
+        if _kind(uid, node) in TEST_TYPES and models & _reads(node)
+    }
+
+
+def _hooks(node: Mapping[str, Any]) -> bool:
+    config = node.get("config") or {}
+    return bool(config.get("pre-hook") or config.get("post-hook"))
+
+
+def _reporting(
+    verdict: Verdict,
+    nodes: Mapping[str, Any],
+    tag: str | None,
+    contracted: Contracted,
+    reports: Collection[str],
+) -> set[str]:
+    """The nodes that only report: those with the tag, and all that read one. A model or a rule of
+    a contract is one only where that contract says so too (`reports`)."""
+    found = {uid for uid, node in nodes.items() if tag and tag in (node.get("tags") or [])}
+    while more := {uid for uid, node in nodes.items() if _reads(node) & found} - found:
+        found |= more
+    if tag and not found:
+        verdict.incomplete.append(f"build.report_only: nothing in the dbt project is tagged {tag}")
+    if hooked := sorted(_name(u, nodes[u]) for u in found if _hooks(nodes[u])):
+        verdict.incomplete.append(
+            f"{', '.join(hooked)} can't have a hook, as what only reports ({tag}) runs after the "
+            "tests, and a hook could change a table that they passed"
+        )
+    if promised := sorted(_name(u, nodes[u]) for u in found if contracted(u, nodes[u])):
+        verdict.incomplete.append(
+            f"{', '.join(promised)} can't only report ({tag}): a contract promises it, and says "
+            "no reportOnly"
+        )
+    if untold := sorted({*reports} - {_name(u, nodes[u]) for u in found}):
+        verdict.incomplete.append(
+            f"{', '.join(untold)}: the contract says reportOnly, and no model of that name has the "
+            f"tag {tag} in the dbt project or reads one that has (build.report_only)"
+        )
+    verdict.reported = sorted(
+        f"{nodes[uid].get('schema')}.{nodes[uid].get('alias') or _name(uid, nodes[uid])}"
+        for uid in found
+        if _kind(uid, nodes[uid]) in BUILT_TYPES
+    )
+    return found
+
+
+def _asked(verdict: Verdict, rows: Collection[Any], nodes: Mapping[str, Any], names: Any) -> None:
+    """How each named test ended. One that no file declares is a mistake in the setting."""
+    declared = {_name(u, n) for u, n in nodes.items() if _kind(u, n) in TEST_TYPES}
+    if unknown := sorted({*names} - declared):
+        verdict.incomplete.append(
+            f"build.servable_if names {', '.join(unknown)}, which is no test of the dbt project "
+            "that a build runs"
+        )
+    ended = {
+        _name(uid, nodes.get(uid) or {}): str(row.get("status"))
+        for row in rows
+        if (uid := str(row.get("unique_id", "")))
+    }
+    verdict.asked = {name: ended.get(name, "never ran") for name in names}
+
+
+def _written_in(nodes: Mapping[str, Any], contracted: Contracted) -> set[str]:
+    """The ephemeral models, whose SQL dbt writes into what reads them: no run has a result for
+    one. A contract promises a table, so its model can't be one of them."""
+    return {
+        uid
+        for uid, node in nodes.items()
+        if (node.get("config") or {}).get("materialized") == "ephemeral"
+        and not contracted(uid, node)
     }
 
 
@@ -181,7 +283,7 @@ def _unreached(
     nodes: Mapping[str, Any],
     seen: set[str],
     left_out: Collection[str],
-    contracted: Callable[[str, Mapping[str, Any]], bool],
+    contracted: Contracted,
 ) -> None:
     """Each node the project declares that the run never reached. The models the build was told to
     do without, and the project's own tests that read one, are named apart. `contracted` says
@@ -303,51 +405,88 @@ def judge(
     models: Collection[str] = (),
     project: str | None = None,
     left_out: Collection[str] = (),
+    before: Sequence[Path] = (),
+    report_only: str | None = None,
+    reports: Collection[str] = (),
+    asked: Collection[str] = (),
+    unit_tests: bool = True,
+    hidden: bool = False,
 ) -> Verdict:
     """Sort one dbt build (run_results.json and manifest.json in `target`).
 
     `expected` names the test of every contract quality rule with its severity, `models` the model
-    of every contract; the other tests come from dbt's manifest. `build_id` and `project`, when
-    given, must be the ones the run record names. `left_out` names the models that dbt was told to
-    do without.
+    of every contract, both without those that only report; the other tests come from dbt's
+    manifest. `build_id` and `project`, when given, must be the ones the run record names.
+    `left_out` names the models that dbt was told to do without. `before` are the targets of dbt
+    runs that belong to the same build and came first, as where the models ran apart from the tests.
+    `report_only` is the tag of nodes that decide nothing, and `reports` names the models of the
+    contracts that say so of themselves. `asked` names the tests whose outcome is wanted. Without
+    `unit_tests` dbt's own decide nothing either. `hidden` says that no value of a row may be told.
     """
     verdict = Verdict()
-    results = _read(target / "run_results.json")
-    manifest = _read(target / "manifest.json")
-    if results is None or manifest is None:
+    runs = [
+        (_read(folder / "run_results.json"), _read(folder / "manifest.json"))
+        for folder in (*before, target)
+    ]
+    whole = [(results, parsed) for results, parsed in runs if results and parsed]
+    if len(whole) < len(runs):
         verdict.incomplete.append("dbt's run record could not be read, so nothing was judged")
         return verdict
-    nodes = {**(manifest.get("nodes") or {}), **(manifest.get("unit_tests") or {})}
-    rows = results.get("results") or []
-    for row in rows:
-        _sort_result(verdict, row, nodes.get(str(row.get("unique_id", ""))) or {})
+    manifest = whole[-1][1]
+    units = manifest.get("unit_tests") or {}
+    nodes = {**(manifest.get("nodes") or {}), **(units if unit_tests else {})}
+    verdict.unit_tests_left_out = (
+        [] if unit_tests else sorted(_name(u, n) for u, n in units.items())
+    )
 
     def contracted(uid: str, node: Mapping[str, Any]) -> bool:
-        return _attached_to(node) in models or _name(uid, node) in expected
+        return _attached_to(node) in models or _name(uid, node) in {*expected, *models}
 
-    seen = {str(row.get("unique_id", "")) for row in rows}
+    idle = _reporting(verdict, nodes, report_only, contracted, reports)
+    idle |= set() if unit_tests else units.keys()
+    rows = [
+        row
+        for results, _ in whole
+        for row in results.get("results") or []
+        if row.get("unique_id") not in idle
+    ]
+    failed = [
+        uid
+        for row in rows
+        if _kind(uid := str(row.get("unique_id", "")), nodes.get(uid) or {}) in BUILT_TYPES
+        and row.get("status") != "success"
+    ]
+    for row in rows:
+        node = nodes.get(str(row.get("unique_id", ""))) or {}
+        _sort_result(verdict, row, node, failed, hidden)
+
+    seen = {str(row.get("unique_id", "")) for row in rows} | idle | _written_in(nodes, contracted)
     _unreached(verdict, nodes, seen, left_out, contracted)
     _undeclared(verdict, manifest, models, expected)
     verdict.incomplete += _changed(nodes, models, expected) + _replaced(manifest)
+    _asked(verdict, rows, nodes, asked)
     if not rows:
         verdict.incomplete.append("dbt's run record lists nothing built or tested")
-    flags = results.get("args") or {}
-    verdict.incomplete += [
-        f"dbt ran with --{flag}, so its tests judged {judged}"
-        for flag, judged in PARTIAL.items()
-        if flags.get(flag)
-    ]
-    ran, parsed = results.get("metadata") or {}, manifest.get("metadata") or {}
-    verdict.incomplete += _other_run(ran, parsed, build_id, project)
+    for results, parsed in whole:
+        verdict.incomplete += _other_run(results, parsed, build_id, project)
     return verdict
 
 
 def _other_run(
-    ran: Mapping[str, Any], parsed: Mapping[str, Any], build_id: str | None, project: str | None
+    results: Mapping[str, Any],
+    manifest: Mapping[str, Any],
+    build_id: str | None,
+    project: str | None,
 ) -> list[str]:
-    """Why the run record and the manifest are not both of one dbt run: this build's, and this
-    project's."""
-    found = []
+    """Why the run record and the manifest are not both of one whole dbt run: this build's, and
+    this project's."""
+    ran, parsed = results.get("metadata") or {}, manifest.get("metadata") or {}
+    flags = results.get("args") or {}
+    found = [
+        f"dbt ran with --{flag}, so its tests judged {judged}"
+        for flag, judged in PARTIAL.items()
+        if flags.get(flag)
+    ]
     if str(ran.get("invocation_id") or "") != str(parsed.get("invocation_id") or "?"):
         found.append("dbt's run record and its manifest come from different runs")
     if build_id is not None and (ran.get("env") or {}).get(BUILD_ID_ENV) != build_id:
@@ -370,17 +509,54 @@ def serving_log(builds: Path) -> list[dict[str, Any]]:
     return read_records(builds / SERVING_LOG)
 
 
-def lost(builds: Path) -> str | None:
-    """What to do when LATEST itself is gone and the build it named is still here. A log pulled to
-    another machine names builds this one never had, and there nothing is lost."""
-    log = serving_log(builds) if latest_id(builds) is None else []
-    last: str | None = log[-1]["to"] if log else None
-    if not last or not (builds / last / "manifest.json").is_file():
+def in_use(log: Iterable[Mapping[str, Any]]) -> str | None:
+    """The build that a serving log says LATEST names: that of its last move. A build that is held
+    or drafted while LATEST is gone is logged beside no build, and does not hide the one before."""
+    moved = [entry["to"] for entry in log if entry["action"] in MOVES]
+    return moved[-1] if moved else None
+
+
+def lost(builds: Path, *, alone: bool = False) -> str | None:
+    """What to do when LATEST is gone, though the log says that a build was in use: a new one would
+    be compared with nothing, and served. With `alone` that is told only where that build is here:
+    a draft is served by nobody unasked, and a project may keep the log elsewhere and no build."""
+    if latest_id(builds) is not None:
         return None
+    last = in_use(serving_log(builds))
+    if last is None:
+        if not (builds / PULLING).exists():
+            return None
+        return (
+            "the pull that was to bring the build in use did not finish, so a new build would be "
+            f"compared with nothing. Pull again, or delete {builds / PULLING} to do without"
+        )
     said = f"{builds / LATEST} is missing, and the serving log says it named {last}"
-    if not (builds / last / "warehouse.duckdb").is_file():
-        return f"{said}, whose warehouse is gone. Move {builds / last} elsewhere and build again"
-    return f"{said}. Put it back first: covenant rollback {last} --reason 'LATEST was lost'"
+    back = f"covenant rollback {last} --reason 'LATEST was lost'"
+    tables = ("warehouse.duckdb", "served.duckdb")
+    if (builds / last / "manifest.json").is_file() and any(
+        (builds / last / file).is_file() for file in tables
+    ):
+        return f"{said}. Put it back first: {back}"
+    if alone:
+        return None
+    return (
+        f"{said}, whose tables are not here, so a new build would be compared with nothing. Where "
+        f"a dataset keeps them: covenant pull, or covenant pull --build {last} and then {back}. "
+        "Where no copy is left: covenant build --draft WHY, and then covenant serve BUILD "
+        "--reason WHY once you have looked at it"
+    )
+
+
+def compared(moves: Iterable[Mapping[str, Any]], base: str) -> set[str]:
+    """`base`, and the builds that these moves of LATEST served once the guard had compared them
+    with it, by themselves or by way of another, or that the owner served by name."""
+    found = {base}
+    for entry in moves:
+        if entry["action"] not in MOVES:
+            continue
+        if entry["from"] in found or entry["action"] in ("rollback", "serve_draft"):
+            found.add(entry["to"])
+    return found
 
 
 def _entry(builds: Path, build_id: str, action: str, reason: str, to: str | None) -> dict[str, Any]:
@@ -391,6 +567,7 @@ def _entry(builds: Path, build_id: str, action: str, reason: str, to: str | None
     return {
         "at": datetime.now(UTC).isoformat(timespec="seconds"),
         "who": who(),
+        **run_url(),
         "action": action,
         "build_id": build_id,
         "from": latest_id(builds),
@@ -406,14 +583,17 @@ def serve(
     action: str = "serve",
     reason: str,
     tables: Mapping[str, Mapping[str, Sequence[str]]] | None = None,
+    without: Mapping[str, str] | None = None,
 ) -> None:
     """Point builds/LATEST at a build. The one place LATEST moves; the move is
     logged first, so no move is ever unrecorded. The caller has checked that the
-    build passed. `tables` is what tells each table again, by build, for a rollback."""
+    build passed. `tables` is what tells each table again, by build, for a rollback, and `without`
+    the tests that had not passed and that the owner did without, as each ended."""
     if not (builds / build_id / "manifest.json").is_file():
         raise ValueError(f"no build {build_id} that passed its tests")
     entry = _entry(builds, build_id, action, reason, build_id)
-    append_record(builds / SERVING_LOG, entry | ({"tables": tables} if tables else {}))
+    more = {k: v for k, v in (("tables", tables), ("without", without)) if v}
+    append_record(builds / SERVING_LOG, entry | more)
     atomic_write(builds / LATEST, build_id + "\n")
 
 
@@ -423,6 +603,41 @@ def hold(builds: Path, build_id: str, reason: str, *, differs: Collection[str] =
     entry = _entry(builds, build_id, "hold", reason, latest_id(builds))
     more = {"differs": sorted(differs)} if differs else {}
     append_record(builds / SERVING_LOG, entry | more)
+
+
+def draft(builds: Path, build_id: str, reason: str) -> None:
+    """Record a build that was made to be looked at first, next to the build in use then."""
+    append_record(
+        builds / SERVING_LOG, _entry(builds, build_id, "draft", reason, latest_id(builds))
+    )
+
+
+def adopt(builds: Path, build_id: str, reason: str) -> None:
+    """Record a release that was made before this log began (adopt.py)."""
+    append_record(
+        builds / SERVING_LOG, _entry(builds, build_id, "adopt", reason, latest_id(builds))
+    )
+
+
+def is_draft(builds: Path, build_id: str) -> dict[str, Any] | None:
+    """The log's entry of a draft that nobody has ever served, nor any later build of the same
+    inputs been judged by the guard."""
+    log = serving_log(builds)
+    if any(entry["to"] == build_id for entry in log):
+        return None
+    said = [e for e in log if e["build_id"] == build_id and e["action"] != "repeat"]
+    return said[-1] if said and said[-1]["action"] == "draft" else None
+
+
+def waiting(builds: Path) -> list[str]:
+    """The drafts and the held builds since LATEST last moved, which the owner may yet serve."""
+    found: dict[str, None] = {}
+    for entry in reversed(serving_log(builds)):
+        if entry["action"] in MOVES:
+            break
+        if entry["action"] in ("draft", "hold"):
+            found[entry["build_id"]] = None
+    return [*found]
 
 
 def differed(builds: Path, build_id: str) -> str | None:
@@ -444,6 +659,24 @@ def repeated(builds: Path, build_id: str) -> None:
         append_record(builds / SERVING_LOG, entry)
 
 
+def earlier(builds: Path) -> list[str]:
+    """The builds that were in use before the present one took over, the one that was so last
+    first, without those that the owner took back and has not served again."""
+    log, current = serving_log(builds), latest_id(builds)
+    took_over = [n for n, e in enumerate(log) if e["to"] == current and e["from"] != current]
+    back = [entry for entry, took_back in _decisions(log) if took_back]
+    # In the order of the last move to each.
+    found: dict[str, None] = {}
+    for entry in log[: took_over[-1] + 1] if took_over else log:
+        if any(entry is one for one in back):
+            found.pop(entry["from"], None)
+        if entry["action"] in (*MOVES, "adopt"):
+            named = entry["build_id"] if entry["action"] == "adopt" else entry["to"]
+            found.pop(named, None)
+            found[named] = None
+    return [build_id for build_id in reversed(found) if build_id != current]
+
+
 def replaced_by(builds: Path, build_id: str) -> str | None:
     """The build LATEST named before it last moved to `build_id`."""
     for entry in reversed(serving_log(builds)):
@@ -461,7 +694,10 @@ def _decisions(log: list[dict[str, Any]]) -> list[tuple[dict[str, Any], bool]]:
     found = []
     for n, entry in enumerate(log):
         before, after = entry["from"], entry["to"]
-        if entry["action"] in ("hold", "repeat"):
+        if entry["action"] == "adopt":  # it was in use, before this log began
+            first.setdefault(entry["build_id"], n)
+            continue
+        if entry["action"] in NOTES:
             held.add(entry["build_id"])
             continue
         newer = after in held if after not in first else first[after] > first.get(before, n)
@@ -623,32 +859,58 @@ def _lost(change: Mapping[str, Any]) -> int:
     return int(change["rows"]["old"] - (change["rows"]["new"] or 0))
 
 
+# What each served table's contract allows it to lose and to change (contracts.Allowance).
+Allowed = Mapping[str, Mapping[str, Allowance]]
+
+
 def _moved(
-    changes: Mapping[str, Any], limit: float, served: Collection[str]
+    changes: Mapping[str, Any], limit: float, served: Allowed
 ) -> Iterator[tuple[str, str | None]]:
     """Each served table where more than `limit` of the rows it had are gone, or hold other values,
-    in plain words, with what explains it. Nothing explains a row that is gone. `served` names the
-    tables served now: one whose contract was removed is not a shrink, since the contract-version
-    check judges that."""
+    in plain words, with what explains it. Only its contract excuses a row that is gone, and
+    nothing a table that lost all of them. `served` names the tables served now: one whose contract
+    was removed is not a shrink, since the contract-version check judges that."""
     for table, change in changes["tables"].items():
         before, past = change["rows"]["old"], change.get("past") or {}
         if table not in served or not before:
             continue
-        why = "its rows are pooled" if past.get("pooled") else None
-        if by := change.get("by"):
-            why = f"{', '.join(by)} changed how it is made"
-        found = (("lost", _lost(change), None), ("changed", past.get("changed", 0), why))
-        for what, n, explained in found:
-            if n > limit * before:
-                yield f"{table} {what} {n:,} of {before:,} rows ({n / before:.1%})", explained
+        may_lose = served[table].get("mayLose") if change["rows"]["new"] else None
+        found = (
+            ("lost", _lost(change), None, may_lose),
+            ("changed", past.get("changed", 0), _why(change), served[table].get("mayChange")),
+        )
+        for what, n, explained, own in found:
+            if n <= limit * before and not own:
+                continue
+            said = f"{table} {what} {n:,} of {before:,} rows ({n / before:.1%})"
+            yield from _judged(said, n, before, limit, explained, own)
 
 
-def shrunk(changes: Mapping[str, Any], limit: float, served: Collection[str]) -> list[str]:
+def _why(change: Mapping[str, Any]) -> str | None:
+    """What explains other values in a table."""
+    if by := change.get("by"):
+        return f"{', '.join(by)} changed how it is made"
+    return "its rows are pooled" if (change.get("past") or {}).get("pooled") else None
+
+
+def _judged(
+    said: str, n: int, before: int, limit: float, explained: str | None, own: Allowance | None
+) -> Iterator[tuple[str, str | None]]:
+    """One such number, by the limit for all tables or by the one that its contract gives."""
+    if own is None:
+        yield said, explained
+    elif not own.covers(n, before):
+        yield f"{said}, where its contract allows {own}", explained
+    elif n > limit * before:
+        yield said, f"its contract allows {own}: {own.reason}"
+
+
+def shrunk(changes: Mapping[str, Any], limit: float, served: Allowed) -> list[str]:
     """What holds a build: too many earlier rows gone, or changed and nothing explains it."""
     return [said for said, why in _moved(changes, limit, served) if why is None]
 
 
-def let_through(changes: Mapping[str, Any], limit: float, served: Collection[str]) -> list[str]:
+def let_through(changes: Mapping[str, Any], limit: float, served: Allowed) -> list[str]:
     """What would hold a build if nothing explained it, each with what does."""
     return [f"{said}: {why}" for said, why in _moved(changes, limit, served) if why]
 
@@ -683,8 +945,8 @@ def describe(changes: Mapping[str, Any]) -> list[str]:
             + ("" if columns == "none" else f", columns: {columns}")
         )
         if past := change.get("past"):
-            gone, changed = f"{past['gone']:,} gone", f"{past['changed']:,} changed"
-            lines.append(f"  of the rows it had: {gone}, {changed}")
+            counts = [f"{past[n]:,} {n}" for n in ("gone", "changed", "ended") if n in past]
+            lines.append(f"  of the rows it had: {', '.join(counts)}")
         if apart := change.get("expected"):
             lines.append(f"  not counted, as its contract expects it: {', '.join(apart)}")
         if by := change.get("by"):

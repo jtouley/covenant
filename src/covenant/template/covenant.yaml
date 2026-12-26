@@ -18,3 +18,7 @@ enum_severity: warning
 tests_per: rule
 build:
   served_layers: [marts]
+# What `covenant lint sql` finds is an error, or a warning up to a day: {warn_until: 2026-12-31}. Only
+# `by_hand` may stay a warning, for a contract can't say everything yet that such a model does.
+sql:
+  levels: {repeated_query: error, repeated_rule: error, stacked: error, by_hand: warn, form: error, sqlfluff: error}

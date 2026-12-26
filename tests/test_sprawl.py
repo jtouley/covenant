@@ -96,12 +96,39 @@ def test_dead_fixtures_are_read_from_what_pytest_says(scratch, monkeypatch):
 def test_a_second_dead_line_of_one_file_does_not_hide_behind_the_first(scratch, monkeypatch):
     line = "tests/test_a.py:{n}: unreachable code after 'raise' (100% confidence)\n"
     other = "tests/test_a.py:12: unused variable 'v' (60% confidence)\n"
-    scratch("pyproject.toml", FAST_ONLY + 'dead_code_kinds = ["function", "unreachable"]\n')
+    kinds = 'dead_code_kinds = ["function", "unreachable"]\n'
+    scratch("pyproject.toml", FAST_ONLY + kinds + '[tool.vulture]\npaths = ["tests"]\n')
     said(monkeypatch, line.format(n=4) + line.format(n=9) + other, 3)
     assert sprawl._dead_code(sprawl.Tree(scratch.root)) == {
         "tests/test_a.py: unreachable code after 'raise'",
         "tests/test_a.py: unreachable code after 'raise' #2",
     }
+
+
+@pytest.mark.parametrize(
+    ("settings", "said"),
+    [
+        ('dead_code_kinds = ["function"]\n', r"Add \[tool.vulture\] with paths"),
+        (
+            'dead_code_kinds = ["functions"]\n[tool.vulture]\npaths = ["tests"]\n',
+            "vulture finds no functions, so nothing would count; the kinds are attribute",
+        ),
+    ],
+)
+def test_dead_code_that_would_find_nothing_is_refused(scratch, settings, said):
+    scratch("pyproject.toml", FAST_ONLY + settings)
+    with pytest.raises(ValueError, match=said):
+        sprawl._dead_code(sprawl.Tree(scratch.root))
+
+
+def test_a_missing_jscpd_file_is_named_with_what_to_do(scratch, capsys):
+    (scratch.root / ".jscpd.json").unlink(missing_ok=True)
+    for run in (copies.run, lambda root: copies.update(root, accept_new=True)):
+        with pytest.raises(ValueError, match=r"no \.jscpd\.json, which says .* Write one"):
+            run(scratch.root)
+    scratch(".jscpd.json", "{}")
+    assert copies.run(scratch.root) == 1
+    assert "no .jscpd-baseline.json: `covenant lint --accept-new copies`" in capsys.readouterr().out
 
 
 def test_a_fix_shrinks_the_baseline_and_only_accept_new_grows_it(scratch, capsys):

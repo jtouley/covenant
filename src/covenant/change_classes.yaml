@@ -19,6 +19,7 @@
 # `metadata` does; every other class needs a new build. So what a version tells a reader is: patch, the same tables;
 # minor, build again; major, something they could rely on is gone, and what reads it may need a change too.
 # tests/test_changes.py builds a synthetic change for every rule and class and checks it is classified as declared here.
+# covenant.yaml's metadata_properties names customProperties of the project's own that count as metadata.
 # A project may keep its own copy at contracts/_change_classes.yaml; without one, this file holds.
 version: 1
 default: schema
@@ -27,16 +28,18 @@ classes:
     bumps: [patch]
     compatible: true
     description: >-
-      Words for people: names, descriptions, examples, a rule's description, dimension or business impact. The
+      Words for people: names, descriptions, examples, links, a rule's description, dimension or business impact. The
       stored rows, every generated model and test, and every number read from them are unchanged.
   - name: rules
     bumps: [minor, major]
     compatible: false
     description: >-
       What is computed or checked from the same raw rows: quality rules (query, metric, threshold, severity) and
-      how a model derives its rows and columns (layer, source, filter, grain, latest, asofJoin, derivedOutput, from,
-      expression), and which columns the release gate expects to change (expectedToChange). The raw layer is
-      unchanged, but the models and tests are not, so it needs a new build.
+      how a model derives its rows and columns (layer, source, filter, matching, keep, elements, grain, latest, history, incremental, asofJoin, joins, derivedOutput, from,
+      expression, measure, previous, next, mapped, default), which columns the release gate expects to change (expectedToChange), which part of a key may be
+      empty, why a promise only warns, whether a table only reports, and which model a table is a copy of. The raw
+      layer is unchanged, but the
+      models and tests are not, so it needs a new build.
   - name: terms
     bumps: [minor, major]
     compatible: false
@@ -55,7 +58,8 @@ classes:
     compatible: false
     description: >-
       What a reader of the table relied on is gone: a table or column taken out or renamed, another type, a column
-      that is no longer required, a key or a uniqueness dropped.
+      that is no longer required, a key or a uniqueness dropped or softened to a warning, a table that only reports
+      from now on, another dbt model.
 rules:
   - class: breaking
     change: removed
@@ -73,6 +77,21 @@ rules:
       - "schema[*].physicalName"
       - "**properties[*].physicalType"
       - "**properties[*].logicalType"
+  # No reader can rely on a table whose rules hold no build back.
+  - class: breaking
+    change: added
+    paths:
+      - "**customProperties[reportOnly].**"
+  - class: breaking
+    paths:
+      - "**customProperties[dbtModel].**"
+  # A promise that only warns is one that no reader can rely on: as good as taken out.
+  - class: breaking
+    change: added
+    paths:
+      - "**customProperties[promises].value.required.severity"
+      - "**customProperties[promises].value.unique.severity"
+      - "**customProperties[promises].value.primaryKey.severity"
   - class: metadata
     paths:
       - "name"
@@ -85,27 +104,47 @@ rules:
       - "schema[*].properties[*].description"
       - "schema[*].properties[*].examples"
       - "schema[*].properties[*].businessName"
+      - "**customProperties[mayLose].**"
+      - "**customProperties[mayChange].**"
+      - "**customProperties[keepNoCopy].**"
       - "**.enum[*].label"
       - "**.enum[*].description"
       - "**.customProperties[*].description"
       - "**.quality[*].description"
       - "**.quality[*].dimension"
       - "**.quality[*].businessImpact"
+      - "**.authoritativeDefinitions[*].**"
   - class: rules
     paths:
       - "**.quality[*].**"
       - "**customProperties[layer].**"
       - "**customProperties[source].**"
       - "**customProperties[filter].**"
+      - "**customProperties[keep].**"
       - "**customProperties[grain].**"
       - "**customProperties[latest].**"
+      - "**customProperties[matching].**"
+      - "**customProperties[elements].**"
+      - "**customProperties[history].**"
+      - "**customProperties[incremental].**"
       - "**customProperties[latestBy].**"
       - "**customProperties[asofJoin].**"
+      - "**customProperties[joins].**"
       - "**customProperties[derivedOutput].**"
       - "schema[*].properties[*].customProperties[from].**"
       - "schema[*].properties[*].customProperties[via].**"
       - "schema[*].properties[*].customProperties[expression].**"
+      - "schema[*].properties[*].customProperties[measure].**"
+      - "schema[*].properties[*].customProperties[previous].**"
+      - "schema[*].properties[*].customProperties[next].**"
+      - "schema[*].properties[*].customProperties[mapped].**"
+      - "schema[*].properties[*].customProperties[default].**"
       - "schema[*].properties[*].customProperties[expectedToChange].**"
+      - "schema[*].properties[*].customProperties[keyMayBeEmpty].**"
+      - "schema[*].properties[*].customProperties[notInModel].**"
+      - "**customProperties[promises].**"
+      - "**customProperties[reportOnly].**"
+      - "**customProperties[exportOf].**"
   - class: terms
     paths:
       - "**customProperties[catalogSource].**"

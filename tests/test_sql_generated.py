@@ -1,0 +1,276 @@
+"""Every kind of model that covenant writes passes its own `sql` gate."""
+
+import pytest
+import yaml
+from conftest import columns, custom
+from incremental_shop import ANSWERS, HISTORY, KEY, SALES, contract, furnish
+from models import CUPS, table
+
+from covenant.generate import is_generated
+from covenant.lint import sql as gate
+from covenant.project import SQL_KINDS
+
+VIEWS = """
+models:
+  stg_open_orders:
+    table: papers
+    description: Papers still open, by their latest row.
+    columns:
+      - {name: id, from: paper}
+      - {name: status, default: placed}
+      - {name: gone, default: false}
+      - {name: seen, default: {var: first_day}}
+    drop: [amount, day]
+    not_null: [seen]
+    match_vars: {day: day}
+    latest: {key: [paper], order: ["seen desc nulls last", status]}
+    retracted: gone
+    materialized: table
+    materialized_why: two models read it
+"""
+DERIVED = {"reason": "sums over many orders", "reviewed": "2026-01-01", "minimumRows": 10}
+REASON = "a step that no contract can say"
+BY_HAND = {
+    **dict.fromkeys(["int_inputs", "int_scored", "int_seen"], "parsing"),
+    "int_graded": "package",
+}
+STRICT = {
+    "levels": dict.fromkeys(SQL_KINDS, "error"),
+    "exceptions": [
+        {"kind": "by_hand", "model": name, "what": what, "reason": REASON}
+        for name, what in BY_HAND.items()
+    ],
+}
+STRICT_ALONE = {"levels": STRICT["levels"]}
+FILE = [("catalogSource", ANSWERS), ("member", "file")]
+PAPERS = ["paper VARCHAR*", "seen TIMESTAMP*", "day DATE", "status VARCHAR!", "gone BOOLEAN"]
+PAPERS.append("amount DECIMAL(18, 2)")
+LINES = ["line VARCHAR*", "at TIMESTAMP!", "wide VARCHAR"]
+
+
+def field(d: dict, column: str, name: str, value: object) -> None:
+    custom(columns(d)[column], name, value)
+
+
+def with_customs(text: str, **given: dict[str, object]) -> str:
+    """A contract with customProperties at its columns."""
+    d = yaml.safe_load(text)
+    for column, customs in given.items():
+        for name, value in customs.items():
+            field(d, column, name, value)
+    return yaml.safe_dump(d, sort_keys=False)
+
+
+def as_in_the_file(d: dict) -> None:
+    """Take out what reads a publisher's text."""
+    for column in columns(d).values():
+        column.pop("customProperties", None)
+
+
+def every_kind(shop):
+    """The incremental tables and histories of incremental_shop, and what else a contract asks."""
+    furnish(shop)
+    models = "contracts/models"
+    said = {"views": "views.yml", "handwritten": "allow", "sql": STRICT}
+    shop.edit("covenant.yaml", lambda c: c.update(said))
+    shop.write("contracts/papers.odcs.yaml", contract("papers", PAPERS, *FILE, layer=""))
+    lines = contract("lines", LINES, *FILE, ("latestBy", "at"), layer="")
+    shop.write("contracts/lines.odcs.yaml", lines)
+    shop.write("views.yml", VIEWS)
+    # A history of every load, read in full.
+    full = ("history", {"from": "snapshots"})
+    history = contract("int_full_history", HISTORY, ("source", "stg_orders"), full)
+    shop.write(f"{models}/int_full_history.odcs.yaml", history)
+    link = {"relationships": [{"to": "int_scored.order_id"}]}
+    shop.edit(f"{models}/int_orders.odcs.yaml", lambda d: columns(d)["order_id"].update(link))
+    # The columns of another model, by a key, by two keys and by the first day after.
+    fees = contract("fees", ["status VARCHAR*", "day DATE*", "fee DECIMAL(18, 2)"], *FILE, layer="")
+    shop.write("contracts/fees.odcs.yaml", fees)
+    asof = {"model": "stg_fees", "equal": ["status"], "after": "ordered_on", "key": "day"}
+    joined = contract(
+        "int_joined",
+        [KEY, "sum DECIMAL(18, 2)", "next DECIMAL(18, 2)", "state VARCHAR"],
+        ("source", "int_orders"),
+        ("asofJoin", asof),
+        ("filter", "src.amount > 0"),
+    )
+    shop.write(
+        f"{models}/int_joined.odcs.yaml",
+        with_customs(
+            joined,
+            sum={"from": "int_scored.score"},
+            next={"from": "stg_fees.fee"},
+            state={"expression": "case when src.status = 'cancelled' then 'gone' else 'open' end"},
+        ),
+    )
+    shop.edit(SALES, lambda d: custom(d, "derivedOutput", DERIVED))
+    return shop
+
+
+def test_every_model_that_covenant_writes_passes_the_gate(shop, capsys) -> None:
+    every_kind(shop).sync()
+    written = {p.stem for p in shop.project.models_dir.rglob("*.sql") if is_generated(p)}
+    assert {"stg_papers", "stg_lines", "int_full_history", "stg_open_orders"} <= written
+    assert {"int_seen_history__loads", "int_order_history__changes", "int_joined"} <= written
+    code = gate.run(shop.root)
+    assert (capsys.readouterr().out, code) == ("", 0)
+
+
+@pytest.mark.parametrize("cast", [True, False])
+def test_so_do_those_over_files_that_carry_types(shop, capsys, cast) -> None:
+    raw = {"read": "typed", "macro": "lake_rows", "cast": cast}
+    shop.edit("covenant.yaml", lambda c: (c["raw"].update(raw), c.update(sql=STRICT_ALONE)))
+    macro = "{% macro lake_rows(name) %}\nread_parquet('{{ name }}/*.parquet')\n{% endmacro %}\n"
+    shop.write("transform/macros/lake_rows.sql", macro)
+    shop.edit("contracts/orders.odcs.yaml", as_in_the_file)
+    kinds = ["number BIGINT", "at_hour TIME", "text VARCHAR"]
+    shop.write("contracts/papers.odcs.yaml", contract("papers", [*PAPERS, *kinds], layer=""))
+    lines = contract("lines", LINES, ("latestBy", "at"), layer="")
+    shop.write("contracts/lines.odcs.yaml", lines).sync()
+    code = gate.run(shop.root)
+    assert (capsys.readouterr().out, code) == ("", 0)
+
+
+def test_what_every_word_writes_passes_the_sql_gate(cups, capsys) -> None:
+    money = "DECIMAL(9, 2)"
+    one = {"cup": "INTEGER!"}
+
+    def made(name, fields, **customs):
+        table(cups, f"int_{name}", fields, **({"source": "int_cups"} | customs))
+
+    cups.edit("covenant.yaml", lambda d: d.update(sql_functions=["map"]))
+    figures = {
+        "rows": ("BIGINT", {"measure": {"count": "rows"}}),
+        "paid": ("BIGINT", {"measure": {"count": "price"}}),
+        "grades": ("BIGINT", {"measure": {"count_distinct": "grade"}}),
+        "total": (money, {"measure": {"sum": "price", "where": ["is_hot", "not is_big"]}}),
+        "mean": (money, {"measure": {"average": "price"}}),
+        "middle": (money, {"measure": {"median": "price"}}),
+        "high": ("DOUBLE", {"measure": {"quantile": "price", "at": 0.9}, "default": 0.0}),
+        "newest": ("VARCHAR", {"measure": {"last": "grade", "by": ["day", "cup"]}}),
+        "oldest": ("VARCHAR", {"measure": {"first": "grade", "by": ["day"]}}),
+        "hot": ("BOOLEAN", {"measure": {"any": "is_hot"}}),
+        "all_hot": ("BOOLEAN", {"measure": {"every": "is_hot"}}),
+        "least": (money, {"measure": {"min": "price"}}),
+        "most": (money, {"measure": {"max": "price"}}),
+    }
+    made("figures", {"shop": "VARCHAR!", **figures}, grain=["shop"])
+    along = {"column": "price", "per": ["shop"], "by": ["day", "cup"]}
+    made(
+        "along",
+        {
+            **one,
+            "before": (money, {"previous": along}),
+            "then": (money, {"next": along | {"steps": 2}}),
+            "over": (money, {"next": {"column": "price", "by": ["cup"]}}),
+        },
+    )
+    marks = {"good": "g", "bad": "b", "best": "g"}
+    made(
+        "mapped",
+        {
+            **one,
+            "strict": ("VARCHAR", {"sourceField": "grade", "mapped": {"map": marks}}),
+            "loose": (
+                "VARCHAR",
+                {"sourceField": "grade", "mapped": {"map": marks, "otherwise": "x"}},
+            ),
+            "empty": (
+                "VARCHAR",
+                {"sourceField": "grade", "mapped": {"map": marks, "otherwise": None}},
+            ),
+            "partly": (
+                "VARCHAR",
+                {"sourceField": "grade", "mapped": {"map": marks | {"bad": None}}},
+            ),
+            "said": ("VARCHAR", {"expression": "concat(partly, '!')"}),
+            "pairs": ("MAP(VARCHAR, DOUBLE)", {"expression": "map([grade], [price])"}),
+            "usual": ("VARCHAR", {"sourceField": "grade", "default": [{"column": "shop"}, "none"]}),
+        },
+    )
+    made(
+        "notes",
+        {**one, "place": "INTEGER!", "note": "VARCHAR"},
+        elements={"of": "notes", "element": "note", "position": "place"},
+    )
+    note = ("VARCHAR", {"to": "int_words.note"})
+    rows = ("BIGINT", {"from": "int_words.rows", "via": "note"})
+    made("words", {"note": "VARCHAR!", "rows": ("BIGINT", {"measure": {"count": "rows"}})},
+         source="int_notes", grain=["note"])  # fmt: skip
+    listed = {"of": "notes", "element": "note", "position": "place"}
+    made("read", {**one, "place": "INTEGER!", "note": note, "rows": rows}, elements=listed)
+    order = [
+        {"column": "grade", "ranking": ["best", "good"]},
+        "day desc",
+        "price desc nulls last",
+        "cup",
+    ]
+    made("first", {"shop": "VARCHAR!", "cup": "INTEGER"}, latest={"key": ["shop"], "order": order})
+    made("opened", {"shop": "VARCHAR!"}, grain=["shop"])
+    dear = ("BOOLEAN", {"expression": "price > 4"})
+    first = "row_number() over (partition by shop order by price desc, cup asc) <= 2"
+    made("dear", {**one, "is_dear": dear, "is_hot": "BOOLEAN"}, keep=["is_dear", "not is_hot"])
+    made("two", {**one, "is_first": ("BOOLEAN", {"expression": first})}, keep=["is_first"])
+    any_hot = ("BOOLEAN", {"measure": {"any": "is_hot"}})
+    made("hot", {"shop": "VARCHAR!", "is_hot": any_hot}, grain=["shop"], keep=["is_hot"])
+    on = {"model": "int_opened", "on": {"shop": "shop"}}
+    made(
+        "kept",
+        {**one, "is_open": ("BOOLEAN", {"matching": on})},
+        matching=[on | {"rows": "keep"}],
+        filter="price > 1",
+    )
+    made("dropped", one, matching=[on | {"rows": "drop"}])
+    made(
+        "both",
+        {**one, "price": money, "mark": "VARCHAR"},
+        source=[
+            {"model": "int_cups", "values": {"mark": "own"}},
+            {"model": "int_along", "columns": {"price": "before"}, "values": {"mark": None}},
+            {
+                "model": "int_cups",
+                "values": {"mark": {"expression": "grade || '!'"}},
+                "filter": "price > 3 or is_big",
+                "matching": [on | {"rows": "drop"}],
+            },
+        ],
+    )
+    styles = {"scope": "VARCHAR!", "shop": "VARCHAR!", "body": "BIGINT"}
+    made("styles", styles, source=[
+        {"model": "int_figures", "columns": {"body": "rows"}, "values": {"scope": "shop"}},
+        {"model": "int_figures", "columns": {"body": "paid"}, "values": {"scope": "all"}},
+    ])  # fmt: skip
+    of_shop = {"model": "int_styles", "on": {"scope": {"value": "shop"}, "shop": "shop"}}
+    of_grade = {"model": "int_styles", "on": {"scope": {"value": "all"}, "shop": "grade"}}
+    body = ("BIGINT", {"from": "of_shop.body", "default": [{"from": "of_grade.body"}, 0]})
+    made("styled", {**one, "body": body}, joins={"of_shop": of_shop, "of_grade": of_grade})
+    made("set", {**one, "grade": ("VARCHAR", {"default": "$usual"})}, filter="day <= $as_of")
+    word = {"expression": "tidy_name(grade || shop) || $usual"}
+    words = {"expression": "tidy_name(concat(tidy_name(grade), $usual))"}
+    ruled = {**one, "word": ("VARCHAR", word), "words": ("VARCHAR", words)}
+    made("ruled", ruled, filter="tidy_name(shop) = 'a'")
+    text = "trim(lower({{ text }}), {{ in_quotes(var('trimmed')) }})"
+    macro = f"{{% macro tidy(text) %}}{text}{{% endmacro %}}"
+    quotes = """{% macro in_quotes(text) %}'{{ text | replace("'", "''") }}'{% endmacro %}"""
+    cups.write("transform/macros/tidy.sql", f"{macro}\n\n{quotes}\n")
+    tidy = {"arguments": ["VARCHAR"], "returns": "VARCHAR", "macro": "tidy"}
+    tidy |= {"variables": ["trimmed"], "description": "A name as names are compared"}
+    given = {"kind": "by_hand", "model": "int_cups", "what": "parsing", "reason": REASON}
+    cups.edit(
+        "covenant.yaml",
+        lambda d: d.update(
+            sql={"levels": STRICT["levels"], "exceptions": [given]},
+            rules={"tidy_name": tidy},
+            settings={"as_of": {"type": "DATE"}, "usual": {"type": "VARCHAR", "var": "x.usual"}},
+        ),
+    )
+    rows = ",\n".join(
+        f"    cast(order_id as {kind.rstrip('!*').lower()}) as {n}" for n, kind in CUPS.items()
+    )
+    cups.write(
+        "transform/models/intermediate/int_cups.sql",
+        f"select\n{rows}\nfrom {{{{ ref('stg_orders') }}}}\n",
+    )
+    cups.sync()
+    status = gate.run(cups.root)
+    assert status == 0, capsys.readouterr().out

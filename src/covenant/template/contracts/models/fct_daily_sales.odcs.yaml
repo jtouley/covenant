@@ -41,11 +41,11 @@ schema:
     description: Orders that stand.
     logicalTypeOptions: {minimum: 1}
     customProperties:
-    - {property: expression, value: count(*)}
+    - {property: measure, value: {count: rows}}
   - name: sales
     physicalType: DECIMAL(38, 2)
     logicalType: number
     required: true
     description: What they paid, in dollars.
     customProperties:
-    - {property: expression, value: sum(amount)}
+    - {property: measure, value: {sum: amount}}

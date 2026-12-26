@@ -16,16 +16,22 @@ import math
 import re
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from functools import cache, partial
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import duckdb
 
-from covenant.contracts import Column, Table, Tables, pooled
+from covenant import joined, stacked, words
+from covenant.column_types import holds_every
+from covenant.contracts import Column, ContractError, Table, Tables, model_named, pooled
 from covenant.quality import TABLE, own_checks
+from covenant.settings import typed
+from covenant.sqlorder import ROWS, open_orders, open_parts, open_rule
 from covenant.sqltext import quote
+from covenant.staging import META
 
-META = {"_snapshot_id": "VARCHAR", "_raw_sha256": "VARCHAR", "_period": "VARCHAR"}
-ROWS = "contract_rows"
+if TYPE_CHECKING:
+    from covenant.rules import Rules
+
 # DuckDB's names. None reads a file, a URL, a setting, a variable or the catalog.
 FUNCTIONS = frozenset(
     # aggregates and windows
@@ -42,7 +48,7 @@ FUNCTIONS = frozenset(
     "abs ceil floor round trunc sqrt exp ln log2 log10 sign greatest least coalesce "
     "nullif isnan isinf isfinite pow power "
     # text
-    "lower upper trim ltrim rtrim length substring replace concat left right "
+    "lower upper trim ltrim rtrim length substring substr replace concat left right "
     "split_part strpos lpad starts_with ends_with contains regexp_matches "
     "regexp_full_match regexp_extract regexp_replace "
     # dates and times
@@ -56,6 +62,11 @@ FUNCTIONS = frozenset(
 # In a model these would give another table from the same rows on another day, or in
 # another row order. A quality rule may still ask how old the data is.
 UNSTABLE = frozenset("current_date any_value first last arg_max arg_min mode".split())
+_SAID = (
+    ": say {measure: {%s: <column>, by: [<columns>]}}, with where: [has <column>] for the one that "
+    "is not empty. covenant lint --fix contracts writes it"
+)
+_LAST = dict.fromkeys(("arg_max", "last"), "last") | dict.fromkeys(("arg_min", "first"), "first")
 # The ways to ask whether a value is one of a few, and what leaves two values as far apart as they
 # were: a key inside one of these still names its row.
 EQUALS = frozenset(
@@ -121,7 +132,7 @@ def _function_refusal(node: dict[str, Any], allowed: frozenset[str]) -> str | No
     if elsewhere or name not in allowed:
         return (
             f"{name} is not on the list of allowed functions; add one that only computes under "
-            "sql_functions in covenant.yaml"
+            "sql_functions in covenant.yaml, and a macro of the project under rules"
         )
     return None
 
@@ -135,6 +146,11 @@ def _refusal(node: dict[str, Any], names: frozenset[str], allowed: frozenset[str
         return "it reads a table function"
     if kind.endswith("_NODE") and kind not in NODES:
         return f"{kind} is not allowed"
+    if group == "PARAMETER":
+        return (
+            "a quality rule names no setting: compare with it in the expression of a true or "
+            "false column, and have the rule judge that column"
+        )
     if isinstance(group, str) and group not in CLASSES:
         return f"{group} is not allowed"
     if node.get("sample") is not None:
@@ -168,14 +184,17 @@ def _is_decimal(value: dict[str, Any]) -> bool:
 
 class _Sandbox:
     """Empty tables of declared columns, on a connection that reaches nothing else. `taken` are the
-    names that are a table's wherever they stand, as `from orders` is in a rule."""
+    names that are a table's wherever they stand, as `from orders` is in a rule, and `grouped` the
+    columns by which the rows of an expression come in groups."""
 
     def __init__(
         self,
         tables: Mapping[str, Mapping[str, str]],
         allowed: frozenset[str],
         taken: frozenset[str] = frozenset(),
+        grouped: Collection[str] = (),
     ) -> None:
+        self.by = f" group by {', '.join(map(quote, grouped))}" if grouped else ""
         self.names, self.allowed = frozenset(name.lower() for name in tables), allowed
         self.taken = self.names | taken
         self.connection = _database().cursor()
@@ -210,7 +229,7 @@ class _Sandbox:
                 "without them"
             )
 
-    def expression(self, text: str, grouped: Iterable[str] = ()) -> None:
+    def expression(self, text: str) -> None:
         # Alone, so it cannot close the brackets the generator writes round it; and in
         # brackets, so a comment cannot swallow what follows.
         alone = _tree(self.connection, f"select {text}")
@@ -218,22 +237,68 @@ class _Sandbox:
             raise ContractSqlRefused("it is not one expression")
         sql = f"select ({text}) from {ROWS} as src"
         for node, _ in _nodes(self.check(sql), self.names):
-            name = str(node.get("function_name", "")).lower()
-            column = [part.lower() for part in node.get("column_names") or []]
-            if len(column) == 1 and column[0] in CLOCK:
-                name = column[0]
-            if name in UNSTABLE | CLOCK:
-                raise ContractSqlRefused(f"{name} can differ between two builds")
-        by = f" group by {', '.join(map(quote, grouped))}" if grouped else ""
+            _refuse_what_differs(node)
         try:
             self.run(sql)
         except ContractSqlRefused:
-            if not by:
+            if not self.by:
                 raise
-            self.run(sql + by)
-        self._rounds_exactly(sql, by)
+            self.run(sql + self.by)
+        self._rounds_exactly(sql)
 
-    def _rounds_exactly(self, sql: str, by: str) -> None:
+    def expanded(self, text: str, rules: "Rules") -> str:
+        """The expression with the text of each rule it calls, once what it gives them fits."""
+        for call in rules.every_call(text):
+            hidden = rules.parameters(call.name)
+            for given, asked in zip(call.arguments, rules.named[call.name].arguments, strict=True):
+                held = self._holds(rules.expanded(given))
+                if held is None:
+                    raise ContractSqlRefused(
+                        f"{call.name} takes a {asked}, and the type of {given} can't be told "
+                        f"there; write cast({given} as {asked})"
+                    )
+                if held != '"NULL"' and not holds_every(held, asked):
+                    raise ContractSqlRefused(f"{call.name} takes a {asked}, and {given} is {held}")
+                if caught := sorted(
+                    hidden & _bare_names(_tree(self.connection, f"select {given}"))
+                ):
+                    raise ContractSqlRefused(
+                        f"{call.name} calls a value of its own {caught[0]}, so {given} would be "
+                        f"read as that; write src.{caught[0]}"
+                    )
+        return rules.expanded(text)
+
+    def _holds(self, text: str) -> str | None:
+        """The type of a value that a rule is given."""
+        sql = f"select {text} from {ROWS} as src"
+        (value,) = _tree(self.connection, sql)["select_list"]
+        if held := self._type(value, sql):
+            return held
+        if value["class"] != "CAST":
+            return None
+        ((nothing,),) = ([part] for part in _tree(self.connection, "select null")["select_list"])
+        return self._type({**value, "child": nothing}, sql)
+
+    def of_a_row(self, text: str) -> None:
+        """An expression that gives a value for each row, so no figure of several."""
+        self.expression(text)
+        with_rows = f"select ({text}), src.* from {ROWS} as src"
+        self._asked(with_rows, "it is a figure of several rows; roll them up in a model before")
+
+    def condition(self, text: str) -> None:
+        self.expression(text)
+        where = f"select 1 from {ROWS} as src where ({text})"
+        self._asked(
+            where, "it asks for a figure, or for other rows; work that out in a model before"
+        )
+
+    def _asked(self, sql: str, why: str) -> None:
+        try:
+            self.run(sql)
+        except ContractSqlRefused as exc:
+            raise ContractSqlRefused(f"{why} ({exc})") from exc
+
+    def _rounds_exactly(self, sql: str) -> None:
         """Refuse a DOUBLE rounded to decimals: it can't hold most halves, so which way one goes
         depends on DuckDB's version (macros/round.sql). So is what may be one: a value whose type
         can't be told, unless it is cast to a decimal there and then."""
@@ -244,7 +309,7 @@ class _Sandbox:
             if not places or _whole(places[0]) or _is_decimal(value):
                 continue
             instead = "Round a decimal: round(cast(... as decimal(38, 8)), 2)"
-            if (kind := self._type(value, sql, by)) in ("DOUBLE", "FLOAT"):
+            if (kind := self._type(value, sql)) in ("DOUBLE", "FLOAT"):
                 raise ContractSqlRefused(
                     "it rounds a DOUBLE, where a half goes up or down by its last bit and by "
                     f"DuckDB's version. {instead}"
@@ -255,13 +320,13 @@ class _Sandbox:
                     f"{instead}"
                 )
 
-    def _type(self, value: dict[str, Any], sql: str, by: str) -> str | None:
+    def _type(self, value: dict[str, Any], sql: str) -> str | None:
         """The type of one part of an expression, or None where it can't stand alone, as in what
         list_transform runs on each value."""
         tree = json.loads(self._one("SELECT json_serialize_sql(?)", sql))
         tree["statements"][0]["node"]["select_list"] = [value]
         alone = self._one("SELECT json_deserialize_sql(?::JSON)", json.dumps(tree))
-        for text in (alone, alone + by):
+        for text in (alone, alone + self.by):
             try:
                 return str(self.connection.execute(text).description[0][1])
             except duckdb.Error:
@@ -273,35 +338,102 @@ class _Sandbox:
         return str(found)
 
 
+def _refuse_what_differs(node: dict[str, Any]) -> None:
+    """Refuse a clock, and what takes any row of several."""
+    name = str(node.get("function_name", "")).lower()
+    column = [part.lower() for part in node.get("column_names") or []]
+    if len(column) == 1 and column[0] in CLOCK:
+        name = column[0]
+    if name in UNSTABLE | CLOCK:
+        instead = _SAID % _LAST[name] if name in _LAST else ""
+        raise ContractSqlRefused(f"{name} can differ between two builds{instead}")
+
+
 def _columns(table: Table) -> dict[str, str]:
     own = {c.name: c.type for c in table.columns}
     return own | META if table.reads_text else own
 
 
-Found = list[tuple[str, str, Callable[["_Sandbox", str], None]]]
+Check = Callable[["_Sandbox", str], None]
+Found = list[tuple[str, str, Check]]
+Said = tuple[dict[str, str], Collection[str], Found]  # over these columns, in groups by those
 
 
-def _grouped(table: Table, columns: Collection[str]) -> Callable[[_Sandbox, str], None]:
-    """Of a table with a grain, an expression may use a column of the grain beside an aggregate, for
-    its rows come in groups. Those are the columns taken as they stand."""
+def _grouped(table: Table, source: Collection[str], columns: Collection[str]) -> list[str]:
+    """What an expression may use beside an aggregate, of a table with a grain, for its rows come in
+    groups: the columns of the grain, taken as they stand, and the figures above it. A name that is
+    the source's column too is that one."""
     grain = table.custom("grain") or []
-    taken = [c.name for c in table.columns if c.name in grain and not c.custom("expression")]
-    return partial(_Sandbox.expression, grouped=[name for name in taken if name in columns])
+    if not grain:
+        return []
+    of_a_group = [c.name for c in table.columns if c.name in grain and not c.custom("expression")]
+    of_a_group += [c.name for c in table.columns if c.name not in grain and c.name not in source]
+    return [name for name in of_a_group if name in columns]
 
 
-def _expressions(table: Table, source: Table) -> Iterator[tuple[dict[str, str], Found]]:
+def _expressions(table: Table, source: Table, joins: Mapping[str, str]) -> Iterator[Said]:
     """Each expression, with the columns it may read: the source's, then those this contract
-    joins or derives higher in its list. DuckDB looks a name up in that order too, so a new
+    joins, renames or derives higher in its list. DuckDB looks a name up in that order too, so a new
     column with a source column's name never stands in for it."""
-    columns = _columns(source)
+    theirs, known = {**_columns(source), **joins}, table.project.config.settings
+    columns = theirs
+    _, given = words.elements(table, source)
     for column in table.columns:
-        text = column.custom("expression")
+        text = typed(joined.put(table, str(column.custom("expression") or ""), quote), known)
         if text:
-            yield columns, [(column.name, text, _grouped(table, columns))]
-        if text or column.custom("from"):
+            found: Found = [(column.name, text, _Sandbox.expression)]
+            yield columns, _grouped(table, theirs, columns), found
+        if column.says or column.name in given:
             columns = {column.name: column.type} | columns
     if table.custom("filter"):
-        yield _columns(source), [("filter", table.custom("filter"), _Sandbox.expression)]
+        kept = typed(joined.put(table, str(table.custom("filter")), quote), known)
+        yield theirs, (), [("filter", kept, _Sandbox.expression)]
+
+
+def _of_parts(table: Table, tables: Tables) -> Iterator[Said]:
+    """The SQL in each part of a source of several models, with the columns of that part's model."""
+    known = table.project.config.settings
+    for part in stacked.parts(table, partial(model_named, tables)):
+        for name, text in part.said.items():
+            check = _Sandbox.condition if name == "filter" else _Sandbox.of_a_row
+            yield _columns(part.source), (), [(f"{part.where}: {name}", typed(text, known), check)]
+
+
+def _bare_names(tree: dict[str, Any]) -> set[str]:
+    """The columns that are named without their table."""
+    named = (node.get("column_names") or [] for node, _ in _nodes(tree, frozenset()))
+    return {str(names[0]).lower() for names in named if len(names) == 1}
+
+
+def type_of(text: str, columns: Mapping[str, str], functions: Iterable[str]) -> str:
+    """The type of an expression over these columns, judged as one of a contract is."""
+    allowed = FUNCTIONS | {name.lower() for name in functions}
+    sandbox = _Sandbox({ROWS: columns}, allowed)
+    try:
+        sandbox.expression(text)
+        described = sandbox.connection.execute(f"select ({text}) from {ROWS} as src").description
+        return str(described[0][1])
+    finally:
+        sandbox.connection.close()
+
+
+def takes_rules(
+    text: str, columns: Mapping[str, str], functions: Iterable[str], rules: "Rules"
+) -> bool:
+    """Whether each rule that an expression calls takes what it is given there."""
+    sandbox = _Sandbox({ROWS: columns}, FUNCTIONS | {name.lower() for name in functions})
+    try:
+        sandbox.expanded(text, rules)
+    except ContractSqlRefused:
+        return False
+    finally:
+        sandbox.connection.close()
+    return True
+
+
+def _written_out(rules: "Rules", check: Check, sandbox: _Sandbox, text: str) -> None:
+    """Judge one text of a contract, with what the project's rules in it say."""
+    check(sandbox, sandbox.expanded(text, rules))
 
 
 def _does(node: dict[str, Any]) -> str:
@@ -320,7 +452,7 @@ def _as_they_stand(node: dict[str, Any]) -> tuple[set[str], int] | None:
     """The columns an operand holds and how many fixed values, if it does no more than hold them."""
     if node["class"] == "COLUMN_REF":
         return {str(node["column_names"][-1]).lower()}, 0
-    if node["class"] == "CONSTANT":
+    if node["class"] in ("CONSTANT", "PARAMETER"):  # the second is a setting
         return set(), 1
     if _does(node) not in AS_FAR_APART:
         return None
@@ -354,6 +486,11 @@ class _Origins:
         self.levels = [table]
         while level := models.get(str(self.levels[-1].source)):
             self.levels.append(level)
+        if self.levels[-1].stacked is not None:
+            raise ContractSqlRefused(
+                f"a derived output is not followed through {self.levels[-1].id}, which has several "
+                "sources: whether a figure is one row's could not be told"
+            )
 
     def above(self, table: Table) -> Table | None:
         at = next(n for n, level in enumerate(self.levels) if level is table)
@@ -362,7 +499,7 @@ class _Origins:
     def of(self, table: Table, name: str) -> tuple[str, str]:
         """The table and column where a column that is only handed on was first given."""
         above, column = self.above(table), _named(table, name)
-        if above and column and not column.custom("expression") and not column.custom("from"):
+        if above and column and column.is_handed_on:
             return self.of(above, column.source_field)
         return table.id, name.lower()
 
@@ -378,10 +515,11 @@ class _Origins:
     def picked(self, table: Table, name: str) -> set[tuple[str, str]]:
         """Each column that is compared with fixed values on the way to this one."""
         above, column = self.above(table), _named(table, name)
-        if not above or not column or column.custom("from"):
+        if not above or not column or column.custom("from") or column.custom("matching"):
             return set()
-        if not (text := column.custom("expression")):
+        if column.is_handed_on:
             return self.picked(above, column.source_field)
+        text = table.project.rules.expanded(words.text(column) or words.value(column, above) or "")
         found: set[tuple[str, str]] = set()
         for node, _ in _nodes(_tree(self.connection, f"select {text}"), frozenset()):
             compared = [self.read(table, column, read) for read in _picked(node, self.least)]
@@ -429,6 +567,17 @@ def _pools_one(table: Table, tables: Tables) -> None:
                     )
 
 
+def _rule(sandbox: _Sandbox, text: str, table: Table, tables: Tables) -> None:
+    if called := table.project.rules.called_in(text):
+        raise ContractSqlRefused(
+            f"a quality rule calls no rule of covenant.yaml, as {called}: call it in the "
+            "expression of a column, and have the quality rule judge that column"
+        )
+    sandbox.query(text)
+    if why := open_rule(text, table, tables):
+        raise ContractSqlRefused(why)
+
+
 def _with_tables(query: str, reads: Mapping[str, str]) -> str:
     query = query.replace(TABLE, ROWS)
     for placeholder, model in reads.items():
@@ -452,20 +601,31 @@ def guard(table: Table, tables: Tables, source: Table | None) -> None:
     allowed = FUNCTIONS | {name.lower() for name in config.sql_functions}
     others = {t.model_name: _columns(t) for t in tables.values()}
     others |= {ref.model: ref.columns for ref in config.references.values()}
-    parts: list[tuple[dict[str, dict[str, str]], Found]] = []
+    parts: list[tuple[dict[str, dict[str, str]], Collection[str], Found]] = []
     for check in own_checks(table, tables):
         read = {ROWS: _columns(table)} | {m: others[m] for m in check.reads.values()}
         text = _with_tables(check.query, check.reads)
-        parts.append((read, [(check.name, text, _Sandbox.query)]))
+        parts.append((read, (), [(check.name, text, partial(_rule, table=table, tables=tables))]))
+    said = _of_parts(table, tables) if table.stacked is not None else iter(())
     if source is not None:
-        parts += [({ROWS: columns}, found) for columns, found in _expressions(table, source)]
-    for read, found in parts:
+        said = _expressions(table, source, joined.types(table, tables))
+    rules = table.project.rules
+    for columns, grouped, found in said:
+        judged: Found = [
+            (name, text, partial(_written_out, rules, check)) for name, text, check in found
+        ]
+        parts.append(({ROWS: columns}, grouped, judged))
+    for read, grouped, found in parts:
         for name, text, check_text in found:
-            sandbox = _Sandbox(read, allowed, frozenset(tables))
+            sandbox = _Sandbox(read, allowed, frozenset(tables), grouped)
             try:
                 check_text(sandbox, text)
-            except ContractSqlRefused as exc:
+            except (ContractSqlRefused, ContractError) as exc:
                 raise _refused(table, name, exc) from exc
             finally:
                 sandbox.connection.close()
+    ties = open_parts(table, tables) if table.stacked is not None else iter(())
+    ties = open_orders(table, source) if source is not None else ties
+    for name, why in ties:
+        raise _refused(table, name, why)
     _pools_one(table, tables)

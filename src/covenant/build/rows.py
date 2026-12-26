@@ -2,7 +2,8 @@
 
 New days arrive with every build, so a total hides rows that went missing or were
 given other values. Each mart's rows are matched by the key its contract declares,
-and only the rows the old build already had are counted: gone, or changed. Without a
+and only the rows the old build already had are counted: gone, or changed. A version in a
+history that a new load ended is neither, and counted as that. Without a
 key that both builds hold, a row is matched by all it holds: one the new build has no
 equal of has changed, or is gone where the table is that much shorter.
 
@@ -11,13 +12,15 @@ explains every past row a release changes.
 """
 
 import tempfile
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Iterator, Mapping
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
 import duckdb
 
 from covenant.contracts import Table
+from covenant.history import ENDS, TO
 from covenant.sqltext import literal, quote
 
 # Two sums of the same numbers in another order may differ in the last digits.
@@ -27,7 +30,7 @@ PASS_ROWS = 20_000_000
 EXACT = "_exact"  # no contract can declare it: a column's name starts with a letter
 
 
-def _columns(connection: duckdb.DuckDBPyConnection, side: str, table: str) -> dict[str, str]:
+def columns_of(connection: duckdb.DuckDBPyConnection, side: str, table: str) -> dict[str, str]:
     schema, name = table.split(".", 1)
     found = connection.execute(
         "SELECT column_name, data_type FROM duckdb_columns() "
@@ -37,7 +40,7 @@ def _columns(connection: duckdb.DuckDBPyConnection, side: str, table: str) -> di
     return dict(found)
 
 
-def _differs(column: str) -> str:
+def differs(column: str) -> str:
     """Two numbers that are not the same, nor both finite and a last digit apart. DuckDB answers
     a division by zero with NaN or infinity, which no difference can be taken of."""
     a, b = f"a.{quote(column)}", f"b.{quote(column)}"
@@ -64,14 +67,16 @@ def _past(
     key: list[str],
     rows: Mapping[str, int],
     apart: Collection[str] = (),
+    ends: Collection[str] = (),
 ) -> dict[str, int]:
     """The old build's rows that are gone or changed in the new one. `rows` is how many each held,
-    `apart` the columns that are expected to change.
+    `apart` the columns that are expected to change, `ends` those that say how a version of a row
+    ended: filled where they were empty, and all else alike, it has `ended` and not changed.
 
     Only the key, the numbers that may differ in their last digits and a hash of
     everything else are joined, PASS_ROWS at a time: joining a mart of 116 million
     rows whole took 12 GB of memory, or 20 GB of disk."""
-    old, new = (_columns(connection, side, table) for side in ("a_db", "b_db"))
+    old, new = (columns_of(connection, side, table) for side in ("a_db", "b_db"))
     both = [c for c in old if c in new and (c in key or c not in apart)]
     # A column of another type is compared as the new type holds it.
     was = {c: quote(c) if old[c] == new[c] else f"TRY_CAST({quote(c)} AS {new[c]})" for c in both}
@@ -85,9 +90,12 @@ def _past(
     passes = 1 + rows["old"] // PASS_ROWS
     loose = [c for c in both if c not in key and new[c] in LOOSE]
     if key and set(key) <= set(both):
-        sql = _by_key(sides, key, [c for c in both if c not in {*key, *loose}], loose, passes)
+        told = [c for c in both if c in ends] if TO in both else []
+        exact = [c for c in both if c not in {*key, *loose, *told}]
+        sql = _by_key(sides, key, exact, loose, told, passes)
         found = [connection.execute(sql, [n]).fetchall()[0] for n in range(passes)]
-        return {"gone": sum(f[0] for f in found), "changed": sum(f[1] for f in found)}
+        gone, changed, ended = (sum(counts) for counts in zip(*found, strict=True))
+        return {"gone": gone, "changed": changed} | ({"ended": ended} if told else {})
     sql = _by_row(sides, [c for c in both if c not in loose], loose, passes)
     unlike = sum(connection.execute(sql, [n]).fetchall()[0][0] for n in range(passes))
     gone = max(rows["old"] - rows["new"], 0)
@@ -95,22 +103,31 @@ def _past(
 
 
 def _by_key(
-    sides: tuple[str, str], key: list[str], exact: list[str], loose: list[str], passes: int
+    sides: tuple[str, str],
+    key: list[str],
+    exact: list[str],
+    loose: list[str],
+    ends: list[str],
+    passes: int,
 ) -> str:
-    """The rows gone and changed, each matched by its key."""
-    keys, columns = ", ".join(map(quote, key)), ", ".join(map(quote, [*key, *loose]))
+    """The rows gone, changed and ended, each matched by its key."""
+    keys, columns = ", ".join(map(quote, key)), ", ".join(map(quote, [*key, *loose, *ends]))
     rest = ", ".join(map(quote, exact)) or "0"
     a, b = (
         f"(SELECT {columns}, hash({rest}) AS {EXACT} FROM {side} "
         f"WHERE hash({keys}) % {passes} = $1)"
         for side in sides
     )
-    changed = " OR ".join([f"a.{EXACT} <> b.{EXACT}", *map(_differs, loose)])
+    changed = " OR ".join([f"a.{EXACT} <> b.{EXACT}", *map(differs, loose)])
+    ended = f"a.{TO} IS NULL AND b.{TO} IS NOT NULL" if ends else "false"
+    moved = " OR ".join(f"a.{quote(c)} IS DISTINCT FROM b.{quote(c)}" for c in ends) or "false"
     # An empty key column is a value like any other: `=` would call its row gone.
     matched = " AND ".join(f"a.{quote(c)} IS NOT DISTINCT FROM b.{quote(c)}" for c in key)
     return (
         f"SELECT count(*) FILTER (WHERE b.{EXACT} IS NULL), "
-        f"count(*) FILTER (WHERE b.{EXACT} IS NOT NULL AND ({changed})) "
+        f"count(*) FILTER (WHERE b.{EXACT} IS NOT NULL "
+        f"AND ({changed} OR (({moved}) AND NOT ({ended})))), "
+        f"count(*) FILTER (WHERE b.{EXACT} IS NOT NULL AND NOT ({changed}) AND {ended}) "
         f"FROM {a} a LEFT JOIN {b} b ON {matched}"
     )
 
@@ -127,6 +144,20 @@ def _by_row(sides: tuple[str, str], exact: list[str], loose: list[str], passes: 
         "SELECT coalesce(sum(greatest(a.n - coalesce(b.n, 0), 0)), 0)::BIGINT "
         f"FROM {a} a LEFT JOIN {b} b USING ({EXACT})"
     )
+
+
+@contextmanager
+def side_by_side(
+    old: Path, new: Path, folder: Path, memory_limit: str
+) -> Iterator[duckdb.DuckDBPyConnection]:
+    """Two builds as a_db and b_db. What does not fit in memory is written under `folder`."""
+    with tempfile.TemporaryDirectory(dir=folder) as spill, duckdb.connect() as con:
+        con.execute(f"SET temp_directory = {literal(spill)}")
+        con.execute("SET TimeZone = 'UTC'")
+        con.execute(f"SET memory_limit = '{memory_limit}'")
+        for side, path in (("a_db", old), ("b_db", new)):
+            con.execute(f"ATTACH {literal(str(path))} AS {side} (READ_ONLY)")
+        yield con
 
 
 def add(
@@ -148,16 +179,12 @@ def add(
     ]
     if not differing:
         return
-    with tempfile.TemporaryDirectory(dir=new.parent) as spill, duckdb.connect() as con:
-        con.execute(f"SET temp_directory = {literal(spill)}")
-        con.execute("SET TimeZone = 'UTC'")
-        con.execute(f"SET memory_limit = '{memory_limit}'")
-        for side, path in (("a_db", old), ("b_db", new)):
-            con.execute(f"ATTACH {literal(str(path))} AS {side} (READ_ONLY)")
+    with side_by_side(old, new, new.parent, memory_limit) as con:
         for name in differing:
             table = served[name]
             change = changes["tables"][name]
             key, apart = [c.name for c in table.key], change.get("expected", ())
-            past = _past(con, name, key, change["rows"], apart)
+            ends = ENDS if table.custom("history") else ()
+            past = _past(con, name, key, change["rows"], apart, ends)
             # A pooled row is meant to move as new events join it.
             change["past"] = past | {"pooled": bool(table.custom("derivedOutput"))}

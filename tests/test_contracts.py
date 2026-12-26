@@ -7,9 +7,11 @@ from pathlib import Path
 import pytest
 from conftest import columns, custom
 
+from covenant import standards
 from covenant.cli import main
 from covenant.column_types import canonical, duckdb_type
 from covenant.contracts import ContractError
+from covenant.project import parse_yaml
 
 
 def raw(change):
@@ -120,6 +122,21 @@ def test_a_mistake_in_a_raw_contract_is_refused_by_name(shop, change, said) -> N
     assert "orders.odcs.yaml" in str(refused.value)
 
 
+def test_a_contract_is_held_to_the_schema_once_and_again_when_it_changes(shop, monkeypatch) -> None:
+    judged, validator = [], standards._validator
+    monkeypatch.setattr(
+        standards, "_validator", lambda kind: judged.append(kind) or validator(kind)
+    )
+    shop.edit("contracts/orders.odcs.yaml", lambda d: d.update(tags=["never read before"]))
+    assert shop.tables and judged == ["odcs"]
+    assert shop.tables and judged == ["odcs"]
+    shop.edit("contracts/orders.odcs.yaml", lambda d: d.update(status=1))
+    for _ in range(2):  # a refusal is remembered as such
+        with pytest.raises(ContractError, match=r"orders\.odcs\.yaml does not conform.*status"):
+            _ = shop.tables
+    assert judged == ["odcs", "odcs"]
+
+
 BROKEN_MODEL = [
     (lambda d: d["customProperties"].pop(1), "only a contract with a source is generated"),
     (lambda d: d["customProperties"][0].update(value="gold"), "covenant.yaml has no layer gold"),
@@ -183,6 +200,21 @@ def test_a_table_is_one_however_it_is_spelt_and_check_says_what_is_none(
 def test_a_contract_no_pattern_takes_in_is_named(shop, name) -> None:
     shop.write(name, (shop.root / "contracts/orders.odcs.yaml").read_text())
     with pytest.raises(ContractError, match=f"{name}: no pattern under contracts: takes this"):
+        _ = shop.tables
+
+
+def test_a_contract_named_by_its_file_says_nothing_of_the_others_in_its_folder(shop) -> None:
+    """Two projects of one repository may each take their own contracts of one folder."""
+    held = sorted(
+        p.relative_to(shop.root).as_posix() for p in shop.root.glob("contracts/**/*.odcs.yaml")
+    )
+    shop.edit("covenant.yaml", lambda d: d.update(contracts=held))
+    before = set(shop.tables)
+    text = (shop.root / "contracts/orders.odcs.yaml").read_text()
+    shop.write("contracts/another.odcs.yaml", text)
+    assert set(shop.tables) == before
+    shop.edit("covenant.yaml", lambda d: d["contracts"].append("contracts/gone.odcs.yaml"))
+    with pytest.raises(ContractError, match="contracts/gone.odcs.yaml: no such file"):
         _ = shop.tables
 
 
@@ -259,6 +291,13 @@ def test_a_file_that_is_no_yaml_is_named_with_its_line(shop) -> None:
     shop.write("covenant.yaml", "version: 1\nname: [shop\nlayers:\n")
     with pytest.raises(ValueError, match=r"covenant\.yaml is not valid YAML, line 3"):
         shop.project  # noqa: B018
+
+
+@pytest.mark.parametrize("keys", [("1", "1.0"), ("a", '"a"'), ("0x10", "16"), ("true", "1")])
+def test_two_keys_that_python_holds_as_one_are_refused(keys) -> None:
+    with pytest.raises(ValueError, match="line 3: .* is given twice"):
+        parse_yaml(f"map:\n  {keys[0]}: one\n  {keys[1]}: two\n", "a.yaml")
+    assert parse_yaml('map: {1: one, "1": two}', "a.yaml") == {"map": {1: "one", "1": "two"}}
 
 
 def test_config_typos_are_refused(shop) -> None:

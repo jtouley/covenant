@@ -32,8 +32,8 @@ repos:
   - repo: local
     hooks:
       - id: no-data-files
-        name: no lake files, builds or notes
-        entry: data, builds and working notes stay out of git; remove these files
+        name: no lake files, builds, notes or leftovers of a merge
+        entry: data, builds, working notes and what a merge left stay out of git; remove these files
         language: fail
         files: >-
           (?x)
@@ -41,6 +41,7 @@ repos:
           |(^|/)[^/]*notes?\.(md|txt)$
           |(^|/)\.env$
           |\.(parquet|jsonl|duckdb|xml\.gz|zip)$
+          |\.(orig|rej)$
       # Every gate in covenant/lint, at the versions in uv.lock. always_run, because a commit that
       # only deletes can leave dead code, and pre-commit passes no deleted file.
       - id: covenant-lint

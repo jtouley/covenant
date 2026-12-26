@@ -21,7 +21,8 @@ Settings, all optional, in [tool.check_sprawl]:
     checks = [...]                        those to run (default: all four)
     pytest_args = []                      more arguments for pytest --dead-fixtures
     dead_code_report = []                 only findings under these path prefixes count
-    dead_code_kinds = []                  only these vulture kinds count, without "unused "
+    dead_code_kinds = []                  only these vulture kinds count (KINDS), "function" for one
+                                          vulture calls an "unused function"
 
 From health-data-registry's and wine-registry's check_sprawl.py, whose baselines read as they are.
 """
@@ -44,6 +45,11 @@ SETTINGS_KEY = "_settings_sha256"
 JSCPD = ".jscpd.json"
 VULTURE_LINE = re.compile(r"^(?P<file>[^:]+):\d+: (?P<what>.+?) \(\d+% confidence")
 COLLECTION_ERROR = re.compile(r"^ERROR collecting|^(=+ )?.*\b\d+ errors? in [\d.]+s", re.MULTILINE)
+# What vulture calls what it finds, without its "unused ".
+KINDS = (
+    *("attribute", "class", "function", "import", "method", "property", "variable"),
+    *("redundant", "unreachable", "unsatisfiable"),
+)
 FIXTURE_LINE = re.compile(r"^Fixture name: (?P<name>\w+), location: (?P<file>[^:]+):\d+")
 
 
@@ -182,17 +188,27 @@ def _python(tree: Tree, *command: str) -> subprocess.CompletedProcess[str]:
 
 
 def _dead_code(tree: Tree) -> set[str]:
+    if not tree.tools.get("vulture", {}).get("paths"):
+        raise ValueError(
+            "pyproject.toml says nowhere what vulture reads for dead code. Add [tool.vulture] with "
+            'paths = ["src", "tests"], or leave dead-code out of [tool.check_sprawl] checks'
+        )
+    kinds = tuple(_strings(tree.settings.get("dead_code_kinds")))
+    if unknown := [kind for kind in kinds if kind.split(" ")[0] not in KINDS]:
+        raise ValueError(
+            f"[tool.check_sprawl] dead_code_kinds: vulture finds no {', '.join(unknown)}, so "
+            f"nothing would count; the kinds are {', '.join(KINDS)}"
+        )
     done = _python(tree, "vulture")
     if done.returncode not in (0, 3):  # 3: it found some
         raise ValueError(f"vulture failed ({done.returncode}): {done.stderr or done.stdout}")
     # vulture still reads every path it is given, so code only tests use counts as used.
     under = tuple(_strings(tree.settings.get("dead_code_report"))) or ("",)
-    kinds = tuple(_strings(tree.settings.get("dead_code_kinds"))) or ("",)
     seen: Counter[str] = Counter()
     found = set()
     for match in filter(None, map(VULTURE_LINE.match, done.stdout.splitlines())):
         kind = match["what"].removeprefix("unused ")
-        if match["file"].startswith(under) and kind.startswith(kinds):
+        if match["file"].startswith(under) and kind.startswith(kinds or ("",)):
             key = f"{match['file']}: {match['what']}"
             seen[key] += 1
             found.add(key if seen[key] == 1 else f"{key} #{seen[key]}")

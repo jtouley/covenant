@@ -25,7 +25,7 @@ exclude-dependencies = ["dbt-core-experimental-parser"]
 build-constraint-dependencies = [...]  # copy the list from covenant's pyproject.toml
 
 [tool.uv.sources]
-odcs-covenant = { git = "https://github.com/jtouley/covenant", tag = "v0.4.0" }
+odcs-covenant = { git = "https://github.com/jtouley/covenant", tag = "v0.5.0" }
 ```
 
 The last list holds what builds covenant and actionlint-py, which come without a wheel. `uv.lock` doesn't hold it, and uv
@@ -49,7 +49,7 @@ Nobody makes a release. A change here that ships raises the version, or its test
 check has passed on `main`.
 
 Dependabot raises the tag in `pyproject.toml` and `uv.lock`, and the commit of covenant's actions in `.github/workflows/`
-where the tag stands beside it: `@<commit> # v0.4.0`. The [template](../src/covenant/template/dependabot.yml) has it look every
+where the tag stands beside it: `@<commit> # v0.5.0`. The [template](../src/covenant/template/dependabot.yml) has it look every
 week, and lets covenant's releases skip the week that others wait.
 
 Each release has the built package and signed provenance, which says what run built it from which commit:
@@ -58,7 +58,7 @@ Each release has the built package and signed provenance, which says what run bu
 ## The same checks
 
 `covenant lint` holds the code checks that the four repositories each had some of. The commit hook and CI run that one
-command, so they cannot disagree. The hook adds `--fix`, which lets ruff correct what it can.
+command, so they cannot disagree. The hook adds `--fix`, which lets ruff and sqlfluff correct what they can.
 
 | Gate | Fails on |
 | --- | --- |
@@ -70,12 +70,14 @@ command, so they cannot disagree. The hook adds `--fix`, which lets ruff correct
 | `workflows` | what actionlint, shellcheck and zizmor find: errors, an action not pinned to a commit, too many permissions |
 | `openssf` | a missing or empty security policy or `dependabot.yml`, and no workflow that runs CodeQL or OpenSSF Scorecard |
 | `boundary` | something built here that belongs in covenant (below) |
+| `sql` | a dbt model in another layout or form than the [committed one](sql.md), a query or rule that stands twice, queries stacked on one another, and a model by hand that is no algorithm (a warning so far) |
 | `contracts`, `versions` | `covenant check`, and a changed contract without its [version bump](#version-bumps) |
 | `dead-fixtures` | a fixture no test uses. Runs only when named, because it collects every test |
 
 Settings stay in each repository's `pyproject.toml` and `.jscpd.json`. Old findings can sit in `.sprawl-baseline.json` and
 `.jscpd-baseline.json`, which only shrink: `covenant lint --fix` drops what is fixed, and adding to them takes
-`--accept-new`. Both options act on the gates named, as in `covenant lint --fix sprawl copies`, and on all without a name.
+`--accept-new`. Both options act on the gates named, as in `covenant lint --fix sprawl copies`, and on all without a name, but
+for `covenant lint --fix contracts`: that puts [words where SQL says the same](contracts.md#sql-that-a-word-says), and has to be named.
 covenant's own baselines are empty.
 
 `complexity` and `versions` compare with the commit a change started from: the pull request's base, else `origin/HEAD`,
@@ -89,13 +91,13 @@ ignore comment hides, or a finding this change adds to a baseline.
 
 A changed contract needs a higher version. [`change_classes.yaml`](../src/covenant/change_classes.yaml) says how much higher:
 
-- **patch** for words;
+- **patch** for words, links and the `metadata_properties` that covenant.yaml names;
 - **minor** for a rule, a new column or anything else that needs a new build;
 - **major** for what a reader loses: a table or column taken out or renamed, another type, a column no longer required, a key
   or uniqueness dropped. Before 1.0.0 a minor bump does.
 
 A larger bump always passes and a lower version never does. A project's own classes, in `contracts/_change_classes.yaml`,
-count from the change after the one that adds them.
+count from the change after the one that adds them, and so do its `metadata_properties`.
 
 ## Build with it, not onto it
 

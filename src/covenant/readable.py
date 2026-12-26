@@ -1,0 +1,200 @@
+"""What a column works out has to be there for what stands below it: an `expression` or `keep`.
+
+DuckDB reads such a name as the SQL of the column, once more. That goes for most of it, and it is
+worked out once. It refuses the name of what may stop the build (`mapped` without `otherwise`) and
+of what looks into another model (`matching`), and works the latter out twice where it is written
+twice. So those two are worked out beside the row, and read from there, in a model that reads them:
+
+    mapped      cross join (select case ... end as __made_status) as made
+    matching    left join (select distinct ..., true as __j1_there from ...) as j1 on ...
+
+What still can't be read, as a figure of a figure, is found by DuckDB on empty tables before
+anything is written (`check`).
+"""
+
+import re
+from collections.abc import Iterable, Iterator, Mapping
+from dataclasses import dataclass
+from functools import cache
+from typing import Any
+
+import duckdb
+
+from covenant import words
+from covenant.contracts import Column, ContractError, Table, Tables, model_named
+from covenant.incremental import PENDING, incremental_of
+from covenant.settings import asked_of_dbt
+from covenant.sqlread import cursor, parsed
+from covenant.sqltext import quote
+from covenant.sqltree import columns, function, walk
+from covenant.staging import META
+
+_REF = re.compile(r"\{\{ ref\('(\w+)'\) \}\}")
+_PLACE = re.compile(r"^LINE \d+:.*", re.DOTALL | re.MULTILINE)
+
+
+@dataclass(frozen=True)
+class Query:
+    """A model in its parts: the SQL of each column, and what stands behind them."""
+
+    selects: Mapping[str, str]
+    behind: list[str]
+
+    def sql(self, columns: Iterable[str]) -> str:
+        made = selected({name: self.selects[name] for name in columns})
+        return "\n".join(["select", made, *self.behind])
+
+
+def selected(columns: Mapping[str, str]) -> str:
+    """Each column under its name, unless it has that name where it stands."""
+    return ",\n".join(
+        f"  {made}" if made == f"given.{quote(name)}" else f"  {made} AS {quote(name)}"
+        for name, made in columns.items()
+    )
+
+
+@cache
+def _aggregates() -> frozenset[str]:
+    """What DuckDB works out of several rows."""
+    asked = "select function_name from duckdb_functions() where function_type = 'aggregate'"
+    with cursor() as connection:
+        return frozenset(name for (name,) in connection.execute(asked).fetchall())
+
+
+def _bare(tree: Any, inside: bool, hidden: frozenset[str]) -> Iterator[str]:
+    """The names that stand without a table, but those of a lambda and, where `inside` says that no
+    other column could stand there, those inside an aggregate."""
+    if isinstance(tree, list):
+        for part in tree:
+            yield from _bare(part, inside, hidden)
+        return
+    if not isinstance(tree, dict) or (inside and function(tree) in _aggregates()):
+        return
+    if tree.get("class") == "LAMBDA":
+        hidden |= {name for c in columns(tree["lhs"]) for name in c["column_names"]}
+    if (first := str((tree.get("column_names") or [""])[0])) and first not in hidden:
+        yield first.lower()
+    for part in tree.values():
+        yield from _bare(part, inside, hidden)
+
+
+def check_names(table: Table, source: Table) -> None:
+    """Refuse a name that is the source's column and another value of this table: DuckDB takes the
+    source's, and the reader may take the one above."""
+    theirs = {c.name.lower() for c in source.columns}
+    anew = {c.name.lower(): c.name for c in table.columns if c.name.lower() in theirs}
+    anew = {name: own for name, own in anew.items() if not _is_the_same(table.column(own))}
+    built = {c.name.lower(): c.name for c in (*source.columns, *table.columns) if c.is_of_the_build}
+    for column in table.columns:
+        text = column.custom("expression")
+        if not text or not (anew or built):
+            continue
+        if named := set(_bare(parsed(f"select {text}"), False, frozenset())) & {*built}:
+            raise ContractError(
+                f"{column.name} reads {built[min(named)]}, the id of the build, which is another "
+                "in each: nothing is worked out of it"
+            )
+        grouped = table.custom("grain") is not None
+        read = set(_bare(parsed(f"select {text}"), grouped, frozenset()))
+        if both := [own for name, own in anew.items() if name in read and own != column.name]:
+            raise ContractError(
+                f"{column.name} reads {both[0]}, which is a column of {source.id} and another "
+                f"value in this table. Write src.{both[0]} for the one of {source.id}, or give "
+                "this table's another name to read that"
+            )
+
+
+def _is_the_same(column: Column) -> bool:
+    alike = column.source_field.lower() == column.name.lower()
+    return alike and column.is_handed_on and column.custom("default") is None
+
+
+def read_by(column: Column, table: Table, source: Table) -> list[str]:
+    """The columns of its own table that an expression reads: a name is the source's first."""
+    text = column.custom("expression")
+    if not text:
+        return []
+    theirs = {c.name.lower() for c in source.columns}
+    own = {c.name.lower(): c.name for c in table.columns if c.name.lower() not in theirs}
+    named = (part.get("column_names") or [] for part in walk(parsed(f"select {text}")))
+    found = {own.get(str(names[0]).lower()) for names in named if len(names) == 1}
+    return [c.name for c in table.columns if c.name in found]
+
+
+def read_again(table: Table, source: Table) -> set[str]:
+    """The columns that something in their own table reads."""
+    kept = {name for _, name in words.rules({"where": table.custom("keep") or []})}
+    return kept.union(*(read_by(column, table, source) for column in table.columns))
+
+
+class Beside:
+    """What is worked out from the row, beside it, for each column that is read again."""
+
+    def __init__(self, read: set[str]) -> None:
+        self.read = read
+        self.made: dict[str, str] = {}
+
+    def take(self, column: Column, sql: str) -> str:
+        name = quote(f"__made_{column.name}")
+        self.made[name] = sql
+        return f"made.{name}"
+
+    def sql(self) -> list[str]:
+        if not self.made:
+            return []
+        listed = ",\n".join(f"    {sql} AS {name}" for name, sql in self.made.items())
+        return [f"cross join (\n  select\n{listed}\n) AS made"]
+
+
+def may_stop(column: Column) -> bool:
+    """Whether a value of the source may stop the build in it."""
+    given = column.custom("mapped")
+    return isinstance(given, dict) and "otherwise" not in given
+
+
+# --------------------------------------------------------------------- the check
+
+
+def _columns(tables: Tables, table: Table) -> dict[str, dict[str, str]]:
+    """The columns of each model there is, by its name."""
+    found = {
+        t.model_name: {c.name: c.type for c in t.columns} | (META if t.reads_text else {})
+        for t in tables.values()
+    }
+    found |= {ref.model: ref.columns for ref in table.project.config.references.values()}
+    if one := incremental_of(table, tables):  # and the keys that are to be worked out
+        known = [own for _, own in one.key] + [str(table.fingerprint)]
+        found[f"{one.name}{PENDING}"] = {name: table.column(name).type for name in known}
+    return found
+
+
+def check(table: Table, tables: Tables, query: Query, unkept: Query) -> None:
+    """Refuse a model that DuckDB would refuse in a build. `unkept` is the same without `keep`."""
+    held = _columns(tables, table)
+    with cursor() as connection:
+        for name in dict.fromkeys(_REF.findall(query.sql(query.selects))):
+            listed = ", ".join(f"{quote(c)} {kind}" for c, kind in held[name].items())
+            connection.execute(f"create temp table {quote(name)} ({listed})")
+
+        def refused(asked: Query, columns: Iterable[str]) -> str:
+            text = asked_of_dbt(asked.sql(columns), table.project.config.settings)
+            try:
+                connection.execute(f"describe {table.project.rules.rendered(text)}")
+            except duckdb.Error as exc:
+                return " ".join(_PLACE.sub("", str(exc)).split())
+            return ""
+
+        if not (why := refused(query, query.selects)):
+            return
+        said, whose = f"DuckDB takes no such SQL in one model ({why})", ""
+        for at, name in enumerate(query.selects, 1):
+            if refused(unkept, [*query.selects][:at]):
+                whose = name
+                break
+    if not whose:
+        raise ContractError(f"keep: {said}. Keep the rows in a model after this one")
+    read = read_by(table.column(whose), table, model_named(tables, table.source))
+    instead = f"Read {' and '.join(read)} in a model after this one"
+    raise ContractError(
+        f"{whose}: {said}. {instead if read else 'Work part of it out in a model before'}"
+    )

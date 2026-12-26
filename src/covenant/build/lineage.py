@@ -10,7 +10,8 @@ stop, so an edited contract explains the values of a table only when
 
 Other words, another version, another rule or another comment in the SQL change neither. Nor does
 what dbt fills in anew each time, such as the folder of a build, a time or a variable that was
-given to one build: the SQL then runs otherwise though nobody wrote it otherwise. An environment
+given to one build, or the build's own id: the SQL then runs otherwise though nobody wrote it
+otherwise. An environment
 variable is such a one too, since a job may set another date in it each day.
 Hand-written SQL is read as generated SQL is. A model that no contract names counts as part of the
 ones that read it.
@@ -32,6 +33,8 @@ VERSION = "contract_version"
 
 # A build's own folder in a text of its SQL: another one in each build and on each machine.
 BUILD_FOLDER = re.compile(r"""^(['"]).*/builds/build-[0-9a-f]{64}(\.rebuild)?(?=/)""", re.DOTALL)
+# A build's id in such a text, as a model that writes it into its rows has it.
+BUILD_ID = re.compile("build-[0-9a-f]{64}")
 # How one model is made, piece by piece, each as dbt ran it and as it was written, and the
 # contracts' models it is built from.
 Made = tuple[dict[str, tuple[Any, Any]], frozenset[str]]
@@ -45,7 +48,7 @@ def _said(sql: str) -> list[str]:
     for (start, kind), end in zip(found, ends, strict=False):  # an empty text has no words
         word = text[start:end].decode().strip()
         if kind != duckdb.token_type.comment:
-            word = BUILD_FOLDER.sub(r"\1", word)
+            word = BUILD_ID.sub("", BUILD_FOLDER.sub(r"\1", word))
             words.append(word if kind == duckdb.token_type.string_const else word.lower())
     return words
 
