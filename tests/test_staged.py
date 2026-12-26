@@ -8,7 +8,7 @@ from pathlib import Path
 import duckdb
 import pytest
 from conftest import Shop, columns, custom
-from incremental_shop import keep_latest
+from incremental_shop import KEY, MARK, contract, keep_latest
 
 from covenant.build import part, release, run, steps
 from covenant.build.run import BuildFailed, BuildHeld, build
@@ -343,3 +343,38 @@ def test_a_part_of_a_project_carries_no_rows(typed, tmp_path) -> None:
     said = whole.carried["int_orders"]
     assert said["from"] == before.build_id
     assert rows == [(said["kept"] + said["worked_out"],)]
+
+
+def test_only_what_an_incremental_table_can_reach_counts(typed) -> None:
+    """The dbt variable names the day of the run, so it is another in each build."""
+    macros, model = "transform/macros", "transform/models/intermediate/int_scored.sql"
+    scored = (
+        "select order_id, amount * {} as score, input_hash "
+        "from {{{{ ref('int_scored__pending') }}}}"
+    )
+    made = contract(
+        "int_scored",
+        [KEY, "score DECIMAL(18, 2)", MARK],
+        ("incremental", {"from": "int_orders", "fingerprint": "input_hash"}),
+    )
+    typed.write("contracts/models/int_scored.odcs.yaml", made).write(model, scored.format(2)).sync()
+    typed.write(f"{macros}/days.sql", "{% macro day() %}'{{ var('day') }}'{% endmacro %}")
+    typed.write("transform/models/intermediate/int_day.sql", "select {{ day() }} as day")
+    given = Staged(files(typed)).files
+
+    def why(day: str) -> str | None:
+        manifest = build(typed.project, staged=Staged(given, vars={"day": day}))
+        return manifest.carried["int_scored"].get("why")
+
+    assert why("1") == "no build is in use yet"
+    assert why("2") is None
+    # The model reaches it through another macro.
+    twice = "{{% macro twice() %}}({} + 0 * {{{{ day() }}}}){{% endmacro %}}"
+    typed.write(f"{macros}/twice.sql", twice.format(2)).write(model, scored.format("{{ twice() }}"))
+    assert why("2") == f"{model} changed"
+    assert why("3") == "the dbt variable day is another"
+    typed.write(f"{macros}/twice.sql", twice.format(4))
+    assert why("3") == f"the macro twice in {macros}/twice.sql changed"
+    # dbt calls this one, whoever names it.
+    typed.write(f"{macros}/own.sql", "{% macro shop__get_show_grant_sql(relation) %}{% endmacro %}")
+    assert why("3") == f"the macro shop__get_show_grant_sql in {macros}/own.sql is new"

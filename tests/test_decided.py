@@ -1,0 +1,105 @@
+"""What decides the rows of an incremental table, read from texts. No build."""
+
+from pathlib import Path
+
+import pytest
+
+from covenant.build.decided import _dbt_calls, _said
+from covenant.build.imports import reached
+
+KIT = {
+    "__init__.py": "",
+    "a.py": "from kit import b",
+    "b.py": "import kit.deep.c",
+    "alone.py": "",
+    "deep/__init__.py": "",
+    "deep/c.py": "from .. import d\nfrom .e import thing",
+    "deep/e.py": "thing = 1",
+    "deep/f.py": "",
+    "d.py": "",
+    "listed/__init__.py": "__all__ = ['one']",
+    "listed/one.py": "",
+    "data.csv": "",
+}
+ALL = {name for name in KIT if name.endswith(".py")}
+
+
+def reach(tmp_path: Path, model: str, **more: str) -> set[str]:
+    kit = tmp_path / "kit"
+    for name, text in {**KIT, **{f"{name}.py": text for name, text in more.items()}}.items():
+        (kit / name).parent.mkdir(parents=True, exist_ok=True)
+        (kit / name).write_text(text)
+    (tmp_path / "model.py").write_text(model)
+    found = reached(tmp_path / "model.py", {"kit": kit})
+    return {path.relative_to(kit).as_posix() for path in found}
+
+
+DEEP = {"deep/__init__.py", "deep/c.py", "deep/e.py", "d.py"}
+
+
+@pytest.mark.parametrize(
+    ("model", "found"),
+    [
+        ("import json, numpy.linalg", set()),
+        ("from kit.a import x", {"__init__.py", "a.py", "b.py", *DEEP}),
+        ("from kit.b import *", {"__init__.py", "b.py", *DEEP}),
+        ("def model(dbt, session):\n    from kit.d import x", {"__init__.py", "d.py"}),
+        # A part that is named, and that some other file may have imported.
+        ("import kit\nkit.deep.f.run()", {"__init__.py", "deep/__init__.py", "deep/f.py"}),
+        ("import kit as k\nk.d.run()", {"__init__.py", "d.py"}),
+        ("from kit import deep\ndeep.f.run()", {"__init__.py", "deep/__init__.py", "deep/f.py"}),
+        ("from kit.d import x\nx.alone.b", {"__init__.py", "d.py"}),
+        ("from importlib import resources\nimport kit.d", {"__init__.py", "d.py"}),
+    ],
+)
+def test_the_modules_that_a_model_reaches(tmp_path, model, found) -> None:
+    assert reach(tmp_path, model) == found
+
+
+@pytest.mark.parametrize(
+    "model",
+    [
+        "import importlib\nimportlib.import_module('kit.' + name)",
+        "from importlib import import_module",
+        "import kit\ngetattr(kit, name).run()",
+        "from kit.listed import *",
+        "__import__(name)",
+        "import sys\nsys.modules['kit.d'].run()",
+    ],
+)
+def test_an_import_that_is_worked_out_has_every_module_count(tmp_path, model) -> None:
+    assert reach(tmp_path, model) == ALL
+    assert reach(tmp_path, "import kit.d", d=model) == ALL
+
+
+def test_a_name_that_is_worked_out_has_every_macro_or_variable_count() -> None:
+    said = _said(
+        "select foo {{ adapter.dispatch('one', 'dbt')(two) }} {# var(q) #} {{ var('v', 3) }}"
+    )
+    assert {"one", "two"} <= said.words and "foo" not in said.words and "q" not in said.words
+    assert said.variables == {"v"} and not said.any_macro and not said.any_variable
+    assert _said("{% set f = context['shop']['money'] %}").any_macro is False
+    for text in (
+        "{{ context[name]() }}",
+        "{{ adapter.dispatch(name)() }}",
+        "{{ context['a'][b] }}",
+    ):
+        assert _said(text).any_macro
+    assert _said("{{ var(name) }}").any_variable
+    assert _said("{{ var('a' ~ name) }}").any_variable
+    assert _said("{{ 'open").any_macro  # which dbt will refuse
+
+
+@pytest.mark.parametrize(
+    ("name", "calls"),
+    [
+        ("generate_schema_name", True),
+        ("duckdb__create_table_as", True),
+        ("shop__incremental_validate_on_schema_change", True),
+        ("get_incremental_mine_sql", True),
+        ("money", False),
+        ("shop__money", False),
+    ],
+)
+def test_the_macros_that_dbt_calls_by_itself(name, calls) -> None:
+    assert _dbt_calls(name) is calls

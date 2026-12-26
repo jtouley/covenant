@@ -151,6 +151,8 @@ class BuildManifest(BaseModel):
     # Each incremental table: from which build its rows were taken over, how many were kept and how
     # many worked out, and why none were (carry.py). No part of the build's id, nor of its outputs.
     carried: dict[str, dict[str, Any]] = {}
+    # What decided the rows of each of these tables beside its input, with a hash (decided.py).
+    decided_by: dict[str, dict[str, str | None]] = {}
 
     @property
     def read(self) -> Mapping[str, Sequence[Load | StagedFile]]:
@@ -533,6 +535,7 @@ def _run(directory: Path, given: _Inputs) -> BuildManifest:
         unit_tests_left_out=tuple(verdict.unit_tests_left_out),
         settings=_settings(given.project),
         carried={name: carried.record() for name, carried in found.items()},
+        decided_by={name: carried.decided_by for name, carried in found.items()},
     )
     warehouse.chmod(0o444)
     _log_run(directory, given, verdict)

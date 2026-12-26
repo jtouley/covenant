@@ -4,9 +4,8 @@ A build is a new file, named by the hash of its inputs, and has to hold the same
 came by them. So this decides, before dbt starts, which incremental tables may be carried:
 
     the build in use is here, passed, and never gave another result when it was built again;
-    all that a row depends on beside its input is as it was in that build: the contract, the
-    model's file, the macros and dbt's settings, the variables they ask for, covenant.yaml, the
-    catalog, the folders under build.pinned, the hashed packages, uv.lock and the engines;
+    all that decides a row beside its input is as it was in that build, whose manifest names it
+    (decided.py);
     for a history of ingested files, every load it was made from is still read, and each new one
     is later than those of its period;
     the copy has the digest that the build's manifest gives.
@@ -20,7 +19,6 @@ When dbt is done, `judged` holds each row to the input it says it was made from,
 """
 
 import json
-import re
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -30,8 +28,8 @@ import duckdb
 
 from covenant.build import kept, release
 from covenant.build import manifest as build_manifest
+from covenant.build.decided import ENVIRONMENT, VARIABLE, Deciding
 from covenant.contracts import Tables
-from covenant.generate import is_generated
 from covenant.incremental import (
     BEFORE,
     CHANGES,
@@ -43,18 +41,9 @@ from covenant.incremental import (
     every,
 )
 from covenant.lake.store import Load
-from covenant.project import Project, read_yaml
+from covenant.project import Project
 from covenant.sqltext import literal, quote
 
-# What of the pinned code decides a row. The commit and what is not committed do not: they move
-# with every edit of any file, and those that count are hashed by themselves.
-CODE = {
-    "package_sha256": "covenant",
-    "packages_sha256": "a package under build.packages",
-    "adapters_sha256": "a package under adapters",
-    "uv_lock_sha256": "uv.lock",
-}
-_VAR = re.compile(r"\bvar\(\s*(?:['\"](\w+)['\"])?")
 IN_FULL = "covenant build --rebuild works everything out in full"
 
 
@@ -64,6 +53,7 @@ class Carried:
 
     source: str | None = None  # the build whose rows were taken over
     why: str = ""  # why none were
+    decided_by: dict[str, str | None] = field(default_factory=dict)  # beside its input
     rows: int = 0  # how many were copied, before those whose input is another were taken out
     counts: dict[str, int] = field(default_factory=dict)
 
@@ -91,24 +81,23 @@ def plan(
     steps = every(tables)
     if not steps:
         return {}
-    if in_full:
-        return {one.name: Carried(why=IN_FULL) for one in steps}
-    source, why = _source(lake, build_id)
-    if source is None:
-        return {one.name: Carried(why=why) for one in steps}
-    current, before = source
-    outputs = before.outputs or {}
-    return {
-        one.name: Carried(why=told)
-        if (
-            told := _not_kept(one, outputs)
-            or _other_code(one, before.pinned or {}, pinned)
-            or _other_files(project, one, before.pinned or {}, pinned)
+    deciding = Deciding(project, pinned)
+    found = {one.name: Carried(decided_by=deciding.of(one)) for one in steps}
+    source, why = (None, IN_FULL) if in_full else _source(lake, build_id)
+    for one in steps:
+        carried = found[one.name]
+        if source is None:
+            carried.why = why
+            continue
+        current, before = source
+        carried.why = (
+            _not_kept(one, before.outputs or {})
+            or _other(before.decided_by.get(one.name), carried.decided_by, pinned["engines"])
+            or _no_lock(one, pinned)
             or _other_loads(one, before.inputs, loads)
         )
-        else Carried(source=current)
-        for one in steps
-    }
+        carried.source = None if carried.why else current
+    return found
 
 
 def _source(lake: Path, build_id: str) -> tuple[tuple[str, Any] | None, str]:
@@ -136,103 +125,30 @@ def _not_kept(one: Incremental, outputs: Mapping[str, Any]) -> str:
     return ""
 
 
-def _other_code(one: Incremental, before: Mapping[str, Any], now: Mapping[str, Any]) -> str:
-    """What other code would work a row out now."""
-    then, engines = before.get("engines") or {}, now["engines"]
-    for name in sorted({*then, *engines}):
-        if then.get(name) != engines.get(name):
-            return f"{name} was {then.get(name)} and is {engines.get(name)}"
-    old, new = before.get("code") or {}, now["code"]
-    for part, name in CODE.items():
-        if part not in old or old[part] != new[part]:
-            return f"{name} changed"
-    if one.table.is_python and new["uv_lock_sha256"] is None:
+def _no_lock(one: Incremental, pinned: Mapping[str, Any]) -> str:
+    if one.table.is_python and pinned["code"]["uv_lock_sha256"] is None:
         return "there is no uv.lock, so nothing says which packages its Python runs with"
     return ""
 
 
-def _folders(project: Project) -> dict[str, list[str]]:
-    """The folders of the dbt project by what dbt finds there."""
-    given = read_yaml(project.dbt_dir / "dbt_project.yml") or {}
-    usual = {"model": "models", "seed": "seeds", "test": "tests", "analysis": "analyses"}
-    usual["snapshot"] = "snapshots"
-    found = {}
-    for kind, folder in usual.items():
-        named = given.get(f"{kind}-paths") or [folder]
-        folders = [named] if isinstance(named, str) else named
-        found[kind] = [f"{project.config.dbt}/{name}".removeprefix("./") for name in folders]
-    return found
-
-
-def _decides(
-    project: Project, one: Incremental, folders: Mapping[str, list[str]], file: str
-) -> bool:
-    """Whether a file that a build is made from can change how a row of this table is worked out,
-    and not only what its input holds."""
-    path = Path(file)
-
-    def lies_in(kind: str) -> bool:
-        return any(path.is_relative_to(folder) for folder in folders[kind])
-
-    if path.suffix == ".md":
-        return False
-    if lies_in("model"):
-        if path.stem in {one.name, *(f"{one.name}{part}" for part in (PENDING, LOADS))}:
-            return True
-        # A schema file by hand may set anything of any model; one of covenant's is of its own.
-        return path.suffix not in (".sql", ".py") and not _is_ours(project, file)
-    if lies_in("test"):
-        return "generic" in path.parts  # where dbt looks for macros too
-    return not any(map(lies_in, ("seed", "analysis", "snapshot")))
-
-
-def _is_ours(project: Project, file: str) -> bool:
-    path = project.root / file
-    return path.is_file() and is_generated(path)
-
-
-def _other_files(
-    project: Project, one: Incremental, before: Mapping[str, Any], now: Mapping[str, Any]
+def _other(
+    then: Mapping[str, str | None] | None,
+    now: Mapping[str, str | None],
+    engines: Collection[str],
 ) -> str:
-    """The contract, a file or a variable that this table is made with and that is another now."""
-    contracts = [one.table.relative_path]
-    if one.history and one.from_files:
-        contracts.append(one.history.source.relative_path)  # how the files are read
-    for name in contracts:
-        if (before.get("contracts") or {}).get(name) != now["contracts"].get(name):
-            return f"{name} changed"
-    folders = _folders(project)
-    old, new = before.get("files") or {}, now["files"]
-    decide = [f for f in sorted({*old, *new}) if _decides(project, one, folders, f)]
-    for name in decide:
-        if old.get(name) != new.get(name):
-            return f"{name} changed"
-    texts = [
-        (project.root / name).read_text(encoding="utf-8", errors="replace")
-        for name in decide
-        if Path(name).suffix in build_manifest.DBT_TEXT and (project.root / name).is_file()
-    ]
-    return _other_variables("\n".join(texts), before, now)
-
-
-def _other_variables(text: str, before: Mapping[str, Any], now: Mapping[str, Any]) -> str:
-    was, is_now = before.get("environment") or {}, now["environment"]
-    for name in sorted({*build_manifest.DBT_ENV_VAR.findall(text)} - build_manifest.OWN_ENV):
-        if name not in was or was[name] != is_now.get(name):
-            return f"the environment variable {name} is another"
-    given = [
-        {
-            **(side.get("staged") or {}).get("vars", {}),
-            **(side.get("staged") or {}).get("paths", {}),
-        }
-        for side in (before, now)
-    ]
-    asked = {*_VAR.findall(text)}
-    if "" in asked:  # a name that is worked out: any may be meant
-        asked = {*given[0], *given[1]}
-    for name in sorted(asked):
-        if given[0].get(name) != given[1].get(name):
-            return f"the dbt variable {name} is another"
+    """The first thing that decides a row and is another now."""
+    if then is None:
+        return "the build in use does not say what decided its rows"
+    for name in [n for n in now if n in then and now[n] != then[n]]:
+        if name in engines:
+            return f"{name} was {then[name]} and is {now[name]}"
+        return (
+            f"{name} is another" if name.startswith((VARIABLE, ENVIRONMENT)) else f"{name} changed"
+        )
+    if new := [name for name in now if name not in then]:
+        return f"{new[0]} is new"
+    if gone := [name for name in then if name not in now]:
+        return f"{gone[0]} is gone"
     return ""
 
 

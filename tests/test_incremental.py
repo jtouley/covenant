@@ -22,8 +22,8 @@ from covenant.lake import ingest, remote, store
 from covenant.lake.landing import landings
 from covenant.lake.sources import context, load_catalog
 
-SCORED = "transform/models/intermediate/int_scored.sql"
-GRADED = "transform/models/intermediate/int_graded.py"
+MACROS, MODELS = "transform/macros", "transform/models/intermediate"
+SCORED, GRADED = f"{MODELS}/int_scored.sql", f"{MODELS}/int_graded.py"
 ALL = {"int_scored", "int_graded", "int_orders", "int_order_history", "int_seen_history"}
 FIRST = ("A0021", "2026-01-03 10:00:00", "good")
 MORE = ("A0021", "2026-02-03 11:00:00", "better")
@@ -251,20 +251,38 @@ def test_rows_that_say_another_input_and_models_that_read_the_feed_are_refused(s
     assert "int_scored holds rows whose input_hash or key is not that of" in str(failed.value)
 
 
-def test_other_code_or_settings_have_a_table_worked_out_in_full(silver) -> None:
+def test_other_code_of_the_model_has_its_table_worked_out_in_full(silver) -> None:
     land(silver, HEADER + row("B1"), "2026-02")
     silver.write(SCORED, IN_SQL.replace("* amount", "* amount * 2"))
+    # Other models, macros that no one calls and pages of documentation have no part in any row.
+    silver.write(f"{MODELS}/int_extra.sql", "select 1 as one")
+    silver.write(f"{MACROS}/extra.sql", "{% macro extra() %}1{% endmacro %}")
+    silver.write("transform/models/extra.md", "{% docs extra %}Words.{% enddocs %}")
     manifest = run.build(silver.project)
     assert carried(manifest) == ALL - {"int_scored"}
     assert why(manifest) == f"{SCORED} changed"
-    silver.write("transform/macros/extra.sql", "{% macro extra() %}1{% endmacro %}")
-    manifest = run.build(silver.project)
-    assert carried(manifest) == set()
-    assert {why(manifest, name) for name in ALL} == {"transform/macros/extra.sql changed"}
-    # Another model or a page of documentation has no part in any of these rows.
-    silver.write("transform/models/intermediate/int_extra.sql", "select 1 as one")
-    silver.write("transform/models/extra.md", "{% docs extra %}Words.{% enddocs %}")
+
+
+def test_a_python_model_counts_the_modules_it_reaches(silver, monkeypatch) -> None:
+    for name in ("__init__", "loud", "apart"):
+        silver.write(f"silver_kit/{name}.py", "")
+    silver.write("silver_kit/words.py", "from .loud import louder")
+    silver.write("silver_kit/loud.py", "def louder(word):\n    return word and word.upper()")
+    model = IN_PYTHON.replace("answer and answer.upper()", "louder(answer)")
+    silver.write(GRADED, f"from silver_kit.words import louder\n{model}")
+    monkeypatch.syspath_prepend(silver.root)
+    monkeypatch.setenv("PYTHONPATH", str(silver.root))
+    silver.edit(
+        "covenant.yaml", lambda c: c.setdefault("build", {}).update(packages=["silver_kit"])
+    )
+    assert carried(run.build(silver.project)) == set()  # covenant.yaml is another
+    silver.write("silver_kit/apart.py", "A = 1")
     assert carried(run.build(silver.project)) == ALL
+    silver.write("silver_kit/loud.py", "def louder(word):\n    return word and word.lower()")
+    manifest = run.build(silver.project)
+    assert carried(manifest) == ALL - {"int_graded"}
+    assert why(manifest, "int_graded") == "silver_kit/loud.py changed"
+    in_full_too(silver)
 
 
 def test_a_build_that_was_damaged_since_is_not_gone_on_from(silver) -> None:

@@ -179,9 +179,12 @@ int_graded: worked out in full, 140,000 rows (transform/macros/score.sql changed
   --rebuild` works everything out in full and compares, so it is the proof. Run it now and then, and after you wrote such a model.
 - **Changes decide, and never dates.** The usual filter for the newest rows misses an answer that another table gives later for an
   older row. Here a row is worked out again when anything it is made from is another.
-- **Nothing is carried unless all else is as it was**: the contract, the model's file, the macros, `dbt_project.yml` and
-  `profiles.yml`, `covenant.yaml`, the catalog, the packages, `uv.lock`, the versions, and each variable that those files ask for.
-  Another model's file does not count: what it changes is in the input. Neither does a commit.
+- **All else that decides a row has to be as it was**: the contract, the model's file, `dbt_project.yml`, `profiles.yml`,
+  `covenant.yaml`, the catalog, `uv.lock`, the versions, and the macros that the model reaches, with the variables they ask for. So a
+  build may be told its date: only a table that asks for it is worked out again. A macro that dbt calls by itself, such as
+  `generate_schema_name`, counts for every table. A Python model counts the files of `build.packages` that its imports reach, or all
+  of them where an import is worked out as it runs. Another model's file does not count: what it changes is in the input.
+  `decided_by` in `manifest.json` lists what counted.
 - **A copy is checked first.** The rows are held to the digest in the manifest of the build they come from. A damaged one, a build
   that did not repeat, and a first build mean in full. So does a dbt run without `covenant build`, and `part.run`.
 - **What changed is a table too.** `<table>__changes` has the rows that this build added, changed or removed, with the
