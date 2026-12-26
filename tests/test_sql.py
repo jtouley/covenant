@@ -340,6 +340,20 @@ OTHERS = [
     ("one_row_per_key", "select arg_max(a, (t, k)) as a, arg_max(b, (t, k)) as b from STG"),
     ("one_row_per_key", NEWEST.format("t desc")),
     ("one_row_per_key", "select n from (select row_number() over () as n from t) where n = 1"),
+    ("one_row_per_key", "select a from t qualify row_number() over (order by b, a) = 1 or b > 1"
+     " or rank() over (order by b, a) = 1"),
+    ("one_row_per_key", "select a, dense_rank() over (order by b, a) as r from t qualify r <= 1"),
+    ("one_row_per_key", "with n as (select a, row_number() over (order by b, a) as nth from t) "
+     "select t.a from t left join n on n.a = t.a and n.nth = 1"),
+    ("one_row_per_key", "with n as (select a, row_number() over (order by b, a) as nth from t) "
+     "select a from n qualify nth < 3"),
+    ("one_row_per_key", "select k, mode(a) as a from STG group by k"),
+    ("one_row_per_key", "select a from STG limit 5"),
+    ("one_row_per_key", "select a from STG tablesample 10%"),
+    ("one_row_per_key", "select a from STG using sample 5 rows"),
+    ("one_row_per_key", "select k, string_agg(a, ',') as a from STG group by k"),
+    ("one_row_per_key", "select k, list(a)[1] as a from STG group by k"),
+    ("one_row_per_key", "select lag(a) over (partition by k) as a from STG"),
     ("present_or_absent", "select a from STG where a in (select b from t)"),
     ("present_or_absent", "select a from STG where a not in (select b from t)"),
     ("present_or_absent", "select a from STG as s left join t on s.a = t.b where t.b is null"),
@@ -372,8 +386,15 @@ COMMITTED = [
     "select a, sum(b) as b from STG group by a",
     "select a from STG union all by name select a from t",
     "select distinct a from STG",
-    "select a from STG order by a, b limit 10",
-    "select first_value(a) over (partition by b order by c) as x from STG",
+    "select a from t order by a, b limit 10",
+    "select first_value(a) over (partition by b order by c) as x from t",
+    "select a, rank() over (order by b) as place from STG",
+    "with n as (select a, row_number() over (order by b, a) as nth from t) "
+    "select a from n where nth > 1",
+    "select a from STG qualify rank() over (partition by k order by b) <= 3",
+    "select a from STG where exists (select 1 from t where t.a = b limit 1)",
+    "select k, string_agg(a, ',' order by a) as a, list(b) as b from STG group by k",
+    "select sum(a) over (order by b) as x, max(a) over (partition by k) as y from STG",
 ]
 
 
@@ -394,6 +415,103 @@ def test_an_order_that_misses_the_known_key_leaves_ties_however_long_it_is(shop)
     (said,) = found(shop, "form", int_a=newest.format("ordered_on desc, status"))
     assert "(order_id)" in said
     assert not found(shop, "form", int_a=newest.format("order_id"))
+
+
+OVER = "over (partition by status order by {})"
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        f"select status from STG qualify row_number() {OVER} = 1",
+        f"select status from STG qualify row_number() {OVER} <= 3",
+        f"select status, row_number() {OVER} as rn from STG qualify rn = 1",
+        f"select status, row_number() {OVER} as rn from STG",
+        "select status from STG window w as (partition by status order by {}) "
+        "qualify 1 = row_number() over w",
+        f"select first_value(amount) {OVER} as x from STG",
+        f"select last_value(amount) {OVER} as x from STG",
+        f"select nth_value(amount, 2) {OVER} as x from STG",
+        f"select lag(amount) {OVER} as x from STG",
+        f"select lead(amount) {OVER} as x from STG",
+        f"select ntile(4) {OVER} as x from STG",
+        "select sum(amount) over (partition by status order by {} rows unbounded preceding) as x "
+        "from STG",
+        "select order_id, status, updated_at from STG order by {}, status limit 5",
+        "select list(amount order by {})[1] as x from STG group by status",
+        "select array_agg(amount order by {}) as x from STG group by status",
+        "select string_agg(order_id, ',' order by {}) as x from STG group by status",
+    ],
+)
+def test_whatever_takes_a_row_by_its_place_needs_an_order_without_ties(shop, sql) -> None:
+    """stg_orders holds one row for each order_id and updated_at."""
+    (said,) = found(shop, "form", int_a=sql.replace("{}", "ordered_on"))
+    assert "its order leaves ties" in said and "(order_id, updated_at)" in said
+    assert not found(shop, "form", int_a=sql.replace("{}", "ordered_on, updated_at, order_id"))
+
+
+@pytest.mark.parametrize(
+    ("sql", "ties"),
+    [
+        # Rows that tie have the same value.
+        ("select first_value(status) over (partition by amount order by status) as x from STG", 0),
+        ("select amount, list(status order by status) as x from STG group by amount", 0),
+        # The rows of a window over groups are the groups.
+        ("select status, lag(sum(amount)) over (order by status) as x from STG group by status", 0),
+        ("select status, lag(sum(amount)) over (order by count(*)) as x from STG "
+         "group by status", 1),
+        ("select status, sum(amount) as t from STG group by status order by t desc limit 3", 1),
+        ("select status, sum(amount) as t from STG group by status order by t, status limit 3", 0),
+        # A distinct query holds each of its rows once.
+        ("with d as (select distinct status, amount from STG) select status from d "
+         "qualify row_number() over (partition by status order by amount) = 1", 0),
+        ("with d as (select distinct status, amount, ordered_on from STG) select status from d "
+         "qualify row_number() over (partition by status order by amount) = 1", 1),
+        ("select distinct status, amount from STG order by amount limit 3", 1),
+        ("select distinct status, amount from STG order by amount, status limit 3", 0),
+        # An order that holds a known key picks one row.
+        ("select status, arg_max(amount, (updated_at, order_id)) as x from STG group by status", 0),
+        ("select order_id, arg_max(amount, (updated_at, ordered_on)) as x from STG "
+         "group by order_id", 0),
+        ("select status, arg_max(amount, (updated_at, ordered_on)) as x from STG "
+         "group by status", 1),
+        # Each skips the rows where its own value is empty, so two of them may take two rows.
+        ("select status, arg_max(amount, (updated_at, order_id)) as x, "
+         "arg_max(ordered_on, (updated_at, order_id)) as y from STG group by status", 1),
+    ],
+)  # fmt: skip
+def test_what_settles_an_order(shop, sql, ties) -> None:
+    assert len(found(shop, "form", int_a=sql)) == ties
+
+
+@pytest.mark.parametrize(
+    ("on", "ties"),
+    [
+        ("o.order_id = s.order_id and o.updated_at <= s.updated_at", False),
+        ("o.status = s.status and o.updated_at <= s.updated_at", True),
+    ],
+)
+def test_an_asof_join_takes_the_nearest_row_of_those_that_are_unique(shop, on, ties) -> None:
+    sql = f"select s.order_id, o.amount from STG as s asof left join STG as o on {on}"
+    assert bool(found(shop, "form", int_a=sql)) is ties
+
+
+def test_an_order_in_a_contract_is_held_to_the_same(shop) -> None:
+    def running(order: str) -> list[str]:
+        shop.edit(
+            "contracts/models/int_orders.odcs.yaml",
+            lambda d: d["schema"][0]["properties"][-1].update(
+                customProperties=[
+                    {"property": "expression", "value": f"lag(status) over (order by {order})"}
+                ]
+            ),
+        )
+        shop.sync()
+        return [f.text for f in Judge(shop.project).findings() if f.kind == "form"]
+
+    (said,) = running("ordered_on")
+    assert "int_orders" in said and "(order_id" in said
+    assert not running("ordered_on, order_id, updated_at")
 
 
 ORDERS = "{{ ref('int_orders') }} as o on"

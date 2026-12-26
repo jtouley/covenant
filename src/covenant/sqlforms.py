@@ -6,12 +6,10 @@ is the only list: `covenant lint sql` reads it, and docs/sql.md shows it. A form
 nowhere else, by a change that brings the measurement (docs/sql.md says how).
 """
 
-from collections import Counter
-from collections.abc import Callable, Iterator, Mapping
-from dataclasses import dataclass, field
-from functools import partial
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass
 
-from covenant.sqlread import REF
+from covenant.sqlties import Finding, Keys, Ties, modifiers
 from covenant.sqltree import (
     QUERIES,
     Model,
@@ -19,14 +17,10 @@ from covenant.sqltree import (
     arguments,
     columns,
     constant,
-    ctes,
     function,
     of_type,
     walk,
 )
-
-Keys = Mapping[str, list[frozenset[str]]]  # of each model, the columns no two rows share
-Finding = tuple[Node, str]
 
 
 @dataclass(frozen=True)
@@ -50,11 +44,14 @@ FORMS = (
         "= 1`",
         "One place says which row wins, and it wins whole. The order ends with columns no two rows "
         "share, so every build picks the same row",
-        "`distinct on`; `order by … limit 1`; `row_number()` compared outside `qualify`; "
+        "`distinct on`; `order by … limit 1`; a sample; `row_number()` compared outside "
+        "`qualify`; `rank()` or `dense_rank()` in its place, which keep every row that ties; "
         "`any_value`, `first` and `last`, which give what came first (`min` says the same of a "
-        "group that holds one value); several `arg_max` over one order, which pick a row in "
-        "pieces; an order that leaves ties. One column's newest value beside other aggregates is "
-        "`arg_max(x, (<when>, x))`",
+        "group that holds one value), and `mode`, which does so among the most frequent; several "
+        "`arg_max` over one order, which pick a row in pieces, as each skips the rows where its "
+        "own value is empty; an [order that leaves ties](#an-order-that-leaves-ties). One "
+        "column's newest value beside other aggregates is `arg_max(x, (<when>, x))`, or "
+        "`arg_max(x, (<when>, <key>))` where a contract says the key",
         "Another form that picks the same rows in less than 0.8 of the time or memory. "
         "`distinct on` took 1.4 times as long, and `arg_max` 1.2 to 1.4 times",
     ),
@@ -185,208 +182,10 @@ FORMS = (
     ),
 )
 _CHOICES = frozenset({"if", "iff"})
-_WHATEVER = frozenset({"any_value", "first", "last", "arbitrary"})
-_BY_ORDER = frozenset({"arg_max", "arg_min", "max_by", "min_by"})
-
-
-def _modifiers(query: Node, kind: str) -> list[Node]:
-    return [part for part in query.get("modifiers") or [] if part["type"] == kind]
-
-
-# ------------------------------------------------------------------ one row per key
-
-
-Path = tuple[str, ...]  # a column as it is written: its relation, if that is named, and its name
-
-
-def _names(relation: Node) -> frozenset[str]:
-    """What a query may call a relation."""
-    held = [str(relation.get(name) or "").lower() for name in ("alias", "table_name")]
-    return frozenset(name.removeprefix(REF) for name in held if name)
-
-
-def _path(node: Node) -> Path:
-    return tuple(map(str.lower, node.get("column_names") or []))
-
-
-def _equated(join: Node) -> dict[Path, Path]:
-    """Each column of the right side that has to equal one of the left, both under a relation's
-    name."""
-    on, right = join.get("condition") or {}, _names(join["right"])
-    found: dict[Path, Path] = {}
-    for part in on.get("children", []) if on.get("type") == "CONJUNCTION_AND" else [on]:
-        if part.get("type") != "COMPARE_EQUAL":
-            continue
-        sides = [_path(part["left"]), _path(part["right"])]
-        theirs, ours = sides if sides[0][:1] and sides[0][0] in right else sides[::-1]
-        if len(theirs) == len(ours) == 2 and theirs[0] in right and ours[0] not in right:
-            found[theirs] = ours
-    return found
-
-
-@dataclass(frozen=True)
-class _Rows:
-    """The one relation whose rows a query reads, whatever it looks up beside them. Behind a join a
-    column is that relation's only if it is written so, or equal to one that is."""
-
-    relation: Node | None
-    names: frozenset[str] = frozenset()
-    joined: bool = False
-    same: Mapping[Path, Path] = field(default_factory=dict)
-
-    def own(self, nodes: list[Node]) -> frozenset[str]:
-        if not self.joined:
-            return _plain(nodes)
-        paths = [self.same.get(path, path) for path in map(_path, nodes)]
-        return frozenset(path[1] for path in paths if len(path) == 2 and path[0] in self.names)
-
-    def keeps(self, chosen: list[Node], key: frozenset[str]) -> bool:
-        """Whether a query that selects these gives the key on, under its names."""
-        plain = [part for part in chosen if not part.get("alias")]
-        if not self.joined:
-            return any(part["type"] == "STAR" for part in chosen) or key <= _plain(plain)
-        # Of two columns with one name, the first is the one that is read.
-        first = chosen[0]
-        if first["type"] == "STAR" and not any(first.get(f"{how}_list") for how in _LESS):
-            return str(first.get("relation_name") or "").lower() in {"", *self.names}
-        others = [part for part in chosen if part.get("alias") or not self.own([part])]
-        named = {str(part.get("alias") or "").lower() for part in others} | _plain(others)
-        starred = any(part["type"] == "STAR" for part in others)
-        return key <= self.own(plain) and not starred and not key & named
-
-
-_LESS = ("exclude", "replace", "rename")
-
-
-def _rows(query: Node, ctes_: Mapping[str, Node], known: Keys) -> _Rows:
-    held, joined = query.get("from_table", {}), False
-    same: dict[Path, Path] = {}
-    while held.get("type") == "JOIN":
-        right, pairs = held["right"], _equated(held)
-        given = known.get(str(right.get("table_name", "")).removeprefix(REF).lower(), [])
-        # A join on a whole key of its right side finds one row there at most.
-        if held["join_type"] not in ("INNER", "LEFT") or not any(
-            key <= {name for _, name in pairs} for key in given
-        ):
-            return _Rows(None)
-        # A left join leaves the right side empty where it finds none, so there nothing is equal.
-        same |= pairs if held["join_type"] == "INNER" else {}
-        held, joined = held["left"], True
-    names = _names(held)
-    if held.get("type") == "SUBQUERY":
-        return _Rows(held["subquery"]["node"], names, joined, same)
-    if held.get("type") == "BASE_TABLE":
-        return _Rows(ctes_.get(held["table_name"].lower(), held), names, joined, same)
-    return _Rows(None)
-
-
-def _plain(nodes: list[Node]) -> frozenset[str]:
-    return frozenset(n["column_names"][-1].lower() for n in nodes if n["type"] == "COLUMN_REF")
-
-
-def _keys(query: Node | None, ctes_: Mapping[str, Node], known: Keys) -> list[frozenset[str]]:
-    """Column sets no two rows of a query share, or none where nothing says so."""
-    if query is None or query["type"] not in ("SELECT_NODE", "BASE_TABLE"):
-        return []
-    if query["type"] == "BASE_TABLE":
-        return known.get(query["table_name"].removeprefix(REF).lower(), [])
-    if grouped := query.get("group_expressions"):
-        named = _plain(grouped)
-        return [named] if len(named) == len(grouped) else []
-    rows = _rows(query, ctes_, known)
-    below = _keys(rows.relation, ctes_, known)
-    return [key for key in below if rows.keeps(query["select_list"], key)]
-
-
-def _leaves_ties(window: Node, query: Node, ctes_: Mapping[str, Node], known: Keys) -> str | None:
-    orders = [order["expression"] for order in window.get("orders") or []]
-    decided = [*(window.get("partitions") or []), *orders]
-    rows = _rows(query, ctes_, known)
-    keys = _keys(rows.relation, ctes_, known)
-    if any(key <= rows.own(decided) for key in keys):
-        return None
-    bare = {path[0] for path in map(_path, decided) if len(path) == 1} if rows.joined else set()
-    # A bare name behind a join may be either side's, so it proves nothing and refutes nothing.
-    if keys and not any(key <= rows.own(decided) | bare for key in keys):
-        needs = " or ".join(sorted(", ".join(sorted(key)) for key in keys))
-        return f"its order leaves ties: end it with what no two rows share ({needs})"
-    if len(orders) > 1:
-        return None
-    return "its order has one term, and nothing says that no two rows share it: end it with a key"
-
-
-def _is_first(node: Node) -> bool:
-    """`= 1`, `<= 1`, `< 2`."""
-    sides = [constant(node.get(side) or {}) for side in ("left", "right")]
-    return node.get("class") == "COMPARISON" and ("1" in sides or "2" in sides)
-
-
-def _picks(model: Model, known: Keys) -> Iterator[Finding]:
-    """Where a row_number is compared with 1 in `qualify`, with an order that leaves ties."""
-    ctes_ = {name: body for query in model.parts for name, body in ctes(query)}
-    for query in model.parts:
-        if query.get("type") != "SELECT_NODE" or "qualify" not in query:
-            continue
-        compared = [part for part in walk(query["qualify"]) if _is_first(part)]
-        for window in of_type(compared, "WINDOW_ROW_NUMBER"):
-            if said := _leaves_ties(window, query, ctes_, known):
-                yield window, said
-
-
-def _picks_later(model: Model) -> Iterator[Finding]:
-    """Where a column that is a row_number is compared with 1 by `where`."""
-    windows = of_type(model.read.tree, "WINDOW_ROW_NUMBER")
-    numbered = {part["alias"].lower() for part in windows if part.get("alias")}
-    filters = [part["where_clause"] for part in model.parts if part.get("where_clause")]
-    for part in walk(filters):
-        if _is_first(part) and _plain([part["left"], part["right"]]) & numbered:
-            yield part, "compare row_number() with 1 in `qualify`, in the query that gives it"
-
-
-def _order(model: Model, part: Node) -> tuple[str, str]:
-    """What an arg_max orders by, and which rows it looks at."""
-    looked = part.get("filter")
-    return model.shape(arguments(part)[1]), model.shape(looked) if looked else ""
-
-
-def _by_order(model: Model) -> Iterator[Finding]:
-    for query in model.parts:
-        if query.get("type") != "SELECT_NODE":
-            continue
-        taken = [
-            part
-            for part in walk(query.get("select_list"))
-            if function(part) in _BY_ORDER and len(arguments(part)) > 1
-        ]
-        orders = Counter(map(partial(_order, model), taken))
-        for part in taken:
-            value, by = arguments(part)[:2]
-            last = arguments(by)[-1:] or [by]
-            if orders[_order(model, part)] > 1:
-                yield part, "several of these over one order pick a row in pieces"
-            elif model.shape(last[0]) != model.shape(value):
-                form = f"{function(part)}(x, (…, x))"
-                yield part, f"its order may leave ties: end it with the value, {form}"
-
-
-def _by_place(query: Node) -> Iterator[Finding]:
-    for found in _modifiers(query, "DISTINCT_MODIFIER"):
-        if found.get("distinct_on_targets"):
-            yield found, "`distinct on`"
-    limits = [constant(m.get("limit") or {}) for m in _modifiers(query, "LIMIT_MODIFIER")]
-    if limits == ["1"] and (ordered := _modifiers(query, "ORDER_MODIFIER")):
-        yield ordered[0], "`order by … limit 1`"
 
 
 def one_row_per_key(model: Model, known: Keys) -> Iterator[Finding]:
-    for part in model.parts:
-        if part.get("type") in QUERIES:
-            yield from _by_place(part)
-        elif function(part) in _WHATEVER and part.get("class") == "FUNCTION":
-            yield part, f"`{function(part)}` gives what came first; min() of one value is it"
-    yield from _by_order(model)
-    yield from _picks(model, known)
-    yield from _picks_later(model)
+    yield from Ties(model, known).findings()
 
 
 # ------------------------------------------------------------------------ the rest
@@ -472,7 +271,7 @@ def names_of_columns(model: Model, known: Keys) -> Iterator[Finding]:
     for part in model.parts:
         if part.get("aggregate_handling") == "FORCE_AGGREGATES":
             yield part, "`group by all`"
-        for order in _modifiers(part, "ORDER_MODIFIER") if part.get("type") in QUERIES else []:
+        for order in modifiers(part, "ORDER_MODIFIER") if part.get("type") in QUERIES else []:
             if any(o["expression"]["type"] == "STAR" for o in order["orders"]):
                 yield order, "`order by all`"
 
@@ -493,7 +292,7 @@ def distinct(model: Model, known: Keys) -> Iterator[Finding]:
             part.get("type") == "SELECT_NODE"
             and any(
                 not found.get("distinct_on_targets")
-                for found in _modifiers(part, "DISTINCT_MODIFIER")
+                for found in modifiers(part, "DISTINCT_MODIFIER")
             )
             and part.get("from_table", {}).get("type") == "JOIN"
         ):
@@ -502,7 +301,7 @@ def distinct(model: Model, known: Keys) -> Iterator[Finding]:
 
 def no_order(model: Model, known: Keys) -> Iterator[Finding]:
     query = model.read.tree
-    if (order := _modifiers(query, "ORDER_MODIFIER")) and not _modifiers(query, "LIMIT_MODIFIER"):
+    if (order := modifiers(query, "ORDER_MODIFIER")) and not modifiers(query, "LIMIT_MODIFIER"):
         yield order[0], "`order by` at the end of a model"
 
 
