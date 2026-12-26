@@ -11,9 +11,17 @@ dataset beside the kept tables, each time a build was served or run.
             - {files: "shop.release:files", with: release}
 
 `with: release`, the default, goes in the same commit as LATEST and the line of the serving log that
-says so, so no reader finds one without the other. `with: run` goes after every run of dbt that is
-no draft, one that failed too, with the tables that it could build. `files` names a function of the
-project's own that gives more files, for a layout that is only its own.
+says so, so no reader finds one without the other. Its tables are those of the build that LATEST
+names as the push goes: one that was served and left again before any push is not written out.
+
+`with: run` goes after every run of dbt, one that failed too, with the tables that it could build.
+Those of a draft are not written.
+
+`files` names a function of the project's own that gives more files, for a layout that is only its
+own. It is called for everything that happened since the last push, so that it may keep a record:
+for each run, a draft's too (`event.entry["draft"]`), and for each time a build was served, whether
+that build is still the one in use (`event.in_use`) or not. Nothing here is told of a build that was
+served without a test that `build.servable_if` asks for, nor of the second run of `--rebuild`.
 
 They are written over and never read back: a reader's own process may change one, as when a person
 asks for their rows to be deleted, and nothing here takes that for damage or puts it back.
@@ -45,24 +53,40 @@ class Event:
     directory: Path
     # The line of the serving log, or of the log of runs.
     entry: Mapping[str, Any]
+    # Whether it is the build that LATEST names as the push goes.
+    in_use: bool
 
 
-def _lacking(own: Path, there: bytes) -> Iterator[dict[str, Any]]:
-    """The records of a log here that the dataset's copy of it lacks."""
+def _records(own: Path, there: bytes) -> Iterator[tuple[dict[str, Any], bool]]:
+    """The records of a log here, each with whether the dataset's copy of the log lacks it."""
     known = {*there.splitlines()}
     lines = own.read_bytes().splitlines() if own.is_file() else []
-    return (json.loads(line) for line in lines if line and line not in known)
+    return ((json.loads(line), line not in known) for line in lines if line)
+
+
+def _moves(log: Iterable[tuple[dict[str, Any], bool]]) -> Iterator[dict[str, Any]]:
+    """What the dataset has not heard of a build that was served, but for one that was served
+    without a test it has to pass: that one stays on this machine, also once another is in use."""
+    without = False
+    for entry, is_new in log:
+        if entry["action"] not in release.MOVES:
+            continue
+        if entry["action"] != "reexport":  # which serves what is in use as it is
+            without = bool(entry.get("without"))
+        if is_new and not without:
+            yield entry
 
 
 def events(lake: Path, log: bytes, runs: bytes) -> list[Event]:
     """What happened here since the dataset's logs were last written."""
     builds = lake / "builds"
+    latest = release.latest_id(builds)
 
     def event(kind: str, build_id: str, entry: dict[str, Any]) -> Event:
-        return Event(kind, build_id, builds / build_id, entry)
+        return Event(kind, build_id, builds / build_id, entry, build_id == latest)
 
-    ran = [event("run", e["build_id"], e) for e in _lacking(lake / kept.RUNS, runs)]
-    moved = (e for e in _lacking(lake / kept.LOG, log) if e["action"] in release.MOVES)
+    ran = [event("run", e["build_id"], e) for e, new in _records(lake / kept.RUNS, runs) if new]
+    moved = _moves(_records(lake / kept.LOG, log))
     return ran + [event("release", e["to"], e) for e in moved]
 
 
@@ -115,8 +139,8 @@ def files(
     own_folders: Collection[str],
     memory_limit: str,
 ) -> dict[str, Path]:
-    """What to send for what happened. Of several builds the last one's tables stand, where they
-    are written to one path."""
+    """What to send for what happened. Of several runs the last one's tables stand, where they are
+    written to one path."""
     found: dict[str, Path] = {}
     for n, event in enumerate(happened):
         for m, export in enumerate(e for e in exports if e.when == event.kind):
@@ -125,7 +149,7 @@ def files(
                 into.mkdir(parents=True, exist_ok=True)
                 made = load_named(export.files, "remote")(event, into)
                 found |= {str(name): Path(path) for name, path in made.items()}
-            elif not event.entry.get("draft"):
+            elif event.in_use if event.kind == "release" else not event.entry.get("draft"):
                 found |= _written(event, export, into, memory_limit)
     _refuse_others(found, own_folders)
     return found

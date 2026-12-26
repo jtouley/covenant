@@ -840,6 +840,12 @@ def test_the_folder_of_a_build_in_its_sql_is_no_other_way_to_make_a_table(tmp_pa
     old = ran(tmp_path / "old", {}, filled={"stg_a": then})
     new = ran(tmp_path / "new", {}, filled={"stg_a": now})
     assert lineage.explained(old, new, MODELS, {"stg_a": "a"}, settings_too=True) == {}
+    # Nor is the id by itself, as a model that writes it into its rows has it.
+    of = [
+        ran(tmp_path / f"id {digit}", {}, filled={"fct_a": f"select 'build-{digit * 64}'"})
+        for digit in "01"
+    ]
+    assert lineage.explained(*of, MODELS, {"fct_a": "f"}, settings_too=True) == {}
 
 
 # What the log keeps -------------------------------------------------------------

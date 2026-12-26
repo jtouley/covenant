@@ -241,9 +241,9 @@ HOOK = """
 import json
 SEEN = []
 def files(event, folder):
-    SEEN.append((event.kind, event.build_id))
+    SEEN.append(event.build_id)
     path = folder / "row.json"
-    path.write_text(json.dumps(dict(event.entry)))
+    path.write_text(json.dumps({**event.entry, "in_use": event.in_use}))
     return {f"log/{event.kind}-{len(SEEN)}.json": path}
 def bad(event, folder):
     return {"builds/LATEST": folder}
@@ -266,6 +266,39 @@ def test_exports_go_in_one_commit_with_what_they_belong_to(built, kept_store) ->
     assert log(built)[-1]["action"] == "reexport"
     assert covenant(built, "push") == 0
     assert kept_store.api.repos[KEPT]["marts/fct_daily_sales.parquet"] != b"less one person"
+
+
+def test_only_the_build_in_use_is_exported(built, kept_store) -> None:
+    exporting(built, OWN)
+    first = served(built)
+    land(built, HEADER + row("BAD", day="2026-03-01"), "2026-03")
+    bad = build(built.project).build_id
+    # Served and taken back before any push: no reader ever gets it.
+    assert covenant(built, "rollback", first, "--reason", "a bad file") == 0
+    assert covenant(built, "push") == 0
+    assert [n.split("/")[2] for n in kept_store.api.repos[KEPT] if n.startswith("rel")] == [first]
+    assert bad != first
+
+
+def test_a_build_served_without_a_test_is_never_exported(built, kept_store, monkeypatch) -> None:
+    built.write("shop_release.py", HOOK)
+    monkeypatch.syspath_prepend(built.root)
+    first = served(built)
+    assert covenant(built, "push") == 0
+    exporting(built, {"files": "shop_release:files"})
+    lake = built.project.lake()
+    land(built, HEADER + row("B1", day="2026-03-01"), "2026-03")
+    second = build(built.project).build_id
+    run.rollback(lake, first, "a look", asked=["verdicts"], without=["verdicts"])
+    assert covenant(built, "serve", "LATEST", "--reason", "once more") == 0
+    run.rollback(lake, second, "looked at")
+    assert covenant(built, "push") == 0
+    held = kept_store.api.repos[KEPT]
+    told = [json.loads(held[n]) for n in sorted(held) if n.startswith("log/")]
+    assert [(e["action"], e["to"], e["in_use"]) for e in told] == [
+        ("serve", second, True),
+        ("rollback", second, True),
+    ]
 
 
 def test_a_run_that_failed_still_gives_the_tables_it_built(built, kept_store, monkeypatch) -> None:
@@ -304,6 +337,17 @@ def test_a_function_of_the_projects_own_gives_more_files(
     assert sorted(n.split("-")[0] for n in given) == ["log/release", "log/run"]
     assert {e.get("action", e.get("outcome")) for e in given.values()} == {"serve", "passed"}
     assert covenant(built, "push") == 0 and len(kept_store.api.commits) == 1
+    # It may keep its own record, so it hears of a draft, and of a build that another replaced.
+    replaced, before = served(built), set(held)
+    for n, more in enumerate(({"draft": "a look"}, {}, {})):
+        land(built, HEADER + row(f"B{n}", day=f"2026-03-0{n + 1}"), f"2026-0{n + 2}")
+        build(built.project, **more)
+    assert covenant(built, "push") == 0
+    told = [json.loads(held[n]) for n in sorted(held.keys() - before) if n.startswith("log/")]
+    runs = [e for e in told if "outcome" in e]
+    assert [e.get("draft", False) for e in runs] == [True, False, False]
+    assert [e["in_use"] for e in told if "action" in e] == [False, True]
+    assert replaced not in {e["build_id"] for e in told}
     exporting(built, {"files": "shop_release:bad"})
     assert covenant(built, "serve", "LATEST", "--reason", "x") == 0
     assert covenant(built, "push") == 1
@@ -501,4 +545,5 @@ def test_an_event_names_its_build(tmp_path) -> None:
     release.append_record(tmp_path / kept.LOG, line)
     (event,) = exports.events(tmp_path, b"", b"")
     assert (event.kind, event.build_id, event.directory) == ("release", "b", tmp_path / "builds/b")
+    assert not event.in_use  # LATEST names another, or none
     assert exports.events(tmp_path, (tmp_path / kept.LOG).read_bytes(), b"") == []

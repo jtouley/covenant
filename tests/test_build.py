@@ -687,20 +687,23 @@ group by 1
 """
 
 
-@pytest.mark.parametrize("settings", [False, True])
-def test_what_moves_by_itself_explains_no_restated_value(shop, monkeypatch, settings) -> None:
-    monkeypatch.setenv("AS_OF", "2026-12-24")
+def mart_by_hand(shop: Shop, sql: str) -> Shop:
+    """The mart in SQL of the project's own, still held to its contract."""
 
-    def by_hand(contract) -> None:
+    def contract(d) -> None:
         own = ("source", "grain", "filter")
-        kept_too = [p for p in contract["customProperties"] if p["property"] not in own]
-        contract["customProperties"] = kept_too
-        for column in columns(contract).values():
+        d["customProperties"] = [p for p in d["customProperties"] if p["property"] not in own]
+        for column in columns(d).values():
             column.pop("customProperties", None)
 
     shop.edit("covenant.yaml", lambda d: d.update(handwritten="allow"))
-    shop.write("transform/models/marts/fct_daily_sales.sql", HAND)
-    shop.edit(MART, by_hand).sync()
+    return shop.write("transform/models/marts/fct_daily_sales.sql", sql).edit(MART, contract)
+
+
+@pytest.mark.parametrize("settings", [False, True])
+def test_what_moves_by_itself_explains_no_restated_value(shop, monkeypatch, settings) -> None:
+    monkeypatch.setenv("AS_OF", "2026-12-24")
+    mart_by_hand(shop, HAND).sync()
     land(shop, shop.sample)
     run.build(shop.project)
     first = served(shop)
@@ -1290,6 +1293,32 @@ def test_a_column_that_is_expected_to_change_is_not_counted(built) -> None:
     assert table["expected"] == ["weeks"] and table["past"]["changed"] == 0 and not table["same"]
     said = "\n".join(release.describe(changes))
     assert "not counted, as its contract expects it: weeks" in said
+
+
+def test_a_model_writes_into_its_rows_which_build_made_them(shop) -> None:
+    def with_a_build(contract) -> None:
+        column = {"name": "build_id", "physicalType": "VARCHAR", "logicalType": "string"}
+        column |= {"required": True, "description": "The build these rows are from."}
+        custom(column, "expectedToChange", "each build writes its own id")
+        contract["schema"][0]["properties"].append(column)
+
+    own = 'sales,\n  \'{{ env_var("COVENANT_BUILD_ID", "") }}\' as build_id'
+    sql = HAND.replace(" as sales", f" as {own}").replace('env_var("AS_OF")', '"x"')
+    mart_by_hand(shop, sql).edit(MART, with_a_build).sync()
+    land(shop, shop.sample)
+    made = []
+    # The second build has the same rows from other inputs: every one bears another id.
+    for words in ("One row a day.", "One row for each day."):
+        shop.edit(MART, lambda d, said=words: d["schema"][0].update(description=said)).sync()
+        made.append(run.build(shop.project, rebuild=True).build_id)
+        held = ask(shop, "select distinct build_id from marts.fct_daily_sales")
+        assert held == [(made[-1],)] and served(shop) == made[-1]
+    assert made[0] != made[1]
+    table = run.build_diff(shop.project, shop.tables, shop.project.lake())["tables"][
+        "marts.fct_daily_sales"
+    ]
+    assert table["expected"] == ["build_id"] and table["past"]["changed"] == 0
+    assert "by" not in table
 
 
 SOFT = {"severity": "warning", "reason": "a benchmark: nothing fails a build on it"}

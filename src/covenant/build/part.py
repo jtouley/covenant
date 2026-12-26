@@ -56,6 +56,7 @@ def run(
     env = steps.dbt_environment(project, folder) | {
         "COVENANT_WAREHOUSE": str(warehouse),
         "COVENANT_STAGED": str(folder / FOLDER),
+        BUILD_ID_ENV: "",
         f"DBT_ENV_CUSTOM_ENV_{BUILD_ID_ENV}": "",
     }
     for key in STORE_KEYS:

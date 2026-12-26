@@ -63,6 +63,10 @@ with the reason: `{property: expectedToChange, value: "one more each week it is 
 out when it counts changed rows, and `covenant diff` names it. In the build that brings the property the column still counts,
 so no edit excuses the change it arrives with. A key can't have it. Rollbacks go by the other columns too.
 
+A model of your own SQL can write into its rows which build made them: `'{{ env_var("COVENANT_BUILD_ID", "") }}' as build_id`.
+Give that column `expectedToChange` as well, since every build has another id. The variable is no part of the id, and it is
+empty where dbt runs for no build.
+
 What a contract explains is named in the log:
 
 > passed its tests [let through: marts.fct_daily_sales changed 9 of 18 rows (50.0%): fct_daily_sales changed how it is made]
@@ -128,10 +132,14 @@ remote:
         - {files: "shop.release:files", with: release}
 ```
 
-- `with: release`, the default, goes in the same commit as `LATEST`, so no reader sees one without the other.
-- `with: run` goes after every run that is no draft, a refused one too, with the tables it could build.
+- `with: release`, the default, goes in the same commit as `LATEST`, so no reader sees one without the other. Only the build in
+  use at the push is written. One that was served and rolled back before it never goes out.
+- `with: run` goes after every run, a refused one too, with the tables it could build. Those of a draft are not written.
 - `path` takes `{table}`, `{schema}`, `{build}` and `{date}`. For any other layout, `files` names a function of yours. It gets
-  an [`Event`](../src/covenant/lake/exports.py) and an empty folder, and returns names and files.
+  an [`Event`](../src/covenant/lake/exports.py) and an empty folder, and returns names and files. So that it can keep a record, it
+  is called for all that happened since the last push: each run, with `event.entry["draft"]` true for a draft, and each time
+  a build was served, with `event.in_use` false if another has taken its place. It is never called for a build served
+  [`--without`](#settings) a test.
 - They are never read back, and a push writes them only when a build was served or ran. So what you delete from one stays
   deleted until the next release. `covenant serve LATEST --reason WHY` has the next push write them once more.
 

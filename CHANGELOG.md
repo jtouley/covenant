@@ -25,6 +25,7 @@ What coffee-data-tracker needed to give up its own copies of builds, releases an
   machine or, after a push, on another. So can a build that was held.
 - **`covenant.build.part.run`** runs a few models and tests over files that are not in the lake yet, for a check of your own.
 - **`exports:`** writes files for your own readers, in the same commit as `LATEST`.
+- **`COVENANT_BUILD_ID`** is in dbt's environment, so that a model can write into its rows which build made them.
 - **`builds/runs.jsonl`** has a line for each run of dbt, refused ones too.
 - **`tests: after`**, **`report_only`**, **`servable_if`**, **`commit_from`**, **`packages`** and **`private`** are new under `build:`.
 - **`mayLose`** and **`mayChange`** give one table its own limit, with the reason. **`keepNoCopy`** keeps one out of every copy.

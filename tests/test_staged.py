@@ -311,8 +311,10 @@ def test_a_part_is_run_over_files_and_nothing_is_served(typed, tmp_path) -> None
     with duckdb.connect(str(found.warehouse), read_only=True) as con:
         assert con.execute("select count(*) > 0 from base.base_orders").fetchall() == [(True,)]
     assert not (typed.project.lake() / "builds").exists()
-    # A test that fails says so, and a second run starts in an empty folder.
-    typed.write("transform/tests/none_at_all.sql", "select 1 as n from {{ ref('base_orders') }}")
+    # A test that fails says so, and a second run starts in an empty folder. It is of no build.
+    of_none = "'{{ env_var('COVENANT_BUILD_ID') }}' = ''"
+    sql = f"select 1 as n from {{{{ ref('base_orders') }}}} where {of_none}"
+    typed.write("transform/tests/none_at_all.sql", sql)
     asked = ["base_orders", "none_at_all"]
     found = part.run(typed.project, Staged(given), asked, tmp_path / "part")
     assert not found.passed and found.statuses["test.shop.none_at_all"] == "fail"

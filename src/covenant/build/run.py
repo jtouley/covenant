@@ -209,6 +209,8 @@ def _run_dbt(given: "_Inputs", directory: Path, build_id: str) -> int:
     env = steps.dbt_environment(project, given.lake) | {
         "COVENANT_WAREHOUSE": str(directory / "warehouse.duckdb"),
         "COVENANT_BUILD_PIN": str(directory / "pin.json"),
+        # For a model that writes into its rows which build made them.
+        build_manifest.BUILD_ID_ENV: build_id,
         f"DBT_ENV_CUSTOM_ENV_{build_manifest.BUILD_ID_ENV}": build_id,
     }
     # Every file is here by now, so nothing that dbt runs needs the key to where they came from.
