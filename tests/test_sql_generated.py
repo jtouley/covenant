@@ -179,6 +179,11 @@ def test_what_every_word_writes_passes_the_sql_gate(cups, capsys) -> None:
                 "VARCHAR",
                 {"sourceField": "grade", "mapped": {"map": marks, "otherwise": None}},
             ),
+            "partly": (
+                "VARCHAR",
+                {"sourceField": "grade", "mapped": {"map": marks | {"bad": None}}},
+            ),
+            "said": ("VARCHAR", {"expression": "concat(partly, '!')"}),
             "pairs": ("MAP(VARCHAR, DOUBLE)", {"expression": "map([grade], [price])"}),
             "usual": ("VARCHAR", {"sourceField": "grade", "default": [{"column": "shop"}, "none"]}),
         },

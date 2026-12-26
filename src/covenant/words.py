@@ -294,8 +294,8 @@ def _mapped(column: Column, source: Table) -> str:
     pairs = given.get("map") if _shape(given, {"map"}, {"otherwise"}) else None
     if not isinstance(pairs, dict) or not pairs:
         raise ContractError(
-            f"{where} is {{map: {{<value>: <value>, ...}}}}, with otherwise: <value or null> where "
-            "other values may come"
+            f"{where} is {{map: {{<value>: <value or null>, ...}}}}, with otherwise: <value or "
+            "null> where other values may come"
         )
     of, known = source.column(column.source_field), source.project.config.settings
     asked = [(fixed(k, of.kind, where, known), _target(column, v, known)) for k, v in pairs.items()]
@@ -314,6 +314,13 @@ def _mapped(column: Column, source: Table) -> str:
 
 
 def _target(column: Column, given: Any, known: Settings) -> str:
+    if given is None:
+        if column.never_empty and column.custom("default") is None:
+            raise ContractError(
+                f"{column.name}: mapped makes a value null, and the column is required. Give it a "
+                "value there, or a default, or take required out"
+            )
+        return "null"
     if column.enum and given not in [e.value for e in column.enum]:
         raise ContractError(f"{column.name}: mapped gives {given!r}, which its enum does not list")
     return fixed(given, column.kind, f"{column.name}: mapped", known)

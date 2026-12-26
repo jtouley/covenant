@@ -110,7 +110,7 @@ Each word is the only way to say its thing. **What a row is**, on the table:
 | `from: <model.column>`, with `via` | a declared foreign key, or the `asofJoin`, reaches the row that has it. `via` says which of several, or the element whose key it is |
 | `from: <join.column>`, with `joins` on the table | [a join that the table names](#a-join-by-a-key-that-no-contract-declares) reaches it |
 | `default` | something stands where there is no value: a fixed value, `{column: <the source's>}`, `{from: <model.column>}`, or a list of these, of which the first that is there counts. A fixed one stands last |
-| `mapped: {map: {<value>: <value>}, otherwise}` | each value becomes another. A value that is not listed stops the build, unless `otherwise` says what it becomes, `null` too. An empty one stays empty |
+| `mapped: {map: {<value>: <value or null>}, otherwise}` | each value becomes another, or `null` where it says nothing here. A value that is not listed stops the build, unless `otherwise` says what it becomes, `null` too. An empty one stays empty |
 | `matching: {model, on}` | it says, true or false, whether another model has a row with the same values |
 | `measure` | it is one figure of a group, in a table with a `grain` |
 | `previous`, `next`: `{column, per, by, steps}` | it is that column of the row before or after, among the rows with the same `per`, in the order of `by`. Rows that `filter` or `matching` leaves out are no neighbours |

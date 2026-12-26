@@ -319,18 +319,21 @@ class _Reader:
             if when["type"] != "COMPARE_EQUAL":
                 return None
             of.add(self._column(when["left"]))
+            if _value(check["then_expr"]) is None and not _is_null(check["then_expr"]):
+                return None
             pairs[_value(when["right"])] = _value(check["then_expr"])
         rest = tree["else_expr"]
         otherwise = None if _is_null(rest) else _value(rest)
-        if len(of) != 1 or None in (*of, *pairs, *pairs.values()):
+        if len(of) != 1 or None in (*of, *pairs):
             return None
         (name,) = of
-        # `else` takes a value that is empty too, and mapped leaves that one empty.
-        if not _is_null(rest) and (
-            otherwise is None or not self.source.column(str(name)).never_empty
-        ):
-            return None
         taken = {} if name == column.name else {"sourceField": name}
+        sure = self.source.column(str(name)).never_empty
+        if sure and str(rest.get("function_name")).lower() == "error":
+            return {**taken, "mapped": {"map": pairs}}
+        # `else` takes a value that is empty too, and mapped leaves that one empty.
+        if not _is_null(rest) and (otherwise is None or not sure):
+            return None
         return {**taken, "mapped": {"map": pairs, "otherwise": otherwise}}
 
 

@@ -80,6 +80,18 @@ ALONG = {"per": ["shop"], "by": ["day", "cup"]}
             {},
             {"sourceField": "grade", "mapped": {"map": {"good": 1, "best": 2}, "otherwise": None}},
         ),
+        (
+            "INTEGER",
+            "case shop when 'a' then 1 when 'b' then null end",
+            {},
+            {"sourceField": "shop", "mapped": {"map": {"a": 1, "b": None}, "otherwise": None}},
+        ),
+        (
+            "INTEGER",
+            "case shop when 'a' then 1 when 'b' then null else error('new') end",
+            {},
+            {"sourceField": "shop", "mapped": {"map": {"a": 1, "b": None}}},
+        ),
     ],
 )
 def test_what_a_word_says_is_found_and_the_word_gives_the_same(
