@@ -80,6 +80,10 @@ What coffee-data-tracker needed to give up its own copies of builds, releases an
 - A push or a pull tries again when the store is busy, and a push also when somebody else wrote to the dataset meanwhile.
 - Less of a build's time goes to anything but the queries: dbt reads the project whole once a build and not once a step
   (`tests: after`, `report_only`), and a contract is held to the ODCS schema once a process.
+- A table is made in one step, in place of dbt's making, renaming twice and dropping, unless it needs those (`macros/covenant/table.sql`).
+  A project with a materialization named `table` of its own takes that one out first.
+- **[`covenant.build.unchanged`](docs/builds.md#a-dbt-run-while-somebody-waits)** says what a program that runs dbt itself, into
+  one warehouse that stays, may leave out.
 - A manifest that a newer covenant wrote is named as that, and not as damaged.
 - A layer with `schema: null` builds into dbt's own target schema. Where a project kept dbt's `generate_schema_name`, it was `main_main`.
 
