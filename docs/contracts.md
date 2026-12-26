@@ -248,15 +248,16 @@ def model(dbt, session):
 - **Write it as if it ran in full.** No `is_incremental()`, no filter, no `config(materialized=...)`: covenant does that part.
 - **A row may depend on its own input row and nothing else.** `covenant generate` refuses a model that reads another
   relation, `this`, a clock, `random()` or a file, or that imports a module no build hashes; name your own under
-  `build.packages`. A window or a sum over several keys belongs in the model before or after. What a text does not show,
-  `covenant build --rebuild` finds.
+  `build.packages`. It also refuses a window, an aggregate or a `limit` over rows of several keys, since only those to be worked
+  out are there: that belongs in the model before or after. What a text does not show, `covenant build --rebuild` finds.
 - **Leave out what decides nothing.** A row whose input has another value in any column is worked out again. So a model with
   `_snapshot_id`, which names the file, has every row of a file that is sent again worked out.
 - **An input that gives no row is tried again in each build**, since nothing says that it was looked at. Give it a row that says so.
 
 Two kinds of table that covenant writes can have it too:
 
-- **`latest`**: `incremental: {fingerprint: <column>}`. A key is looked up again when any of its source's rows is another.
+- **`latest`**: `incremental: {fingerprint: <column>}`. A key is looked up again when any of its source's rows is another. No
+  `expression` of it may have a window or an aggregate, which would see the rows of those keys alone.
 - **`history`**: `incremental: true`. Only loads that were not read yet are read, and they end or begin versions. The
   checks of its loads judge those too, as the others were judged in the build that read them. If a load that it was
   made from is gone, set aside or changed, or one came that is older than the newest of its kind, it is worked out in full.

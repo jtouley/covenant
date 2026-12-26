@@ -10,6 +10,7 @@ import json
 import re
 import sys
 from collections.abc import Iterator, Sequence
+from functools import cache
 from importlib import metadata
 from pathlib import Path
 
@@ -17,6 +18,9 @@ from covenant.contracts import Tables
 from covenant.incremental import BESIDE, PENDING, Incremental, every
 from covenant.layers import REF, uncommented_file
 from covenant.project import Project
+from covenant.sqlread import Reader
+from covenant.sqlrowwise import over_several_keys
+from covenant.sqltree import Node
 
 RULE = "A row is kept while its input is as it was, so nothing else may decide it"
 # What says how dbt builds a table. The generated schema file does.
@@ -57,6 +61,7 @@ def problems(project: Project, tables: Tables) -> list[str]:
     seeds = {path.stem for path in (project.dbt_dir / "seeds").rglob("*.csv")}
     known = {t.model_name for t in tables.values()} | by_hand.keys() | seeds
     taken = by_hand.keys() | {name for t in tables.values() for name in (t.id, t.model_name)}
+    reader = cache(lambda: Reader(project.dbt_dir, project.relative))
     found = []
     for one in found_tables:
         found += [
@@ -70,7 +75,8 @@ def problems(project: Project, tables: Tables) -> list[str]:
             )
         if one.kind == "rows" and one.name in by_hand:
             path = by_hand[one.name]
-            told = _python(path, one, project) if path.suffix == ".py" else _sql(path, one)
+            sql = path.suffix == ".sql"
+            told = _sql(path, one, reader()) if sql else _python(path, one, project)
             found += [f"{project.relative(path)} {what}" for what in told]
     return found + _strangers(project, found_tables, by_hand)
 
@@ -106,7 +112,7 @@ def _reads(names: Sequence[str], one: Incremental) -> Iterator[str]:
         yield f"does not read ref('{wanted}'), which holds the rows that have to be worked out"
 
 
-def _sql(path: Path, one: Incremental) -> Iterator[str]:
+def _sql(path: Path, one: Incremental, reader: Reader) -> Iterator[str]:
     text = uncommented_file(path)
     yield from _reads(REF.findall(text), one)
     jinja = " ".join(_JINJA.findall(text))
@@ -117,6 +123,17 @@ def _sql(path: Path, one: Incremental) -> Iterator[str]:
     for name in dict.fromkeys(_SETTING.findall(_TEXT.sub("''", jinja))):
         yield f"sets {name}, which covenant sets for an incremental table; take it out"
     yield from _other_than_input(_JINJA.sub(" ", text))
+    said = [each for read in reader.model(path) for each in over_keys(read.tree, one)]
+    yield from dict.fromkeys(said)
+
+
+def over_keys(tree: Node, one: Incremental) -> Iterator[str]:
+    """What a query works out over rows of several keys, of which it is handed only some."""
+    for what in dict.fromkeys(over_several_keys(tree, one.own_key)):
+        yield (
+            f"has {what} over rows of several keys, and reads only those that have to be worked "
+            f"out. Do it for each {', '.join(one.own_key)}, or in the model before or after"
+        )
 
 
 def _other_than_input(sql: str) -> Iterator[str]:

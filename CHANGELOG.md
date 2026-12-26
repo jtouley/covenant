@@ -76,7 +76,8 @@ What coffee-data-tracker needed to give up its own copies of builds, releases an
 
 - **`incremental`** has a table keep the rows of the build in use whose input is as it was: a model you write in SQL or Python, a
   table with `latest`, or one with `history`. What changed decides which rows are worked out, and never a date. The build's id and
-  tables are the same as in full, and `covenant build --rebuild` proves it.
+  tables are the same as in full, and `covenant build --rebuild` proves it. A window, an aggregate or a `limit` over rows of
+  several keys is refused there, since only the rows to be worked out are at hand.
 - **`<table>__changes`** has the rows that a build added, changed or removed, as a change feed. Each model beside such a table
   has the test of its key.
 - With `served: true` a push also keeps these tables of the build in use, so a job that starts empty goes on from them. A contract

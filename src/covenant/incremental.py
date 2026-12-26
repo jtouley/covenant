@@ -157,6 +157,7 @@ def _of_latest(table: Table, tables: Tables, given: object) -> Incremental:
             f"incremental: {', '.join(taken)} reads another model than the source, so a "
             "row could change while its source stays; join it in a model that reads this one"
         )
+    _check_one_row_each(table)
     source = model_named(tables, table.source)
     pairs = []
     for theirs in table.custom("latest")["key"]:
@@ -184,6 +185,21 @@ def _as_is(column: Column) -> bool:
 def _from_elsewhere(table: Table) -> list[str]:
     """The columns that read another model, in part or as a whole."""
     return [c.name for c in table.columns if c.custom("from") or reads_elsewhere(c)]
+
+
+def _check_one_row_each(table: Table) -> None:
+    """Refuse SQL that looks beyond its own row: a build that keeps rows reads the source's rows of
+    a few keys alone. The words can't, for `latest` goes with none that does."""
+    from covenant.sqlrowwise import several_rows  # which loads what reads SQL
+
+    asked = [(c.name, c.custom("expression")) for c in table.columns]
+    for name, text in [*asked, ("filter", table.custom("filter"))]:
+        if text and (over := several_rows(str(text))):
+            raise ContractError(
+                f"incremental: {name} has {over}, which looks at several rows, and a build that "
+                "keeps rows reads only those of the keys it works out again. Work it out in the "
+                "model before, or in one that reads this table"
+            )
 
 
 def _check_same_types(

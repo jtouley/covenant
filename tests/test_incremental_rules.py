@@ -69,6 +69,35 @@ def test_a_model_in_sql_reads_its_input_and_nothing_else(furnished, text, said) 
     refused(furnished, rf"int_scored\.sql .*{said}")
 
 
+OVER = (
+    "select order_id, ordered_on, {} as score, answer, input_hash "
+    "from {{{{ ref('int_scored__pending') }}}}"
+)
+
+
+@pytest.mark.parametrize(
+    ("text", "said"),
+    [
+        (OVER.format("sum(amount) over (partition by status)"), r"the window sum\(\)"),
+        (OVER.format("row_number() over (order by order_id)"), r"the window row_number\(\)"),
+        (OVER.format("max(amount)") + " group by all", None),
+        (OVER.format("max(amount)") + " group by ordered_on", r"the aggregate max\(\)"),
+        (OVER.format("(select avg(amount) from {{ ref('int_scored__pending') }})"), r"avg\(\)"),
+        (OVER.format("amount") + " limit 10", "a `limit`"),
+        (OVER.format("amount") + " tablesample 10%", "a sample"),
+        (OVER.format("sum(amount) over (partition by order_id)"), None),
+        (OVER.format("(select sum(n) from unnest([1, 2]) as each(n))"), None),
+    ],
+)
+def test_a_model_in_sql_puts_no_rows_of_several_keys_together(furnished, text, said) -> None:
+    """It is handed only the rows that have to be worked out."""
+    furnished.write(f"{INT}/int_scored.sql", text)
+    if said is None:
+        furnished.sync()
+    else:
+        refused(furnished, rf"int_scored\.sql has .*{said} over rows of several keys")
+
+
 def test_words_in_a_text_or_a_comment_are_no_calls(furnished) -> None:
     text = IN_SQL + "where answer <> 'now() is current_date' -- not {{ ref('stg_orders') }}, now()"
     furnished.write(f"{INT}/int_scored.sql", text).sync()
@@ -146,6 +175,25 @@ def test_a_latest_row_that_takes_from_elsewhere_can_change_by_itself(
     custom(status, word, value)
     path.write_text(yaml.safe_dump(document))
     refused(furnished, "status reads another model")
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "sum(amount) over (partition by status)",
+        "coalesce(lag(amount) over (order by order_id, updated_at), 0)",
+        "row_number() over (partition by order_id order by updated_at)",
+        "(select max(amount))",
+    ],
+)
+def test_an_expression_of_a_latest_row_looks_at_that_row_alone(furnished, expression) -> None:
+    """A build that keeps rows reads the source's rows of a few keys, and a window those alone."""
+    path = "contracts/models/int_orders.odcs.yaml"
+    column = {"name": "placed", "physicalType": "DECIMAL(18, 2)", "logicalType": "number"}
+    column |= {"description": "d"}
+    custom(column, "expression", expression)
+    furnished.edit(path, lambda d: d["schema"][0]["properties"].append(column))
+    refused(furnished, "int_orders: incremental: placed has the .* looks at several rows")
 
 
 def test_a_name_that_covenant_gives_is_nobody_elses(furnished) -> None:
