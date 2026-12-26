@@ -132,6 +132,14 @@ def test_a_macro_that_a_model_calls_is_held_to_the_same(furnished, body, said) -
         refused(furnished, rf"int_scored\.sql names the macro .* in .*/macros/own\.sql, .*{said}")
 
 
+def test_an_argument_of_a_macro_may_be_called_source(furnished) -> None:
+    furnished.write(
+        "transform/macros/own.sql", "{% macro own(source) %}upper({{ source }}){% endmacro %}"
+    )
+    text = IN_SQL.replace("_hash\n", "_hash,\n{{ own('answer') }} as loud\n")
+    furnished.write(f"{INT}/int_scored.sql", text).sync()
+
+
 def test_words_in_a_text_or_a_comment_are_no_calls(furnished) -> None:
     text = IN_SQL + "where answer <> 'now() is current_date' -- not {{ ref('stg_orders') }}, now()"
     furnished.write(f"{INT}/int_scored.sql", text).sync()

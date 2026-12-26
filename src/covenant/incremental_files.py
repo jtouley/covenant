@@ -54,7 +54,7 @@ _IN_SQL = re.compile(
 _FILE = re.compile(r"\b(?:from|join)\s+('[^'\n]*')", re.IGNORECASE)
 # In dbt's own brackets: on the build before, on the lake, or on this one run.
 _IN_JINJA = re.compile(
-    r"\b(this|is_incremental|source|run_started_at|invocation_id|invocation_args_dict|"
+    r"\b(this|is_incremental|source(?=\s*\()|run_started_at|invocation_id|invocation_args_dict|"
     r"modules|run_query|statement|load_result|get_relation|load_relation|graph|"
     r"selected_resources)\b"
 )
