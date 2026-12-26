@@ -27,30 +27,41 @@ jobs:
       - uses: ./.github/actions/setup
       - uses: ./.github/actions/lint
 
+  # `kept` and `builds` run dbt again and again, so they have jobs of their own. A new test file runs
+  # in `library` until it is named in one of them.
   test:
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - {part: library, tests: "--ignore tests/test_build.py"}
-          - {part: builds, tests: tests/test_build.py}
+        os: [ubuntu-latest, macos-latest]
+        part: [library, builds, kept]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    env:
+      BUILDS: tests/test_build.py
+      KEPT: tests/test_history.py tests/test_row_history.py tests/test_incremental.py
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0 # with the tags: a test compares what ships with the last release
       - uses: ./.github/actions/setup
-      # The floor is judged below, on the two parts together.
+      # The floor is judged below, on the parts together, as they ran on Linux.
       - env:
-          TESTS: ${{ matrix.tests }}
           PART: ${{ matrix.part }}
+          COVER: ${{ runner.os == 'Linux' && '--cov --cov-report= --cov-fail-under=0' || '' }}
         run: |
+          # shellcheck disable=SC2086 # names, split on purpose
+          case "$PART" in
+            builds) tests="$BUILDS" ;;
+            kept) tests="$KEPT" ;;
+            library) tests="$(printf -- '--ignore=%s ' $BUILDS $KEPT)" ;;
+          esac
           # shellcheck disable=SC2086 # arguments, split on purpose
-          uv run --no-sync pytest -q -n auto --cov --cov-report= --cov-fail-under=0 $TESTS
-          mv .coverage "coverage-$PART.db"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+          uv run --no-sync pytest -q -n auto --durations=15 $COVER $tests
+          if [ -n "$COVER" ]; then mv .coverage "coverage-$PART.db"; fi
+      - if: runner.os == 'Linux'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coverage-${{ matrix.part }}
           path: coverage-${{ matrix.part }}.db
@@ -58,7 +69,7 @@ jobs:
           overwrite: true
           retention-days: 7
       # It collects every test, so it is no commit hook.
-      - if: matrix.part == 'library'
+      - if: runner.os == 'Linux' && matrix.part == 'library'
         run: uv run --no-sync covenant lint dead-fixtures
 
   # The package as a new project meets it: installed from the wheel, not the checkout.
@@ -91,9 +102,6 @@ jobs:
           git add -A
           # The base of this pull request is no branch of that project.
           env -u GITHUB_BASE_REF uv run pre-commit run --all-files --show-diff-on-failure
-      # The other jobs test on Linux.
-      - if: runner.os == 'macOS'
-        run: uv run --no-sync pytest -q -n auto
 
   # The one check to require. always(): GitHub counts a skipped required check as passed.
   result:
@@ -120,7 +128,7 @@ jobs:
           merge-multiple: true
       - name: Coverage of the whole suite, against the floor in pyproject.toml
         run: |
-          uv run --no-sync coverage combine coverage-data/coverage-library.db coverage-data/coverage-builds.db
+          uv run --no-sync coverage combine coverage-data/coverage-*.db
           uv run --no-sync coverage report --show-missing --skip-covered
 
   # A version that has no tag yet is released once everything above has passed on main.
