@@ -440,7 +440,8 @@ def test_no_export_writes_what_stands_beside_a_table_that_is_not_copied(silver, 
     sent = {file.removeprefix("own/") for file in api.repos[KEPT] if file.startswith("own/")}
     assert {file for file in sent if file.startswith((f"{name}.", f"{name}__"))} == set()
     assert "int_orders.parquet" in sent
-    with duckdb.connect(str(lake / "builds" / str(served(silver)) / "warehouse.duckdb")) as con:
+    kept = lake / "builds" / str(served(silver)) / "warehouse.duckdb"
+    with duckdb.connect(str(kept), read_only=True) as con:  # a build that is done can't be written
         made = {
             t for (t,) in con.sql("select table_name from information_schema.tables").fetchall()
         }
