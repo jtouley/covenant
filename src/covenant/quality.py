@@ -593,10 +593,12 @@ def dbt_tests(table: Table, tables: Tables) -> dict[str, list[Check]]:
 
 
 def expected_tests(tables: Tables) -> dict[str, str]:
-    """Every dbt test a build must have run for its contracts, and its severity."""
+    """Every dbt test a build must have run for its contracts, and its severity. A table that only
+    reports asks for none."""
     return {
         name: "error" if bundle[0].severity == "error" else "warn"
         for table in built(tables)
+        if not table.reports_only
         for name, bundle in dbt_tests(table, tables).items()
     }
 
@@ -617,6 +619,8 @@ class QualityResult(BaseModel):
     condition: str
     status: Status
     value: float | None
+    # Of a table that says reportOnly: it was written down, and decided nothing.
+    reported: bool = False
 
     @property
     def broken(self) -> bool:
@@ -706,6 +710,7 @@ def results(
                         condition=check.condition,
                         status="no_data" if unread and status in SERVED else status,
                         value=value,
+                        reported=table.reports_only,
                     )
                 )
     return out
@@ -758,7 +763,7 @@ def _broken_promises(tables: Tables, warehouse: Path) -> list[str]:
     them in dbt's words; these are the contract's."""
     values = measure(warehouse, tables, promises=True)
     lines = []
-    for table in built(tables):
+    for table in (t for t in built(tables) if not t.reports_only):
         told = {check.name for check in checks(table, tables)}
         for check in checks(table, tables, promises=True):
             value = values.get(check.test_name)
@@ -774,6 +779,21 @@ def _broken(check: Check, value: float) -> str:
     return f"{check.description} Measured {value:,g}; needs {check.condition}."
 
 
+def _why(r: QualityResult, check: Check, tables: Tables, warehouse: Path, hidden: bool) -> str:
+    """Why one rule held a build."""
+    if r.status == "error":
+        return "could not run or returned no number, so nothing was judged"
+    if r.status == "not_evaluated":
+        return f"no row has a value in {r.column}, so nothing was judged"
+    if r.rule == SHAPE:
+        return _shape(warehouse, tables[r.contract])
+    if check.listing is not None and not hidden:
+        sent = tables[r.contract]
+        sent = sent if sent.is_raw else model_named(tables, sent.source)
+        return "; ".join(unreadable(warehouse, sent, check.listing))
+    return check.description if r.value is None else _broken(check, r.value)
+
+
 def failures(
     quality: list[QualityResult], tables: Tables, warehouse: Path, *, private: bool = False
 ) -> list[str]:
@@ -782,20 +802,9 @@ def failures(
     lines = _broken_promises(tables, warehouse)
     asked = {(table.id, c.name): c for table in built(tables) for c in checks(table, tables)}
     for r in quality:
-        if r.status not in HELD:
+        if r.reported or r.status not in HELD:
             continue
-        check = asked[r.contract, r.rule]
-        said = {
-            "fail": check.description if r.value is None else _broken(check, r.value),
-            "error": "could not run or returned no number, so nothing was judged",
-            "not_evaluated": f"no row has a value in {r.column}, so nothing was judged",
-        }[r.status]
         hidden = private or tables[r.contract].custom("keepNoCopy") is not None
-        if check.listing is not None and r.status == "fail" and not hidden:
-            sent = tables[r.contract]
-            sent = sent if sent.is_raw else model_named(tables, sent.source)
-            said = "; ".join(unreadable(warehouse, sent, check.listing))
-        if r.rule == SHAPE and r.status == "fail":
-            said = _shape(warehouse, tables[r.contract])
-        lines.append(f"{r.contract}.{r.rule}: {said}")
+        why = _why(r, asked[r.contract, r.rule], tables, warehouse, hidden)
+        lines.append(f"{r.contract}.{r.rule}: {why}")
     return lines

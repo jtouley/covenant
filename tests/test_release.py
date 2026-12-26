@@ -24,8 +24,8 @@ from covenant.build.run import (
     BuildFailed,
     BuildHeld,
     BuildManifest,
-    _one_at_a_time,
     latest_build,
+    one_at_a_time,
     read_manifest,
     rollback,
 )
@@ -500,12 +500,12 @@ def test_a_served_view_that_shrank_is_held(shop: Shop) -> None:
 
 def test_two_builds_of_one_lake_never_run_together(tmp_path: Path) -> None:
     with (
-        _one_at_a_time(tmp_path),
+        one_at_a_time(tmp_path),
         pytest.raises(BuildFailed, match="another build"),
-        _one_at_a_time(tmp_path),
+        one_at_a_time(tmp_path),
     ):
         pass
-    with _one_at_a_time(tmp_path):  # let go once the first is done
+    with one_at_a_time(tmp_path):  # let go once the first is done
         pass
 
 

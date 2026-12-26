@@ -3,7 +3,10 @@ exports for a project's own readers, releases from before covenant, and files re
 real dbt."""
 
 import json
-from datetime import UTC, datetime
+import shutil
+from contextlib import nullcontext
+from datetime import UTC, date, datetime
+from tempfile import mkdtemp
 
 import duckdb
 import httpx2
@@ -19,6 +22,7 @@ from covenant.cli import main
 from covenant.lake import exports, fixed, remote
 from covenant.lake.huggingface import HuggingFace
 from covenant.lake.remote import RemoteError, Unsteady
+from covenant.status import lines
 
 MART = "contracts/models/fct_daily_sales.odcs.yaml"
 TABLE = "marts.fct_daily_sales"
@@ -48,6 +52,10 @@ def covenant(shop: Shop, *args: str) -> int:
 
 def log(shop: Shop) -> list[dict]:
     return release.serving_log(shop.project.lake() / "builds")
+
+
+def status(shop: Shop) -> list[str]:
+    return lines(shop.project, date(2026, 3, 1))
 
 
 def weeks(shop: Shop, n: int) -> list[str]:
@@ -92,6 +100,122 @@ def test_a_machine_that_starts_empty_goes_back_to_the_build_before(
     copy = tmp_path / f"another/builds/{first}/served.duckdb"
     with duckdb.connect(str(copy), read_only=True) as con:
         assert con.execute(f"select count(*) from {TABLE}").fetchall() == rows[first]
+
+
+def test_the_build_before_is_the_one_that_was_in_use_last(built, kept_store, capsys) -> None:
+    built.edit("covenant.yaml", lambda d: d["build"].update(shrink_limit=0.5))
+    first = build(built.project).build_id
+    bad = land(built, HEADER + row("BAD", day="2026-03-01"), "2026-03")
+    second = build(built.project).build_id
+    why = ("--reject", bad.dataset_version, "--reason", "a bad file")
+    assert covenant(built, "ingest", "shop-orders", *why) == 0
+    assert build(built.project).build_id == first == served(built)  # as it was before that file
+    land(built, HEADER + row("C1", day="2026-04-01"), "2026-04")
+    third = build(built.project).build_id
+    assert release.earlier(built.project.lake() / "builds")[:2] == [first, second]
+    assert covenant(built, "rollback", "previous", "--reason", "x") == 0 and served(built) == first
+    # Where the one before holds that file, it is passed over.
+    assert covenant(built, "rollback", second, "--reason", "after all") == 0
+    assert covenant(built, "rollback", third, "--reason", "no") == 0
+    capsys.readouterr()
+    assert covenant(built, "rollback", "previous", "--reason", "x") == 0 and served(built) == first
+    said = f"Passed over: {second}, with a file of shop-orders that was set aside since"
+    assert said in capsys.readouterr().err
+
+
+def test_a_build_that_was_never_pushed_is_passed_over(
+    built, kept_store, tmp_path, monkeypatch, capsys
+) -> None:
+    (first,) = weeks(built, 1)
+    made = []
+    for n in (1, 2):
+        land(built, HEADER + row(f"W{n}", day=f"2026-03-0{n}"), f"2026-0{n + 2}")
+        made.append(build(built.project).build_id)
+    assert covenant(built, "push") == 0
+    monkeypatch.setenv("COVENANT_LAKE", str(tmp_path / "empty"))
+    capsys.readouterr()
+    # On a lake without a build it first brings the one in use, and with it the log.
+    assert covenant(built, "pull", "--build", "previous") == 0
+    said = capsys.readouterr()
+    assert f"Passed over: {made[0]}, of which no copy is kept" in said.err
+    assert f"Here to go back to: {first}" in said.out and served(built) == made[1]
+    assert covenant(built, "rollback", "previous", "--reason", "x") == 1
+    assert "and then covenant rollback with that id" in capsys.readouterr().err
+    assert covenant(built, "rollback", first, "--reason", "x") == 0
+    assert covenant(built, "pull", "--build", made[0]) == 1
+    assert f"the dataset keeps no copy of {made[0]}" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("after", ["dbt/manifest.json", ".parquet"])
+def test_a_pull_that_was_killed_is_mended_by_the_next(
+    built, kept_store, tmp_path, monkeypatch, after
+) -> None:
+    first, second = weeks(built, 2)
+    lake, real = tmp_path / "empty", kept_store.api.hf_hub_download
+    monkeypatch.setenv("COVENANT_LAKE", str(lake))
+
+    class Killed(BaseException):
+        """Nothing that stands after it runs, as where the process is killed."""
+
+    def dies(repo, name, **kw):
+        if name.endswith(after):
+            raise Killed
+        return real(repo, name, **kw)
+
+    monkeypatch.setattr(remote, "TemporaryDirectory", lambda **kw: nullcontext(mkdtemp(**kw)))
+    for args, wanted in (((), second), (("--build", first), first)):
+        monkeypatch.setattr(kept_store.api, "hf_hub_download", dies)
+        with pytest.raises(Killed):
+            covenant(built, "pull", *args)
+        assert not (lake / "builds" / wanted).exists()
+        monkeypatch.setattr(kept_store.api, "hf_hub_download", real)
+        assert covenant(built, "pull", *args) == 0
+        assert (lake / "builds" / wanted / "served.duckdb").is_file()
+    # What an older covenant left of such a pull is no build either.
+    (lake / "builds" / first / "served.duckdb").unlink()
+    assert covenant(built, "rollback", "previous", "--reason", "x") == 1
+    assert covenant(built, "pull", "--build", first) == 0
+    assert covenant(built, "rollback", "previous", "--reason", "x") == 0
+
+
+def test_a_pull_never_takes_the_folder_of_a_build_that_is_running(
+    built, kept_store, tmp_path, monkeypatch, capsys
+) -> None:
+    (first,) = weeks(built, 1)
+    lake = tmp_path / "empty"
+    monkeypatch.setenv("COVENANT_LAKE", str(lake))
+    written = lake / "builds" / first / "warehouse.duckdb"
+    written.parent.mkdir(parents=True)
+    written.write_text("as dbt writes it")
+    with run.one_at_a_time(lake):
+        for args in (("--build", first), ()):
+            assert covenant(built, "pull", *args) == 1
+            assert "another build of this lake is running" in capsys.readouterr().err
+    assert written.read_text() == "as dbt writes it"
+
+
+def test_what_an_older_covenant_pulled_is_pushed_as_this_one_keeps_it(
+    built, kept_store, tmp_path, monkeypatch, capsys
+) -> None:
+    """v0.4.0 pulled one served.duckdb and no file for each table."""
+    (first,) = weeks(built, 1)
+    held = kept_store.api.repos[KEPT]
+    now = dict(held)
+    lake = tmp_path / "hosted"
+    monkeypatch.setenv("COVENANT_LAKE", str(lake))
+    assert covenant(built, "pull") == 0
+    shutil.rmtree(lake / "builds" / first / "served")
+    for name in [n for n in held if n.endswith(".parquet")]:
+        del held[name]
+    held[f"builds/{first}/served.duckdb"] = b"all of its tables"
+    monkeypatch.setenv("COVENANT_LAKE", str(tmp_path / "another"))
+    assert covenant(built, "pull") == 1
+    said = capsys.readouterr().err
+    assert "Pull it with 0.4.0, and then covenant push that lake" in said and "Delete" not in said
+    monkeypatch.setenv("COVENANT_LAKE", str(lake))
+    assert covenant(built, "push") == 0 and held.keys() >= now.keys()
+    monkeypatch.setenv("COVENANT_LAKE", str(tmp_path / "another"))
+    assert covenant(built, "pull") == 0 and served(built) == first
 
 
 def test_a_copy_that_was_changed_here_is_not_gone_back_to(
@@ -144,6 +268,31 @@ def test_a_table_that_is_never_copied_is_still_guarded_by_its_rows(
     land(built, b"".join(built.sample.splitlines(keepends=True)[:55]))
     with pytest.raises(BuildHeld, match=f"{TABLE} lost"):
         build(built.project)
+
+
+def test_no_export_takes_a_table_that_is_never_copied(built, kept_store, capsys) -> None:
+    built.edit(MART, lambda d: custom(d["schema"][0], "keepNoCopy", "a person may ask for it"))
+    built.sync()
+    build(built.project)
+    land(built, HEADER + row("B1", amount="-5.00"), "2026-02")
+    with pytest.raises(BuildFailed):  # which leaves a folder without a manifest
+        build(built.project)
+    runs = {"path": "runs/{schema}/{table}.parquet", "tables": ["marts.*", "staging.*"]}
+    exporting(built, MARTS, {**runs, "with": "run"})
+    assert covenant(built, "push") == 0
+    exported = {n for n in kept_store.api.repos[KEPT] if n.endswith(".parquet")}
+    assert exported == {"runs/staging/stg_orders.parquet"}
+    exporting(built, {**runs, "tables": [TABLE], "with": "run"})
+    assert covenant(built, "push") == 1
+    assert f"{TABLE} is never copied" in capsys.readouterr().err
+
+
+def test_an_adopted_release_keeps_the_same_tables_here(shop, tmp_path) -> None:
+    shop.edit(MART, lambda d: custom(d["schema"][0], "keepNoCopy", "a person may ask for it"))
+    old = {TABLE: old_release(tmp_path, 60)}
+    at = datetime(2026, 1, 5, tzinfo=UTC)
+    adopt(shop.project, "20260105T060000-75ac64", built_at=at, tables=old, reason="x", in_use=True)
+    assert not [n for n in pushed(shop).api.repos[KEPT] if n.endswith(".parquet")]
 
 
 def test_a_reason_goes_with_a_table_that_is_never_copied(shop) -> None:
@@ -211,6 +360,39 @@ def test_every_run_is_written_down_whether_it_passed_or_not(built, kept_store, m
     assert "-5.0" not in json.dumps(runs)  # no value of a row
     assert covenant(built, "push") == 0
     assert kept_store.api.repos[KEPT][kept.RUNS].count(b"\n") == 3
+
+
+def test_a_run_that_was_stopped_is_written_down_too(built) -> None:
+    lake, first = built.project.lake(), served(built)
+    built.edit("covenant.yaml", lambda d: d["build"].update(time_limit_s=0.2))
+    with pytest.raises(BuildFailed, match="stopped after 0.2 seconds"):
+        build(built.project)
+    last = release.read_records(lake / kept.RUNS)[-1]
+    assert last["outcome"] == "failed" and "stopped after 0.2 seconds" in last["why"]
+    failure = json.loads((lake / f"builds/{last['build_id']}/failure.json").read_text())
+    assert failure["build_id"] == last["build_id"] != first == served(built)
+    assert any(f"{last['build_id']}, failed: dbt was stopped" in s for s in status(built))
+
+
+def test_a_second_run_of_the_same_inputs_is_marked_as_one(built, kept_store, monkeypatch) -> None:
+    built.write("shop_release.py", HOOK)
+    monkeypatch.syspath_prepend(built.root)
+    exporting(built, {"files": "shop_release:files", "with": "run"})
+    build(built.project, rebuild=True)
+    runs = release.read_records(built.project.lake() / kept.RUNS)
+    assert [r.get("rebuild", False) for r in runs] == [False, False, True]
+    assert {r["build_id"] for r in runs[1:]} == {served(built)}
+    # It made no build, so a function of the project's own hears of the others alone.
+    assert covenant(built, "push") == 0
+    assert len([n for n in kept_store.api.repos[KEPT] if n.startswith("log/run")]) == 2
+
+
+def test_notes_that_can_not_be_kept_stop_the_build_before_dbt(built, monkeypatch) -> None:
+    monkeypatch.setattr(run, "_run_dbt", lambda *args: pytest.fail("dbt ran"))
+    land(built, HEADER + row("9001"), "2026-02")
+    for value in (datetime(2026, 1, 1), float("nan")):
+        with pytest.raises(ValueError, match="notes can't be written as JSON"):
+            build(built.project, notes={"at": value})
 
 
 def test_a_private_build_prints_no_value(built, capfd) -> None:
@@ -299,6 +481,58 @@ def test_a_build_served_without_a_test_is_never_exported(built, kept_store, monk
         ("serve", second, True),
         ("rollback", second, True),
     ]
+
+
+def test_a_release_exports_served_tables_only(built, kept_store, capsys) -> None:
+    every = {"path": "all/{schema}/{table}.parquet", "tables": ["*"]}
+    exporting(built, every)
+    assert covenant(built, "push") == 0
+    held = kept_store.api.repos[KEPT]
+    assert [n for n in held if n.startswith("all/")] == ["all/marts/fct_daily_sales.parquet"]
+    named = {**every, "tables": ["staging.stg_orders"]}
+    exporting(built, named)
+    assert covenant(built, "push") == 1
+    assert "staging.stg_orders is not served, and with: release" in capsys.readouterr().err
+    exporting(built, {**named, "with": "run"})
+    build(built.project, rebuild=True)
+    assert covenant(built, "push") == 0
+
+
+@pytest.mark.parametrize("private", [True, False])
+def test_an_export_that_fails_prints_no_value(built, kept_store, capsys, private) -> None:
+    def view(d) -> None:
+        d["build"].update(private=private)
+        d["layers"]["marts"].update(materialized="view")
+
+    built.edit("covenant.yaml", view).sync()
+    build(built.project)
+    file = built.project.lake() / f"builds/{served(built)}/warehouse.duckdb"
+    assert covenant(built, "push") == 0
+    file.chmod(0o644)
+    with duckdb.connect(str(file)) as con:
+        con.execute(f"create or replace view {TABLE} as select cast('secret-7' as int) as n")
+    exporting(built, MARTS)
+    assert covenant(built, "serve", "LATEST", "--reason", "x") == 1  # the file is not as it was
+    release.serve(file.parents[1], served(built), action="reexport", reason="x")
+    capsys.readouterr()
+    assert covenant(built, "push") == 1
+    said = capsys.readouterr().err
+    assert f"{TABLE} of {served(built)} can't be exported (ConversionException)" in said
+    assert "secret-7" not in said
+
+
+def test_a_damaged_warehouse_is_named_and_no_traceback(built, kept_store, capsys) -> None:
+    exporting(built, MARTS)
+    file = built.project.lake() / f"builds/{served(built)}/warehouse.duckdb"
+    file.chmod(0o644)
+    file.write_bytes(b"no database" * 999)
+    assert covenant(built, "push") == 1
+    assert f"{file} can't be read (IOException)" in capsys.readouterr().err
+    assert covenant(built, "diff", served(built), served(built), "--rows", TABLE) == 1
+    assert "DuckDB stopped (IO Error" in capsys.readouterr().err
+    built.edit("covenant.yaml", lambda d: d["build"].update(private=True))
+    assert covenant(built, "diff", served(built), served(built), "--rows", TABLE) == 1
+    assert "DuckDB stopped (IOException)" in capsys.readouterr().err
 
 
 def test_a_run_that_failed_still_gives_the_tables_it_built(built, kept_store, monkeypatch) -> None:
@@ -397,6 +631,33 @@ def test_a_push_goes_on_where_the_store_was_busy(built, kept_store, monkeypatch,
     assert len(kept_store.api.commits) == len(tried) == 1  # what landed is not sent twice
 
 
+def test_a_store_that_is_busy_says_nothing_against_the_copy(
+    built, kept_store, tmp_path, monkeypatch, capsys
+) -> None:
+    (first,) = weeks(built, 1)
+    monkeypatch.setenv("COVENANT_LAKE", str(tmp_path / "empty"))
+    parts = [f"builds/{first}/{name}" for name in ("dbt/manifest.json", f"served/{TABLE}.parquet")]
+    real = kept_store.api.hf_hub_download
+
+    def busy_once(repo, name, **kw):
+        if name in parts:
+            parts.remove(name)
+            kept_store.api.trouble.append(busy(503))
+        return real(repo, name, **kw)
+
+    monkeypatch.setattr(kept_store.api, "hf_hub_download", busy_once)
+    capsys.readouterr()
+    assert covenant(built, "pull") == 0 and served(built) == first
+    assert not parts and "Delete" not in capsys.readouterr().err
+    # Nor does a key that is refused.
+    monkeypatch.setenv("COVENANT_LAKE", str(tmp_path / "another"))
+    monkeypatch.setattr(kept_store.api, "hf_hub_download", real)
+    kept_store.api.trouble.append(busy(403))
+    assert covenant(built, "pull") == 1
+    said = capsys.readouterr().err
+    assert "403 said" in said and "Delete" not in said
+
+
 def test_a_push_looks_again_where_another_writer_was_first(built, kept_store, monkeypatch) -> None:
     exporting(built, MARTS)
     commit, tried = kept_store.api.create_commit, []
@@ -475,6 +736,29 @@ def test_a_release_from_before_covenant_is_compared_with_and_gone_back_to(
         run.rollback(third, first, "x", asked=asked)
     run.rollback(third, second, "covenant's was wrong", asked=asked)
     assert release.latest_id(third / "builds") == second
+
+
+@pytest.mark.parametrize("n", [0, 1])
+def test_a_rollback_to_an_adopted_release_takes_the_build_back(built, tmp_path, n) -> None:
+    lake, first = built.project.lake(), served(built)
+    good = tmp_path / "good.parquet"
+    with duckdb.connect(str(lake / f"builds/{first}/warehouse.duckdb"), read_only=True) as con:
+        con.execute(f"COPY (FROM {TABLE}) TO '{good}' (FORMAT parquet)")
+    shutil.rmtree(lake / "builds")
+    ids, at = (
+        ("20260105T060000-75ac64", "20260112T060000Z-75ac65"),
+        datetime(2026, 1, 5, tzinfo=UTC),
+    )
+    for name in ids:
+        given = {"built_at": at, "tables": {TABLE: good}, "reason": "ours"}
+        adopt(built.project, name, **given, in_use=name == ids[1])
+    land(built, HEADER + row("BAD", day="2026-03-01", amount="999.00"), "2026-03")
+    build(built.project)
+    assert release.earlier(lake / "builds") == [ids[1], ids[0]]
+    assert covenant(built, "rollback", ids[n], "--reason", "999 is wrong") == 0
+    with pytest.raises(BuildHeld, match="it was rolled back: 999 is wrong"):
+        build(built.project)
+    assert served(built) == ids[n]
 
 
 # Files read at a store ------------------------------------------------------------------------

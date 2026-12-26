@@ -13,6 +13,7 @@ import httpx
 import httpx2
 import pytest
 import yaml
+from huggingface_hub.errors import LocalEntryNotFoundError
 from huggingface_hub.hf_api import RepoFile, RepoFolder
 
 from covenant.contracts import Tables, load_tables
@@ -147,6 +148,9 @@ class Api:
         self.repos: dict[str, dict[str, bytes]] = {}
         self.commits: list[list[str]] = []
         self.states: dict[tuple[str, str], dict[str, bytes]] = {}
+        # What the next downloads fail with, and the names of all that were asked for.
+        self.trouble: list[Exception] = []
+        self.fetched: list[str] = []
 
     def whoami(self) -> dict[str, str]:
         return {"name": "owner"}
@@ -188,6 +192,10 @@ class Api:
     def hf_hub_download(
         self, repo: str, name: str, repo_type: str, revision: str, local_dir: Path
     ) -> str:
+        self.fetched.append(name)
+        if self.trouble:
+            # The real client says only that the file is in no cache, and keeps why beneath.
+            raise LocalEntryNotFoundError("we cannot find it locally") from self.trouble.pop()
         path = local_dir / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(self.states[repo, revision][name])
