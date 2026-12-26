@@ -42,6 +42,9 @@ def parsed(sql: str) -> str:
     for name in tree.find_all(exp.Identifier):
         name.set("quoted", False)
         name.set("this", name.this.lower())
+    for item in tree.find_all(exp.Ordered):
+        # `order by x asc` says nothing that `order by x` does not.
+        item.set("desc", bool(item.args.get("desc")))
     for select in tree.find_all(exp.Alias):
         # `x AS x` says nothing that `x` does not.
         if isinstance(select.this, exp.Column) and select.this.name == select.alias:

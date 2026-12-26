@@ -487,6 +487,15 @@ def test_a_macro_that_asks_the_database_is_noted(shop, capsys) -> None:
     assert code == 0 and "only a build knows what they write: macros c" in said
 
 
+def test_a_template_reaches_no_python(shop, tmp_path) -> None:
+    """The gate reads templates, also those of a pull request. dbt renders them in a sandbox too."""
+    left = tmp_path / "left"
+    opened = f"cycler.__init__.__globals__.os.mkdir('{left}')"
+    write(shop, int_a="select 1 as a -- {{ " + opened + " }}")
+    Judge(shop.project).findings()
+    assert not left.exists()
+
+
 # ----------------------------------------------------------------- what covenant writes
 
 
