@@ -62,3 +62,13 @@ def test_the_build_in_use_is_named_last(tmp_path, disk, monkeypatch) -> None:
     files = dict.fromkeys(["builds/LATEST", "builds/b/manifest.json", "z.txt"], tmp_path / "file")
     disk.commit("shop", files, "a build", disk.state("shop")[1])
     assert moved[-1] == "LATEST" and len(moved) == 3
+
+
+def test_who_started_a_run_of_github_actions_is_named(monkeypatch) -> None:
+    from covenant.files import who
+
+    monkeypatch.delenv("COVENANT_WHO", raising=False)
+    monkeypatch.setenv("GITHUB_ACTOR", "octocat")
+    assert who() == "octocat"
+    monkeypatch.setenv("COVENANT_WHO", "an owner")
+    assert who() == "an owner"
