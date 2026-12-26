@@ -208,6 +208,8 @@ def _expected(column: Column) -> str:
     return _EXPECTED.get(column.logical, f"a {column.type}")
 
 
+# What a row of the publisher's text says of the file it came with.
+META = {"_snapshot_id": "VARCHAR", "_raw_sha256": "VARCHAR", "_period": "VARCHAR"}
 EVERY_LOAD = "_every_load"  # after a raw table's name: its rows in every load of each period
 
 

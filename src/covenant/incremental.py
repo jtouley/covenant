@@ -27,6 +27,7 @@ whose input is gone or another one, dbt's own `incremental` materialization adds
 `covenant build --rebuild` works everything out in full and compares.
 """
 
+import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 
@@ -35,6 +36,7 @@ from covenant.build.rows import LOOSE
 from covenant.contracts import ContractError, Table, Tables, model_named
 from covenant.history import FROM, NEW_LOADS, TO, History, fetched_at, history_of
 from covenant.sqltext import quote
+from covenant.staging import META
 
 PENDING, CHANGES, LOADS = "__pending", "__changes", "__loads"
 # What only the build that carries rows holds: the rows it took out, and the loads read before.
@@ -42,6 +44,7 @@ BEFORE, KNOWN = "__before", "__known"
 BESIDE = (PENDING, CHANGES, LOADS, BEFORE, KNOWN, NEW_LOADS)
 # In a build's folder: the loads that each carried history was made from, for the dbt plugin.
 KNOWN_LOADS = "known_loads.json"
+_ALL = re.compile(r"(?<!count)\(\s*\*|[,.]\s*\*|\bcolumns\s*\(|\bsrc\b(?!\s*\.)")  # every column
 
 
 @dataclass(frozen=True)
@@ -235,7 +238,9 @@ def _pending(one: Incremental) -> str:
     source = f"ref('{one.source}')"
     pairs = repr([list(pair) for pair in one.key])
     rows = one.kind == "rows"
-    macro, key = ("rows", one.own_key) if rows else ("keys", pairs)
+    asked = [source, name, str(one.own_key) if rows else pairs, repr(one.fingerprint)]
+    asked += [] if rows else [str(_unread(one.table))]
+    macro = f"covenant_{'rows' if rows else 'keys'}_pending"
     hook = f"{{{{ covenant_make_room({source}, {name}, {pairs}, {str(rows).lower()}) }}}}"
     what = f"rows of {one.source}" if rows else f"keys of {one.source}"
     return "\n".join(
@@ -243,9 +248,27 @@ def _pending(one: Incremental) -> str:
             f"-- The {what} that {one.name} has to work out, each with its fingerprint.",
             # In full it is all of them, which need no second copy.
             _config(one, f"'table' if covenant_is_carried({name}) else 'view'", hook),
-            f"{{{{ covenant_{macro}_pending({source}, {name}, {key}, {one.fingerprint!r}) }}}}",
+            f"{{{{ {macro}({', '.join(asked)}) }}}}",
         ]
     )
+
+
+def _unread(table: Table) -> list[str]:
+    """What staging says of the file a row came with, as far as this table does not ask for it. A
+    file that is sent again would otherwise have each of its rows worked out again."""
+    asked = " ".join(
+        str(sql)
+        for sql in [table.custom("filter"), *(c.custom("expression") for c in table.columns)]
+        if sql
+    ).lower()
+    taken = {c.source_field for c in table.columns} | {
+        str(item).partition(" ")[0]
+        for part in ("key", "order")
+        for item in table.custom("latest")[part]
+    }
+    if _ALL.search(asked):
+        return []
+    return [name for name in META if name not in asked and name not in taken]
 
 
 def _changes(one: Incremental) -> str:

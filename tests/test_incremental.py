@@ -1,8 +1,11 @@
 """Silver that keeps the rows whose input is as it was. With real dbt: each build that carried rows
 is built again in full, and has to be the same, table by table."""
 
+import os
 import random
 import shutil
+import subprocess
+import sys
 from collections import Counter
 from pathlib import Path
 
@@ -89,6 +92,15 @@ def test_only_what_changed_is_worked_out(silver) -> None:
     was = "select answer from intermediate.int_graded__changes where order_id = 'A0021' and "
     assert ask(silver, was + "_change_type = 'update_preimage'") == [("GOOD",)]
     in_full_too(silver)
+
+
+def test_a_file_that_is_sent_again_moves_only_the_rows_that_differ(silver) -> None:
+    """Staging names the file of each row, and every row of this one came with another."""
+    before = served(silver)
+    land(silver, silver.sample.replace(b"163.91", b"160.00"), "2026-01")
+    manifest = run.build(silver.project)
+    assert manifest.carried["int_orders"] == {"from": before, "kept": 39, "worked_out": 1}
+    assert manifest.carried["int_scored"] == {"from": before, "kept": 39, "worked_out": 1}
 
 
 def test_a_filter_for_the_newest_rows_would_have_been_wrong(silver) -> None:
@@ -229,6 +241,16 @@ def test_a_model_that_reads_a_clock_is_found_by_building_it_again(silver) -> Non
         run.build(silver.project, rebuild=True)
 
 
+def test_rows_that_say_another_input_and_models_that_read_the_feed_are_refused(silver) -> None:
+    silver.write(SCORED, IN_SQL.replace("input_hash", "md5(input_hash) as input_hash"))
+    more = "select * from {{ ref('int_scored__changes') }}"
+    silver.write("transform/models/intermediate/int_more.sql", more)
+    with pytest.raises(BuildFailed) as failed:
+        run.build(silver.project)
+    assert "int_more reads int_scored__changes, which says what this build" in str(failed.value)
+    assert "int_scored holds rows whose input_hash or key is not that of" in str(failed.value)
+
+
 def test_other_code_or_settings_have_a_table_worked_out_in_full(silver) -> None:
     land(silver, HEADER + row("B1"), "2026-02")
     silver.write(SCORED, IN_SQL.replace("* amount", "* amount * 2"))
@@ -256,6 +278,23 @@ def test_a_build_that_was_damaged_since_is_not_gone_on_from(silver) -> None:
     assert carried(manifest) == ALL - {"int_scored"}
     assert "is not what" in why(manifest)
     in_full_too(silver)
+
+
+def test_dbt_by_hand_works_everything_out_each_time(silver, tmp_path) -> None:
+    env = dict(os.environ, COVENANT_WAREHOUSE=str(tmp_path / "own.duckdb"))
+    run_dbt = "import sys; from dbt.cli.main import cli; sys.exit(cli())"
+    asked = [sys.executable, "-c", run_dbt, "--quiet", "build", "--profiles-dir", "."]
+    names = sorted(ALL)
+    counts = "select " + ", ".join(f"(select count(*) from intermediate.{n})" for n in names)
+
+    def rows() -> dict[str, int]:
+        subprocess.run(asked, cwd=silver.root / "transform", env=env, check=True)
+        with duckdb.connect(str(tmp_path / "own.duckdb"), read_only=True) as con:
+            return dict(zip(names, con.execute(counts).fetchall()[0], strict=True))
+
+    before = rows()
+    land(silver, HEADER + row("B1"), "2026-02")
+    assert rows() == {n: k + (n != "int_seen_history") for n, k in before.items()}
 
 
 # ------------------------------------------------------- on another machine

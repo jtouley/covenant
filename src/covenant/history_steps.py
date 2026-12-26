@@ -20,6 +20,8 @@ def history_sql(one: Incremental, history: History) -> list[str]:
     else:
         relation = _new_rows(one, history)
     return [
+        # Which first takes out the versions that no longer hold, or that dbt by hand left.
+        f"-- depends_on: {{{{ ref('{one.name}{PENDING}') }}}}",
         *history.loads(relation, history.own),
         *_standing(one, history),
         *history.versions("standing"),

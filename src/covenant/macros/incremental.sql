@@ -3,8 +3,8 @@
 
   covenant build puts the rows of the build in use into the new, empty warehouse and names their
   tables in COVENANT_CARRIED, once it knows that nothing but the data can have changed them. In any
-  other run nothing is carried: every row is worked out, and a table that an earlier run of dbt left
-  is dropped first.
+  other run nothing is carried: every row is worked out, and those that an earlier run of dbt left
+  are taken out first.
 #}
 {% macro covenant_is_carried(name) %}
 {{ return(name in env_var('COVENANT_CARRIED', '').split(',')) }}
@@ -50,9 +50,13 @@ select * from (
 {{ covenant_not_there(name, key, fingerprint) }}
 {% endmacro %}
 
-{# The keys of `input` whose latest row `name` has to look for again: any of their rows is another. #}
-{% macro covenant_keys_pending(input, name, key, fingerprint) %}
+{#
+  The keys of `input` whose latest row `name` has to look for again: any of their rows is another.
+  `apart` names the columns that `name` does not read, such as the file that a row came with.
+#}
+{% macro covenant_keys_pending(input, name, key, fingerprint, apart) %}
 {%- set columns = adapter.get_columns_in_relation(input) if execute else [] -%}
+{%- set columns = columns | rejectattr('name', 'in', apart) | list -%}
 select * from (
   select {% for theirs, _ in key %}{{ adapter.quote(theirs) }}, {% endfor -%}
     count(*) || '-' || sum({{ covenant_row_hash(columns) }}) as {{ adapter.quote(fingerprint) }}
@@ -93,19 +97,17 @@ where exists (select 1 from {{ this }} as given where {{ covenant_same('held', '
 delete from {{ held }} as held
 where exists (select 1 from {{ before }} as gone where {{ covenant_same('held', 'gone', own) }});
 {%- else %}
-{%- do covenant_start_over(name) %}
-select 1
+{{ covenant_start_over(name) }}
 {%- endif %}
 {% endmacro %}
 
-{# Drop what an earlier run of dbt left. The empty table that covenant build makes stays. #}
+{#
+  Take out what an earlier run of dbt by hand left. The table itself stays, as dbt has it in its
+  cache; covenant build makes an empty one in the first place.
+#}
 {% macro covenant_start_over(name) %}
-{%- if execute -%}
-  {%- set held = adapter.get_relation(this.database, this.schema, name) -%}
-  {%- if held is not none and run_query('select 1 from ' ~ held ~ ' limit 1') | length > 0 -%}
-    {%- do adapter.drop_relation(held) -%}
-  {%- endif -%}
-{%- endif -%}
+{%- set held = adapter.get_relation(this.database, this.schema, name) if execute -%}
+{%- if held and held.type == 'table' %}delete from {{ held }}{% else %}select 1{% endif %}
 {% endmacro %}
 
 {# Whether each load that a history was made from is there as it was, and each other one is later. #}
@@ -140,8 +142,7 @@ where not {{ covenant_loads_hold(loads, name, scope) }}
 {%- if covenant_is_carried(name) %}
 delete from {{ covenant_beside(name) }} where not {{ covenant_loads_hold(loads, name, scope) }}
 {%- else %}
-{%- do covenant_start_over(name) %}
-select 1
+{{ covenant_start_over(name) }}
 {%- endif %}
 {% endmacro %}
 
