@@ -9,7 +9,8 @@ import ast
 import json
 import re
 import sys
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
+from functools import cache
 from importlib import metadata
 from pathlib import Path
 
@@ -170,12 +171,18 @@ def _imported(nodes: Sequence[ast.AST]) -> Iterator[str]:
             yield (node.module or "").partition(".")[0] if not node.level else "."
 
 
+@cache
+def _installed() -> Mapping[str, Sequence[str]]:
+    """The packages that hold each module here. Asking opens the record of every installed one."""
+    return metadata.packages_distributions()
+
+
 def _not_hashed(module: str, project: Project) -> str | None:
     """Why no build says which code this module is: neither uv.lock nor a hash of covenant's."""
     named = {name.partition(".")[0] for name in project.config.build.packages}
     if module in sys.stdlib_module_names or module in named | {"covenant"}:
         return None
-    found = metadata.packages_distributions().get(module)
+    found = _installed().get(module)
     if not found:
         return "which no installed package has"
     for name in found:

@@ -49,11 +49,17 @@ def _validator(kind: Kind) -> Any:
 
 def problems(kind: Kind, document: Any) -> list[str]:
     """Each place the document breaks the schema, and what is wrong there."""
+    # YAML dates and the like are compared as JSON would carry them.
+    return list(_problems(kind, json.dumps(document, default=str)))
+
+
+@cache
+def _problems(kind: Kind, text: str) -> tuple[str, ...]:
+    """Judged once for each text, whose answer never changes: a build reads every contract several
+    times, and this takes nearly all the time of a reading."""
     from jsonschema.exceptions import best_match
 
-    # YAML dates and the like are compared as JSON would carry them.
-    as_json = json.loads(json.dumps(document, default=str))
-    errors = list(_validator(kind).iter_errors(as_json))
+    errors = list(_validator(kind).iter_errors(json.loads(text)))
     # One wrong value also makes the schema call its neighbours "unevaluated", though they are
     # fine: said only where nothing else is wrong there.
     real = [list(e.absolute_path) for e in errors if e.validator != "unevaluatedProperties"]
@@ -66,7 +72,7 @@ def problems(kind: Kind, document: Any) -> list[str]:
         inner = (best_match(error.context) if error.context else None) or error
         place = "/".join(map(str, inner.absolute_path)) or "(top)"
         found.add(f"{place}: {inner.message[:300]}")
-    return sorted(found)
+    return tuple(sorted(found))
 
 
 def conform(kind: Kind, document: Any, where: str) -> None:
