@@ -20,8 +20,10 @@ from typing import Any
 
 import duckdb
 
+from covenant import words
 from covenant.contracts import Column, Table, Tables, pooled
 from covenant.quality import TABLE, own_checks
+from covenant.settings import typed
 from covenant.sqltext import quote
 from covenant.staging import META
 
@@ -135,6 +137,11 @@ def _refusal(node: dict[str, Any], names: frozenset[str], allowed: frozenset[str
         return "it reads a table function"
     if kind.endswith("_NODE") and kind not in NODES:
         return f"{kind} is not allowed"
+    if group == "PARAMETER":
+        return (
+            "a quality rule names no setting: compare with it in the expression of a true or "
+            "false column, and have the rule judge that column"
+        )
     if isinstance(group, str) and group not in CLASSES:
         return f"{group} is not allowed"
     if node.get("sample") is not None:
@@ -291,17 +298,18 @@ def _grouped(table: Table, columns: Collection[str]) -> Callable[[_Sandbox, str]
 
 def _expressions(table: Table, source: Table) -> Iterator[tuple[dict[str, str], Found]]:
     """Each expression, with the columns it may read: the source's, then those this contract
-    joins or derives higher in its list. DuckDB looks a name up in that order too, so a new
+    joins, renames or derives higher in its list. DuckDB looks a name up in that order too, so a new
     column with a source column's name never stands in for it."""
-    columns = _columns(source)
+    columns, known = _columns(source), table.project.config.settings
     for column in table.columns:
-        text = column.custom("expression")
+        text = typed(str(column.custom("expression") or ""), known)
         if text:
             yield columns, [(column.name, text, _grouped(table, columns))]
-        if text or column.custom("from"):
+        if column.says:
             columns = {column.name: column.type} | columns
     if table.custom("filter"):
-        yield _columns(source), [("filter", table.custom("filter"), _Sandbox.expression)]
+        kept = typed(str(table.custom("filter")), known)
+        yield _columns(source), [("filter", kept, _Sandbox.expression)]
 
 
 def _does(node: dict[str, Any]) -> str:
@@ -320,7 +328,7 @@ def _as_they_stand(node: dict[str, Any]) -> tuple[set[str], int] | None:
     """The columns an operand holds and how many fixed values, if it does no more than hold them."""
     if node["class"] == "COLUMN_REF":
         return {str(node["column_names"][-1]).lower()}, 0
-    if node["class"] == "CONSTANT":
+    if node["class"] in ("CONSTANT", "PARAMETER"):  # the second is a setting
         return set(), 1
     if _does(node) not in AS_FAR_APART:
         return None
@@ -354,6 +362,11 @@ class _Origins:
         self.levels = [table]
         while level := models.get(str(self.levels[-1].source)):
             self.levels.append(level)
+        if self.levels[-1].stacked is not None:
+            raise ContractSqlRefused(
+                f"a derived output is not followed through {self.levels[-1].id}, which has several "
+                "sources: whether a figure is one row's could not be told"
+            )
 
     def above(self, table: Table) -> Table | None:
         at = next(n for n, level in enumerate(self.levels) if level is table)
@@ -362,7 +375,7 @@ class _Origins:
     def of(self, table: Table, name: str) -> tuple[str, str]:
         """The table and column where a column that is only handed on was first given."""
         above, column = self.above(table), _named(table, name)
-        if above and column and not column.custom("expression") and not column.custom("from"):
+        if above and column and column.is_handed_on:
             return self.of(above, column.source_field)
         return table.id, name.lower()
 
@@ -378,10 +391,11 @@ class _Origins:
     def picked(self, table: Table, name: str) -> set[tuple[str, str]]:
         """Each column that is compared with fixed values on the way to this one."""
         above, column = self.above(table), _named(table, name)
-        if not above or not column or column.custom("from"):
+        if not above or not column or column.custom("from") or column.custom("matching"):
             return set()
-        if not (text := column.custom("expression")):
+        if column.is_handed_on:
             return self.picked(above, column.source_field)
+        text = words.text(column) or words.value(column, above)
         found: set[tuple[str, str]] = set()
         for node, _ in _nodes(_tree(self.connection, f"select {text}"), frozenset()):
             compared = [self.read(table, column, read) for read in _picked(node, self.least)]

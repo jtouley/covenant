@@ -180,7 +180,7 @@ int_graded: worked out in full, 140,000 rows (transform/macros/score.sql changed
 - **Changes decide, and never dates.** The usual filter for the newest rows misses an answer that another table gives later for an
   older row. Here a row is worked out again when anything it is made from is another.
 - **All else that decides a row has to be as it was**: the contract, the model's file, `dbt_project.yml`, `profiles.yml`,
-  `covenant.yaml`, the catalog, `uv.lock`, the versions, and the macros that the model reaches, with the variables they ask for. So a
+  `covenant.yaml`, the catalog, `uv.lock`, the versions, and the macros that the model reaches, with the variables they ask for: of `vars:` in `dbt_project.yml` only those too, unless some stand under a package's name. So a
   build may be told its date: only a table that asks for it is worked out again. A macro that dbt calls by itself, such as
   `generate_schema_name`, counts for every table. A Python model counts the files of `build.packages` that its imports reach, or all
   of them where an import is worked out as it runs. Another model's file does not count: what it changes is in the input.

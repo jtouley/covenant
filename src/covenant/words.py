@@ -1,0 +1,540 @@
+"""The words in which a contract says what a row is and what a column holds.
+
+Each has one meaning and one form of SQL, and names columns and models, never SQL. What one model
+says in two steps is two models, so nothing written here selects from a query of its own.
+
+    source: [{model, columns, values}, ...]   rows of several models, one below the other
+    matching: [{model, on, rows}]             rows kept or dropped by whether a row matches
+    elements: {of, element, position}         one row for each element of a list
+    latest: {key, order}                      one row for each key (`order` may rank values)
+    measure                                   one figure of a group
+    previous, next                            the value of the row before or after
+    mapped                                    a value for each value
+    matching                                  on a column: whether a row matches
+    default                                   what stands where there is no value
+
+A form that depends on how rows happen to lie is refused, naming the column that would decide.
+"""
+
+import datetime as dt
+from collections.abc import Callable, Collection, Iterable, Mapping
+from decimal import Decimal, InvalidOperation
+from functools import cache
+from typing import Any
+
+import duckdb
+
+from covenant.contracts import ORDER, Column, ContractError, Table, one_row_per_key
+from covenant.settings import Settings, as_type, named
+from covenant.sqltext import directed, literal, quote
+
+PLAIN = ("count_distinct", "sum", "min", "max", "average", "median", "any", "every")
+FIGURES = ("count", *PLAIN, "quantile", "last", "first")
+_CALLS = {"count_distinct": "count", "average": "avg", "any": "bool_or", "every": "bool_and"}
+ROWS = "rows"  # in {count: rows}
+Model = Callable[[str], Table]
+
+
+def src(name: str) -> str:
+    return f"src.{quote(name)}"
+
+
+def _names(given: Any) -> bool:
+    return isinstance(given, list) and bool(given) and all(isinstance(n, str) for n in given)
+
+
+def _shape(given: Any, needs: Collection[str], may: Collection[str] = ()) -> bool:
+    return isinstance(given, dict) and set(needs) <= set(given) <= {*needs, *may}
+
+
+# ----------------------------------------------------------------- fixed values
+
+
+@cache
+def _cast(text: str, kind: str) -> str | None:
+    try:
+        ((found,),) = duckdb.execute(f"SELECT CAST(CAST({text} AS {kind}) AS VARCHAR)").fetchall()
+    except duckdb.Error:
+        return None
+    return str(found)
+
+
+def fixed(value: Any, kind: str, what: str, settings: Settings) -> str:
+    """A fixed value or a setting as SQL of that type, or a refusal if it is no such value."""
+    if name := named(value):
+        try:
+            return as_type(name, kind, settings)
+        except ContractError as exc:
+            raise ContractError(f"{what}: {exc}") from exc
+    if kind.endswith("[]"):
+        if value != []:
+            raise ContractError(f"{what}: the only fixed list is an empty one, []")
+        return f"CAST([] AS {kind})"
+    asked = {"VARCHAR": str, "BOOLEAN": bool}.get(kind)
+    if asked is not None and isinstance(value, asked):
+        return literal(value)
+    if asked is None and _is_one(value, kind):
+        text = repr(value) if isinstance(value, int | float) else literal(value)
+        return f"CAST({text} AS {kind})"
+    quotes = "; put it in quotes" if kind == "VARCHAR" else ""
+    raise ContractError(f"{what}: {value!r} is no {kind}{quotes}")
+
+
+def _is_one(value: Any, kind: str) -> bool:
+    """Whether a value is one of a type of numbers or of times, with nothing lost."""
+    if isinstance(value, int | float) and not isinstance(value, bool):
+        held = _cast(repr(value), kind) if _is_number(kind) else None
+        return held is not None and _same(held, value)
+    if not isinstance(value, str | dt.date):
+        return False
+    return not _is_number(kind) and _cast(literal(value), kind) is not None
+
+
+def _is_number(kind: str) -> bool:
+    return kind.startswith("DECIMAL") or kind in _NUMBERS
+
+
+_NUMBERS = frozenset(
+    "TINYINT SMALLINT INTEGER BIGINT HUGEINT UTINYINT USMALLINT UINTEGER UBIGINT UHUGEINT "
+    "FLOAT DOUBLE".split()
+)
+
+
+def _same(held: str, value: float) -> bool:
+    try:
+        return Decimal(held) == Decimal(repr(value)) or float(held) == value
+    except InvalidOperation:
+        return False
+
+
+# ------------------------------------------------------------ what a column holds
+
+
+def text(column: Column) -> str | None:
+    """The SQL of a column that is worked out from its source alone, and not only handed on."""
+    if expression := column.custom("expression"):
+        return str(expression)
+    if (given := column.custom("measure")) is not None:
+        return _measure(column.name, given)
+    for word, call in (("previous", "lag"), ("next", "lead")):
+        if (given := column.custom(word)) is not None:
+            return _neighbour(f"{column.name}: {word}", given, call)
+    return None
+
+
+def _measure(name: str, given: Any) -> str:
+    asked = [figure for figure in FIGURES if isinstance(given, dict) and figure in given]
+    more = {"quantile": {"at"}, "last": {"by"}, "first": {"by"}}.get("".join(asked[:1]), set())
+    if len(asked) != 1 or not _shape(given, {asked[0], *more}, {"where"}):
+        raise ContractError(
+            f"{name}: measure is one of {{count: rows}}, {{<figure>: <column>}} with "
+            f"{', '.join(PLAIN)}, {{quantile: <column>, at: 0.9}}, and {{last: <column>, by: "
+            "[columns]} or first, each with where: [names of true or false columns] if it is of "
+            "some rows only"
+        )
+    (figure,) = asked
+    of = given[figure]
+    if not isinstance(of, str):
+        raise ContractError(f"{name}: measure: {figure} names one column")
+    return _figure(figure, of, given) + _only(name, given)
+
+
+def _figure(figure: str, of: str, given: Mapping[str, Any]) -> str:
+    if figure == "count" and of == ROWS:
+        return "count(*)"
+    if figure in ("last", "first"):
+        # Where `by` ties, the value itself decides, so rows that tie and differ give one answer.
+        by = ", ".join(map(src, [*given["by"], of]))
+        return f"{'arg_max' if figure == 'last' else 'arg_min'}({src(of)}, ({by}))"
+    if figure == "quantile":
+        at = given["at"]
+        return f"quantile_cont({src(of)}, {at if named(at) else repr(at)})"
+    distinct = "distinct " if figure == "count_distinct" else ""
+    return f"{_CALLS.get(figure, figure)}({distinct}{src(of)})"
+
+
+def rules(given: Mapping[str, Any]) -> list[tuple[bool, str]]:
+    """The columns that `where` names, and whether each has to hold."""
+    named = given.get("where", [])
+    return [
+        (not name.startswith("not "), name.removeprefix("not "))
+        for name in ([named] if isinstance(named, str) else named)
+    ]
+
+
+def _only(name: str, given: Mapping[str, Any]) -> str:
+    where = given.get("where")
+    if where is None:
+        return ""
+    if not isinstance(where, str) and not _names(where):
+        raise ContractError(f"{name}: measure: where lists columns: [is_ok, not is_partial]")
+    asked = " and ".join(("" if holds else "not ") + src(rule) for holds, rule in rules(given))
+    return f" filter (where {asked})"
+
+
+def _neighbour(where: str, given: Any, call: str) -> str:
+    steps = given.get("steps", 1) if isinstance(given, dict) else 0
+    if (
+        not _shape(given, {"column", "by"}, {"per", "steps"})
+        or not isinstance(given["column"], str)
+        or not all(_names(given[part]) for part in ("by", "per") if part in given)
+        or type(steps) is not int
+        or steps < 1
+    ):
+        raise ContractError(
+            f"{where} is {{column: <the source's column>, per: [columns], by: [columns]}}, with "
+            "steps: 2 for the row after next"
+        )
+    per = f"partition by {', '.join(map(src, given['per']))} " if "per" in given else ""
+    far = "" if steps == 1 else f", {steps}"
+    by = ", ".join(f"{src(name)} asc" for name in given["by"])
+    return f"{call}({src(given['column'])}{far}) over ({per}order by {by})"
+
+
+def value(column: Column, source: Table) -> str | None:
+    """The checked SQL of a word that needs nothing but the source, or None if the column has none
+    of them."""
+    if (given := column.custom("measure")) is not None:
+        made = _measure(column.name, given)
+        _check_measure(column, given, source)
+        return _to_the_decimal(column, given, made)
+    for word in ("previous", "next"):
+        if (given := column.custom(word)) is not None:
+            _check_neighbour(column, word, source)
+            return text(column)
+    return _mapped(column, source) if column.custom("mapped") is not None else None
+
+
+def _to_the_decimal(column: Column, given: Mapping[str, Any], made: str) -> str:
+    """An average is a DOUBLE, which can't hold most halves: which way one goes would depend on
+    its last bit (macros/round.sql)."""
+    if column.kind.startswith("DECIMAL") and {*given} & {"average", "median", "quantile"}:
+        places = max(8, int(column.kind.rstrip(")").rpartition(",")[2]))
+        return f"CAST({made} AS DECIMAL(38, {places}))"
+    return made
+
+
+def _check_measure(column: Column, given: Mapping[str, Any], source: Table) -> None:
+    where = f"{column.name}: measure"
+    (figure,) = {*given} & {*FIGURES}
+    of = str(given[figure])
+    if figure == "count" and of == ROWS:
+        if any(c.name == ROWS for c in source.columns):
+            raise ContractError(
+                f"{where}: {source.id} has a column {ROWS}, so {{count: {ROWS}}} says two things. "
+                "Rename that column in the model before"
+            )
+    else:
+        _check_figure(where, figure, source.column(of))
+    if figure == "quantile":
+        at = given["at"]
+        if name := named(at):
+            as_type(name, "DOUBLE", source.project.config.settings)
+        elif not (type(at) is float and 0 < at < 1):
+            raise ContractError(f"{where}: at is a number between 0 and 1, such as 0.9")
+    if "by" in given:
+        _check_by(where, given["by"], source)
+    for _, rule in rules(given):
+        if source.column(rule).kind != "BOOLEAN":
+            raise ContractError(
+                f"{where}: where names columns that are true or false, and {source.id}.{rule} is "
+                f"a {source.column(rule).kind}. Say the rule once, as a BOOLEAN column of "
+                f"{source.id}"
+            )
+
+
+def _check_figure(where: str, figure: str, of: Column) -> None:
+    asked = {"any": "BOOLEAN", "every": "BOOLEAN"}
+    if figure in asked and of.kind != asked[figure]:
+        raise ContractError(f"{where}: {figure} is of a BOOLEAN column, and {of.name} is {of.kind}")
+    if figure in ("sum", "average", "median", "quantile") and not _is_number(of.kind):
+        raise ContractError(f"{where}: {figure} is of a number, and {of.name} is {of.kind}")
+
+
+def _check_by(where: str, by: Any, source: Table) -> None:
+    if not _names(by):
+        raise ContractError(f"{where}: by lists the columns that say which row comes last")
+    if empty := [name for name in by if not source.column(name).never_empty]:
+        raise ContractError(
+            f"{where}: {', '.join(empty)} may be empty in {source.id}, and then nothing says "
+            "whether that row is the last. Order by a column that is required there"
+        )
+
+
+def _check_neighbour(column: Column, word: str, source: Table) -> None:
+    given = column.custom(word)
+    where = f"{column.name}: {word}"
+    named = [*given.get("per", []), *given["by"]]
+    for name in (given["column"], *named):
+        source.column(name)
+    if len(set(named)) != len(named):
+        raise ContractError(f"{where}: per and by name a column twice")
+    _decides(where, "by", named, source)
+
+
+def _decides(where: str, into: str, named: Collection[str], source: Table) -> None:
+    """Refuse an order in which two rows can tie."""
+    if not source.key:
+        raise ContractError(
+            f"{where}: {source.id} has no primary key, so nothing says that two rows never tie. "
+            "Declare its key"
+        )
+    if missing := [c.name for c in source.key if c.name not in named]:
+        raise ContractError(
+            f"{where}: two rows of {source.id} can tie, and either could be taken. Add "
+            f"{', '.join(missing)} to {into}, which completes its primary key"
+        )
+    one_row_per_key(source)
+
+
+def _mapped(column: Column, source: Table) -> str:
+    given = column.custom("mapped")
+    where = f"{column.name}: mapped"
+    pairs = given.get("map") if _shape(given, {"map"}, {"otherwise"}) else None
+    if not isinstance(pairs, dict) or not pairs:
+        raise ContractError(
+            f"{where} is {{map: {{<value>: <value>, ...}}}}, with otherwise: <value or null> where "
+            "other values may come"
+        )
+    of, known = source.column(column.source_field), source.project.config.settings
+    asked = [(fixed(k, of.kind, where, known), _target(column, v, known)) for k, v in pairs.items()]
+    if of.enum:
+        _check_values(where, of, pairs, closed="otherwise" not in given)
+    if "otherwise" in given:
+        rest = "null" if given["otherwise"] is None else _target(column, given["otherwise"], known)
+    else:
+        rest = f"error({literal(f'{column.name}: a value of {of.name} is not in mapped')})"
+    of_sql = src(of.name)
+    cases = " ".join(f"when {of_sql} = {theirs} then {own}" for theirs, own in asked)
+    return f"case when {of_sql} is null then null {cases} else {rest} end"
+
+
+def _target(column: Column, given: Any, known: Settings) -> str:
+    if column.enum and given not in [e.value for e in column.enum]:
+        raise ContractError(f"{column.name}: mapped gives {given!r}, which its enum does not list")
+    return fixed(given, column.kind, f"{column.name}: mapped", known)
+
+
+def _check_values(where: str, of: Column, pairs: Mapping[Any, Any], closed: bool) -> None:
+    listed = [e.value for e in of.enum]
+    if never := [k for k in pairs if k not in listed]:
+        raise ContractError(f"{where}: {never[0]!r} is no value of {of.name}, by its enum")
+    if closed and (left := [v for v in listed if v not in pairs]):
+        raise ContractError(
+            f"{where}: {of.name} may be {left[0]!r}, by its enum, and nothing says what that "
+            "becomes. Add it, or otherwise"
+        )
+
+
+def with_default(
+    column: Column, made: str, source: Table, taken: Callable[[str, str | None], str]
+) -> str:
+    """What the column holds, of its own type, or else what `default` names. `taken` gives a column
+    of a model that is joined."""
+    given = column.custom("default")
+    typed = f"CAST({made} AS {column.type})"
+    if given is None:
+        return typed
+    where = f"{column.name}: default"
+    parts = given if isinstance(given, list) and given else [given]
+    found = []
+    for at, part in enumerate(parts, 1):
+        if not isinstance(part, dict):
+            if at < len(parts):
+                raise ContractError(f"{where}: a fixed value stands last, for none is behind it")
+            found.append(fixed(part, column.kind, where, source.project.config.settings))
+        elif _shape(part, {"column"}) and isinstance(part["column"], str):
+            found.append(f"CAST({src(source.column(part['column']).name)} AS {column.type})")
+        elif _shape(part, {"from"}, {"via"}):
+            found.append(f"CAST({taken(str(part['from']), part.get('via'))} AS {column.type})")
+        else:
+            raise ContractError(
+                f"{where} is a fixed value, {{column: <the source's column>}}, {{from: "
+                "<model.column>}, or a list of these"
+            )
+    return f"coalesce({', '.join([typed, *found])})"
+
+
+# ---------------------------------------------------------------- what a row is
+
+
+def matches(given: Any, source: Table, model: Model, at: int, more: Collection[str] = ()) -> str:
+    """That a row of another model has the same values."""
+    if (
+        not _shape(given, {"model", "on", *more})
+        or not isinstance(given["on"], dict)
+        or not given["on"]
+    ):
+        said = "".join(f", {name}: keep or drop" for name in more)
+        raise ContractError(
+            f"matching is {{model: <model>, on: {{<own column>: <its column>}}{said}}}"
+        )
+    other, alias = model(str(given["model"])), f"m{at}"
+    asked = []
+    for own, theirs in given["on"].items():
+        left, right = source.column(str(own)), other.column(str(theirs))
+        if left.kind != right.kind:
+            raise ContractError(
+                f"matching compares {source.id}.{own}, a {left.kind}, with {other.id}.{theirs}, a "
+                f"{right.kind}; give both one type"
+            )
+        same = "is not distinct from" if right.may_be_empty else "="
+        asked.append(f"{alias}.{quote(right.name)} {same} {src(left.name)}")
+    named = f"{{{{ ref('{other.model_name}') }}}} AS {alias}"
+    return f"exists (select 1 from {named} where {' and '.join(asked)})"
+
+
+def kept(table: Table, source: Table, model: Model) -> list[str]:
+    """Each condition that a row of the source has to meet."""
+    given = table.custom("matching")
+    if given is None:
+        return []
+    if not isinstance(given, list) or not given:
+        raise ContractError("matching lists what rows are held to: [{model, on, rows}]")
+    found = []
+    for at, one in enumerate(given, 1):
+        there = matches(one, source, model, at, more=["rows"])
+        if one["rows"] not in ("keep", "drop"):
+            raise ContractError("matching: rows is keep, for those that match, or drop")
+        found.append(there if one["rows"] == "keep" else f"not {there}")
+    return found
+
+
+ELEMENT, PLACE = "__element", "__place"
+
+
+def elements(table: Table, source: Table) -> tuple[list[str], dict[str, str]]:
+    """The join that gives a row for each element, and the columns that it gives."""
+    given = table.custom("elements")
+    if given is None:
+        return [], {}
+    if not _shape(given, {"of", "element"}, {"position"}):
+        raise ContractError(
+            "elements is {of: <a list column of the source>, element: <a column of this table>}, "
+            "with position: <a column of this table> for the place in the list, from 1"
+        )
+    of, element = source.column(str(given["of"])), table.column(str(given["element"]))
+    if of.kind != f"{element.kind}[]":
+        raise ContractError(
+            f"elements: {element.name} is {element.kind}, and an element of {source.id}.{of.name}, "
+            f"which is {of.kind}, is not"
+        )
+    made = {element.name: f"item.{ELEMENT}"}
+    if "position" in given:
+        position = table.column(str(given["position"]))
+        if not _is_number(position.kind) or position.name == element.name:
+            raise ContractError("elements: position is a column of its own, of whole numbers")
+        made[position.name] = f"item.{PLACE}"
+    if said := [name for name in made if table.column(name).says]:
+        raise ContractError(f"elements fills {said[0]}, so no other property says what it holds")
+    listed = f"unnest({src(of.name)}) with ordinality AS item ({ELEMENT}, {PLACE})"
+    return [f"cross join {listed}"], made
+
+
+def order_names(latest: Mapping[str, Any]) -> list[str]:
+    """The columns that the order of `latest` names."""
+    return [
+        str(item["column"]) if isinstance(item, dict) else str(item).partition(" ")[0]
+        for item in latest["order"]
+    ]
+
+
+def is_order(item: Any) -> bool:
+    if isinstance(item, dict):
+        ranks = item.get("ranking")
+        return _shape(item, {"column", "ranking"}) and isinstance(ranks, list) and bool(ranks)
+    return ORDER.fullmatch(str(item)) is not None
+
+
+def ordered(latest: Mapping[str, Any], source: Table) -> list[str]:
+    """The order of `latest`, which leaves no two rows of one key alike."""
+    named = [str(i).partition(" ")[0] for i in latest["order"] if not isinstance(i, dict)]
+    _decides("latest", "order", [*latest["key"], *named], source)
+    return [_ranked(item, source) for item in latest["order"]]
+
+
+def _ranked(item: Any, source: Table) -> str:
+    if not isinstance(item, dict):
+        name, _, how = str(item).partition(" ")
+        return f"{src(source.column(name).name)} {directed(how)}"
+    column = source.column(str(item["column"]))
+    where = f"latest: ranking of {column.name}"
+    known = source.project.config.settings
+    ranks = [fixed(value, column.kind, where, known) for value in item["ranking"]]
+    if len(set(ranks)) != len(ranks):
+        raise ContractError(f"{where} names a value twice")
+    if column.enum:
+        _check_values(where, column, dict.fromkeys(item["ranking"]), closed=False)
+    cases = " ".join(f"when {src(column.name)} = {v} then {n}" for n, v in enumerate(ranks, 1))
+    return f"case {cases} else {len(ranks) + 1} end asc"
+
+
+def stacked(table: Table, model: Model) -> list[tuple[Table, dict[str, str]]]:
+    """Each model whose rows the table holds, with the SQL of every column."""
+    given = table.stacked or []
+    names = [c.name for c in table.columns]
+    found = []
+    for one in given:
+        if not _shape(one, {"model"}, {"columns", "values"}):
+            raise ContractError(
+                "each source of a list is {model: <model>}, with columns: {<own>: <its column>} "
+                "for those that have another name there, and values: {<own>: <value or null>}"
+            )
+        source = model(str(one["model"]))
+        columns, values = one.get("columns") or {}, one.get("values") or {}
+        _check_named(source, names, columns, values)
+        found.append((source, {c.name: _of(c, source, columns, values) for c in table.columns}))
+    if len(found) < 2:
+        raise ContractError("source lists two models or more; one is named by itself")
+    return found
+
+
+def _check_named(
+    source: Table, names: list[str], columns: Mapping[str, Any], values: Mapping[str, Any]
+) -> None:
+    where = f"source {source.id}"
+    if unknown := [name for name in (*columns, *values) if name not in names]:
+        raise ContractError(f"{where} names {unknown[0]}, which is no column of this table")
+    if both := {*columns} & {*values}:
+        raise ContractError(f"{where}: {min(both)} is a column or a value, not both")
+    if idle := [own for own, theirs in columns.items() if own == theirs]:
+        raise ContractError(f"{where}: {idle[0]} is taken by its own name anyway; take it out")
+
+
+def _of(
+    column: Column, source: Table, columns: Mapping[str, Any], values: Mapping[str, Any]
+) -> str:
+    where = f"source {source.id}: {column.name}"
+    if column.name in values:
+        given = values[column.name]
+        if given is None:
+            return f"CAST(null AS {column.type})"
+        known = source.project.config.settings
+        return f"CAST({fixed(given, column.kind, where, known)} AS {column.type})"
+    theirs = str(columns.get(column.name, column.name))
+    if theirs not in [c.name for c in source.columns]:
+        raise ContractError(
+            f"{where}: {source.id} has no column {theirs}. Name the one it is in columns, or give "
+            "its value, or null, in values"
+        )
+    return f"CAST({src(theirs)} AS {column.type})"
+
+
+def reads_elsewhere(column: Column) -> list[str]:
+    """The models beside the source that a column reads, by the words that name one."""
+    given = column.custom("default")
+    parts = [column.custom("matching"), *(given if isinstance(given, list) else [given])]
+    said = [part for part in parts if isinstance(part, dict)]
+    named = [part.get("model") or str(part.get("from") or "").partition(".")[0] for part in said]
+    return [str(name) for name in named if name]
+
+
+def models(table: Table) -> Iterable[str]:
+    """The models that these words name, beside the source."""
+    yield from (str(one["model"]) for one in table.stacked or [] if _shape(one, {"model"}, one))
+    listed = table.custom("matching")
+    for one in listed if isinstance(listed, list) else []:
+        if isinstance(one, dict) and "model" in one:
+            yield str(one["model"])
+    for column in table.columns:
+        yield from reads_elsewhere(column)

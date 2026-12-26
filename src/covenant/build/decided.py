@@ -11,7 +11,9 @@ else of the project:
     the macros that these call, and those that they call in turn;
     the macros that dbt calls by itself: one with the name of a macro of dbt's own or of the
     adapter's, or with a prefix that adapter.dispatch looks for, and every materialization;
-    the dbt variables and the environment variables that any of these ask for;
+    the dbt variables and the environment variables that any of these ask for. Of a variable that
+    holds several values, `var("a")["b"]` asks for that one. The `vars:` of dbt_project.yml count
+    so too, and not as a part of that file, unless some are given for one package alone;
     for a Python model, the files of the packages under build.packages that it reaches (imports.py).
 
 This is read from the texts, before dbt has parsed them. dbt's own record would come too late, and
@@ -65,7 +67,7 @@ class _Said:
     """What stands in the Jinja of one text."""
 
     words: frozenset[str]
-    variables: frozenset[str] = frozenset()
+    variables: frozenset[tuple[str, ...]] = frozenset()  # a name, and the keys in what it holds
     environment: frozenset[str] = frozenset()
     any_macro: bool = False  # it works out the name of a macro
     any_variable: bool = False
@@ -94,6 +96,8 @@ class Deciding:
         self.project = project
         self.pinned = pinned
         self.folders = _folders(project)
+        self.settings = os.path.normpath(Path(project.config.dbt) / "dbt_project.yml")
+        self.vars, self.rest = _vars_apart(project)
         self.macros = [
             macro
             for file in pinned["files"]
@@ -119,6 +123,7 @@ class Deciding:
             **self.pinned["engines"],
             **{name: _hash(self.pinned["code"][part]) for part, name in CODE.items()},
             **{name: self.pinned["files"][name] for name in files},
+            **({self.settings: self.rest} if self.rest else {}),
             **{macro.label: _hash(macro.text) for macro in macros},
             **self._variables(said),
             **self._modules(one),
@@ -165,14 +170,16 @@ class Deciding:
 
     def _variables(self, said: Sequence[_Said]) -> dict[str, str | None]:
         staged = self.pinned.get("staged") or {}
-        given = {**staged.get("vars", {}), **staged.get("paths", {})}
-        asked = {*given} if any(text.any_variable for text in said) else set()
-        asked = asked.union(*(text.variables for text in said)) & given.keys()
+        given = {**self.vars, **staged.get("vars", {}), **staged.get("paths", {})}
+        asked: set[tuple[str, ...]] = set()
+        if any(text.any_variable for text in said):
+            asked = {(name,) for name in given}
+        asked = {path for path in asked.union(*(t.variables for t in said)) if path[0] in given}
         environment = self.pinned["environment"]
         named = set[str]().union(*(text.environment for text in said)) & environment.keys()
         return {
             **{f"{ENVIRONMENT} {name}": environment[name] for name in sorted(named)},
-            **{f"{VARIABLE} {name}": _hash(given[name]) for name in sorted(asked)},
+            **{f"{VARIABLE} {'.'.join(path)}": _hash(_at(given, path)) for path in sorted(asked)},
         }
 
     def _modules(self, one: Incremental) -> dict[str, str | None]:
@@ -201,6 +208,24 @@ def _contracts(one: Incremental) -> list[str]:
     if one.history and one.from_files:
         found.append(one.history.source.relative_path)  # how the files are read
     return found
+
+
+def _vars_apart(project: Project) -> tuple[dict[str, Any], str | None]:
+    """The `vars:` of dbt_project.yml, and a hash of the rest of it. Nothing where some stand under
+    the name of a package, since then a name alone does not say which value counts."""
+    said = read_yaml(project.dbt_dir / "dbt_project.yml") or {}
+    given = said.get("vars") or {}
+    install = project.dbt_dir / str(said.get("packages-install-path") or "dbt_packages")
+    packages = [read_yaml(path) or {} for path in install.glob("*/dbt_project.yml")]
+    if not given or {one.get("name") for one in [said, *packages]} & given.keys():
+        return {}, None
+    return dict(given), _hash({part: value for part, value in said.items() if part != "vars"})
+
+
+def _at(given: Any, path: Sequence[str]) -> Any:
+    for name in path:
+        given = given.get(name) if isinstance(given, Mapping) else None
+    return given
 
 
 def _hash(held: Any) -> str | None:
@@ -289,7 +314,7 @@ def _said(text: str) -> _Said:
     except jinja2.TemplateSyntaxError:
         return _Said(frozenset(_WORD.findall(text)), frozenset(), environment, True, True)
     words: set[str] = set()
-    variables: set[str] = set()
+    variables: set[tuple[str, ...]] = set()
     any_macro = any_variable = False
     for at, (kind, value) in enumerate(tokens):
         if kind == "string":
@@ -298,12 +323,25 @@ def _said(text: str) -> _Said:
             words.add(value)
             after = tokens[at + 1 :]
             if value == "var":
-                named = _literal(after, "(")
-                variables.update(named or ())
+                named = _variable(after)
+                variables.update([named] if named else [])
                 any_variable |= named is None
             any_macro |= value == "dispatch" and _literal(after, "(") is None
             any_macro |= value == "context" and _literal(after, "[") is None
     return _Said(frozenset(words), frozenset(variables), environment, any_macro, any_variable)
+
+
+def _variable(after: Sequence[tuple[str, str]]) -> tuple[str, ...] | None:
+    """The variable in var("name"), with the keys behind it, as in var("name")["key"]."""
+    path = _literal(after, "(")
+    if path is None or after[2][1] != ")":
+        return path
+    keys = [value for _, value in after[3:]]
+    for at in range(0, len(keys) - 2, 3):
+        if (keys[at], after[4 + at][0], keys[at + 2]) != ("[", "string", "]"):
+            break
+        path = (*path, keys[at + 1][1:-1])
+    return path
 
 
 def _literal(after: Sequence[tuple[str, str]], opens: str) -> tuple[str, ...] | None:

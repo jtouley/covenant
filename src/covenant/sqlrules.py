@@ -21,6 +21,7 @@ import yaml
 
 from covenant.contracts import ContractError, Table, Tables, load_tables
 from covenant.generate import is_generated
+from covenant.incremental import PENDING
 from covenant.layers import Medallion
 from covenant.project import Project, SqlException, SqlKind
 from covenant.sqlforms import CHECKS, Keys
@@ -145,6 +146,7 @@ class Judge:
             if table.key and table.severity("primaryKey") == "error":
                 keys.append(frozenset(c.name.lower() for c in table.key))
             found[table.model_name.lower()] = keys
+            found[f"{table.model_name}{PENDING}".lower()] = keys  # the rows it is to work out
         return found
 
     @cached_property

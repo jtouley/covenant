@@ -328,6 +328,24 @@ def test_an_order_that_misses_the_known_key_leaves_ties_however_long_it_is(shop)
     assert not found(shop, "form", int_a=newest.format("order_id"))
 
 
+@pytest.mark.parametrize(
+    ("join", "ties"),
+    [
+        ("left join {{ ref('int_orders') }} as o on o.order_id = s.order_id", False),
+        ("inner join {{ ref('int_orders') }} as o on s.order_id = o.order_id and o.status = 'x'",
+         False),
+        ("left join {{ ref('int_orders') }} as o on o.status = s.status", True),
+        ("left join {{ ref('int_orders') }} as o on o.order_id > s.order_id", True),
+        ("left join {{ ref('int_unknown') }} as o on o.order_id = s.order_id", True),
+    ],
+)  # fmt: skip
+def test_a_key_holds_through_a_join_that_adds_no_row(shop, join, ties) -> None:
+    """stg_orders holds one row for each order_id and updated_at."""
+    sql = f"""select s.order_id from STG as s {join}
+        qualify row_number() over (partition by s.order_id order by s.updated_at desc) = 1"""
+    assert bool([text for text in found(shop, "form", int_a=sql) if "order" in text]) is ties
+
+
 def test_a_cast_that_may_fail_belongs_in_the_first_typed_layer(shop) -> None:
     shop.write("transform/models/staging/stg_more.sql", "select try_cast(a as date) as a from t")
     assert not [f for f in Judge(shop.project).findings() if f.what == "type"]

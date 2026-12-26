@@ -86,7 +86,7 @@ def _generate(args: argparse.Namespace) -> int:
 
 
 def _check(args: argparse.Namespace) -> int:
-    from covenant import arrow, enforcers, environment, rounding, skills_sync
+    from covenant import arrow, enforcers, environment, roads, rounding, skills_sync
     from covenant.contracts import left_out, load_tables
     from covenant.generate import generate, sync
     from covenant.lake.reading import never_read
@@ -101,6 +101,8 @@ def _check(args: argparse.Namespace) -> int:
     products = load_products(project, tables)
     problems = [f"{name} is out of date; run covenant generate" for name in drift]
     problems += environment.problems(project.root) + enforcers.problems(project)
+    refused, warned = roads.told(project, tables)
+    problems += refused
     differ, unjudged = arrow.compared(project)
     problems += differ
     if project.config.catalog:
@@ -124,6 +126,7 @@ def _check(args: argparse.Namespace) -> int:
         print(f"Not checked, since these are no tables: {', '.join(none)}")
     if unjudged:
         print(f"Not compared with the Arrow schemas: {'; '.join(unjudged)}")
+    _say([f"WARN {line}" for line in warned])
     _say([f"WARN {line}" for line in Medallion(project, tables).past_the_models()])
     _say([f"WARN {line}" for line in rounding.by_hand(project)])
     _say([f"FAIL {line}" for line in problems])

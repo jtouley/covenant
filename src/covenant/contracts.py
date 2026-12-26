@@ -15,9 +15,16 @@ raw tables (no `layer`, or `layer: raw`)
     latestBy                keep one row per primary key: the last by this column
 model tables (`layer` names a layer of covenant.yaml)
     source                  the model it is built from; its SQL is then generated. Without a
-                            source the SQL is hand-written, and the contract is enforced on it
-    filter, grain           which source rows are kept, and the columns rows are rolled up to
-    latest                  {key: [columns], order: ["column desc", ...]}: one row per key
+                            source the SQL is hand-written, and the contract is enforced on it.
+                            [{model, columns: {own: its column}, values: {own: value or null}}]:
+                            the rows of several, one below the other
+    filter                  which source rows are kept
+    matching                [{model, on: {own: its column}, rows: keep | drop}]: and which by
+                            whether that model has such a row
+    elements                {of: a list, element: column, position: column}: a row for each element
+    grain                   the source's columns that rows are rolled up to
+    latest                  {key: [columns], order: ["column desc", ...]}: one row per key. A part
+                            of the order may be {column, ranking: [values, the best first]}
     history                 {from: snapshots, seen, per, tracks, mayEnd}: one row per key and
                             span of loads in which it stayed the same (history.py). `seen` is the
                             source's column that dates a load, `per` the part of the key whose load
@@ -55,7 +62,14 @@ Columns:
     dateFormat, booleanValues, missingCodes, mayBeAbsent, tolerateUnreadable   how text is read
     from                    model.column, reached by a declared foreign key or the asofJoin
     via                     with from: the foreign key column to take, where several reach the model
-    expression              SQL over the source's columns
+    measure                 one figure of a group: {count: rows}, {sum: column} and so on, with
+                            where: [columns that are true, not those that are false]
+    previous, next          {column, per: [columns], by: [columns], steps}: of the row before, after
+    mapped                  {map: {value: value}, otherwise: value or null}
+    matching                {model, on: {own: its column}}: whether that model has such a row
+    default                 what stands where there is no value: a value, {column: ...}, {from: ...}
+                            or a list of these
+    expression              SQL over the source's columns, for what no word above says (roads.py)
     expectedToChange        why its value moves with every build, such as "one more each week". The
                             release gate leaves it out when it counts the rows that changed
     keyMayBeEmpty           why this part of the primary key may be empty. Empty then counts as a
@@ -113,10 +127,16 @@ RAW_ONLY = ("catalogSource", "member", "latestBy")
 # What a table may lose, or hold with other values, from one build to the next.
 MOVES = ("mayLose", "mayChange")
 # What only a generated model can say.
-DERIVES = ("filter", "grain", "latest", "history", "asofJoin")
+DERIVES = ("filter", "matching", "elements", "grain", "latest", "history", "asofJoin")
+# What decides how many rows there are: one of them for a table.
+_ROWS = ("elements", "latest", "grain")
+# What says which value a column holds, where it does not take the source's: one of them (words.py).
+WAYS = ("from", "expression", "measure", "previous", "next", "mapped", "matching")
 MODEL_ONLY = (
     "source",
     "filter",
+    "matching",
+    "elements",
     "grain",
     "latest",
     "history",
@@ -131,7 +151,7 @@ TABLE_PROPERTIES = frozenset(
 )
 READING = ("dateFormat", "booleanValues", "missingCodes", "mayBeAbsent", "tolerateUnreadable")
 COLUMN_PROPERTIES = frozenset(
-    ("sourceField", "from", "via", "expression", "expectedToChange", "keyMayBeEmpty")
+    ("sourceField", "via", "default", *WAYS, "expectedToChange", "keyMayBeEmpty")
     + ("promises", "notInModel", *READING)
 )
 # What a column of an export may promise only where its model's column does: nothing checks a copy.
@@ -525,8 +545,7 @@ class Column:
         self._check_boolean_values()
         self._check_missing_codes()
         self._check_leniency()
-        if self.custom("from") and self.custom("expression"):
-            raise ContractError(f"{self.name}: a column is taken or derived, not both")
+        self._check_ways()
         if (taken := self.custom("from")) and not re.fullmatch(r"\w+\.\w+", str(taken)):
             raise ContractError(f"{self.name}: from names model.column")
         if self.custom("via") and not taken:
@@ -535,6 +554,26 @@ class Column:
         self._check_empty_part()
         made = {"required": self.required, "unique": self.unique, "relationships": self.parents}
         _check_promises(f"{self.name}: ", self.customs, made)
+
+    def _check_ways(self) -> None:
+        ways = [way for way in WAYS if self.custom(way) is not None]
+        if len(ways) > 1:
+            raise ContractError(
+                f"{self.name}: {' and '.join(ways)} each say what it holds; a column has one"
+            )
+        idle = {*ways} & {"measure", "previous", "next", "matching"}
+        if idle and self.custom("sourceField") is not None:
+            raise ContractError(f"{self.name}: {ways[0]} names what it reads, not sourceField")
+
+    @property
+    def says(self) -> bool:
+        """Whether a property says what it holds, and it is not the source's column of its name."""
+        return any(self.custom(way) is not None for way in (*WAYS, "default", "sourceField"))
+
+    @property
+    def is_handed_on(self) -> bool:
+        """Whether it holds the source's column, with at most something else where that is empty."""
+        return all(self.custom(way) is None for way in WAYS)
 
     def _check_empty_part(self) -> None:
         if not self.may_be_empty:
@@ -681,12 +720,19 @@ class Table:
 
     @property
     def source(self) -> str | None:
+        """The one model it is built from."""
         source = self.custom("source")
-        return None if source is None else str(source)
+        return None if source is None or isinstance(source, list) else str(source)
+
+    @property
+    def stacked(self) -> list[Any] | None:
+        """The models whose rows it holds one below the other (words.stacked)."""
+        source = self.custom("source")
+        return source if isinstance(source, list) else None
 
     @property
     def hand_written(self) -> bool:
-        return not self.is_raw and self.source is None
+        return not self.is_raw and self.custom("source") is None
 
     @cached_property
     def is_python(self) -> bool:
@@ -884,6 +930,14 @@ class Table:
                 f"unknown customProperties {', '.join(sorted(unknown))}; list the ones your own "
                 "code reads under custom_properties in covenant.yaml"
             )
+        both = declared & {*WAYS, "default"} if not self.is_raw else set()
+        for column in self.columns:
+            if clash := both & set(column.customs):
+                raise ContractError(
+                    f"{column.name}: {min(clash)} is covenant's word in a model, and "
+                    "custom_properties in covenant.yaml declares it as your own; give yours "
+                    "another name"
+                )
 
     def _check_key(self) -> None:
         positions = [c.key_position for c in self.key]
@@ -1023,7 +1077,9 @@ class Table:
             if self.custom(name) is not None:
                 raise ContractError(f"{name} belongs to a model contract, with a layer")
         for column in self.columns:
-            if set(column.customs) & {"from", "via", "expression"}:
+            # A name that the project declared as its own says there what its own code reads.
+            words = {*WAYS, "via", "default"} - set(self.project.config.custom_properties)
+            if set(column.customs) & words:
                 raise ContractError(f"{column.name}: raw columns are not derived")
         latest = self.custom("latestBy")
         if latest is not None:
@@ -1060,14 +1116,13 @@ class Table:
                 if column.custom(name) is not None:
                     raise ContractError(f"{column.name}: {name} reads raw text, not a model")
         if self.hand_written:
-            derivations = [n for n in DERIVES if self.custom(n)]
-            derivations += [
-                c.name for c in self.columns if c.custom("from") or c.custom("expression")
-            ]
-            if derivations:
+            if derivations := self._derivations():
                 raise ContractError(
                     f"{', '.join(derivations)}: only a contract with a source is generated"
                 )
+            return
+        if self.stacked is not None:
+            self._check_stacked()
             return
         grain = self.custom("grain") or []
         if not set(grain) <= set(names):
@@ -1075,8 +1130,48 @@ class Table:
         self._check_latest()
         self._check_asof()
         self._check_derived(grain)
+        self._check_words(grain)
+
+    def _check_stacked(self) -> None:
+        if idle := self._derivations() + [c.name for c in self.columns if c.says]:
+            raise ContractError(
+                f"{', '.join(dict.fromkeys(idle))}: a table of several sources only puts their "
+                "rows one below the other; do the rest in a model that reads it"
+            )
+
+    def _derivations(self) -> list[str]:
+        derived = [
+            c.name for c in self.columns if not c.is_handed_on or c.custom("default") is not None
+        ]
+        return [n for n in DERIVES if self.custom(n)] + derived
+
+    def _check_words(self, grain: list[str]) -> None:
+        """One model does one step, so what asks for two is two models."""
+        rows = [name for name in _ROWS if self.custom(name)]
+        if len(rows) > 1:
+            raise ContractError(f"{' and '.join(rows)} both decide the rows; use two models")
+        for column in self.columns:
+            beside = [n for n in ("previous", "next") if column.custom(n) is not None]
+            if beside and (steps := [*rows, *(["asofJoin"] if self.custom("asofJoin") else [])]):
+                raise ContractError(
+                    f"{column.name}: {beside[0]} looks among the rows of the source, which "
+                    f"{steps[0]} changes; use two models"
+                )
+            if column.custom("measure") is not None and (not grain or column.name in grain):
+                raise ContractError(
+                    f"{column.name}: measure is one figure of a group, on a table with a grain "
+                    "and outside it"
+                )
+            before = [n for n in ("mapped", "matching", "default") if column.custom(n) is not None]
+            if before and grain and (column.name in grain or before != ["default"]):
+                raise ContractError(
+                    f"{column.name}: {before[0]} is worked out before rows are grouped, so it "
+                    "belongs in the model before"
+                )
 
     def _check_latest(self) -> None:
+        from covenant.words import is_order  # which reads this module
+
         latest = self.custom("latest")
         if latest is None:
             return
@@ -1084,14 +1179,13 @@ class Table:
             not isinstance(latest, dict)
             or set(latest) != {"key", "order"}
             or not all(isinstance(named, list) and named for named in latest.values())
-            or not all(ORDER.fullmatch(str(o)) for o in latest["order"])
+            or not all(map(is_order, latest["order"]))
         ):
             raise ContractError(
                 "latest gives a key and an order, each a list of columns: "
-                '"<column> [asc|desc] [nulls first|last]"'
+                '"<column> [asc|desc] [nulls first|last]", or {column: <column>, ranking: '
+                "[values, the best first]}"
             )
-        if self.custom("grain"):
-            raise ContractError("latest and grain both decide the rows; use two models")
 
     def _check_asof(self) -> None:
         asof = self.custom("asofJoin")
@@ -1127,19 +1221,36 @@ class Table:
         if not self.is_served or not grain:
             raise ContractError("derived output is a served table with a grain")
         for column in self.columns:
-            if column.custom("from") is not None:
-                raise ContractError(f"{column.name}: derived output takes nothing")
-            if column.name in grain:
-                if column.logical == "number":
-                    raise ContractError(f"{column.name}: derived output is not grouped by a number")
-            else:
-                pooled(column)
+            _check_figure(column, column.name in grain)
+
+
+def _check_figure(column: Column, in_grain: bool) -> None:
+    """Of a derived output."""
+    if column.custom("from") is not None:
+        raise ContractError(f"{column.name}: derived output takes nothing")
+    if column.custom("default") is not None:
+        raise ContractError(f"{column.name}: derived output leaves a small figure empty")
+    if in_grain and column.logical == "number":
+        raise ContractError(f"{column.name}: derived output is not grouped by a number")
+    if not in_grain:
+        pooled(column)
+
+
+def one_row_per_key(target: Table) -> None:
+    if target.severity("primaryKey") != "error":
+        raise ContractError(
+            f"{target.id} promises its primary key as a warning, so a key may be there twice, and "
+            "a join to it would give a row twice. Take the key's promise out of promises there, or "
+            "join a model that keeps the latest row of each"
+        )
 
 
 def pooled(column: Column) -> str | None:
     """The column whose values a figure of a derived output pools, or None where that says nothing:
     it counts rows, or gives the last of the days or times, one row's however many have one."""
-    text = str(column.custom("expression") or "").strip()
+    from covenant.words import text as worked_out  # which reads this module
+
+    text = (worked_out(column) or "").strip()
     last = column.logical in ("date", "timestamp") and _LAST.fullmatch(text)
     if last or text.lower() == "count(*)":
         return None

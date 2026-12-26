@@ -60,13 +60,115 @@ reason, a value that can't be read, or a part of it that breaks its promise, onl
 also be a fact about the file: `file:last_modified` or `file:retrieved_at`. A number with more decimals than its column
 has is rounded to them, so give a `DECIMAL` as many as you need.
 
-A contract for a later table names its `layer` and the `source` table it is built from, and optionally a `filter`, a
-`grain`, a `latest`-row rule, a join, and an SQL `expression` per column. From those covenant writes the dbt model, its
-enforced types, its tests and its documentation. Leave out `source` and you write the SQL yourself, with the contract
-still enforced on it.
+A contract for a later table names its `layer` and the `source` it is built from, and says what a row is and what each column
+holds in the words below. From those covenant writes the dbt model, its enforced types, its tests and its documentation. Leave
+out `source` and you write the SQL yourself, with the contract still enforced on it.
 
-An `asofJoin` takes the first row after a date (`after`), or on it or after (`on_or_after`). The second leaves a row out until
-there is one to take, so the newest days are missing until the next file comes.
+### The words of a model
+
+A table is config when you can say what it is without saying how to work it out: what one row is, which tables it comes from and
+by which keys, which rows stay, which one wins, and for each column whether it is taken, renamed, defaulted, mapped, counted
+or summed. SQL is for an algorithm.
+
+```yaml
+customProperties:                                  # one row per shop, of the cups that count
+- {property: layer, value: intermediate}
+- {property: source, value: int_cups}
+- {property: matching, value: [{model: int_recalls, on: {batch: batch}, rows: drop}]}
+- {property: grain, value: [shop]}
+schema:
+- name: int_shops
+  properties:
+  - {name: shop, physicalType: VARCHAR, logicalType: string, required: true, description: ...}
+  - name: paid
+    physicalType: DECIMAL(18, 2)
+    customProperties:
+    - {property: measure, value: {sum: price, where: [is_sold, not is_returned]}}
+    - {property: default, value: 0}
+```
+
+Each word is the only way to say its thing. **What a row is**, on the table:
+
+| Word | Use it when |
+| --- | --- |
+| `source: <model>` | the table is made from the rows of one model |
+| `source: [{model, columns: {<own>: <its column>}, values: {<own>: <value>}}, ...]` | it holds the rows of several models, one below the other. `columns` names what is called otherwise there. `values` gives what the model does not hold, a fixed value or `null`; without it a missing column is refused |
+| `filter: <SQL>` | rows stay by what they hold themselves |
+| `matching: [{model, on: {<own>: <its column>}, rows: keep}]` | rows stay because another model has a row with the same values, or with `rows: drop` because it has none |
+| `elements: {of, element, position}` | each element of the list `of` is a row. `element` and `position` (from 1, optional) name the columns that hold it. An empty list gives none |
+| `grain: [columns]` | several rows are rolled up to one. The columns are the source's own, taken whole |
+| `latest: {key, order}` | one row of each key wins, whole. A part of `order` is `<column> desc`, or `{column, ranking: [approved, draft]}`: the values from best to worst, any other last |
+| `asofJoin` | each row takes the first row of another model after a date (`after`), or on it or after (`on_or_after`). The second leaves a row out until there is one to take, so the newest days are missing until the next file comes |
+| `history` | [each version of a row](#what-changed-from-one-load-to-the-next) is a row |
+
+**What a column holds**, if not the source's column of its name:
+
+| Word | Use it when |
+| --- | --- |
+| `sourceField` | it has another name in the source |
+| `from: <model.column>`, with `via` | a declared foreign key, or the `asofJoin`, reaches the row that has it |
+| `default` | something stands where there is no value: a fixed value, `{column: <the source's>}`, `{from: <model.column>}`, or a list of these, of which the first that is there counts. A fixed one stands last |
+| `mapped: {map: {<value>: <value>}, otherwise}` | each value becomes another. A value that is not listed stops the build, unless `otherwise` says what it becomes, `null` too. An empty one stays empty |
+| `matching: {model, on}` | it says, true or false, whether another model has a row with the same values |
+| `measure` | it is one figure of a group, in a table with a `grain` |
+| `previous`, `next`: `{column, per, by, steps}` | it is that column of the row before or after, among the rows with the same `per`, in the order of `by`. Rows that `filter` or `matching` leaves out are no neighbours |
+| `expression: <SQL>` | none of these says it |
+
+**Where a value stands**, in `default`, `mapped`, `ranking`, `at` or the `values` of a source, and in the SQL of an `expression` or a `filter`:
+
+| Word | Use it when |
+| --- | --- |
+| `$name` | the value is a [setting](#settings) of the project: a tolerance, a threshold, the day of the build |
+
+The figures of a `measure` are `{count: rows}`; `count`, `count_distinct`, `sum`, `min`, `max`, `average` and `median` of a column, as
+in `{sum: price}`; `any` and `every` of a true or false one; `{quantile: price, at: 0.9}`; and `{last: status, by: [day]}` or `first`,
+whose `by` is never empty. `where` lists true or false columns of the source that all have to hold, or not, as `not is_returned`
+says. It takes no SQL, so a rule is worked out once, in a column with a name.
+
+- **One model does one step.** Two that both decide the rows, such as `elements` and `grain`, are two models, and so is a value
+  that is worked out before rows are grouped by it.
+- **What could give two answers is refused.** The order of `latest`, `previous` and `next` has to hold the source's whole primary
+  key, and the message names the column to add. So is a `map` that leaves out a value of the enum, or lists one it lacks.
+- **An average, a median or a quantile in a `DECIMAL` column** is made a decimal first and then rounded, so no half cent goes
+  [the wrong way](#rounding).
+
+A new word is added only when a real model needs it and no word here says it.
+
+#### Settings
+
+A value that the project keeps is named in a contract and never copied there. `covenant.yaml` declares its type, and the dbt variable
+that holds it if that has another name; the value stays in `vars:` of `dbt_project.yml`, or in what `Staged(vars=...)` gives a build:
+
+```yaml
+settings:
+  as_of: {type: DATE}
+  may_differ: {type: DOUBLE, var: pages.may_differ}   # `may_differ` inside the variable `pages`
+```
+
+```yaml
+- {property: expression, value: abs(said - measured) > $may_differ}
+```
+
+- **Only a whole `$name` is one.** `'$5 off'` and a pattern such as `'foo$'` stay as they are.
+- **A name that is not declared is refused**, and so is one whose type does not fit the column. A build stops where the setting
+  has no value, or one that its type would round.
+- **Another value is a change of the tables that name it.** An [`incremental`](#rows-that-stay-while-their-input-does) one is worked out
+  again, and one that does not name it keeps its rows.
+- **It is one value.** A list of words is a table of its own, which a contract joins or matches.
+- **A quality rule names none, and neither does the `filter` of a `history`.** Both are refused. For a rule, compare with the setting
+  in the `expression` of a true or false column, and have the rule judge that column. For a history, put the condition in the
+  `filter` of a model that reads it.
+
+#### SQL that a word says
+
+`covenant check` reads each `expression`, and refuses one that is only what a word says: `sum(price)`, `coalesce(x, 0)`, or another
+column's name. It also refuses a column of a `grain` that is worked out on the way. The message has the lines to put, and
+`covenant lint --fix contracts` puts them, all but those that need a model of their own. The contracts it changes need a new
+version. For warnings first, write down until when:
+
+```yaml
+sql: {levels: {expression: {warn_until: 2027-03-31}}}
+```
 
 ### What changed from one load to the next
 
@@ -254,7 +356,7 @@ metadata_properties: [askedBy]                             # some of custom_prop
 | `relationships`, on a column or on the table | each row's parent is there |
 | `logicalTypeOptions` | lengths, bounds, patterns, sizes, `multipleOf`, `uniqueItems` |
 | the same, or an `enum`, on a field inside a list or an object | each of its values, at any depth |
-| `latestBy`, `latest` | no two rows are equally late and differ |
+| `latestBy` | no two rows are equally late and differ. The order of `latest` is refused if it can tie |
 | `history` | no load ends more of the rows held than `mayEnd` allows, and over files, `loads_are_read`: each value of the older ones was read |
 
 Each of these holds the build. A value outside a column's `enum` only warns, because publishers add codes; `enum_severity: error`
@@ -295,7 +397,7 @@ A `DOUBLE` can't hold most half cents: 6.795, the median of 6.79 and 6.80, is st
 
 - **In SQL you write yourself**, `{{ covenant_round('median(price)', 2) }}` does that. The result is a `DOUBLE` again, so the
   column keeps its type. `covenant check` names each line that calls `round(value, places)` without a decimal in it.
-- **In a contract's `expression`**, write `round(cast(median(price) as decimal(38, 8)), 2)`. A `DOUBLE` there is refused, and so
+- **In a contract**, `measure: {median: price}` does it in a `DECIMAL` column. In an `expression`, write `round(cast(median(price) as decimal(38, 8)), 2)`. A `DOUBLE` there is refused, and so
   is a value whose type can't be told. For amounts over 60 million, cast to `varchar` first, as the macro does: the cast from a
   `DOUBLE` alone then misses some half cents.
 

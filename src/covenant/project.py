@@ -16,7 +16,15 @@ from typing import Annotated, Any, Literal, get_args
 from urllib.parse import unquote, urlsplit
 
 import yaml
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 
 CONFIG_FILE = "covenant.yaml"
 NAME = r"^[a-z][a-z0-9_]*$"
@@ -327,7 +335,8 @@ class SqlRules(Strict):
     # How many queries may select one from another below a model's last one.
     depth: int = Field(default=1, ge=0)
     # `warn` for `by_hand` is the default, until contracts can say all that such a model does.
-    levels: dict[SqlKind, Literal["error", "warn"] | WarnUntil] = {}
+    # `expression` is of the contracts, and `covenant check` holds them to it (roads.py).
+    levels: dict[SqlKind | Literal["expression"], Literal["error", "warn"] | WarnUntil] = {}
     # More of sqlfluff's rules, by code.
     more_rules: list[Annotated[str, Field(pattern=r"^[A-Z]{2}\d{2}$")]] = []
     exceptions: list[SqlException] = []
@@ -340,9 +349,27 @@ class SqlRules(Strict):
             )
         return self
 
-    def warns(self, kind: SqlKind, today: dt.date) -> bool:
+    def warns(self, kind: SqlKind | Literal["expression"], today: dt.date) -> bool:
         level = self.levels.get(kind, "warn" if kind == "by_hand" else "error")
         return today <= level.warn_until if isinstance(level, WarnUntil) else level == "warn"
+
+
+class Setting(Strict):
+    """A value the project keeps as a dbt variable, which contracts name `$name` (settings.py)."""
+
+    type: str
+    # The variable, if it has another name; `pages.may_differ` is a value inside one.
+    var: str | None = Field(default=None, pattern=r"^[A-Za-z_]\w*(\.\w+)*$")
+
+    @field_validator("type")
+    @classmethod
+    def is_of_one_value(cls, given: str) -> str:
+        from covenant.column_types import canonical, is_nested
+
+        kind = canonical(given)
+        if is_nested(kind) or kind == "JSON":
+            raise ValueError(f"{given} holds many values; those belong in a table")
+        return kind
 
 
 class ArrowSchemas(Strict):
@@ -420,6 +447,7 @@ class Config(Strict):
     remote: Remote | None = None
     # What the `sql` gate of `covenant lint` lets through, and why.
     sql: SqlRules = SqlRules()
+    settings: dict[Annotated[str, Field(pattern=r"^[A-Za-z_]\w*$")], Setting] = {}
 
     @model_validator(mode="after")
     def layers_named(self) -> "Config":

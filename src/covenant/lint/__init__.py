@@ -139,14 +139,22 @@ def _ruff(*command: str) -> Callable[[Path], None]:
     return run
 
 
+def _words(root: Path) -> None:
+    from covenant import roads
+
+    roads.fix(root)
+
+
 # What --fix does for a gate and needs no thought: ruff's own fixes, sqlfluff's that leave a query
-# as it was, and baseline entries that are fixed already.
+# as it was, and baseline entries that are fixed already. A contract that says a thing otherwise
+# needs its new version, so `contracts` is fixed only when it is named.
 FIXES: dict[str, Callable[[Path], None]] = {
     "ruff": _ruff("check", "--fix", "--quiet", "."),
     "format": _ruff("format", "--quiet", "."),
     "sprawl": partial(sprawl.update, accept_new=False, only=sprawl.FAST),
     "dead-fixtures": partial(sprawl.update, accept_new=False, only=sprawl.SLOW),
     "copies": partial(copies.update, accept_new=False),
+    "contracts": _words,
     "sql": sql.fix,
 }
 # What --accept-new does: add today's findings to a baseline, printing each. Say why in the pull
@@ -170,7 +178,7 @@ def prepare(root: Path, names: list[str], fix: bool, accept_new: bool) -> None:
                 f"{option} does nothing for {', '.join(names)}; it is for {', '.join(does)}"
             )
     for does in asked.values():
-        for name in names or does:
+        for name in names or does.keys() - {"contracts"}:
             if name in does:
                 does[name](root)
 

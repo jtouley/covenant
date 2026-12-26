@@ -118,13 +118,23 @@ def test_a_generated_table_says_how_its_rows_are_known(furnished) -> None:
     refused(furnished, "incremental is for a table with history or latest")
 
 
-def test_a_latest_row_that_takes_from_elsewhere_can_change_by_itself(furnished) -> None:
+@pytest.mark.parametrize(
+    ("word", "value"),
+    [
+        ("from", "int_seen.answer"),
+        ("default", ["none", {"from": "int_seen.answer"}]),
+        ("matching", {"model": "int_seen", "on": {"order_id": "order_id"}}),
+    ],
+)
+def test_a_latest_row_that_takes_from_elsewhere_can_change_by_itself(
+    furnished, word, value
+) -> None:
     path = furnished.root / "contracts/models/int_orders.odcs.yaml"
     document = yaml.safe_load(path.read_text())
     status = document["schema"][0]["properties"][2]
-    custom(status, "from", "int_seen.answer")
+    custom(status, word, value)
     path.write_text(yaml.safe_dump(document))
-    refused(furnished, "status is taken from another model")
+    refused(furnished, "status reads another model")
 
 
 def test_a_name_that_covenant_gives_is_nobody_elses(furnished) -> None:

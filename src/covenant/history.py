@@ -27,6 +27,7 @@ from covenant.contracts import (
     raw_sources,
 )
 from covenant.lake.store import Load, manifests, newest_per_period
+from covenant.settings import asked_of_dbt
 from covenant.sqltext import literal, quote
 from covenant.staging import EVERY_LOAD, raw_relation, typed
 
@@ -48,7 +49,7 @@ SHAPE = (
     "history is {from: snapshots, seen: <the source's column that dates a load>}, with, where "
     "needed, per: [columns of the key], tracks: [columns] and mayEnd: {limit, reason}"
 )
-ELSEWHERE = ("grain", "latest", "asofJoin", "derivedOutput")
+ELSEWHERE = ("matching", "elements", "grain", "latest", "asofJoin", "derivedOutput")
 ENDS = (TO, "is_current", "ending")  # what a later load fills in on a version that it ends
 # After the name of a history that goes on from the build in use: the loads it has yet to read.
 NEW_LOADS = "__new_loads"
@@ -121,8 +122,16 @@ class History:
         table, source = self.table, self.source
         if idle := [name for name in ELSEWHERE if table.custom(name)]:
             raise ContractError(f"{', '.join(idle)}: history decides the rows; use two models")
-        if derived := [c.name for c in table.columns if c.custom("from") or c.custom("expression")]:
+        if derived := [
+            c.name for c in table.columns if not c.is_handed_on or c.custom("default") is not None
+        ]:
             raise ContractError(f"{', '.join(derived)}: history takes its source's columns as is")
+        kept = str(table.custom("filter") or "")
+        if asked_of_dbt(kept, table.project.config.settings) != kept:
+            raise ContractError(
+                "the filter of a history names no setting: put that condition in the filter of a "
+                "model that reads the history"
+            )
         if lacking := ASKED - {c.name for c in table.columns}:
             raise ContractError(f"history needs the columns {', '.join(sorted(lacking))}")
         if FROM not in key or key & (MADE - {FROM}) or key == {FROM}:

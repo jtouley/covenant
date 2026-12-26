@@ -14,7 +14,7 @@ import msgpack
 import pytest
 import yaml
 from builds import HEADER, KEPT, SERVED, ask, land, pushed, row, served
-from conftest import Api, Shop, columns, custom
+from conftest import Api, Shop, columns, custom, keyed
 
 from covenant.build import kept, release, run, steps
 from covenant.build.run import BuildFailed, BuildHeld
@@ -132,9 +132,8 @@ def test_a_reserved_name_builds_and_a_limit_holds_whichever_way_it_is_asked(
 
 
 def test_two_rows_equally_late_that_differ_hold_the_build(built) -> None:
-    built.edit("contracts/models/int_orders.odcs.yaml", lambda d: d["customProperties"].pop())
-    by_day = {"key": ["order_id"], "order": ["ordered_on desc"]}
-    built.edit("contracts/models/int_orders.odcs.yaml", lambda d: custom(d, "latest", by_day))
+    built.edit("contracts/orders.odcs.yaml", keyed("order_id"))
+    built.edit("contracts/orders.odcs.yaml", lambda d: custom(d, "latestBy", "ordered_on"))
     built.sync()
     with pytest.raises(BuildFailed, match="No two rows of one order_id are equally late.*33 break"):
         run.build(built.project)
@@ -159,7 +158,8 @@ def test_the_same_inputs_are_the_same_build_and_rebuild_to_the_same_tables(built
 def test_a_first_build_that_does_not_repeat_is_held_until_the_owner_serves_it(shop) -> None:
     def noisy(contract) -> None:
         contract["schema"][0].pop("quality")
-        columns(contract)["sales"]["customProperties"][0]["value"] = "sum(amount * random())"
+        said = [{"property": "expression", "value": "sum(amount * random())"}]
+        columns(contract)["sales"]["customProperties"] = said
 
     shop.edit("contracts/models/fct_daily_sales.odcs.yaml", noisy)
     shop.edit("covenant.yaml", lambda d: d["layers"]["marts"].update(materialized="view"))
@@ -666,7 +666,8 @@ def test_other_values_need_a_contract_that_changed_how_they_are_made(built) -> N
 
     def doubled(contract) -> None:
         contract["schema"][0].pop("quality")
-        columns(contract)["sales"]["customProperties"][0]["value"] = "sum(amount * 2)"
+        said = [{"property": "expression", "value": "sum(amount * 2)"}]
+        columns(contract)["sales"]["customProperties"] = said
 
     built.edit(mart, doubled)
     built.sync()

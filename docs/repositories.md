@@ -76,7 +76,8 @@ command, so they cannot disagree. The hook adds `--fix`, which lets ruff and sql
 
 Settings stay in each repository's `pyproject.toml` and `.jscpd.json`. Old findings can sit in `.sprawl-baseline.json` and
 `.jscpd-baseline.json`, which only shrink: `covenant lint --fix` drops what is fixed, and adding to them takes
-`--accept-new`. Both options act on the gates named, as in `covenant lint --fix sprawl copies`, and on all without a name.
+`--accept-new`. Both options act on the gates named, as in `covenant lint --fix sprawl copies`, and on all without a name, but
+for `covenant lint --fix contracts`: that puts [words where SQL says the same](contracts.md#sql-that-a-word-says), and has to be named.
 covenant's own baselines are empty.
 
 `complexity` and `versions` compare with the commit a change started from: the pull request's base, else `origin/HEAD`,

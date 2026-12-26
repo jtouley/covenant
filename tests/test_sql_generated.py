@@ -4,6 +4,7 @@ import pytest
 import yaml
 from conftest import columns, custom
 from incremental_shop import ANSWERS, HISTORY, KEY, SALES, contract, furnish
+from models import CUPS, table
 
 from covenant.generate import is_generated
 from covenant.lint import sql as gate
@@ -128,3 +129,99 @@ def test_so_do_those_over_files_that_carry_types(shop, capsys, cast) -> None:
     shop.write("contracts/lines.odcs.yaml", lines).sync()
     code = gate.run(shop.root)
     assert (capsys.readouterr().out, code) == ("", 0)
+
+
+def test_what_every_word_writes_passes_the_sql_gate(cups, capsys) -> None:
+    money = "DECIMAL(9, 2)"
+    one = {"cup": "INTEGER!"}
+
+    def made(name, fields, **customs):
+        table(cups, f"int_{name}", fields, **({"source": "int_cups"} | customs))
+
+    figures = {
+        "rows": ("BIGINT", {"measure": {"count": "rows"}}),
+        "paid": ("BIGINT", {"measure": {"count": "price"}}),
+        "grades": ("BIGINT", {"measure": {"count_distinct": "grade"}}),
+        "total": (money, {"measure": {"sum": "price", "where": ["is_hot", "not is_big"]}}),
+        "mean": (money, {"measure": {"average": "price"}}),
+        "middle": (money, {"measure": {"median": "price"}}),
+        "high": ("DOUBLE", {"measure": {"quantile": "price", "at": 0.9}, "default": 0.0}),
+        "newest": ("VARCHAR", {"measure": {"last": "grade", "by": ["day", "cup"]}}),
+        "oldest": ("VARCHAR", {"measure": {"first": "grade", "by": ["day"]}}),
+        "hot": ("BOOLEAN", {"measure": {"any": "is_hot"}}),
+        "all_hot": ("BOOLEAN", {"measure": {"every": "is_hot"}}),
+        "least": (money, {"measure": {"min": "price"}}),
+        "most": (money, {"measure": {"max": "price"}}),
+    }
+    made("figures", {"shop": "VARCHAR!", **figures}, grain=["shop"])
+    along = {"column": "price", "per": ["shop"], "by": ["day", "cup"]}
+    made(
+        "along",
+        {
+            **one,
+            "before": (money, {"previous": along}),
+            "then": (money, {"next": along | {"steps": 2}}),
+            "over": (money, {"next": {"column": "price", "by": ["cup"]}}),
+        },
+    )
+    marks = {"good": "g", "bad": "b", "best": "g"}
+    made(
+        "mapped",
+        {
+            **one,
+            "strict": ("VARCHAR", {"sourceField": "grade", "mapped": {"map": marks}}),
+            "loose": (
+                "VARCHAR",
+                {"sourceField": "grade", "mapped": {"map": marks, "otherwise": "x"}},
+            ),
+            "usual": ("VARCHAR", {"sourceField": "grade", "default": [{"column": "shop"}, "none"]}),
+        },
+    )
+    made(
+        "notes",
+        {**one, "place": "INTEGER!", "note": "VARCHAR"},
+        elements={"of": "notes", "element": "note", "position": "place"},
+    )
+    order = [
+        {"column": "grade", "ranking": ["best", "good"]},
+        "day desc",
+        "price desc nulls last",
+        "cup",
+    ]
+    made("first", {"shop": "VARCHAR!", "cup": "INTEGER"}, latest={"key": ["shop"], "order": order})
+    made("opened", {"shop": "VARCHAR!"}, grain=["shop"])
+    on = {"model": "int_opened", "on": {"shop": "shop"}}
+    made(
+        "kept",
+        {**one, "is_open": ("BOOLEAN", {"matching": on})},
+        matching=[on | {"rows": "keep"}],
+        filter="price > 1",
+    )
+    made("dropped", one, matching=[on | {"rows": "drop"}])
+    made(
+        "both",
+        {**one, "price": money, "mark": "VARCHAR"},
+        source=[
+            {"model": "int_cups", "values": {"mark": "own"}},
+            {"model": "int_along", "columns": {"price": "before"}, "values": {"mark": None}},
+        ],
+    )
+    made("set", {**one, "grade": ("VARCHAR", {"default": "$usual"})}, filter="day <= $as_of")
+    given = {"kind": "by_hand", "model": "int_cups", "what": "parsing", "reason": REASON}
+    cups.edit(
+        "covenant.yaml",
+        lambda d: d.update(
+            sql={"levels": STRICT["levels"], "exceptions": [given]},
+            settings={"as_of": {"type": "DATE"}, "usual": {"type": "VARCHAR", "var": "x.usual"}},
+        ),
+    )
+    rows = ",\n".join(
+        f"    cast(order_id as {kind.rstrip('!*').lower()}) as {n}" for n, kind in CUPS.items()
+    )
+    cups.write(
+        "transform/models/intermediate/int_cups.sql",
+        f"select\n{rows}\nfrom {{{{ ref('stg_orders') }}}}\n",
+    )
+    cups.sync()
+    status = gate.run(cups.root)
+    assert status == 0, capsys.readouterr().out

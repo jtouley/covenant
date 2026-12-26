@@ -15,6 +15,7 @@ import pytest
 import yaml
 from huggingface_hub.errors import LocalEntryNotFoundError
 from huggingface_hub.hf_api import RepoFile, RepoFolder
+from models import CUPS, table
 
 from covenant.contracts import Tables, load_tables
 from covenant.generate import generate, sync
@@ -80,6 +81,13 @@ def shop(template: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Ite
     root = tmp_path / "shop"
     shutil.copytree(template, root)
     yield Shop(root)
+
+
+@pytest.fixture
+def cups(shop: Shop) -> Shop:
+    """A shop with a model of a few cups (models.CUPS, and models.ROWS for its rows)."""
+    table(shop, "int_cups", CUPS)
+    return shop
 
 
 @pytest.fixture
