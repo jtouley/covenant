@@ -83,6 +83,24 @@ def test_a_type_is_compared_inside_a_list_and_an_object(written) -> None:
     assert "status[].at is timestamp[s, tz=UTC] in the contract and timestamp[us" in found
 
 
+def test_whether_an_item_may_be_empty_is_compared_where_the_contract_says_it(written) -> None:
+    def listed(kind, **items):
+        def change(d):
+            status = columns(d)["status"]
+            status.pop("enum", None)
+            status.update(physicalType=kind, logicalType="array")
+            status["items"] = {"logicalType": "string", "physicalType": "VARCHAR", **items}
+
+        written.shop.edit(RAW, change)
+        never = pa.list_(pa.field("item", pa.string(), nullable=False))
+        return written(status=pa.field("status", never, nullable=False))
+
+    assert listed("VARCHAR[]") == []
+    assert listed("VARCHAR[]", required=True) == []
+    (found,) = listed("VARCHAR[]", required=False)
+    assert "status[] is not required in the contract and not nullable in the code" in found
+
+
 def test_what_is_judged_by_nothing_is_said(written) -> None:
     written()
     written.module.HELD["spare"] = pa.schema([])

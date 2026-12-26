@@ -133,6 +133,21 @@ def test_what_a_reader_relied_on_and_loses_is_breaking(column, breaks) -> None:
     assert ("breaking" in classify(old, new, CONFIG).classes) is breaks
 
 
+@pytest.mark.parametrize("promise", ["required", "unique", "primaryKey"])
+def test_a_promise_that_only_warns_from_now_on_is_breaking(promise) -> None:
+    def held(severity: str | None) -> dict:
+        customs = [{"property": "businessName", "value": "a"}]
+        if severity:
+            said = {promise: {"severity": severity, "reason": "r"}}
+            customs.append({"property": "promises", "value": said})
+        where = {} if promise == "primaryKey" else {"customProperties": customs}
+        table = {"name": "t", "properties": [COLUMN | where]}
+        return {"schema": [table | ({} if where else {"customProperties": customs})]}
+
+    assert "breaking" in classify(held(None), held("warning"), CONFIG).classes
+    assert "breaking" not in classify(held("warning"), held(None), CONFIG).classes
+
+
 @pytest.mark.parametrize(
     ("change_class", "old", "new", "said"),
     [

@@ -4,7 +4,8 @@ covenant.yaml): a small image, a page's build, a diagram.
 `covenant generate` writes it and `--check` compares it, so it is never behind the contracts. It
 lists every table of every contract, those that exclude_tables names and exports too. `version` is
 the file's own shape: it goes up when a field is taken out or means something else, and not when
-one is added.
+one is added. `only_warns` names the promises, of a table or a column, that a build may break and
+still be served: a column with `required` there is one to expect empty values in.
 """
 
 import json
@@ -16,6 +17,10 @@ from covenant.project import Project
 VERSION = 1
 
 
+def _only_warns(held: Column | Table) -> list[str]:
+    return sorted(held.custom("promises") or {})
+
+
 def _column(column: Column) -> dict[str, Any]:
     return {
         "name": column.name,
@@ -24,6 +29,7 @@ def _column(column: Column) -> dict[str, Any]:
         "required": column.required,
         "unique": column.unique,
         "references": list(column.parents),
+        "only_warns": _only_warns(column),
     }
 
 
@@ -40,6 +46,7 @@ def _table(table: Table) -> dict[str, Any]:
             {"columns": [own for own, _ in pairs], "to": [to for _, to in pairs]}
             for pairs in table.foreign_keys
         ],
+        "only_warns": _only_warns(table),
         "columns": [_column(column) for column in table.columns],
     }
 

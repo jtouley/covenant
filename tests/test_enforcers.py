@@ -17,6 +17,21 @@ models:
   - name: status
     data_tests: [not_null, {accepted_values: {name: known_status, arguments: {values: [a]}}}]
 """
+PYTHON = """
+# def test_noted(): it was here once
+class Usual:
+    def test_usual(self): ...
+
+class TestShop(Usual):
+    def test_it(self): ...
+
+class TestOther:
+    def test_other(self):
+        def test_within(): ...
+
+if True:
+    async def test_later(): ...
+"""
 
 
 @pytest.fixture
@@ -24,7 +39,8 @@ def held(shop):
     """What a rule with this engine and implementation is told."""
     shop.write("transform/tests/adds_up.sql", "select 1 where false")
     shop.write("transform/models/checks.yml", YAML)
-    shop.write("tests/test_shop.py", "class TestShop:\n    def test_it(self): ...\n")
+    shop.write("tests/test_shop.py", PYTHON)
+    shop.write("tests/test_torn.py", "def test_it(:\n")
 
     def ask(engine, given):
         rule = {"name": "asked", "type": "custom", "engine": engine, "implementation": given}
@@ -49,7 +65,11 @@ def _yaml(test, columns=None, model="stg_orders"):
         ("dbt", _yaml("at_least_one")),
         ("dbt", _yaml("has_some")),
         ("dbt", _yaml("odcs_check", ["status"])),
+        ("dbt", {"file": "tests/adds_up.sql"}),
+        ("DBT", {"file": "models/checks.yml", "model": "stg_orders", "columns": ["status"]}),
         ("pytest", "tests/test_shop.py"),
+        ("pytest", "tests/test_shop.py::TestShop::test_usual"),
+        ("Pytest", "tests/test_shop.py::test_later"),
         ("pytest", "tests/test_shop.py::TestShop::test_it[a-1]"),
         ("soda", "nothing covenant knows"),
     ],
@@ -69,9 +89,41 @@ def test_a_rule_whose_test_is_there_passes(held, engine, given) -> None:
         ("dbt", _yaml("unique", model="stg_gone"), "names the model stg_gone, which"),
         ("pytest", "tests/test_gone.py::test_it", "and the repository has no such file"),
         ("pytest", "tests/test_shop.py::test_i", "names test_i, which tests/test_shop.py does not"),
+        ("PyTest", "tests/test_gone.py", "and the repository has no such file"),
+        ("DBT", "tests/gone.sql", "and transform has no such file"),
+        ("pytest", "tests/test_shop.py::test_noted", "names test_noted, which"),
+        ("pytest", "tests/test_shop.py::test_it", "names test_it, which"),
+        ("pytest", "tests/test_shop.py::test_within", "names test_within, which"),
+        (
+            "pytest",
+            "tests/test_shop.py::TestShop::test_other",
+            "names test_other, which TestShop in tests/test_shop.py does not define",
+        ),
+        ("pytest", "tests/test_torn.py::test_it", "names tests/test_torn.py, which is no Python"),
+        ("dbt", "tests/adds_up.sql::it", "names it in adds_up.sql, and only pytest's tests are"),
+        (
+            "dbt",
+            _yaml(None, ["status", "amount"]),
+            "names the column stg_orders.amount, which models/checks.yml does not describe",
+        ),
     ],
 )
 def test_a_rule_whose_test_is_gone_is_named(held, engine, given, said) -> None:
     (found,) = held(engine, given)
     assert found.startswith(f"{RAW}, orders: the rule asked ")
+    assert said in found
+
+
+@pytest.mark.parametrize(
+    ("engine", "given", "said"),
+    [
+        ("dbt", {"file": "models/checks.yml", "test": "unique"}, "gives test and no model"),
+        ("dbt", {"file": "tests/adds_up.sql", "test": "adds_up"}, "gives test with adds_up.sql"),
+        ("dbt", {"file": "tests/adds_up.sql", "model": "stg_orders"}, "gives model with adds_up"),
+        ("dbt", {"file": "tests/adds_up.sql", "tests": "a"}, "gives tests: an implementation has"),
+        ("pytest", {"file": "tests/test_shop.py", "test": "test_it"}, "only dbt has; name file::"),
+    ],
+)
+def test_a_rule_that_says_half_of_which_test_it_means_is_refused(held, engine, given, said) -> None:
+    (found,) = held(engine, given)
     assert said in found
