@@ -1,8 +1,11 @@
 """A column of a join that SQL reads and the table does not publish, against SQL by hand."""
 
 import pytest
+from conftest import custom
+from incremental_shop import contract
 from models import ROWS, built, run, table
 
+from covenant import words
 from covenant.layers import Medallion
 
 SAID = (
@@ -65,6 +68,20 @@ def test_wherever_a_column_holds_sql(said) -> None:
     )  # fmt: skip
 
 
+def test_a_filter_reads_it_and_the_table_does_not_hold_it(said) -> None:
+    assert made(said, ONE, filter="of_said.shelf > cup and of_said.act = 'in'") == [(1,)]
+    assert made(said, ONE, filter="of_said.act is null or price > 2") == [(2,), (3,), (4,)]
+    sql = built(said, "int_made")
+    assert sql.index("left join") < sql.index("where")
+    # Before the rows are grouped, and before one of them is the latest.
+    count = {"shop": "VARCHAR!", "n": ("BIGINT", {"measure": {"count": "rows"}})}
+    assert made(said, count, filter="of_said.is_sure", grain=["shop"]) == [("a", 1), ("b", 1)]
+    latest = {"key": ["shop"], "order": ["cup desc"]}
+    fields = {"shop": "VARCHAR!", "cup": "INTEGER"}
+    assert made(said, fields, filter="of_said.shelf = 7", latest=latest) == [("a", 2)]
+    assert "int_said" in words.models(said.tables["int_made"])
+
+
 def test_a_group_counts_by_the_rows_of_the_join(said) -> None:
     fields = {
         "shop": "VARCHAR!",
@@ -101,8 +118,8 @@ def test_a_key_that_a_contract_declares_has_one_name_in_a_table(cups) -> None:
     ("fields", "customs", "why"),
     [
         ({"act": ("VARCHAR", {"expression": "of_said.act"})}, {}, "put from: of_said.act"),
-        ({"goes": ("BOOLEAN", GOES)}, {"filter": "of_said.act = 'in'"},
-         "filter is asked of the source's own rows, and of_said is a join.*put its name in keep"),
+        ({}, {"filter": "of_said.acts = 'in'"}, "int_said has no column acts"),
+        ({}, {"filter": "max(of_said.shelf) > 1"}, "max|aggregate"),
         ({"n": ("INTEGER", {"expression": "of_said.shelves + 1"})}, {}, "int_said has no column"),
         ({"n": ("INTEGER", {"expression": "of_other.shelf + 1"})}, {}, "of_other"),
         ({"n": ("DOUBLE", {"expression": "round(of_said.shelf / 3, 1)"})}, {}, "rounds a DOUBLE"),
@@ -137,3 +154,22 @@ def test_the_layers_and_the_kept_rows_know_the_model(said) -> None:
     said.edit(path, lambda d: d["customProperties"][0].update(value="marts"))
     table(said, "int_made", {**ONE, "goes": ("BOOLEAN", GOES)}, source="int_cups", joins=OF_SAID)
     assert any("int_said" in problem for problem in Medallion(said.project, said.tables).problems())
+
+
+@pytest.mark.parametrize("word", ["filter", "said"])
+def test_a_table_that_keeps_its_rows_reads_no_join(shop, word) -> None:
+    fields = ["order_id VARCHAR*", "said BOOLEAN", "input_hash VARCHAR!"]
+    of_sale = {"of_sale": {"model": "int_orders", "on": {"order_id": "order_id"}}}
+    given = [
+        ("source", "stg_orders"),
+        ("latest", {"key": ["order_id"], "order": ["updated_at desc"]}),
+        ("incremental", {"fingerprint": "input_hash"}),
+        ("joins", of_sale),
+        ("filter", "of_sale.amount > 1" if word == "filter" else "true"),
+    ]
+    path = "contracts/models/int_kept.odcs.yaml"
+    shop.write(path, contract("int_kept", fields, *given))
+    asked = "of_sale.amount > 1" if word == "said" else "true"
+    shop.edit(path, lambda d: custom(d["schema"][0]["properties"][1], "expression", asked))
+    with pytest.raises(ValueError, match=f"incremental: {word} reads another model than the so"):
+        shop.generate()

@@ -121,7 +121,8 @@ What coffee-data-tracker needed to give up its own copies of builds, releases an
   number is refused, unless an `expression` says the change; before, it was made without a word.
 - **A name in an `expression` that could be the source's column or another value of this table is refused**: write `src.price`.
   DuckDB takes the source's, and whoever wrote it may have meant the column above.
-- **An `expression` may read a column of a join**, `of_decision.action`, which the table need not hold, and `joins` goes with a
+- **`elements` may give the `position` alone**, without a column for the element.
+- **An `expression` and a `filter` may read a column of a join**, `of_decision.action`, which the table need not hold, and `joins` goes with a
   `grain`: `{count: rows, where: [of_rule.is_coffee]}` ([docs](docs/contracts.md#a-join-by-a-key-that-no-contract-declares)).
 - **`matching` takes a `where`**: true or false columns of the other model, which say which of its rows count.
 - **`mapped`** may give `null` for a value that it lists, while one that it does not list still stops the build.

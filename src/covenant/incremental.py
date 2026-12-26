@@ -165,7 +165,9 @@ def _of_rows(table: Table, tables: Tables, given: object) -> Incremental:
 def _of_latest(table: Table, tables: Tables, given: object) -> Incremental:
     if not isinstance(given, dict) or set(given) != {"fingerprint"}:
         raise ContractError("with latest, incremental is {fingerprint: <a column of this table>}")
-    if taken := [*(["matching"] if table.custom("matching") else []), *_from_elsewhere(table)]:
+    words = ["matching"] if table.custom("matching") else []
+    words += ["filter"] if joined.refs(table, table.custom("filter")) else []
+    if taken := [*words, *_from_elsewhere(table)]:
         raise ContractError(
             f"incremental: {', '.join(taken)} reads another model than the source, so a "
             "row could change while its source stays; join it in a model that reads this one"

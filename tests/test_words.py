@@ -356,6 +356,19 @@ def test_a_list_gives_a_row_for_each_element_and_its_place(cups) -> None:
     ]
 
 
+def test_the_place_alone_is_enough_to_read_the_element(cups) -> None:
+    spread = {"of": "notes", "position": "place"}
+    said = ("VARCHAR", {"expression": "upper(notes[place])"})
+    fields = {"cup": "INTEGER!", "place": "INTEGER!", "said": said}
+    assert made(cups, fields, elements=spread) == [
+        (1, 1, "SOUR"), (1, 2, "SWEET"), (4, 1, "SOUR"), (4, 2, None), (4, 3, "SOUR")
+    ]  # fmt: skip
+    refused(cups, "int_cups.grade is VARCHAR, which is no list", fields,
+            elements={"of": "grade", "position": "place"})  # fmt: skip
+    refused(cups, "with element: <a column of this table>, position: .*, or both", fields,
+            elements={"of": "notes"})  # fmt: skip
+
+
 def test_an_element_of_another_type_is_refused(cups) -> None:
     spread = {"of": "notes", "element": "note"}
     refused(cups, "note is INTEGER, and an element of", {"note": "INTEGER"}, elements=spread)

@@ -379,8 +379,8 @@ def _expressions(
         if column.says or column.name in given:
             columns = {column.name: column.type} | columns
     if table.custom("filter"):
-        kept = typed(str(table.custom("filter")), known)
-        yield _columns(source), [("filter", kept, _Sandbox.expression)]
+        kept = typed(joined.put(table, str(table.custom("filter")), quote), known)
+        yield {**_columns(source), **joins}, [("filter", kept, _Sandbox.expression)]
 
 
 def _of_parts(table: Table, tables: Tables) -> Iterator[tuple[dict[str, str], Found]]:

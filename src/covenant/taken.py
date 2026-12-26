@@ -62,7 +62,8 @@ def _of_one(table: Table, resolver: Resolver) -> Iterator[tuple[Column, Column, 
         target = resolver.model(models.get(model, model))
         return target.column(name), target.id
 
-    filled = {str(name) for name in (table.custom("elements") or {}).values()}
+    given = table.custom("elements") or {}
+    filled = {str(given[word]) for word in ("element", "position") if word in given}
     for column in table.columns:
         if column.name == table.fingerprint or column.name in filled:
             continue
