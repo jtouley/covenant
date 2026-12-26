@@ -13,6 +13,7 @@ From QuantFlux's sql_guard.py, itself ported from health-data-registry's.
 
 import json
 import math
+import re
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from functools import cache, partial
 from typing import Any
@@ -154,6 +155,17 @@ def _database() -> duckdb.DuckDBPyConnection:
     return database
 
 
+def _whole(places: dict[str, Any]) -> bool:
+    """Whether a value is rounded to a whole number, or to tens: a DOUBLE holds those halves."""
+    text = str((places.get("literal") or {}).get("text"))
+    return re.fullmatch(r"0+|-[0-9]+", text) is not None
+
+
+def _is_decimal(value: dict[str, Any]) -> bool:
+    kind = (value.get("type_expr") or {}).get("type_name")
+    return value.get("class") == "CAST" and kind == "DECIMAL"
+
+
 class _Sandbox:
     """Empty tables of declared columns, on a connection that reaches nothing else. `taken` are the
     names that are a table's wherever they stand, as `from orders` is in a rule."""
@@ -223,15 +235,24 @@ class _Sandbox:
 
     def _rounds_exactly(self, sql: str, by: str) -> None:
         """Refuse a DOUBLE rounded to decimals: it can't hold most halves, so which way one goes
-        depends on DuckDB's version (macros/round.sql)."""
+        depends on DuckDB's version (macros/round.sql). So is what may be one: a value whose type
+        can't be told, unless it is cast to a decimal there and then."""
         for node, _ in _nodes(_tree(self.connection, sql), self.names):
             if str(node.get("function_name", "")).lower() != "round":
                 continue
             value, *places = (given["expression"] for given in node["arguments"])
-            if places and self._type(value, sql, by) in ("DOUBLE", "FLOAT"):
+            if not places or _whole(places[0]) or _is_decimal(value):
+                continue
+            instead = "Round a decimal: round(cast(... as decimal(38, 8)), 2)"
+            if (kind := self._type(value, sql, by)) in ("DOUBLE", "FLOAT"):
                 raise ContractSqlRefused(
                     "it rounds a DOUBLE, where a half goes up or down by its last bit and by "
-                    "DuckDB's version. Round a decimal: round(cast(... as decimal(38, 8)), 2)"
+                    f"DuckDB's version. {instead}"
+                )
+            if kind is None:
+                raise ContractSqlRefused(
+                    "it rounds a value whose type can't be told there, and which may be a DOUBLE. "
+                    f"{instead}"
                 )
 
     def _type(self, value: dict[str, Any], sql: str, by: str) -> str | None:

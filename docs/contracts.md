@@ -155,6 +155,8 @@ A `DOUBLE` can't hold most half cents: 6.795, the median of 6.79 and 6.80, is st
 
 - **In SQL you write yourself**, `{{ covenant_round('median(price)', 2) }}` does that. The result is a `DOUBLE` again, so the
   column keeps its type. `covenant check` names each line that calls `round(value, places)` without a decimal in it.
-- **In a contract's `expression`**, write `round(cast(median(price) as decimal(38, 8)), 2)`. A `DOUBLE` there is refused.
+- **In a contract's `expression`**, write `round(cast(median(price) as decimal(38, 8)), 2)`. A `DOUBLE` there is refused, and so
+  is a value whose type can't be told. For amounts over 60 million, cast to `varchar` first, as the macro does: the cast from a
+  `DOUBLE` alone then misses some half cents.
 
 Rounding to a whole number is left alone, since a `DOUBLE` holds every half that matters there.

@@ -2,6 +2,48 @@
 
 What each release asks of a repository on covenant. [Releases](docs/repositories.md#releases) says what the numbers promise.
 
+## v0.4.0
+
+Two readers who had not written v0.2.0 and v0.3.0 went through them. This release mends what they found, eight of them ways in
+which the wrong build could have been served. Take it in place of either.
+
+To take it, run `covenant generate` once, since `macros/covenant/round.sql` changed. Where machines share a lake, update them
+together: an older covenant can't read what a rollback now logs. Then build once before the next `covenant push` of a
+`served: true` dataset, since an older build did not write down which tables it served.
+
+**What a build now refuses**
+
+- `leave_out` with a model that a contract's rule reads. The rule used to be dropped with it. A contract's rule that never ran
+  now holds any build.
+- A view of the files that a build was given, or of a folder under `paths`. It could not be read once dbt was done.
+- A key that is no text inside a dbt variable, and a file that joins a folder under `paths` while dbt runs. Links in such a
+  folder are followed now.
+- A contract's `expression` that rounds a value whose type can't be told. Cast it to a decimal there.
+
+**What the release gate now holds**
+
+- Restated values after an edit that changed only words. With staged files the path of the build's folder, which is in the
+  SQL, used to pass for a change in how the table is made. So did a date or a variable that dbt filled in.
+- A table that was rolled back and comes again once `expectedToChange` was added to its contract or taken out.
+
+**The served tables in a dataset** (`served: true`)
+
+- A copy that lacks a served table is refused, as is one with a damaged or foreign manifest. Which tables were served is now
+  written down by the build, and no longer read from the contracts of the day.
+- A pull brings the lines of the serving log that this lake lacks, so what was rolled back elsewhere stays out here too.
+- A first build that was refused no longer keeps the served tables out.
+- A push is refused when `LATEST` is not the build that the lake's own log served last, or the log is gone.
+- The terms asked are also those of the sources that the build in use read, and those that a `typed` contract names.
+- The same files built again may end in another last digit of a `DOUBLE` sum.
+- The other datasets are pushed first, so one that is refused keeps none of them back.
+
+**Also**
+
+- `covenant_round` is right for amounts over 60 million too. It missed some half cents there.
+- `covenant check` finds `price.round(2)` and `round(price, 2::int)` too, and rounding a `DOUBLE` to 0 places is no longer refused.
+- Your own environment variables that begin with `COVENANT_` are part of the build's id, as any other.
+- A build's messages for staged files no longer name commands that do not work there.
+
 ## v0.3.0
 
 A half cent now goes the same way on every DuckDB version ([#33](https://github.com/jtouley/covenant/issues/33)). To take it,
@@ -27,7 +69,7 @@ next build has a new id, as after any new version.
   ([#26](https://github.com/jtouley/covenant/issues/26), its first question).
   [What it leaves out](docs/builds.md#when-other-values-are-let-through)
 - **`build.time_limit_s`** stops a dbt that hangs. dbt now also keeps the lock when the process that started it is stopped, so
-  the next build waits for it.
+  the next build is refused until it ends.
 
 ## v0.1.0
 

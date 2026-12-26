@@ -68,10 +68,14 @@ def rounds(shop, sql: str) -> None:
         "coalesce(ROUND(median(src.amount)::double, 1), 0)",
         "sum(round(src.amount::float, 2))",
         "round(ordered_on - date '2026-01-01' + avg(src.amount), 2)",
+        "(select round(max(v), 2) from (select avg(src.amount) as v))",
+        "round(avg(src.amount), 1 + 1)",
     ],
 )
 def test_a_contract_that_rounds_a_double_is_refused(shop, sql) -> None:
-    with pytest.raises((ContractSqlRefused, ContractError), match="mean.*it rounds a DOUBLE"):
+    with pytest.raises(
+        (ContractSqlRefused, ContractError), match="mean.*it rounds a (DOUBLE|value whose type)"
+    ):
         rounds(shop, sql)
 
 
@@ -81,11 +85,24 @@ def test_a_contract_that_rounds_a_double_is_refused(shop, sql) -> None:
         "round(avg(src.amount)::decimal(38, 8), 2)",
         "round(sum(src.amount), 1)",
         "round(avg(src.amount))",
+        "round(avg(src.amount), 0)",
+        "round(avg(src.amount), -2)",
+        "(select round(max(v)::decimal(38, 8), 2) from (select avg(src.amount) as v))",
         "avg(src.amount)",
     ],
 )
 def test_a_contract_that_rounds_a_decimal_or_to_a_whole_number_is_not(shop, sql) -> None:
     rounds(shop, sql)
+
+
+def test_the_macro_rounds_a_half_cent_of_a_large_sum_too() -> None:
+    cents = [71_758_881_615 + 10 * n for n in range(2_000)] + [999_999_999_995_005]
+    values = ", ".join(f"({c // 1000}.{c % 1000:03}::double, {c})" for c in cents)
+    (wrong,) = duckdb.sql(
+        f"select count(*) from (values {values}) t(x, c) "
+        f"where {rounded('x', 2)} <> ((c + 5) // 10)::decimal(38, 0) / 100"
+    ).fetchall()
+    assert wrong == (0,)
 
 
 def test_the_lines_that_round_are_found_and_no_others() -> None:
@@ -99,6 +116,21 @@ def test_the_lines_that_round_are_found_and_no_others() -> None:
   , round(least(j, 3), {{ places }})
 """
     assert lines(sql) == [2, 5]
+
+
+@pytest.mark.parametrize(
+    ("sql", "found"),
+    [
+        ("select a.round(2)", True),
+        ('select "round"(a, 2)', True),
+        ("select round(a, 2::int)", True),
+        ("select a.round()", False),
+        ("select round(2)", False),  # to a whole number
+        ('select 1 as "round(a, 2)"', False),
+    ],
+)
+def test_a_line_that_rounds_is_found_however_it_is_said(sql, found) -> None:
+    assert lines(sql) == ([1] if found else [])
 
 
 def test_check_names_the_lines_and_refuses_nothing(shop, capsys) -> None:

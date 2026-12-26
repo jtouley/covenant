@@ -30,7 +30,7 @@ log, rollback and build diff are coffee-data-tracker's quality.py.
 
 import json
 import re
-from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -154,27 +154,46 @@ def _no_result(name: str, message: str) -> dict[str, str]:
     return {"node": name, "status": "no result", "message": message}
 
 
-def _unreached(
-    verdict: Verdict, nodes: Mapping[str, Any], seen: set[str], left_out: Collection[str]
-) -> None:
-    """Each node the project declares that the run never reached. The models the build was told to
-    do without, and the tests that read one, are named apart."""
-    apart = {
+def _attached_to(node: Mapping[str, Any]) -> str:
+    """The model a test is attached to."""
+    return str(node.get("attached_node") or "").rpartition(".")[2]
+
+
+def _apart(verdict: Verdict, nodes: Mapping[str, Any], left_out: Collection[str]) -> set[str]:
+    """The models that a build was told to do without, and the tests that read one."""
+    models = {
         uid
         for uid, node in nodes.items()
         if _name(uid, node) in left_out and _kind(uid, node) in BUILT_TYPES
     }
-    if unknown := set(left_out) - {_name(uid, nodes[uid]) for uid in apart}:
+    if unknown := set(left_out) - {_name(uid, nodes[uid]) for uid in models}:
         verdict.incomplete.append(f"no model is named {', '.join(sorted(unknown))}, to be left out")
-    apart |= {
+    return models | {
         uid
         for uid, node in nodes.items()
         if _kind(uid, node) in TEST_TYPES
-        and apart & {*((node.get("depends_on") or {}).get("nodes") or [])}
+        and models & {*((node.get("depends_on") or {}).get("nodes") or [])}
     }
-    for uid, node in nodes.items():
+
+
+def _unreached(
+    verdict: Verdict,
+    nodes: Mapping[str, Any],
+    seen: set[str],
+    left_out: Collection[str],
+    contracted: Callable[[str, Mapping[str, Any]], bool],
+) -> None:
+    """Each node the project declares that the run never reached. The models the build was told to
+    do without, and the project's own tests that read one, are named apart. `contracted` says
+    whether a test is a contract's: no build does without one of those."""
+    apart = _apart(verdict, nodes, left_out)
+    for uid, node in ((uid, node) for uid, node in nodes.items() if uid not in seen):
         kind = _kind(uid, node)
-        if uid in seen:
+        if uid in apart and kind in TEST_TYPES and contracted(uid, node):
+            verdict.incomplete.append(
+                f"{_name(uid, node)} is a contract's rule and reads a model that this build was "
+                f"told to leave out ({', '.join(sorted(left_out))}), so it never ran"
+            )
             continue
         if uid in apart:
             verdict.left_out.append(_name(uid, node))
@@ -198,8 +217,7 @@ def _undeclared(
         _name(uid, node)
         for uid, copies in (manifest.get("disabled") or {}).items()
         for node in copies
-        if _kind(uid, node) in TEST_TYPES
-        and str(node.get("attached_node") or "").rpartition(".")[2] in models
+        if _kind(uid, node) in TEST_TYPES and _attached_to(node) in models
     ]
     verdict.model_errors += [
         _no_result(name, "a contract with no model in the dbt project")
@@ -230,8 +248,7 @@ def _changed(
     found: dict[str, list[str]] = {}
     for uid, node in nodes.items():
         config, name = node.get("config"), _name(uid, node)
-        attached = str(node.get("attached_node") or "").rpartition(".")[2]
-        if _kind(uid, node) != "test" or attached not in models or config is None:
+        if _kind(uid, node) != "test" or _attached_to(node) not in models or config is None:
             continue
         given = {setting: config.get(setting, value) for setting, value in UNTOUCHED.items()}
         given["severity"] = str(config.get("severity", "error")).lower()
@@ -304,7 +321,12 @@ def judge(
     rows = results.get("results") or []
     for row in rows:
         _sort_result(verdict, row, nodes.get(str(row.get("unique_id", ""))) or {})
-    _unreached(verdict, nodes, {str(row.get("unique_id", "")) for row in rows}, left_out)
+
+    def contracted(uid: str, node: Mapping[str, Any]) -> bool:
+        return _attached_to(node) in models or _name(uid, node) in expected
+
+    seen = {str(row.get("unique_id", "")) for row in rows}
+    _unreached(verdict, nodes, seen, left_out, contracted)
     _undeclared(verdict, manifest, models, expected)
     verdict.incomplete += _changed(nodes, models, expected) + _replaced(manifest)
     if not rows:
@@ -383,11 +405,11 @@ def serve(
     *,
     action: str = "serve",
     reason: str,
-    tables: Mapping[str, Mapping[str, str]] | None = None,
+    tables: Mapping[str, Mapping[str, Sequence[str]]] | None = None,
 ) -> None:
     """Point builds/LATEST at a build. The one place LATEST moves; the move is
     logged first, so no move is ever unrecorded. The caller has checked that the
-    build passed. `tables` is the digest of each table by build, for a rollback."""
+    build passed. `tables` is what tells each table again, by build, for a rollback."""
     if not (builds / build_id / "manifest.json").is_file():
         raise ValueError(f"no build {build_id} that passed its tests")
     entry = _entry(builds, build_id, action, reason, build_id)
@@ -450,29 +472,41 @@ def _decisions(log: list[dict[str, Any]]) -> list[tuple[dict[str, Any], bool]]:
     return found[::-1]
 
 
-def _came_back(
-    here: Mapping[str, str], left: Mapping[str, str], back: Mapping[str, str]
-) -> set[str]:
+# What tells each table of a build again: one digest, as older covenants logged it, or several,
+# of which one is enough (manifest.marks).
+Marks = Mapping[str, Any]
+
+
+def _alike(one: Marks, other: Marks) -> set[str]:
+    """The tables that are the same in both."""
+
+    def marks(found: Any) -> set[Any]:
+        return {*found} if isinstance(found, list | tuple) else {found}
+
+    return {t for t in one.keys() & other.keys() if marks(one[t]) & marks(other[t])}
+
+
+def _came_back(here: Marks, left: Marks, back: Marks) -> set[str]:
     """The tables that hold again what they held in the build that was left, of those that a
     rollback changed. Where nothing says what it went back to, only all of them alike tell."""
+    again = _alike(here, left)
     if back:
-        return {t for t in here.keys() & left.keys() if here[t] == left[t] != back.get(t)}
-    shared = here.keys() & left.keys()
-    return shared if all(here[t] == left[t] for t in shared) else set()
+        return again - _alike(here, back)
+    return again if again == here.keys() & left.keys() else set()
 
 
 def rolled_back(
     builds: Path,
     build_id: str,
-    here: Mapping[str, str],
-    held: Callable[[str, Mapping[str, str]], Mapping[str, str]],
+    here: Marks,
+    held: Callable[[str, Marks], Marks],
     set_aside: Callable[[str, str], bool] = lambda left, back: False,
 ) -> str | None:
     """Why the owner took back this build, or a table that it holds again, unless a later decision
     served it after all. Only the owner's decisions count: another machine's log may be merged into
     this one, with builds that it served by itself.
 
-    `here` is the digest of each table this build would serve. `held` gives the same of another
+    `here` is what tells each table that this build would serve. `held` gives the same of another
     build, from its id and what the log keeps of it: nothing, where an older covenant wrote that.
     `set_aside` says whether a file that came with the build that was left is out of the lake: the
     owner has then said what was wrong with it, and its other tables may come back."""
@@ -489,7 +523,7 @@ def rolled_back(
         if again and not set_aside(before, after):
             holds = "holds" if len(again) == 1 else "hold"
             return f"{', '.join(sorted(again))} {holds} what was rolled back: {entry['reason']}"
-        settled |= {t for t in here if here[t] == back.get(t)}
+        settled |= _alike(here, back)
     return None
 
 

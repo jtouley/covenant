@@ -20,8 +20,8 @@ dataset there holds what: some sources, or some files.
   one, since two machines wrote two of them, and all that is new goes in one commit.
 - The record of a load changes once more, when a refused load is accepted. The further one stands.
 - The served tables of the build in use go in one commit, and are taken only by a lake that has no
-  build. A push is refused where the dataset's serving log has a line that this lake lacks
-  (build/kept.py).
+  build, with every line of the serving log that came with them. A push is refused where the
+  dataset's serving log has a line that this lake lacks (build/kept.py).
 - Anything else a pull finds here stays as it is.
 
 `store` is `huggingface` (huggingface.py), or `package.module:Class` for a store of the project's
@@ -35,6 +35,7 @@ import hashlib
 import json
 import os
 import shutil
+import sys
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
@@ -46,7 +47,7 @@ from typing import Any, Protocol
 
 from covenant.build import kept as kept_build
 from covenant.build import release
-from covenant.contracts import load_tables, raw_sources
+from covenant.contracts import load_tables
 from covenant.lake.sources import load_catalog, refuse_barred
 from covenant.lake.store import atomic_write, raw_problem
 from covenant.project import Dataset, Project, Remote, load_named
@@ -278,10 +279,20 @@ def _refuse_unseen_builds(
     lake: Path, name: str, there: set[str], fetch: Callable[[str], Path]
 ) -> None:
     """The dataset's build is the one that others compare with, and its log says what was taken
-    back. Where this lake lacks a line of that log, its own in place would hide both."""
-    if kept_build.LOG not in there or not (lake / kept_build.LOG).is_file():
+    back. Where this lake lacks a line of that log, its own in place would hide both. So would a
+    build that is older than this lake's own log, as where LATEST was put back by hand."""
+    log = release.serving_log(lake / "builds")
+    latest = release.latest_id(lake / "builds")
+    if log and latest and log[-1]["to"] != latest:
+        raise AnotherLedger(
+            f"builds/LATEST names {latest} and the last line of builds/serving_log.jsonl names "
+            f"{log[-1]['to']}, so which build is in use can't be told; nothing was sent. Serve the "
+            "right one: covenant rollback BUILD --reason WHY"
+        )
+    if kept_build.LOG not in there:
         return
-    here = {*(lake / kept_build.LOG).read_text(encoding="utf-8").splitlines()}
+    own = lake / kept_build.LOG
+    here = {*own.read_text(encoding="utf-8").splitlines()} if own.is_file() else set()
     served = fetch(kept_build.LOG).read_text(encoding="utf-8").splitlines()
     if missing := [line for line in served if line not in here]:
         raise AnotherLedger(
@@ -327,29 +338,50 @@ def push(store: Store, lake: Path, name: str, dataset: Dataset) -> int:
     return len(sending)
 
 
-def _take_served(lake: Path, there: set[str], fetch: Callable[[str], Path], limit: str) -> int:
-    """Bring the served tables of the dataset's build to a lake that has none, LATEST last."""
+def _take_served(
+    lake: Path, there: set[str], listed: set[str], fetch: Callable[[str], Path], limit: str
+) -> int:
+    """Bring the served tables of the dataset's build to a lake that has none, LATEST last.
+    `there` are its files of a build, `listed` the others."""
+    from covenant.build.run import read_manifest  # which reads the lake through this package
+
     if kept_build.LATEST not in there or (lake / kept_build.LATEST).exists():
         return 0
-    if any((lake / "builds").glob(f"*/{kept_build.WAREHOUSE}")):
-        return 0  # its own LATEST was lost, and `covenant build` says how to put it back
+    passed = (path.parent for path in (lake / "builds").glob("*/manifest.json"))
+    if own := [p.name for p in passed if p.suffix != ".rebuild" and not kept_build.only_served(p)]:
+        print(
+            f"The served tables were not taken: {len(own)} build(s) are here, such as {own[0]}, "
+            "and builds/LATEST is gone. Name the one in use: covenant rollback BUILD --reason WHY",
+            file=sys.stderr,
+        )
+        return 0
     latest = fetch(kept_build.LATEST)
     build_id = latest.read_text(encoding="utf-8").strip()
     parts = kept_build.names(build_id)
     if missing := sorted(set(parts) - there):
         raise ValueError(f"the dataset names the build {build_id} and lacks {', '.join(missing)}")
+    directory = lake / "builds" / build_id
+    if directory.exists():
+        shutil.rmtree(directory)  # a run here that did not pass, or a pull that was cut short
     for part in parts:
         got = fetch(part)
         (lake / part).parent.mkdir(parents=True, exist_ok=True)
         os.replace(got, lake / part)
-    directory = lake / "builds" / build_id
     try:
+        read_manifest(lake, build_id)
         kept_build.check(directory, limit)
-    except ValueError:
+    except ValueError as exc:
         shutil.rmtree(directory)
-        raise
+        raise ValueError(
+            f"{exc}. Delete builds/{build_id}/ in the dataset, then covenant push from a machine "
+            "that has that build"
+        ) from None
+    # Before LATEST: what was taken back stays out only where the log says so.
+    grown = kept_build.LOG in listed and _grow(
+        lake / kept_build.LOG, fetch(kept_build.LOG).read_bytes()
+    )
     os.replace(latest, lake / kept_build.LATEST)
-    return len(parts) + 1
+    return len(parts) + 1 + grown
 
 
 def pull(
@@ -392,7 +424,7 @@ def pull(
         refused = [f for f in sorted(ours - logs - new) if _may_go_on(lake, f)]
         further = [f for f in refused if _progress(fetch(f)) > _progress(lake / f)]
         list(pool.map(take, further))
-        taken = _take_served(lake, of_build, fetch, memory_limit)
+        taken = _take_served(lake, of_build, ours, fetch, memory_limit)
         if logs or new or refused or of_build:
             _still_private(store, name, len(logs) + got + len(further) + taken, "the pull")
     return len(new) + len(grown) + len(further) + taken
@@ -443,9 +475,28 @@ def configured(project: Project) -> Remote:
                 "sources under sources:, so that each one's terms are asked first"
             )
     if any(held.served for held in config.datasets.values()):
-        listed |= {*raw_sources(load_tables(project))}  # what is served was made from these
+        listed |= _made_from(project, catalog)
     refuse_barred(catalog[source] for source in sorted(listed))
     return config
+
+
+def _made_from(project: Project, catalog: Mapping[str, Any]) -> set[str]:
+    """The sources that what is served was made from: those the contracts read now, and those that
+    the build in use read. A project that loads its own files may name none."""
+    from covenant.build.run import latest_build
+
+    found = latest_build(project.lake())
+    read = {*found[0].inputs} if found else set()
+    if project.config.catalog:
+        given = (table.custom("catalogSource") for table in load_tables(project).values())
+        read |= {str(source) for source in given if source}
+    if gone := read - catalog.keys():
+        raise ValueError(
+            f"remote: what is served was made from {', '.join(sorted(gone))}, which the catalog "
+            "doesn't have, so whether a copy may be kept can't be told. Put it back, or build "
+            "again without it"
+        )
+    return read
 
 
 def _reaches_sources(pattern: str) -> bool:
@@ -484,6 +535,8 @@ def run(
     chosen = list(names) or list(config.datasets)
     if unknown := set(chosen) - config.datasets.keys():
         raise ValueError(f"remote: no dataset is named {', '.join(sorted(unknown))}")
+    # What a publisher never sends again goes first; a build can be made again.
+    chosen.sort(key=lambda name: config.datasets[name].served)
     store = open_store(config)
     owner = config.owner or store.owner()
     for name in chosen:

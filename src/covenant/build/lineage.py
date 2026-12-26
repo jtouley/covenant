@@ -5,15 +5,18 @@ restated a file. The first is what the owner asked for and the second is what th
 stop, so an edited contract explains the values of a table only when
 
     the table is built from the contract's own, itself included, and
-    the edit changed how that one is made: its SQL as dbt ran it, macros and variables filled in,
+    the edit changed how that one is made: its SQL as dbt ran it, macros and settings filled in,
     or the fields it reads of its source.
 
-Other words, another version, another rule or another comment in the SQL change neither.
+Other words, another version, another rule or another comment in the SQL change neither. Nor does
+what dbt fills in anew each time, such as the folder of a build, a time or a variable that was
+given to one build: the SQL then runs otherwise though nobody wrote it otherwise.
 Hand-written SQL is read as generated SQL is. A model that no contract names counts as part of the
 ones that read it.
 """
 
 import json
+import re
 from collections.abc import Collection, Mapping
 from functools import cache
 from pathlib import Path
@@ -24,8 +27,11 @@ import duckdb
 # Of what a generated source says of itself, all but this decides what is read.
 VERSION = "contract_version"
 
-# How one model is made, piece by piece, and the contracts' models it is built from.
-Made = tuple[dict[str, Any], frozenset[str]]
+# A build's own folder in a text of its SQL: another one in each build and on each machine.
+BUILD_FOLDER = re.compile(r"""^(['"]).*/builds/build-[0-9a-f]{64}(\.rebuild)?(?=/)""", re.DOTALL)
+# How one model is made, piece by piece, each as dbt ran it and as it was written, and the
+# contracts' models it is built from.
+Made = tuple[dict[str, tuple[Any, Any]], frozenset[str]]
 
 
 def _said(sql: str) -> list[str]:
@@ -36,15 +42,29 @@ def _said(sql: str) -> list[str]:
     for (start, kind), end in zip(found, ends, strict=False):  # an empty text has no words
         word = text[start:end].decode().strip()
         if kind != duckdb.token_type.comment:
+            word = BUILD_FOLDER.sub(r"\1", word)
             words.append(word if kind == duckdb.token_type.string_const else word.lower())
     return words
 
 
-def _own(node: Mapping[str, Any]) -> Any:
+def _written(node: Mapping[str, Any], macros: Mapping[str, Any]) -> dict[str, list[str]]:
+    """What people or covenant wrote of a model: its file, and each macro that it calls."""
+    found = {"": str(node.get("raw_code") or "").split()}
+    todo = list((node.get("depends_on") or {}).get("macros") or [])
+    while todo:
+        if (uid := todo.pop()) in macros and uid not in found:
+            found[uid] = str(macros[uid].get("macro_sql") or "").split()
+            todo += (macros[uid].get("depends_on") or {}).get("macros") or []
+    return found
+
+
+def _own(node: Mapping[str, Any], macros: Mapping[str, Any]) -> tuple[Any, Any]:
     if node.get("resource_type") == "source":
-        return {key: value for key, value in (node.get("meta") or {}).items() if key != VERSION}
+        fields = {k: value for k, value in (node.get("meta") or {}).items() if k != VERSION}
+        return fields, fields
     # A seed has no SQL: its rows are data, and other data explains nothing.
-    return _said(node.get("compiled_code") or node.get("raw_code") or "")
+    ran = _said(node.get("compiled_code") or node.get("raw_code") or "")
+    return ran, _written(node, macros)
 
 
 def _made(target: Path, models: Collection[str]) -> dict[str, Made]:
@@ -53,8 +73,9 @@ def _made(target: Path, models: Collection[str]) -> dict[str, Made]:
         record = json.loads((target / "manifest.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
-    nodes = {**(record.get("nodes") or {}), **(record.get("sources") or {})}
-    parents = record.get("parent_map") or {}
+    parts = ("nodes", "sources", "parent_map", "macros")
+    models_and_seeds, sources, parents, macros = (record.get(part) or {} for part in parts)
+    nodes = {**models_and_seeds, **sources}
     named = {
         uid: node["name"]
         for uid, node in nodes.items()
@@ -63,7 +84,7 @@ def _made(target: Path, models: Collection[str]) -> dict[str, Made]:
 
     @cache
     def made(uid: str) -> Made:
-        how = {uid: _own(nodes.get(uid) or {})}
+        how = {uid: _own(nodes.get(uid) or {}, macros)}
         above = {named[uid]} if uid in named else set()
         for parent in parents.get(uid) or []:
             pieces, higher = made(parent)
@@ -74,18 +95,35 @@ def _made(target: Path, models: Collection[str]) -> dict[str, Made]:
     return {name: made(uid) for uid, name in named.items()}
 
 
+def _otherwise(before: Made, after: Made, settings_too: bool) -> bool:
+    """Whether a model is made in another way: a piece came or went, or one ran otherwise and was
+    written otherwise, or its project's settings were."""
+    (old, _), (new, _) = before, after
+    return old.keys() != new.keys() or any(
+        old[uid][0] != new[uid][0] and (settings_too or old[uid][1] != new[uid][1]) for uid in old
+    )
+
+
 def explained(
-    old: Path, new: Path, models: Collection[str], edited: Mapping[str, str]
+    old: Path,
+    new: Path,
+    models: Collection[str],
+    edited: Mapping[str, str],
+    *,
+    settings_too: bool = False,
 ) -> dict[str, list[str]]:
     """The contracts that changed how each model is made, between the dbt runs in `old` and `new`.
     `models` are those a contract names, `edited` the model of each contract that is new or was
-    edited, with the contract's name. Without both records nothing is explained."""
+    edited, with the contract's name. `settings_too` says that the project's settings changed as
+    well, which the SQL may be filled in with. Without both records nothing is explained."""
     before, after = _made(old, models), _made(new, models)
     if not before or not after:
         return {}
     nothing: Made = ({}, frozenset())
     otherwise = {
-        name for name in edited if before.get(name, nothing)[0] != after.get(name, nothing)[0]
+        name
+        for name in edited
+        if _otherwise(before.get(name, nothing), after.get(name, nothing), settings_too)
     }
     found = {name: otherwise & (after[name][1] | before.get(name, nothing)[1]) for name in after}
     return {name: sorted(edited[one] for one in by) for name, by in found.items() if by}

@@ -25,7 +25,7 @@ exclude-dependencies = ["dbt-core-experimental-parser"]
 build-constraint-dependencies = [...]  # copy the list from covenant's pyproject.toml
 
 [tool.uv.sources]
-odcs-covenant = { git = "https://github.com/jtouley/covenant", tag = "v0.3.0" }
+odcs-covenant = { git = "https://github.com/jtouley/covenant", tag = "v0.4.0" }
 ```
 
 The last list holds what builds covenant and actionlint-py, which come without a wheel. `uv.lock` doesn't hold it, and uv
@@ -49,7 +49,7 @@ Nobody makes a release. A change here that ships raises the version, or its test
 check has passed on `main`.
 
 Dependabot raises the tag in `pyproject.toml` and `uv.lock`, and the commit of covenant's actions in `.github/workflows/`
-where the tag stands beside it: `@<commit> # v0.3.0`. The [template](../src/covenant/template/dependabot.yml) has it look every
+where the tag stands beside it: `@<commit> # v0.4.0`. The [template](../src/covenant/template/dependabot.yml) has it look every
 week, and lets covenant's releases skip the week that others wait.
 
 Each release has the built package and signed provenance, which says what run built it from which commit:

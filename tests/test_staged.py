@@ -11,7 +11,7 @@ from conftest import Shop, columns, custom
 
 from covenant.build import release, run
 from covenant.build.run import BuildFailed, BuildHeld, build
-from covenant.build.staged import Staged
+from covenant.build.staged import Staged, prepare
 
 MACRO = """
 {% macro lake(table) %}
@@ -207,3 +207,94 @@ def test_status_and_the_diff_read_a_build_of_staged_files(typed, capsys) -> None
     assert "PROBLEM" not in capsys.readouterr().out
     log = release.serving_log(typed.project.lake() / "builds")
     assert [entry["action"] for entry in log] == ["serve", "serve"], json.dumps(log)
+
+
+@pytest.mark.parametrize("tests_per", ["rule", "table"])
+def test_no_build_does_without_a_model_that_a_contracts_rule_reads(typed, tests_per) -> None:
+    def calendar(d) -> None:
+        d["tests_per"] = tests_per
+        given = {"model": "calendar", "schema": "intermediate", "columns": {"day": "DATE"}}
+        d["references"] = {"calendar": given}
+
+    def rule(d) -> None:
+        query = "select count(*) from {object} where ordered_on not in (select day from {calendar})"
+        d["schema"][0]["quality"].append(
+            {"name": "days_known", "type": "sql", "dimension": "consistency", "severity": "error",
+             "description": "Every day is in the calendar.", "query": query, "mustBe": 0}
+        )  # fmt: skip
+
+    typed.edit("covenant.yaml", calendar)
+    typed.write("transform/models/intermediate/calendar.sql", "select date '1999-01-01' as day")
+    typed.edit("contracts/models/fct_daily_sales.odcs.yaml", rule).sync()
+    for without in ([], ["calendar"]):
+        with pytest.raises(BuildFailed, match="days_known|contract's rule and reads a model"):
+            build(typed.project, staged=Staged(files(typed), leave_out=without))
+    assert release.latest_id(typed.project.lake() / "builds") is None
+
+
+def test_other_words_in_a_contract_explain_no_restated_amount(typed) -> None:
+    given = files(typed)
+    first = build(typed.project, staged=Staged(given))
+    for path in given["orders"].values():
+        new = path.with_suffix(".new")
+        duckdb.sql(
+            "COPY (SELECT * REPLACE ((amount + 1)::DECIMAL(18, 2) AS amount) "
+            f"FROM read_parquet('{path}', hive_partitioning = false)) TO '{new}' (FORMAT parquet)"
+        )
+        new.replace(path)
+    said = {"description": "The same, in other words."}
+    typed.edit("contracts/orders.odcs.yaml", lambda d: d["schema"][0].update(said)).sync()
+    with pytest.raises(BuildHeld, match="marts.fct_daily_sales changed"):
+        build(typed.project, staged=Staged(files(typed)))
+    assert release.latest_id(typed.project.lake() / "builds") == first.build_id
+
+
+def test_a_view_of_files_that_are_gone_after_dbt_ran_is_refused(typed) -> None:
+    typed.edit("covenant.yaml", lambda d: d["raw"].update(materialized="view")).sync()
+    with pytest.raises(BuildFailed, match="base.base_orders is a view of files.*as a table"):
+        build(typed.project, staged=Staged(files(typed)))
+    assert release.latest_id(typed.project.lake() / "builds") is None
+
+
+def test_what_is_in_a_folder_of_paths_is_followed_and_watched(typed, tmp_path) -> None:
+    real, folder = tmp_path / "v1", tmp_path / "terms"
+    real.mkdir()
+    folder.mkdir()
+    (real / "a.csv").write_text("1")
+    (folder / "current").symlink_to(real)
+
+    def given():
+        return prepare(Staged(files(typed), paths={"terms": folder}))
+
+    first = given()
+    assert first.pinned["paths"]["terms"].keys() == {"current/a.csv"} and not first.changed()
+    (real / "b.csv").write_text("2")  # dbt would read it, and the build's id doesn't say so
+    assert first.changed() == [str(folder / "current/b.csv")]
+    assert given().pinned != first.pinned
+
+
+def test_dbt_reads_each_variable_as_it_was_given(typed) -> None:
+    typed.write(
+        "transform/models/intermediate/said.sql",
+        "select typeof({{ var('small') }}) as t, '{{ var('text') }}' as said, "
+        "'{{ var('nested')['a'][1] }}' as inner",
+    )
+    given = {"small": 1e-05, "text": "caf\u00e9 \U0001f600: yes", "nested": {"a": [1, "no"]}}
+    build(typed.project, staged=Staged(files(typed), vars=given))
+    _, warehouse = run.latest_build(typed.project.lake())
+    with duckdb.connect(str(warehouse), read_only=True) as con:
+        ((kind, said, inner),) = con.execute("from said").fetchall()
+    assert (said, inner) == (given["text"], "no") and kind != "VARCHAR"
+    for bad in ({"by_size": {9: "a"}}, {"by_size": [{"a": {None: 1}}]}):
+        with pytest.raises(BuildFailed, match="by_size has the key .*use text"):
+            build(typed.project, staged=Staged(files(typed), vars=bad))
+
+
+def test_a_file_that_broke_a_rule_is_left_out_by_the_project_itself(typed) -> None:
+    first = build(typed.project, staged=Staged(files(typed, "day=2026-01-03")))
+    build(typed.project, staged=Staged(files(typed)))
+    lake = typed.project.lake()
+    run.rollback(lake, first.build_id, "the third is wrong", typed.tables)
+    with pytest.raises(BuildHeld, match="in your own code") as held:
+        build(typed.project, staged=Staged(files(typed)))
+    assert "covenant ingest" not in str(held.value)

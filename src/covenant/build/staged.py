@@ -15,11 +15,12 @@ coffee-data-tracker's `coffeedata build`, whose dbt variables decide what a rele
 """
 
 import json
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+import yaml
 from pydantic import BaseModel, ConfigDict, Field
 
 from covenant.build.manifest import BuildManifestError, sha256_file
@@ -53,7 +54,8 @@ class Staged:
     """`files` gives each raw table its files by name, such as `run_date=2026-12-21/part.parquet`;
     a table that has none yet gives none. `vars` are dbt variables. `paths` are too, each a file or
     a folder of this machine, whose content is what counts. `leave_out` names models that this
-    build does without, with the tests that read them; none may have a contract."""
+    build does without, with the project's own tests that read them; none may have a contract, nor
+    be read by a contract's rule."""
 
     files: Mapping[str, Mapping[str, Path]]
     vars: Mapping[str, Any] = field(default_factory=dict)
@@ -76,6 +78,46 @@ def _named(table: str, name: str) -> str:
     return name
 
 
+def _under(path: Path) -> dict[str, Path]:
+    """Each file of a folder by its path there, links followed, as dbt would find it."""
+    found = sorted(path.rglob("*", recurse_symlinks=True))
+    return {file.relative_to(path).as_posix(): file for file in found if file.is_file()}
+
+
+def _not_text(value: Any) -> Iterator[Any]:
+    """The keys in a value that are not text."""
+    if isinstance(value, Mapping):
+        yield from (key for key in value if not isinstance(key, str))
+        value = value.values()
+    elif not isinstance(value, list | tuple):
+        return
+    for part in value:
+        yield from _not_text(part)
+
+
+def _plain(given: Mapping[str, Any]) -> dict[str, Any]:
+    """The variables as they are written down, in the build's record and for dbt alike."""
+    for name, value in given.items():
+        for key in _not_text(value):
+            # In JSON it would be the text '9', and another one than the build was named by.
+            raise BuildManifestError(f"the dbt variable {name} has the key {key!r}; use text")
+    try:
+        found: dict[str, Any] = json.loads(json.dumps(dict(given), allow_nan=False))
+    except (TypeError, ValueError) as exc:
+        raise BuildManifestError(f"a dbt variable can't be written down: {exc}") from None
+    return found
+
+
+def _as_yaml(given: Mapping[str, Any]) -> str:
+    """dbt reads its variables as YAML 1.1, where the 1e-05 of JSON is a text."""
+    text: str = yaml.safe_dump(
+        dict(given), default_flow_style=True, allow_unicode=True, width=float("inf")
+    )
+    if yaml.safe_load(text) != given:
+        raise BuildManifestError("dbt would read a variable otherwise than it was given")
+    return text
+
+
 @dataclass(frozen=True)
 class Prepared:
     """What was given, once every file of it has been hashed."""
@@ -86,8 +128,15 @@ class Prepared:
     stamps: dict[Path, Stamp]
 
     def changed(self) -> list[str]:
-        """The files that are not what they were when they were hashed."""
-        return sorted(str(p) for p, stamp in self.stamps.items() if _stamp(p) != stamp)
+        """The files that are not what they were when they were hashed, or were not there."""
+        found = {p for p, stamp in self.stamps.items() if _stamp(p) != stamp}
+        folders = [path for path in self.given.paths.values() if path.is_dir()]
+        found |= {f for folder in folders for f in _under(folder).values() if f not in self.stamps}
+        return sorted(map(str, found))
+
+    def places(self) -> dict[str, str]:
+        """Where on this machine each of `paths` is."""
+        return {name: str(path.resolve()) for name, path in self.given.paths.items()}
 
     def lay_out(self, folder: Path) -> None:
         for table, files in self.given.files.items():
@@ -98,8 +147,7 @@ class Prepared:
 
     def arguments(self) -> list[str]:
         """What dbt is told beside its project."""
-        places = {name: str(path.resolve()) for name, path in self.given.paths.items()}
-        said = ["--vars", json.dumps({**self.given.vars, **places})]
+        said = ["--vars", _as_yaml({**self.pinned["vars"], **self.places()})]
         return said + (["--exclude", *sorted(self.given.leave_out)] if self.given.leave_out else [])
 
 
@@ -108,19 +156,21 @@ def prepare(given: Staged) -> Prepared:
     if twice := given.vars.keys() & given.paths.keys():
         raise BuildManifestError(f"{', '.join(sorted(twice))}: given under vars and under paths")
     stamps: dict[Path, Stamp] = {}
+    known: dict[Path, str] = {}
 
     def hashed(path: Path) -> str:
+        if path in known:  # under two tables: read twice, it might be two files
+            return known[path]
         stamps[path] = _stamp(path)
         try:
-            return sha256_file(path)
+            return known.setdefault(path, sha256_file(path))
         except OSError as exc:
             raise BuildManifestError(f"{path} can't be read ({type(exc).__name__})") from None
 
     def held(path: Path) -> dict[str, str] | str:
         if not path.is_dir():
             return hashed(path)
-        found = [file for file in sorted(path.rglob("*")) if file.is_file()]
-        return {file.relative_to(path).as_posix(): hashed(file) for file in found}
+        return {name: hashed(file) for name, file in _under(path).items()}
 
     inputs = {
         table: [
@@ -130,12 +180,8 @@ def prepare(given: Staged) -> Prepared:
         for table, files in sorted(given.files.items())
     }
     pinned = {
-        "vars": dict(given.vars),
+        "vars": _plain(given.vars),
         "paths": {name: held(path) for name, path in given.paths.items()},
         "leave_out": sorted(given.leave_out),
     }
-    try:
-        json.dumps(pinned, allow_nan=False)
-    except (TypeError, ValueError) as exc:
-        raise BuildManifestError(f"a dbt variable can't be written down: {exc}") from None
     return Prepared(given, inputs, pinned, stamps)

@@ -11,15 +11,18 @@ import re
 from covenant.generate import is_generated
 from covenant.project import Project
 
-_CALL = re.compile(r"\bround\s*\(", re.IGNORECASE)
+# round(value, places) or value.round(places)
+_CALL = re.compile(r"(\.\s*)?\bround\s*\(", re.IGNORECASE)
 _EXACT = re.compile(r"\b(?:decimal|numeric)\b", re.IGNORECASE)
-_PLACES = re.compile(r",\s*0*[1-9][0-9]*\s*$")
-# What is no SQL: a comment of dbt's or of SQL's, and what stands in quotes.
-_APART = re.compile(r"\{#.*?#\}|/\*.*?\*/|--[^\n]*|'(?:[^']|'')*'", re.DOTALL)
+_PLACES = re.compile(r"(^|,)\s*0*[1-9][0-9]*\s*(::\s*\w+\s*)?$")
+# What is no SQL: a comment of dbt's or of SQL's, and what stands in quotes of either kind.
+_APART = re.compile(r"""\{#.*?#\}|/\*.*?\*/|--[^\n]*|'(?:[^']|'')*'|"(?:[^"]|"")*\"""", re.DOTALL)
 
 
 def _blank(found: re.Match[str]) -> str:
-    """As long as what it stands for, on as many lines."""
+    """As long as what it stands for, on as many lines. A name in quotes is a name."""
+    if found[0].lower() == '"round"':
+        return " round "
     return re.sub(r"[^\n]", " ", found[0])
 
 
@@ -36,12 +39,14 @@ def _inside(sql: str, start: int) -> str:
 def lines(sql: str) -> list[int]:
     """The lines on which a round() to a number of decimals begins, unless a decimal is in it."""
     text = _APART.sub(_blank, sql)
-    calls = ((call.start(), _inside(text, call.end())) for call in _CALL.finditer(text))
+    calls = ((call, _inside(text, call.end())) for call in _CALL.finditer(text))
     return sorted(
         {
-            text.count("\n", 0, at) + 1
-            for at, given in calls
-            if _PLACES.search(given) and not _EXACT.search(given)
+            text.count("\n", 0, call.end()) + 1
+            for call, given in calls
+            if (places := _PLACES.search(given))
+            and (call[1] or places[1])  # round(2) alone rounds to a whole number
+            and not _EXACT.search(given)
         }
     )
 

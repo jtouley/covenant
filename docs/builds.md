@@ -49,8 +49,8 @@ The log keeps the digest of each table, so this holds after you delete the build
 ## When other values are let through
 
 An edited contract explains other values only in the tables built from its own, and only if the edit changed how that one is
-made: its SQL as dbt ran it, or the fields it reads of its source. Other words, a new version, another rule or a comment in
-the SQL explain nothing. If your own SQL changed and its contract did not, the build is held: edit the contract that
+made: its SQL, a macro or a project setting it uses, or the fields it reads of its source. Other words, a new version, another
+rule or a comment in the SQL explain nothing, and neither does a value that dbt fills in anew each time, such as the date. If your own SQL changed and its contract did not, the build is held: edit the contract that
 promises the table, or accept the build.
 
 Tables with `derivedOutput` are never held for changed rows, since old rows move as new events join them.
@@ -86,7 +86,15 @@ remote:
 The job then runs `covenant pull --if-there`, `covenant build` and `covenant push`. The dataset holds the serving log and, of
 the build in use, its manifests and `served.duckdb`, a copy of the served tables. Good to know:
 
-- A pull takes them only into a lake without a build of its own, and only if every table has the digest its manifest gives.
+- A pull takes them only into a lake without a build of its own, and only if every table that the build served is there with
+  the digest its manifest gives. A damaged copy is refused: delete that build's folder in the dataset and push again from a
+  machine that has it.
+- `covenant rollback` can't go to a build whose served tables alone are here. If a bad file is found there, set it aside and
+  build, or roll back on a machine that has the whole build.
+- The same files built again there must give the same tables. The last digit of a `DOUBLE` sum may differ, and so may a
+  column that is `expectedToChange`; the dataset then keeps the copy it has.
+- A served view is run anew for the copy. If its sum of a `DOUBLE` then ends in another digit, the push of this dataset is
+  refused, after the others went: serve it as a table.
 - Staging and intermediate tables are not kept, so they are not compared there.
 - A push is refused if another machine served or took back a build that this lake's log lacks. Pull into a new lake, and
   build there.
@@ -131,7 +139,11 @@ nothing else of the lake is in reach. Three more things can be given:
 
 - `vars`: dbt variables. They are part of the build's id.
 - `paths`: variables that name a file or a folder of this machine. What is in it is part of the id, and where it lies is not.
-- `leave_out`: models to do without, with the tests that read them. One that a contract promises is refused.
+- `leave_out`: models to do without, with your own tests that read them. One that a contract promises is refused, and so is one
+  that a contract's rule reads.
+
+The files are linked there only while dbt runs, so whatever reads them, or a folder under `paths`, has to be a table:
+`materialized: table` under `raw:`. A view of them is refused. Keys inside `vars` have to be text.
 
 Name your command under `build.command`, so that messages point to it. A bad file is taken out by your own code: the next
 build is then another one. If other tables came with the bad build, that one is held once, as after a mended contract.

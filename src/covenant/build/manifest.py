@@ -58,7 +58,14 @@ DBT_SKIP = frozenset({"target", "logs", ".user.yml"})
 DBT_TEXT = frozenset({".sql", ".yml", ".yaml", ".md", ".py"})
 DBT_ENV_VAR = re.compile(r"""env_var\s*\(\s*['"]([^'"]+)['"]""")
 # The variables a build sets for dbt itself: folders of this machine, and covenant.yaml's settings.
-OWN_ENV = "COVENANT_"
+# Any other is the project's own, whatever its name begins with.
+OWN_ENV = frozenset(
+    f"COVENANT_{name}"
+    for name in (
+        *("PROJECT", "CONFIG", "LAKE", "MEMORY_LIMIT", "WAREHOUSE", "BUILD_PIN", "BUILD_ID"),
+        "STAGED",
+    )
+)
 # dbt's record of every file a run parsed, packed with msgpack.
 DBT_PARSED = "partial_parse.msgpack"
 # The packages that come with the engines, whose versions are pinned.
@@ -167,7 +174,7 @@ def _variables(names: Iterable[str]) -> dict[str, str | None]:
     """The hash of what each variable holds, so that no pin tells a secret."""
     out: dict[str, str | None] = {}
     for name in sorted(names):
-        if not name.startswith(OWN_ENV):
+        if name not in OWN_ENV:
             held = os.environ.get(name)
             out[name] = None if held is None else hashlib.sha256(held.encode()).hexdigest()
     return out
@@ -365,7 +372,7 @@ def unpinned(
     read = {os.path.normpath(f"{project.config.dbt}/{name}"): h for name, h in parsed.items()}
     changed = _changed(project, pinned["files"], dbt, read)
     unnamed = read.keys() - pinned["files"].keys() - changed
-    asked = {v for v in variables - set(pinned["environment"]) if not v.startswith(OWN_ENV)}
+    asked = variables - set(pinned["environment"]) - OWN_ENV
     out = []
     if changed:
         out.append(f"{_few(changed)} changed while the build ran; build again")
@@ -443,10 +450,10 @@ def _table_digest(
     return found
 
 
-def steady(table: Mapping[str, Any]) -> str:
-    """What tells a digested table from another one, whatever its columns that are expected to
-    change hold."""
-    return str(table.get("steady_sha256") or table["sha256"])
+def marks(table: Mapping[str, Any]) -> list[str]:
+    """What tells a digested table again: its whole content, or all but the columns that are
+    expected to change. Two tables that share one of these are the same."""
+    return [str(table[part]) for part in ("sha256", "steady_sha256") if table.get(part)]
 
 
 def digests(

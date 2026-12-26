@@ -729,18 +729,35 @@ def test_a_column_of_another_type_is_compared_as_the_new_one_holds_it(
 MODELS = ("stg_a", "stg_b", "fct_a")
 
 
-def ran(folder: Path, sql: dict[str, str], fields: str = "T", version: str = "1.0.0") -> Path:
+def ran(
+    folder: Path,
+    sql: dict[str, str],
+    fields: str = "T",
+    version: str = "1.0.0",
+    filled: dict[str, str] | None = None,
+    macro: str = "1",
+) -> Path:
     """dbt's record of a run: fct_a reads stg_a by way of a helper no contract names, and a seed;
-    stg_b is read by nothing. `sql` is what dbt ran for each model."""
+    stg_b is read by nothing. `sql` is what each model says, and what dbt ran but for those that it
+    `filled` in otherwise. fct_a calls a macro that calls `macro`."""
+    filled = filled or {}
     meta = {"columns": {"symbol": fields}, "contract_version": version}
     nodes = {
         f"model.shop.{name}": {
             "name": name,
             "resource_type": "model",
-            "raw_code": "select {{ the_same }}",
-            "compiled_code": sql.get(name, "select 1"),
+            "raw_code": sql.get(name, "select 1"),
+            "compiled_code": filled.get(name, sql.get(name, "select 1")),
+            "depends_on": {"macros": ["macro.shop.outer"] if name == "fct_a" else []},
         }
         for name in (*MODELS, "helper")
+    }
+    macros = {
+        "macro.shop.outer": {
+            "macro_sql": "{{ inner() }}",
+            "depends_on": {"macros": ["macro.shop.inner", "macro.shop.outer"]},
+        },
+        "macro.shop.inner": {"macro_sql": macro},
     }
     nodes["seed.shop.days"] = {"name": "days", "resource_type": "seed", "raw_code": ""}
     source = {"name": "a", "resource_type": "source", "meta": meta}
@@ -750,6 +767,7 @@ def ran(folder: Path, sql: dict[str, str], fields: str = "T", version: str = "1.
         "model.shop.fct_a": ["model.shop.helper", "seed.shop.days"],
     }
     record = {"nodes": nodes, "sources": {"source.shop.raw.a": source}, "parent_map": parents}
+    record["macros"] = macros
     folder.mkdir()
     (folder / "manifest.json").write_text(json.dumps(record))
     return folder
@@ -769,6 +787,10 @@ def ran(folder: Path, sql: dict[str, str], fields: str = "T", version: str = "1.
         ({"sql": {"stg_a": "select 2"}}, "fct_a", None),  # what is above it is not its own
         ({"sql": {"fct_a": "-- Generated from b.yaml\nSELECT\n  1 /* one */"}}, "fct_a", None),
         ({"sql": {"fct_a": "select 'A'"}, "then": {"fct_a": "select 'a'"}}, "fct_a", ["fct_a"]),
+        # Filled in otherwise, as with a time or a variable of one build: nobody wrote that.
+        ({"filled": {"fct_a": "select '2026-02-02'"}}, "fct_a", None),
+        ({"macro": "2", "filled": {"fct_a": "select 2"}}, "fct_a", ["fct_a"]),
+        ({"macro": "2"}, "fct_a", None),  # another macro that comes to the same SQL
     ],
 )
 def test_only_a_contract_that_changed_how_a_table_is_made_explains_it(
@@ -781,6 +803,28 @@ def test_only_a_contract_that_changed_how_a_table_is_made_explains_it(
     assert found.get("fct_a") == by
     # Without dbt's record of both builds nothing is explained.
     assert lineage.explained(tmp_path / "gone", after, MODELS, {edited: contracts[edited]}) == {}
+
+
+def test_settings_that_dbt_fills_in_explain_and_the_folder_of_a_build_does_not(
+    tmp_path: Path,
+) -> None:
+    def explained(before: str, now: str, settings_too: bool) -> dict[str, list[str]]:
+        old, new = tmp_path / f"{before} {settings_too}", tmp_path / f"{now} {settings_too}, new"
+        folders = [ran(f, {}, filled={"fct_a": sql}) for f, sql in ((old, before), (new, now))]
+        return lineage.explained(*folders, MODELS, {"fct_a": "f"}, settings_too=settings_too)
+
+    assert explained("select 1", "select 2", True) == {"fct_a": ["f"]}
+    assert explained("select 1", "select 2", False) == {}
+
+
+def test_the_folder_of_a_build_in_its_sql_is_no_other_way_to_make_a_table(tmp_path: Path) -> None:
+    then, now = (
+        f"from read_parquet('{lake}/builds/build-{digit * 64}{end}/staged/a/*.parquet')"
+        for lake, digit, end in (("/a/lake", "0", ""), ("/it''s b", "1", ".rebuild"))
+    )
+    old = ran(tmp_path / "old", {}, filled={"stg_a": then})
+    new = ran(tmp_path / "new", {}, filled={"stg_a": now})
+    assert lineage.explained(old, new, MODELS, {"stg_a": "a"}, settings_too=True) == {}
 
 
 # What the log keeps -------------------------------------------------------------

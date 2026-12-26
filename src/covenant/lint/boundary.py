@@ -46,6 +46,7 @@ PUBLIC = {
     "covenant.build.manifest",
     "covenant.build.release",
     "covenant.build.run",
+    "covenant.build.staged",
     "covenant.lake.accept",
     "covenant.lake.checkpoint",
     "covenant.lake.fetch",

@@ -10,8 +10,9 @@ against. A dataset with `served: true` under `remote:` keeps what that takes, an
     builds/<id>/served.duckdb       the served tables, each view written out as a table
 
 `covenant push` writes served.duckdb from the warehouse and sends them. `covenant pull` brings
-them to a lake that has no LATEST, and only once the tables have the digests that the manifest
-gives. A lake that has a LATEST keeps its own.
+them to a lake that has no LATEST, and only once every table that the build served is there with
+the digest that the manifest gives. Which those are the build itself wrote down: the contracts may
+have changed since. A lake that has a LATEST keeps its own.
 
 From coffee-data-tracker's quality.stage_previous_release, which gives each build local copies of
 the release customers read, to compare it with.
@@ -20,7 +21,6 @@ the release customers read, to compare it with.
 import json
 import re
 import tempfile
-from collections.abc import Collection
 from pathlib import Path
 from typing import Any
 
@@ -47,12 +47,14 @@ def is_name(file: str) -> bool:
 
 
 def held(file: Path) -> set[str]:
-    """The tables in a DuckDB file."""
+    """The tables and views in a DuckDB file."""
     import duckdb
 
     with duckdb.connect(str(file), read_only=True) as con:
         found = con.execute(
-            "SELECT schema_name || '.' || table_name FROM duckdb_tables() WHERE NOT internal"
+            "SELECT schema_name || '.' || table_name FROM duckdb_tables() WHERE NOT internal "
+            "UNION ALL "
+            "SELECT schema_name || '.' || view_name FROM duckdb_views() WHERE NOT internal"
         ).fetchall()
     return {name for (name,) in found}
 
@@ -68,29 +70,33 @@ def only_served(directory: Path) -> bool:
     return tables_file(directory).name == SERVED
 
 
-def _recorded(directory: Path) -> dict[str, Any]:
+def served(directory: Path) -> dict[str, Any]:
+    """The digest of each table that a build served, as its manifest gives it."""
     outputs = json.loads((directory / "manifest.json").read_text(encoding="utf-8")).get("outputs")
-    if not outputs:
-        raise ValueError(f"{directory.name} kept no digest of its tables, so build again first")
-    return dict(outputs["tables"])
+    if not (outputs or {}).get("served"):
+        raise ValueError(
+            f"{directory.name} doesn't say which tables it served, as covenant before 0.4.0 didn't "
+            "write that down, so no copy of them can be told to be whole. Build again first"
+        )
+    return {name: outputs["tables"][name] for name in outputs["served"]}
 
 
-def _differing(directory: Path, file: Path, among: Collection[str], limit: str) -> list[str]:
-    """The tables of `file` that are not what the build's manifest says of them."""
-    recorded = _recorded(directory)
-    found = build_manifest.digests(file, among=among, memory_limit=limit)
+def _differing(directory: Path, file: Path, limit: str) -> list[str]:
+    """The served tables that `file` lacks, or holds with other rows than the manifest says."""
+    recorded = served(directory)
+    found = build_manifest.digests(file, among=recorded, memory_limit=limit)
     return sorted(
         name
-        for name in among
-        if name not in found or found[name]["sha256"] != recorded.get(name, {}).get("sha256")
+        for name, table in recorded.items()
+        if name not in found or found[name]["sha256"] != table["sha256"]
     )
 
 
-def write(directory: Path, served: Collection[str], memory_limit: str) -> None:
-    """Copy the `served` tables of a build out of its warehouse, unless that was done."""
+def write(directory: Path, memory_limit: str) -> None:
+    """Copy the served tables of a build out of its warehouse, unless that was done."""
     import duckdb
 
-    target = directory / SERVED
+    target, tables = directory / SERVED, served(directory)
     if target.is_file():
         return
     with tempfile.TemporaryDirectory(dir=directory) as folder:
@@ -99,14 +105,16 @@ def write(directory: Path, served: Collection[str], memory_limit: str) -> None:
             con.execute("SET TimeZone = 'UTC'")
             con.execute(f"SET memory_limit = '{memory_limit}'")
             con.execute(f"ATTACH {literal(str(directory / WAREHOUSE))} AS built (READ_ONLY)")
-            for table in sorted(served):
+            for table in sorted(tables):
                 schema, name = map(quote, table.split(".", 1))
                 con.execute(f"CREATE SCHEMA IF NOT EXISTS {schema}")
                 con.execute(f"CREATE TABLE {schema}.{name} AS FROM built.{schema}.{name}")
-        if other := _differing(directory, made, served, memory_limit):
+        if other := _differing(directory, made, memory_limit):
             raise ValueError(
                 f"{', '.join(other)} of {directory.name} read otherwise than when it was built, so "
-                "no copy was kept. A served view that gives another answer each time does that"
+                "no copy was kept. A served view is run anew each time it is read, and even a sum "
+                "of DOUBLE can then end in another digit: build it as a table (materialized: table "
+                "on its layer in covenant.yaml)"
             )
         made.chmod(0o444)
         made.replace(target)
@@ -114,9 +122,17 @@ def write(directory: Path, served: Collection[str], memory_limit: str) -> None:
 
 def check(directory: Path, memory_limit: str) -> None:
     """Refuse a copy whose tables are not the ones that the build's manifest digested."""
-    copy = directory / SERVED
-    if other := _differing(directory, copy, held(copy), memory_limit):
-        raise ValueError(
-            f"the copy of {directory.name} holds other rows of {', '.join(other)} than its "
-            "manifest says, so it is damaged and was not taken"
-        )
+    import duckdb
+
+    try:
+        json.loads((directory / "dbt/manifest.json").read_text(encoding="utf-8"))["nodes"]
+        other = _differing(directory, directory / SERVED, memory_limit)
+        why = f"holds other rows of {', '.join(other)} than its manifest says"
+        if lacking := sorted(served(directory).keys() - held(directory / SERVED)):
+            why = f"lacks {', '.join(lacking)}"
+    except (duckdb.Error, build_manifest.BuildManifestError, KeyError, TypeError) as exc:
+        other, why = ["?"], f"can't be read ({type(exc).__name__})"
+    except json.JSONDecodeError:
+        other, why = ["?"], "has a manifest that is cut short"
+    if other:
+        raise ValueError(f"the copy of {directory.name} {why}, so it is damaged and was not taken")
