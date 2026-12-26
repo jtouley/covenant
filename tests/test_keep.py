@@ -137,7 +137,7 @@ def test_keep_comes_after_filter_and_matching_and_before_latest(shops) -> None:
         select shop, cup, price > 2 as is_dear from int_cups
         where (cup <> 1 or is_big) and shop in (select shop from int_shops) and price > 2
         qualify row_number() over (partition by shop order by day desc, cup desc) = 1"""
-    assert run(by_hand, ROWS | {"int_shops": SHOPS}) == [("a", 2, True), ("b", 4, True)]
+    assert sorted(run(by_hand, ROWS | {"int_shops": SHOPS})) == [("a", 2, True), ("b", 4, True)]
 
 
 def test_elements_and_the_first_row_after_a_day_are_kept_by_what_they_give(cups) -> None:
