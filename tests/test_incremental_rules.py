@@ -38,6 +38,17 @@ def test_a_project_without_one_has_no_file_more(shop) -> None:
     }
 
 
+def test_each_table_beside_one_has_the_test_of_its_key(furnished) -> None:
+    text = next(t for name, t in furnished.generate().items() if name.endswith("/int_scored.yml"))
+    models = yaml.safe_load(text)["models"]
+    tests = {m["name"]: m["data_tests"][0]["unique_key"]["arguments"]["columns"] for m in models}
+    assert tests == {
+        "int_scored": ["order_id"],
+        "int_scored__pending": ["order_id"],
+        "int_scored__changes": ["_change_type", "order_id"],
+    }
+
+
 @pytest.mark.parametrize(
     ("text", "said"),
     [

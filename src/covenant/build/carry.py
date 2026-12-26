@@ -364,16 +364,21 @@ def _counted(con: duckdb.DuckDBPyConnection, one: Incremental) -> tuple[int, int
     return total, new, total - new
 
 
+def _tests_a_key(node: Mapping[str, Any]) -> bool:
+    """Whether it finds a key that is there twice, which covenant asks of each table it writes."""
+    return (node.get("test_metadata") or {}).get("name") == "unique_key"
+
+
 def _read_by_others(
     steps: Iterable[Incremental], target: Path, reported: Collection[str]
 ) -> list[str]:
     """The nodes that read what one build alone holds, by dbt's own record. A table made from it
     would be another one where nothing was carried."""
     record = json.loads((target / "manifest.json").read_text(encoding="utf-8"))
-    nodes = record.get("nodes") or {}
+    nodes = [node for node in (record.get("nodes") or {}).values() if not _tests_a_key(node)]
     own = {one.name: {f"{one.name}{part}" for part in ("", CHANGES, LOADS)} for one in steps}
     found = []
-    for node in nodes.values():
+    for node in nodes:
         read = [
             str(uid).rpartition(".")[2] for uid in (node.get("depends_on") or {}).get("nodes") or []
         ]

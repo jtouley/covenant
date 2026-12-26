@@ -30,6 +30,7 @@ whose input is gone or another one, dbt's own `incremental` materialization adds
 import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
+from typing import Any
 
 from covenant.build import moved
 from covenant.build.rows import LOOSE
@@ -208,8 +209,23 @@ def files(one: Incremental, header: str) -> dict[str, str]:
     return {f"{one.name}{part}": f"{header}\n{sql}\n" for part, sql in made.items()}
 
 
-def described(one: Incremental) -> list[dict[str, str]]:
-    """What the schema file says of each of them."""
+def _one_row_each(columns: Iterable[str], sure: bool = True) -> list[dict[str, Any]]:
+    test: dict[str, Any] = {"arguments": {"columns": list(columns)}}
+    if not sure:
+        test["config"] = {"severity": "warn"}
+    return [{"unique_key": test}]
+
+
+def described(one: Incremental) -> list[dict[str, Any]]:
+    """What the schema file says of each of them, and the test that one row stands for one thing."""
+    load = [*one.scope, "_load"]
+    key = [c.name for c in one.table.key]
+    tests = {
+        PENDING: _one_row_each(load if one.history else one.own_key),
+        # A key that is there twice in the table is there twice here: it is judged alike.
+        CHANGES: _one_row_each([moved.CHANGE, *key], one.table.severity("primaryKey") == "error"),
+        LOADS: _one_row_each(load),
+    }
     said = {
         PENDING: f"What {one.name} has to work out in this build. For that model alone.",
         CHANGES: f"The rows of {one.name} that this build added, changed or removed, named in "
@@ -217,7 +233,7 @@ def described(one: Incremental) -> list[dict[str, str]]:
         LOADS: f"The loads that {one.name} is made from.",
     }
     return [
-        {"name": f"{one.name}{part}", "description": text}
+        {"name": f"{one.name}{part}", "description": text, "data_tests": tests[part]}
         for part, text in said.items()
         if part != LOADS or one.history
     ]
