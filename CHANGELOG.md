@@ -18,13 +18,19 @@ What coffee-data-tracker needed to give up its own copies of builds, releases an
 - dbt no longer gets `HF_TOKEN`, unless a file of the dbt project asks for it.
 - A model written by hand (`.sql` or `.py`) in the folder of the raw models or the views is refused, with `handwritten: allow`
   too. Move it to a folder of its own. Notes and YAML may stay.
-- Run `covenant generate` once. covenant now writes its SQL in the forms it asks of yours: lower case, four spaces, the whole
-  values under `group by` and not their numbers, and a direction for each column of an order. The rows are the same. For the
+- Run `covenant generate` once. covenant now writes its SQL in the forms it asks of yours: lower case, four spaces, the source's
+  columns under `group by` and not their numbers, and a direction for each column of an order. The rows are the same. For the
   first build after it, a table with a `grain` or a `latest` counts as one whose SQL changed.
 - `covenant lint` has a new gate, `sql`. Run `covenant lint --fix sql` first, which lays your models out and changes no query.
   For what is left, the gate prints the lines that make it a warning up to a day.
 - Where you took `incremental` from a commit of `main`, the first build with this version works each such table out in full once, as
   it does after any change of covenant itself. The next build keeps the rows again.
+- `covenant check` refuses an `expression` that only says what a word says, such as `sum(price)`, and a column of a `grain` that is
+  worked out on the way. `covenant lint --fix contracts` writes most of them. For warnings until a day, write
+  `sql: {levels: {expression: {warn_until: <date>}}}` in `covenant.yaml`.
+- The order of `latest` has to hold the source's whole primary key, or the contract is refused with the column to add. The test
+  `latest_is_one_row` is gone from those tables, since no two rows can tie.
+- If `custom_properties` lists one of the new words, a model's column can't use it: give your own another name. On a raw table it stays yours.
 
 **SQL** ([docs](docs/sql.md))
 
@@ -34,14 +40,6 @@ What coffee-data-tracker needed to give up its own copies of builds, releases an
 - **One switch for each kind** under `sql:` in covenant.yaml, and exceptions by model with a reason. One that excuses nothing
   any more is an error, and there is no baseline. A model by hand is a warning so far.
 - **[The forms](docs/sql.md#the-forms)** stand in one table, each with why, and what would change it.
-
-- `covenant check` refuses an `expression` that only says what a word says, such as `sum(price)`, and a column of a `grain` that is
-  worked out on the way. `covenant lint --fix contracts` writes most of them. For warnings until a day, write
-  `sql: {levels: {expression: {warn_until: <date>}}}` in `covenant.yaml`.
-- The order of `latest` has to hold the source's whole primary key, or the contract is refused with the column to add. The test
-  `latest_is_one_row` is gone from those tables, since no two rows can tie.
-- Generated models group by the source's columns, no longer by position. No row changes.
-- If `custom_properties` lists one of the new words, a model's column can't use it: give your own another name. On a raw table it stays yours.
 
 **Builds** ([docs](docs/builds.md))
 
