@@ -5,7 +5,8 @@ covenant.yaml): a small image, a page's build, a diagram.
 lists every table of every contract, those that exclude_tables names and exports too, each with the
 customProperties that are the project's own (`custom_properties:`), such as a unit. `version` is
 the file's own shape: it goes up when a field is taken out or means something else, and not when
-one is added.
+one is added. `only_warns` names the promises, of a table or a column, that a build may break and
+still be served: a column with `required` there is one to expect empty values in.
 """
 
 import json
@@ -22,6 +23,10 @@ def _custom(held: Column | Table, project: Project) -> dict[str, Any]:
     return {name: value for name, value in held.customs.items() if name in own}
 
 
+def _only_warns(held: Column | Table) -> list[str]:
+    return sorted(held.custom("promises") or {})
+
+
 def _column(column: Column, project: Project) -> dict[str, Any]:
     return {
         "name": column.name,
@@ -31,6 +36,7 @@ def _column(column: Column, project: Project) -> dict[str, Any]:
         "unique": column.unique,
         "references": list(column.parents),
         "custom": _custom(column, project),
+        "only_warns": _only_warns(column),
     }
 
 
@@ -48,6 +54,7 @@ def _table(table: Table) -> dict[str, Any]:
             for pairs in table.foreign_keys
         ],
         "custom": _custom(table, table.project),
+        "only_warns": _only_warns(table),
         "columns": [_column(column, table.project) for column in table.columns],
     }
 

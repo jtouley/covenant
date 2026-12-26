@@ -109,12 +109,22 @@ def test_a_filter_for_the_newest_rows_would_have_been_wrong(silver) -> None:
 # --------------------------------------------------------------- many sequences
 
 
+def land_anyway(shop: Shop, content: bytes, month: str, source: str = "shop-orders") -> None:
+    try:
+        land(shop, content, month, source)
+    except ingest.Refused:  # it lost most of its rows, which the owner takes
+        ctx = context(shop.project, load_catalog(shop.project)[source], shop.tables)
+        ingest.reparse(ctx, list(landings(ctx.lake, source))[-1][0], accept_drop="a test")
+
+
 class Lake:
     """What a shop's publisher and its customers do, at random, and what a person does to it."""
 
     def __init__(self, shop: Shop, seed: int) -> None:
         self.shop, self.chance = shop, random.Random(seed)  # noqa: S311
-        self.orders: dict[str, dict[tuple[str, str], tuple[str, str, str]]] = {}
+        sent = [line.split(",") for line in shop.sample.decode().splitlines()[1:]]
+        # Each month's rows, by the order and when it took its status.
+        self.orders = {"2026-01": {(o, at): (day, s, a) for o, day, s, a, at in sent}}
         self.answers: dict[str, dict[tuple[str, str], str]] = {}
         self.aside: list[tuple[str, str]] = []
 
@@ -141,7 +151,7 @@ class Lake:
             rows[key] = (key[1][:10], *self._state())
         lines = [f"{o},{d},{s},{a},{at}\n" for (o, at), (d, s, a) in rows.items()]
         self.chance.shuffle(lines)
-        self._land(HEADER + "".join(lines).encode(), month, "shop-orders")
+        land_anyway(self.shop, HEADER + "".join(lines).encode(), month)
 
     def _state(self) -> tuple[str, str]:
         return self.chance.choice(["placed", "shipped"]), f"{self.chance.randint(1, 9)}.50"
@@ -161,15 +171,7 @@ class Lake:
         rows = [
             (who, at, f'"{said}"' if "," in said else said) for (who, at), said in given.items()
         ]
-        self._land(answers(*rows), month, ANSWERS)
-
-    def _land(self, content: bytes, month: str, source: str) -> None:
-        try:
-            land(self.shop, content, month, source)
-        except ingest.Refused:  # it lost most of its rows, which the owner takes
-            project = self.shop.project
-            ctx = context(project, load_catalog(project)[source], self.shop.tables)
-            ingest.reparse(ctx, list(landings(ctx.lake, source))[-1][0], accept_drop="a test")
+        land_anyway(self.shop, answers(*rows), month, ANSWERS)
 
     def _aside(self) -> None:
         """Somebody sets a load aside, but never the last of its source."""
@@ -201,6 +203,17 @@ def test_a_build_that_carried_rows_is_the_build_in_full(silver, seed) -> None:
         kept.update(carried(manifest))
         in_full_too(silver)
     assert kept.keys() == ALL  # else nothing was tried
+
+
+def test_a_load_that_holds_a_part_of_its_table_is_refused(silver) -> None:
+    """The versions that were kept say how many rows there were."""
+    part = silver.sample.splitlines(keepends=True)[:3]
+    land_anyway(silver, b"".join(part), "2026-01")
+    with pytest.raises(BuildFailed, match="int_order_history.rows_ended_at_once: No load of"):
+        run.build(silver.project)
+    land(silver, silver.sample.replace(b"163.91", b"160.00"), "2026-01")
+    with pytest.raises(BuildFailed, match="int_order_history.rows_ended_at_once: No load of"):
+        run.build(silver.project)
 
 
 # ------------------------------------------------- when nothing may be carried

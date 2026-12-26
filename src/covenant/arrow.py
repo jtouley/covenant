@@ -4,7 +4,9 @@ covenant.yaml), compared by `covenant check`.
 The setting names a mapping of table name to pyarrow.Schema. Each difference is named: a column one
 side lacks, another type, at any depth, and whether a column may be empty. The order of columns says
 nothing. A contract that spells a type as Arrow does is held to the same unit of time; one that
-spells it as DuckDB does, to what DuckDB reads from a Parquet file of that schema.
+spells it as DuckDB does, to what DuckDB reads from a Parquet file of that schema. VARCHAR[] says
+nothing of whether an item may be empty, so there only an `items` or a field that gives `required`
+is compared.
 """
 
 import re
@@ -73,11 +75,35 @@ def _inside(at: str, doc: Mapping[str, Any], kind: Any, nullable: bool) -> Itera
         yield from _fields(f"{at}.", doc.get("properties") or [], list(kind), nullable)
     elif not _same_type(doc, kind):
         yield f"{at} is {asked} in the contract and {kind} in the code"
+    elif nullable:
+        yield from _told_inside(at, doc, kind)
+
+
+def _told_inside(at: str, doc: Mapping[str, Any], kind: Any) -> Iterator[str]:
+    """Whether a part may be empty, where a type spelled as DuckDB does says so of the part."""
+    from pyarrow import types
+
+    if types.is_struct(kind):
+        held = {field.name: field for field in kind}
+        told = [(f"{at}.{p['name']}", p, held.get(p["name"])) for p in doc.get("properties") or []]
+    elif types.is_list(kind) or types.is_large_list(kind) or types.is_fixed_size_list(kind):
+        told = [(f"{at}[]", doc.get("items") or {}, kind.value_field)]
+    else:
+        return
+    for where, part, field in told:
+        if field is not None:
+            yield from _may_be_empty(where, part, field) if "required" in part else ()
+            yield from _told_inside(where, part, field.type)
 
 
 def _field(at: str, doc: Mapping[str, Any], field: Any, nullable: bool) -> Iterator[str]:
     yield from _inside(at, doc, field.type, nullable)
-    if nullable and bool(doc.get("required")) == field.nullable:
+    if nullable:
+        yield from _may_be_empty(at, doc, field)
+
+
+def _may_be_empty(at: str, doc: Mapping[str, Any], field: Any) -> Iterator[str]:
+    if bool(doc.get("required")) == field.nullable:
         sides = ("required", "nullable") if field.nullable else ("not required", "not nullable")
         yield f"{at} is {sides[0]} in the contract and {sides[1]} in the code"
 

@@ -97,6 +97,19 @@ def custom(holder: dict[str, Any], key: str, value: Any) -> None:
     holder.setdefault("customProperties", []).append({"property": key, "value": value})
 
 
+def keyed(*names: str) -> Edit:
+    """A change that makes these columns a contract's whole primary key."""
+
+    def change(d: dict[str, Any]) -> None:
+        for column in columns(d).values():
+            column.pop("primaryKey", None)
+            column.pop("primaryKeyPosition", None)
+        for place, name in enumerate(names, 1):
+            columns(d)[name].update(primaryKey=True, primaryKeyPosition=place, required=True)
+
+    return change
+
+
 Answer = bytes | int | httpx.Response
 
 

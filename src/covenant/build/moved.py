@@ -7,7 +7,8 @@ knows an update only where one was written as such: after a table was replaced, 
 does, they call all of its rows new. The two builds and the contract's key say it either way, so any
 two builds that are kept can be asked about, and a build's id is the place where a reader left off.
 
-What counts as changed is what the shrink guard counts (rows.py), so the list and the numbers agree.
+What counts as changed is what the shrink guard counts (rows.py), so the list and the numbers agree;
+a version in a history that a load ended is listed as changed too.
 """
 
 from collections.abc import Collection, Iterator

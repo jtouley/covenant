@@ -104,24 +104,24 @@ def furnish(shop: Shop) -> Shop:
         "int_graded": ([KEY, "answer VARCHAR", MARK], [("incremental", FROM_INPUTS)]),
         "int_order_history": (
             HISTORY,
-            [("source", "stg_orders"), ("history", {"from": "snapshots", "mayEnd": ANY}),
+            [("source", "stg_orders"), ("history", {"from": "snapshots", "mayEnd": MOST}),
              ("incremental", True)],
         ),
         "int_seen_history": (
-            [*HISTORY[:1], "valid_from TIMESTAMP*", "answer VARCHAR", *HISTORY[5:]],
+            ["shop VARCHAR*", KEY, "valid_from TIMESTAMP*", "answer VARCHAR", *HISTORY[5:]],
             [("source", "int_seen"),
-             ("history", {"from": "snapshots", "seen": "seen_at", "mayEnd": ANY}),
+             ("history", {"from": "snapshots", "seen": "seen_at", "per": ["shop"], "mayEnd": ANY}),
              ("incremental", True)],
         ),
     }  # fmt: skip
     for name, (columns, given) in models.items():
         shop.write(f"contracts/models/{name}.odcs.yaml", contract(name, columns, *given))
-    seen = ["order_id VARCHAR*", "seen_at TIMESTAMP*", "answer VARCHAR"]
+    seen = ["shop VARCHAR*", KEY, "seen_at TIMESTAMP*", "answer VARCHAR"]
     shop.write("contracts/models/int_seen.odcs.yaml", contract("int_seen", seen))
     shop.write(
         "transform/models/intermediate/int_seen.sql",
-        "select order_id, date_trunc('day', answered_at) as seen_at, max(answer) as answer "
-        "from {{ ref('stg_answers') }} group by all",
+        "select left(order_id, 1) as shop, order_id, date_trunc('day', answered_at) as seen_at, "
+        "max(answer) as answer from {{ ref('stg_answers') }} group by all",
     )
     shop.write("transform/models/intermediate/int_scored.sql", IN_SQL)
     shop.write("transform/models/intermediate/int_graded.py", IN_PYTHON)
@@ -130,6 +130,7 @@ def furnish(shop: Shop) -> Shop:
 
 
 ANY = {"limit": "not judged", "reason": "a test takes what it likes"}
+MOST = {"limit": "95%", "reason": "a test takes nearly what it likes"}
 
 
 def answers(*rows: tuple[str, str, str]) -> bytes:

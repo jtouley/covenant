@@ -3,137 +3,135 @@
 `History.sql` works every version out from every load. This works out the same rows from the loads
 that were not read yet and the versions that still hold: each of those stands at place 0, right
 before the first new load, as if it had been in the load before. A version that ended earlier only
-says that a key which comes now has been there. With no version held it is the same query as the one
-in full, so there is one text for both.
+says that a key which comes now has been there. Where nothing is held, all loads are new and it is
+the query in full, so there is one text for both.
 """
 
-from covenant.history import FROM, MADE, TO, History
-from covenant.incremental import LOADS, NEW_LOADS, PENDING, Incremental
-from covenant.sqltext import literal, quote
+from covenant.contracts import Column
+from covenant.history import FROM, TO, History
+from covenant.incremental import LOADS, PENDING, Incremental
+from covenant.sqltext import quote
 
 
 def history_sql(one: Incremental, history: History) -> list[str]:
-    """The model's SQL, below its first line."""
-    files = f"{one.name}{NEW_LOADS}" if one.from_files else None
-    rows, _, period = history.read(files)
-    names = [quote(c.name) for c in one.table.columns if c.name not in MADE]
-    scope = [*map(quote, history.per), *period]
-    keys = [quote(c.name) for c in history.key]
-    row = ", ".join([*keys, *scope])
-    by = f"partition by {', '.join(scope)} " if scope else ""
-    given = ", ".join([*("_period as __period" if n == "__period" else n for n in scope),
-                       "_load as __load"])  # fmt: skip
-    tracks = [quote(name) for name in history.tracks]
-    same = (
-        f"row({', '.join(tracks)}) is not distinct from lag(row({', '.join(tracks)})) over in_order"
-    )
-    changed = ", ".join(
-        f"case when {quote(n)} is distinct from lag({quote(n)}) over in_order then {literal(n)} end"
-        for n in history.tracks
-    )
-    twice = literal(f"{one.table.id}: {history.source.id} holds a key twice in one load")
-    until = " and ".join(["until.__n = src.__last + 1", *(f"until.{n} = src.{n}" for n in scope)])
-    lines = [
-        "with every_row as (",
-        rows,
-        "),",
-        f"every_load as (select {given} from {{{{ ref('{one.name}{LOADS}') }}}}),",
-        f"new_loads as (select {given} from {{{{ ref('{one.name}{PENDING}') }}}}),",
-        "-- Counted before the filter, so that a row the filter leaves out has ended.",
-        "loads as (",
-        f"  select *, row_number() over ({by}order by __load) as __n from new_loads",
-        "),",
-        "in_loads as (",
-        f"  select {', '.join([*names, *period])}, __n, __load,",
-        f"    null::{one.table.column(FROM).type} as __from, null::varchar as __began,",
-        "    null::varchar[] as __differed",
-        f"  from every_row join loads using ({', '.join([*scope, '__load'])}) where __kept",
-        *_held(one, names, history),
-        "),",
-        "compared as (",
-        "  select *,",
-        "    __n - lag(__n) over in_order as __since,",
-        f"    {same if tracks else 'true'} as __same,",
-        f"    list_filter([{changed}]::varchar[], lambda name: name is not null) as __changed",
-        "  from in_loads",
-        f"  window in_order as (partition by {row} order by __n)",
-        "),",
-        "versions as (",
-        "  select *, sum(__begins::integer) over in_order as __version",
-        "  from (",
-        f"    select *, case when __since = 0 then error({twice})",
-        "      else __since is distinct from 1 or not __same end as __begins",
-        "    from compared",
-        "  )",
-        f"  window in_order as (partition by {row} order by __n)",
-        "),",
-        "spans as (",
-        f"  select *, max(__n) over (partition by {row}, __version) as __last from versions",
-        "),",
-        "ended as (",
-        f"  select *, lead(__n) over (partition by {row} order by __n) as __following",
-        "  from spans where __begins",
-        ")",
-        "select",
-        ",\n".join(
-            f"  CAST({_value(c.name, scope, keys, one)} AS {c.type}) AS {quote(c.name)}"
-            for c in one.table.columns
-        ),
-        "from ended as src",
-        f"left join loads as until on {until}",
-        "-- A version that held before and still does is there already.",
-        "where src.__from is null or until.__load is not null",
-    ]
-    return lines
-
-
-def _held(one: Incremental, names: list[str], history: History) -> list[str]:
-    """The versions that hold, where one of the new loads may end them."""
-    there = "changed_columns" in [c.name for c in one.table.columns]
-    differed = "held.changed_columns" if there else "null::varchar[]"
+    """The model's SQL, below its first line: the versions that the new loads begin or end."""
     if one.from_files:
-        # The table does not say of which period a version is. The load it began with does.
-        period, whose = ", began.__period", "new.__period = began.__period"
-        join = f" join every_load as began on began.__load = held.{FROM}"
+        relation = f"{{{{ source('raw', '{history.raw_loads}') }}}}"
     else:
-        period, join = "", ""
-        whose = " and ".join(["true", *(f"new.{quote(n)} = held.{quote(n)}" for n in history.per)])
+        relation = _new_rows(one, history)
     return [
+        *history.loads(relation, history.own),
+        *_standing(one, history),
+        *history.versions("standing"),
+        "select",
+        ",\n".join(f"  {_value(c, one, history)} AS {quote(c.name)}" for c in one.table.columns),
+        "from ended as src",
+        f"left join {history.until('src.__last')}",
+        "-- A version that held before and still does is there already.",
+        "where src.__n > 0 or until.__load is not null",
+    ]
+
+
+def _new_rows(one: Incremental, history: History) -> str:
+    """The source's rows in the loads that were not read yet."""
+    per = [(one.table.column(name), name) for name in history.per]
+    same = [f"cast(sent.{quote(c.source_field)} as {c.type}) = given.{quote(n)}" for c, n in per]
+    same.append(f"sent.{quote(str(history.seen))} = given._load")
+    return (
+        f"(select sent.* from {{{{ ref('{one.source}') }}}} as sent where exists (\n"
+        f"    select 1 from {{{{ ref('{one.name}{PENDING}') }}}} as given "
+        f"where {' and '.join(same)}))"
+    )
+
+
+def _began(one: Incremental) -> str:
+    """The join that says of which period a version is: the load it began with does."""
+    if not one.from_files:
+        return ""
+    return f" join {{{{ ref('{one.name}{LOADS}') }}}} as began on began._load = held.{FROM}"
+
+
+def _standing(one: Incremental, history: History) -> list[str]:
+    """The rows of the new loads, with the versions that hold where such a load may end them."""
+    names = [f"held.{quote(c.name)}" for c in history.own]
+    names += ["began._period as __period"] if one.from_files else []
+    whose = " and ".join(
+        ["true", *(f"new.{n} = {'began._period' if one.from_files else f'held.{n}'}"
+                   for n in history.whose)]
+    )  # fmt: skip
+    differed = "changed_columns" in [c.name for c in one.table.columns]
+    return [
+        "standing as (",
+        "  select *, null::varchar as __began, null::varchar[] as __differed from held",
         "  {% if is_incremental() %}",
         "  union all by name",
-        f"  select {', '.join(f'held.{n}' for n in names)}{period}, 0 as __n,",
-        f"    held.{FROM} as __from, held.change as __began, {differed} as __differed",
-        f"  from {{{{ this }}}} as held{join}",
-        f"  where held.{TO} is null and exists (select 1 from new_loads as new where {whose})",
+        f"  select {', '.join(names)}, held.{FROM} as __load, 0 as __n,",
+        "    held.change as __began, "
+        f"{'held.changed_columns' if differed else 'null::varchar[]'} as __differed",
+        f"  from {{{{ this }}}} as held{_began(one)}",
+        f"  where held.{TO} is null and exists (select 1 from loads as new where {whose})",
         "  {% endif %}",
+        "),",
     ]
 
 
-def _value(name: str, scope: list[str], keys: list[str], one: Incremental) -> str:
-    before = " and ".join(["true", *(f"known.{n} = src.{n}" for n in scope)])
-    first = (
-        "src.__n = 1 and not exists (select 1 from (from every_load except from new_loads) "
-        f"as known where {before})"
+def _value(column: Column, one: Incremental, history: History) -> str:
+    """A version that held before keeps how it began. Of a new one the table says whether its key
+    was there, and the loads whether there was one before."""
+    if column.name == "changed_columns":
+        made = history.value(column)
+        return f"case when src.__n = 0 then src.__differed else {made} end"
+    if column.name != "change":
+        return history.value(column)
+    keys = [f"held.{quote(c.name)} = src.{quote(c.name)}" for c in history.key]
+    keys += ["began._period = src.__period"] if one.from_files else []
+    known = [
+        f"known.{'_period' if one.from_files else name} = src.{name}" for name in history.whose
+    ]
+    known.append("known._load < src.__load")
+    return (
+        f"CAST(case when src.__n = 0 then src.__began when src.__since > 1 then 'returned' "
+        "when src.__since = 1 then 'changed'\n"
+        "    {% if is_incremental() %}when exists (\n"
+        f"      select 1 from {{{{ this }}}} as held{_began(one)} where {' and '.join(keys)}\n"
+        "    ) then 'returned' {% endif %}when exists (\n"
+        f"      select 1 from {{{{ ref('{one.name}{LOADS}') }}}} as known "
+        f"where {' and '.join(known)}\n"
+        f"    ) then 'added' else 'first_load' end AS {column.type})"
     )
-    there = " and ".join(f"held.{k} = src.{k}" for k in keys)
-    join = ""
-    if one.from_files:
-        join = f" join every_load as began on began.__load = held.{FROM}"
-        there += " and began.__period = src.__period"
-    returned = (
-        f"{{% if is_incremental() %}}when exists (select 1 from {{{{ this }}}} as held{join} "
-        f"where {there}) then 'returned' {{% endif %}}"
+
+
+def ended_at_once(one: Incremental, history: History) -> str:
+    """How many loads ended more of the rows held before than the contract allows. `History.lost`
+    counts in the source, of which this table does not read all. Here its own versions say it, and
+    the loads beside it say of which period each is."""
+    limit = history.may_end
+    if limit.rows is None and limit.share is None:
+        return "select 0"
+    most = f"{limit.rows}" if limit.rows is not None else f"{limit.share} * __held"
+    loads = f"{quote(one.table.schema)}.{quote(f'{one.name}{LOADS}')}"
+    began = f" join {loads} as began on began._load = held.{FROM}" if one.from_files else ""
+    whose = "began._period as __period, " if one.from_files else ""
+    whose += "".join(f"held.{quote(name)}, " for name in history.per)
+    scope = "".join(f"{name}, " for name in history.whose)
+    by = f"partition by {scope[:-2]} " if scope else ""
+    return "\n".join(
+        [
+            "with moves as (",
+            f"  select {whose}held.{FROM} as __load, 1 as __more, 0 as __gone",
+            f"  from {{object}} as held{began}",
+            "  union all",
+            f"  select {whose}held.{TO}, -1, case when held.ending = 'removed' then 1 else 0 end",
+            f"  from {{object}} as held{began} where held.{TO} is not null",
+            "),",
+            "by_load as (",
+            f"  select {scope}__load, sum(__more) as __more, sum(__gone) as __gone",
+            "  from moves group by all",
+            ")",
+            "select count(*) from (",
+            f"  select __gone, sum(__more) over ({by}order by __load",
+            "    rows between unbounded preceding and 1 preceding) as __held",
+            "  from by_load",
+            f") where __gone > {most}",
+        ]
     )
-    made = {
-        FROM: "coalesce(src.__from, src.__load)",
-        TO: "until.__load",
-        "is_current": "until.__load is null",
-        "change": "case when src.__from is not null then src.__began when src.__since > 1 then "
-        f"'returned' when src.__since = 1 then 'changed' {returned}when {first} then "
-        "'first_load' else 'added' end",
-        "changed_columns": "case when src.__from is not null then src.__differed when "
-        "src.__since = 1 then src.__changed else [] end",
-        "ending": "case when until.__load is null then null when src.__following = "
-        "src.__last + 1 then 'changed' else 'removed' end",
-    }
-    return made.get(name, f"src.{quote(name)}")

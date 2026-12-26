@@ -5,7 +5,6 @@ import yaml
 from conftest import Shop, custom
 from incremental_shop import (
     FROM_INPUTS,
-    HISTORY,
     IN_PYTHON,
     IN_SQL,
     KEY,
@@ -128,9 +127,6 @@ def test_a_latest_row_that_takes_from_elsewhere_can_change_by_itself(furnished) 
     refused(furnished, "status is taken from another model")
 
 
-def test_a_history_holds_its_columns_in_the_types_of_its_source(furnished) -> None:
-    fields = [f.replace("DECIMAL(18, 2)", "DECIMAL(18, 4)") for f in HISTORY]
-    given = [("source", "stg_orders"), ("history", {"from": "snapshots"}), ("incremental", True)]
-    name = "int_order_history"
-    furnished.write(f"contracts/models/{name}.odcs.yaml", contract(name, fields, *given))
-    refused(furnished, r"amount is DECIMAL\(18,4\) here and DECIMAL\(18,2\) in orders")
+def test_a_name_that_covenant_gives_is_nobody_elses(furnished) -> None:
+    furnished.write(f"{INT}/int_scored__changes.sql", "select 1 as one")
+    refused(furnished, "int_scored__changes: covenant gives that name")

@@ -668,6 +668,35 @@ def test_only_what_both_builds_expected_to_change_is_left_out(
         assert tables[BARS]["past"] == {"gone": 0, "changed": changed, "pooled": False}
 
 
+@pytest.mark.parametrize(
+    ("column", "before", "after", "counts"),
+    [
+        ("valid_to", None, "2026-01-08", (0, 0, 1)),
+        ("valid_to", "2026-01-08", "2026-01-09", (0, 1, 0)),
+        ("valid_to", "2026-01-08", None, (0, 1, 0)),
+        ("ending", "removed", "changed", (0, 1, 0)),
+        ("close", 10.0, 11.0, (0, 1, 0)),
+        ("symbol", "SYNA", "SYNB", (1, 0, 0)),
+    ],
+)
+def test_a_version_that_only_ended_is_not_a_changed_one(
+    shop: Shop, tmp_path: Path, column: str, before: Any, after: Any, counts: tuple[int, ...]
+) -> None:
+    table = bars_table(shop)
+    given = {"property": "history", "value": {"from": "snapshots", "seen": "day"}}
+    table.doc.setdefault("customProperties", []).append(given)
+    old, new = (_bars(tmp_path / name, {0: 10.0}) for name in ("old", "new"))
+    for path, value in ((old, before), (new, after)):
+        with duckdb.connect(str(path)) as con:
+            con.execute(f"ALTER TABLE {BARS} ADD valid_to DATE")
+            con.execute(f"ALTER TABLE {BARS} ADD ending VARCHAR")
+            con.execute(f"UPDATE {BARS} SET {column} = ?", [value])
+    changes = _changes(1, 1)
+    rows.add(changes, old, new, {BARS: table})
+    past = changes["tables"][BARS]["past"]
+    assert (past["gone"], past["changed"], past["ended"]) == counts
+
+
 def test_a_row_whose_key_has_an_empty_column_is_matched(shop: Shop, tmp_path: Path) -> None:
     before: dict[int, float | None] = {day: 10.0 for day in range(20)}
     old = _bars(tmp_path / "old.db", before)

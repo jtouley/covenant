@@ -14,7 +14,7 @@ from importlib import metadata
 from pathlib import Path
 
 from covenant.contracts import Tables
-from covenant.incremental import PENDING, Incremental, every
+from covenant.incremental import BESIDE, PENDING, Incremental, every
 from covenant.layers import REF, uncommented_file
 from covenant.project import Project
 
@@ -56,8 +56,13 @@ def problems(project: Project, tables: Tables) -> list[str]:
     }
     seeds = {path.stem for path in (project.dbt_dir / "seeds").rglob("*.csv")}
     known = {t.model_name for t in tables.values()} | by_hand.keys() | seeds
+    taken = by_hand.keys() | {name for t in tables.values() for name in (t.id, t.model_name)}
     found = []
     for one in found_tables:
+        found += [
+            f"{name}: covenant gives that name to a table beside {one.name}; rename yours"
+            for name in sorted(taken & {f"{one.name}{part}" for part in BESIDE})
+        ]
         if one.source not in known:
             found.append(
                 f"{one.table.relative_path}, {one.table.id}: incremental: no model is named "

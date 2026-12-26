@@ -32,14 +32,14 @@ from dataclasses import dataclass
 
 from covenant.build import moved
 from covenant.build.rows import LOOSE
-from covenant.contracts import ContractError, Table, Tables
-from covenant.history import FROM, MADE, TO, History, fetched_at, history_of, source_of
+from covenant.contracts import ContractError, Table, Tables, model_named
+from covenant.history import FROM, NEW_LOADS, TO, History, fetched_at, history_of
 from covenant.sqltext import quote
 
 PENDING, CHANGES, LOADS = "__pending", "__changes", "__loads"
 # What only the build that carries rows holds: the rows it took out, and the loads read before.
 BEFORE, KNOWN = "__before", "__known"
-NEW_LOADS = "__new_loads"  # among the raw sources: the rows of the loads a history has yet to read
+BESIDE = (PENDING, CHANGES, LOADS, BEFORE, KNOWN, NEW_LOADS)
 # In a build's folder: the loads that each carried history was made from, for the dbt plugin.
 KNOWN_LOADS = "known_loads.json"
 
@@ -152,7 +152,7 @@ def _of_latest(table: Table, tables: Tables, given: object) -> Incremental:
             f"incremental: {', '.join(taken)} is taken from another model than the source, so a "
             "row could change while its source stays; join it in a model that reads this one"
         )
-    source = source_of(table, tables)
+    source = model_named(tables, table.source)
     pairs = []
     for theirs in table.custom("latest")["key"]:
         same = [c.name for c in table.columns if c.source_field == theirs and _as_is(c.customs)]
@@ -168,8 +168,6 @@ def _of_history(table: Table, tables: Tables, given: object) -> Incremental:
         raise ContractError("with history, incremental is true: its loads say what is new")
     history = history_of(table, tables)
     assert history is not None  # noqa: S101 - the caller looked
-    pairs = [(c.source_field, c.name) for c in table.columns if c.name not in MADE]
-    _check_same_types(table, history.source, pairs, "version that is carried")
     key = tuple((c.name, c.name) for c in table.key)
     return Incremental(table, "history", history.source.model_name, key, history=history)
 
@@ -317,8 +315,8 @@ def _loads(one: Incremental, history: History) -> str:
         given = ["_period", f"{fetched_at('_snapshot_id')} as _load"]
     else:
         relation = f"ref('{one.source}')"
-        per = [(one.table.column(name).source_field, name) for name in history.per]
-        given = [f"{quote(theirs)} as {quote(own)}" for theirs, own in per]
+        per = [one.table.column(name) for name in history.per]
+        given = [f"cast({quote(c.source_field)} as {c.type}) as {quote(c.name)}" for c in per]
         given.append(f"{quote(str(history.seen))} as _load")
     lines = [
         f"-- The loads that {one.name} is made from.",
