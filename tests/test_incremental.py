@@ -12,13 +12,14 @@ from pathlib import Path
 import duckdb
 import pytest
 from builds import HEADER, KEPT, SERVED, ask, land, pushed, row, served
-from conftest import Shop, custom
+from conftest import Api, Shop, custom
 from incremental_shop import ANSWERS, IN_PYTHON, IN_SQL, answers, furnish
 
 from covenant.build import run
 from covenant.build.carry import describe
 from covenant.build.run import BuildFailed
 from covenant.lake import ingest, remote, store
+from covenant.lake.huggingface import HuggingFace
 from covenant.lake.landing import landings
 from covenant.lake.sources import context, load_catalog
 
@@ -417,3 +418,29 @@ def test_a_table_that_never_leaves_its_machine_is_not_carried(silver) -> None:
     pushed(silver)
     kept = silver.project.lake() / "builds" / str(served(silver)) / "incremental"
     assert "intermediate.int_scored.parquet" not in {p.name for p in kept.iterdir()}
+
+
+@pytest.mark.parametrize("name", ["int_scored", "int_order_history"])
+def test_no_export_writes_what_stands_beside_a_table_that_is_not_copied(silver, name) -> None:
+    """The rows to be worked out, the rows that changed and the loads hold the same people."""
+    silver.edit(
+        f"contracts/models/{name}.odcs.yaml", lambda d: custom(d, "keepNoCopy", "names of people")
+    )
+    patterns = {"path": "own/{table}.parquet", "tables": ["intermediate.*", "raw.*"], "with": "run"}
+    sets = {"shop-kept": {"served": True, "exports": [patterns]}}
+    held = {"store": "huggingface", "owner": "owner", "datasets": sets}
+    silver.edit("covenant.yaml", lambda c: c.update(remote=held))
+    run.build(silver.project)
+    land(silver, HEADER + row("B1"), "2026-02")
+    run.build(silver.project)
+    api = Api()
+    lake = silver.project.lake()
+    remote._moved(silver.project, lake, HuggingFace(api), "push", "shop-kept", KEPT)
+    sent = {file.removeprefix("own/") for file in api.repos[KEPT] if file.startswith("own/")}
+    assert {file for file in sent if file.startswith((f"{name}.", f"{name}__"))} == set()
+    assert "int_orders.parquet" in sent
+    with duckdb.connect(str(lake / "builds" / str(served(silver)) / "warehouse.duckdb")) as con:
+        made = {
+            t for (t,) in con.sql("select table_name from information_schema.tables").fetchall()
+        }
+    assert {f"{name}__pending", f"{name}__changes"} <= made

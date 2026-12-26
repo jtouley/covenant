@@ -83,7 +83,7 @@ What coffee-data-tracker needed to give up its own copies of builds, releases an
 - **`<table>__changes`** has the rows that a build added, changed or removed, as a change feed. Each model beside such a table
   has the test of its key.
 - With `served: true` a push also keeps these tables of the build in use, so a job that starts empty goes on from them. A contract
-  with `keepNoCopy` keeps one out.
+  with `keepNoCopy` keeps one out, and what stands beside it (`__changes`, `__pending`, its loads) out of every export too.
 
 **Contracts** ([docs](docs/contracts.md))
 

@@ -288,9 +288,10 @@ def kept_tables(tables: Tables) -> list[str]:
 
 
 def never_copied(tables: Tables) -> list[str]:
-    """Those of them that a contract keeps on the machine that built them."""
+    """The incremental tables that a contract keeps on the machine that built them, each with what
+    stands beside it: the rows to be worked out and those of a build before are its rows too."""
     held = [one for one in every(tables) if one.table.custom("keepNoCopy") is not None]
-    return [name for one in held for name in one.kept]
+    return [name for one in held for name in one.everywhere]
 
 
 def judged(

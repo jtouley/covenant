@@ -103,6 +103,11 @@ class Incremental:
         raw = [f"raw.{self.name}{NEW_LOADS}"] if self.from_files else []
         return [*map(self.beside, (PENDING, BEFORE, KNOWN)), *raw]
 
+    @property
+    def everywhere(self) -> list[str]:
+        """The table and each relation beside it, all of which may hold its rows or their input."""
+        return [*map(self.beside, ("", CHANGES, LOADS)), *self.hidden]
+
 
 def incremental_of(table: Table, tables: Tables) -> Incremental | None:
     """What the contract's `incremental` asks for, once it can be carried out."""
