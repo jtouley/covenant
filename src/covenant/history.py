@@ -50,6 +50,8 @@ SHAPE = (
 )
 ELSEWHERE = ("grain", "latest", "asofJoin", "derivedOutput")
 ENDS = (TO, "is_current", "ending")  # what a later load fills in on a version that it ends
+# After the name of a history that goes on from the build in use: the loads it has yet to read.
+NEW_LOADS = "__new_loads"
 HELPER = "__"  # how each column that the SQL below makes for itself begins
 USUAL = Allowance("the usual limit", share=0.5)
 
@@ -179,24 +181,43 @@ class History:
             raise ContractError(f"{FROM} and {TO} are each a {kind}, as the date of a load is")
 
     @property
-    def _whose(self) -> list[str]:
+    def whose(self) -> list[str]:
         """What says whose load a row came with, as SQL."""
         return [*map(quote, self.per), *([f"{HELPER}period"] if self.source.reads_text else [])]
 
     @property
-    def _row(self) -> str:
+    def row(self) -> str:
         """What names a row in its load."""
-        return ", ".join([*(quote(c.name) for c in self.key), *self._whose[len(self.per) :]])
+        return ", ".join([*(quote(c.name) for c in self.key), *self.whose[len(self.per) :]])
 
-    def _until(self, last: str) -> str:
+    def until(self, last: str) -> str:
         """The join of each version to the load after its `last`."""
-        same = "".join(f" and until.{name} = src.{name}" for name in self._whose)
+        same = "".join(f" and until.{name} = src.{name}" for name in self.whose)
         return f"loads as until\n  on until.__n = {last} + 1{same}"
+
+    @property
+    def raw_loads(self) -> str:
+        """The raw table with the loads it reads: all, or those that it has yet to read."""
+        if self.table.custom("incremental") is not None:
+            return f"{self.table.model_name}{NEW_LOADS}"
+        return f"{self.source.id}{EVERY_LOAD}"
 
     def sql(self) -> list[str]:
         """The model's SQL, below its first line."""
         raw, name = self.source.reads_text, self.source.model_name
-        relation = f"source('raw', '{self.source.id}{EVERY_LOAD}')" if raw else f"ref('{name}')"
+        relation = f"source('raw', '{self.raw_loads}')" if raw else f"ref('{name}')"
+        return [
+            *self.loads(f"{{{{ {relation} }}}}", self.own),
+            *self.versions("held"),
+            "select",
+            ",\n".join(self.named(self.value(c), c) for c in self.table.columns),
+            "from ended as src",
+            f"left join {self.until('src.__last')}",
+        ]
+
+    def versions(self, held: str) -> list[str]:
+        """The middle of a query: from the rows that are `held` in each load, by its number, the
+        first of each version (`ended`) with the number of its last load and of the row after."""
         tracks = ", ".join(quote(name) for name in self.tracked)
         same = f"row({tracks}) is not distinct from lag(row({tracks})) over in_order"
         if not self.tracked:
@@ -207,7 +228,6 @@ class History:
             for n in self.tracked
         )
         return [
-            *self._loads(f"{{{{ {relation} }}}}", self.own),
             "compared as (",
             "  select",
             "    *,",
@@ -215,8 +235,8 @@ class History:
             f"    {same} as __same,",
             f"    list_filter(cast([{names}] as varchar[]), lambda name: name is not null) "
             "as __changed",
-            "  from held",
-            f"  window in_order as (partition by {self._row} order by __n)",
+            f"  from {held}",
+            f"  window in_order as (partition by {self.row} order by __n)",
             "),",
             "versions as (",
             "  select *, sum(cast(__begins as integer)) over in_order as __version",
@@ -226,23 +246,19 @@ class History:
             "      end as __begins",
             "    from compared",
             "  )",
-            f"  window in_order as (partition by {self._row} order by __n)",
+            f"  window in_order as (partition by {self.row} order by __n)",
             "),",
             "spans as (",
-            f"  select *, max(__n) over (partition by {self._row}, __version) as __last",
+            f"  select *, max(__n) over (partition by {self.row}, __version) as __last",
             "  from versions",
             "),",
             "ended as (",
-            f"  select *, lead(__n) over (partition by {self._row} order by __n) as __following",
+            f"  select *, lead(__n) over (partition by {self.row} order by __n) as __following",
             "  from spans where __begins",
             ")",
-            "select",
-            ",\n".join(f"  {self._value(c)}" for c in self.table.columns),
-            "from ended as src",
-            f"left join {self._until('src.__last')}",
         ]
 
-    def _loads(self, relation: str, columns: list[Column]) -> list[str]:
+    def loads(self, relation: str, columns: list[Column]) -> list[str]:
         """The start of a query: the source's rows in every load with these columns, which rows
         are held, and the loads themselves, numbered for each whose they are."""
         kept = self.table.custom("filter") or "true"
@@ -256,12 +272,12 @@ class History:
             relation = f"(select {', '.join(typed_)}, {about} from {relation})"
             # A load's version begins with the moment it was fetched, to the microsecond.
             named = "src._snapshot_id"
-            seen = f"strptime(left({named}, 20), '%Y%m%d%H%M%S%f')"
+            seen = fetched_at(named)
             taken.append("src._period AS __period")
         taken += [f"{seen} AS __load", f"{named} AS __name", f"coalesce({kept}, false) AS __kept"]
-        whose = "".join(f"{name}, " for name in self._whose)
+        whose = "".join(f"{name}, " for name in self.whose)
         by = f"partition by {whose[:-2]} " if whose else ""
-        joined = [*self._whose, "__load"]
+        joined = [*self.whose, "__load"]
         same = " and ".join(f"every_row.{name} = loads.{name}" for name in joined)
         return [
             "with every_row as (",
@@ -292,8 +308,12 @@ class History:
             f"        when __since = 0 then error({twice} || __name)"
         )
 
-    def _value(self, column: Column) -> str:
-        """A column of the model, under its name."""
+    def named(self, value: str, column: Column) -> str:
+        """A value under the name of its column, which it may have already."""
+        name = quote(column.name)
+        return f"  {value}" if value == f"src.{name}" else f"  {value} AS {name}"
+
+    def value(self, column: Column) -> str:
         made: Mapping[str, str] = {
             FROM: "src.__load",
             TO: "until.__load",
@@ -306,7 +326,7 @@ class History:
         }
         if column.name not in made:
             return f"src.{quote(column.name)}"
-        return f"CAST({made[column.name]} AS {column.type}) AS {quote(column.name)}"
+        return f"CAST({made[column.name]} AS {column.type})"
 
     def lost(self) -> tuple[str, dict[str, str]]:
         """How many loads ended more of the rows held before than the contract allows, each load
@@ -319,23 +339,28 @@ class History:
         model = f"{{{self.source.id}}}"
         relation, reads = model, {model: self.source.model_name}
         if self.source.reads_text:
-            relation, reads = raw_relation(self.source, every_load=True), {}
-        whose = "".join(f", src.{name}" for name in self._whose)
+            relation, reads = raw_relation(self.source, self.raw_loads), {}
+        whose = "".join(f", src.{name}" for name in self.whose)
         lines = [
-            *self._loads(relation, self.key),
+            *self.loads(relation, self.key),
             "following as (",
-            f"  select *, lead(__n) over (partition by {self._row} order by __n) as __next",
+            f"  select *, lead(__n) over (partition by {self.row} order by __n) as __next",
             "  from held",
             ")",
             "select count(*) from (",
             "  select count(*) as __held,",
             "    count(*) filter (where __next is distinct from src.__n + 1) as __gone",
             "  from following as src",
-            f"  join {self._until('src.__n')}",
+            f"  join {self.until('src.__n')}",
             f"  group by src.__n{whose}",
             f") where __gone > {most}",
         ]
         return "\n".join(lines), reads
+
+
+def fetched_at(version: str) -> str:
+    """The moment a load was fetched, which the name of its version begins with."""
+    return f"strptime(left({version}, 20), '%Y%m%d%H%M%S%f')"
 
 
 def _names(given: Any) -> bool:
@@ -349,15 +374,20 @@ def history_of(table: Table, tables: Tables) -> History | None:
 
 
 def every_load(tables: Tables) -> set[str]:
-    """The raw tables of which a history reads every load, and not only each period's newest."""
+    """The raw tables of which a history reads every load each time, and not only each period's
+    newest. One that is incremental has a raw table of its own (incremental.py)."""
+    return {h.source.id for h in _of_files(tables) if h.table.custom("incremental") is None}
+
+
+def _of_files(tables: Tables) -> list[History]:
     found = (history_of(table, tables) for table in tables.values() if not table.is_raw)
-    return {history.source.id for history in found if history and history.source.reads_text}
+    return [history for history in found if history and history.source.reads_text]
 
 
 def loads_read(tables: Tables, lake: Path) -> dict[str, list[Load]]:
     """What a build of the lake as it is now reads of each source: the newest file of each period,
     and every accepted one, oldest first, where a history is worked out from them."""
-    every = {str(tables[name].custom("catalogSource")) for name in every_load(tables)}
+    every = {str(history.source.custom("catalogSource")) for history in _of_files(tables)}
     return {
         source: list(manifests(lake, source))
         if source in every

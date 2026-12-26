@@ -63,7 +63,7 @@ OWN_ENV = frozenset(
     f"COVENANT_{name}"
     for name in (
         *("PROJECT", "CONFIG", "LAKE", "MEMORY_LIMIT", "WAREHOUSE", "BUILD_PIN", "BUILD_ID"),
-        "STAGED",
+        *("STAGED", "CARRIED"),
     )
 )
 # dbt's record of every file a run parsed, packed with msgpack.
@@ -100,9 +100,13 @@ def canonical(doc: Any) -> bytes:
     return json.dumps(doc, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode()
 
 
+def hash_of(doc: Any) -> str:
+    return hashlib.sha256(canonical(doc)).hexdigest()
+
+
 def build_id_of(pinned: Mapping[str, Any]) -> str:
     """The same pinned inputs always give the same id."""
-    return "build-" + hashlib.sha256(canonical(pinned)).hexdigest()
+    return "build-" + hash_of(pinned)
 
 
 # ------------------------------------------------------------- the pinned part
@@ -243,15 +247,19 @@ def _named_commit(variable: str) -> str | None:
     return given or None
 
 
-def package_hash(module: str) -> str:
-    """The hash of the installed package a module belongs to, whatever git says."""
+def package_at(module: str) -> Path:
+    """The folder of the installed package a module belongs to, or the file it is alone in."""
     found = import_module(module.partition(".")[0])
     if found.__file__ is None:
         raise BuildManifestError(f"{module} is in no package that can be hashed")
     path = Path(found.__file__).resolve()
-    if path.name != "__init__.py":
-        return sha256_file(path)
-    return hashlib.sha256(canonical(tree_files(path.parent))).hexdigest()
+    return path.parent if path.name == "__init__.py" else path
+
+
+def package_hash(module: str) -> str:
+    """The hash of that package, whatever git says."""
+    path = package_at(module)
+    return hash_of(tree_files(path)) if path.is_dir() else sha256_file(path)
 
 
 def code_state(
@@ -448,7 +456,7 @@ def _rows_hash(
     return int(rows), hashlib.sha256(content).hexdigest()
 
 
-def _table_digest(
+def table_digest(
     con: Any, schema: str, table: str, expected: Collection[str] = ()
 ) -> dict[str, Any]:
     """One table's row count, its columns, and the hash of its rows. Of a table with columns that
@@ -516,7 +524,7 @@ def digests(
             "ORDER BY ALL"
         ).fetchall()
         return {
-            f"{schema}.{name}": _table_digest(
+            f"{schema}.{name}": table_digest(
                 con, schema, name, (expected or {}).get(f"{schema}.{name}", ())
             )
             for schema, name, is_view in held

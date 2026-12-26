@@ -1,5 +1,6 @@
 """The `sql` gate: each kind of finding seen, and what is close to it let be."""
 
+import copy
 import datetime as dt
 import re
 from pathlib import Path
@@ -15,7 +16,7 @@ from covenant.lint import FIXES
 from covenant.lint import sql as gate
 from covenant.project import SqlRules
 from covenant.sqllayout import laid_out
-from covenant.sqlread import Reader, parsed
+from covenant.sqlread import Reader, Word, _Item, _State, parsed
 from covenant.sqlrules import Judge
 from covenant.sqltree import depth
 
@@ -299,6 +300,7 @@ COMMITTED = [
     "select sum(b) filter (where a) as x, sum(case when a then 1 when b then 2 end) as y from STG",
     "select max(case when a then b else 0 end) as x, sum(case when a then b else c end) from t",
     "select cast(a as date) as x from STG",
+    "select case when a is null or b then try_cast(a as date) else error('no day') end as x from t",
     "select a, sum(b) as b from STG group by a",
     "select a from STG union all by name select a from t",
     "select distinct a from STG",
@@ -557,6 +559,35 @@ def test_names_keep_their_case_and_a_text_its_blanks() -> None:
         "    struct_pack(Name := 1), sum(x) filter (where y is not null) -- WHY\n"
         "from {{ ref('X_Y') }} as src\n"
     )
+
+
+def test_a_branch_that_neither_reading_reaches_is_laid_out_too(shop) -> None:
+    """sqlfluff then turns the condition round in a copy of all that the template was given."""
+    write(
+        shop,
+        int_a="{% set most = var('most') %}\nselect a\nfrom {{ ref('stg_orders') }}\n"
+        "{% for each in most.items() %}{% if each and false %}\nWHERE a = {{ each }}\n{% endif %}"
+        "{% endfor %}\n",
+    )
+    assert "CP01" in {code for _, code, _, _ in gate._lint(shop.root, "intermediate/int_a.sql")}
+
+
+def test_a_word_is_itself_in_a_copy() -> None:
+    state = _State()
+    for word in (Word("most", state), _Item("most", state)):
+        assert copy.copy(word) is word
+        assert copy.deepcopy([word])[0].state is state
+
+
+def test_a_file_that_sqlfluff_breaks_on_is_named_and_the_others_are_judged(shop, monkeypatch):
+    def breaks(*_: object, **__: object) -> None:
+        raise TypeError("not this one")
+
+    write(shop, int_a="select a from {{ ref('stg_orders') }}")
+    _, linter = gate._linter(shop.root)
+    monkeypatch.setattr(linter, "lint_string", breaks)
+    found = gate._lint(shop.root, "intermediate/int_a.sql")
+    assert found == [("int_a", "TMP", 1, "TypeError: not this one")]
 
 
 def test_a_template_is_read_without_dbt(shop) -> None:

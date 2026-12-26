@@ -114,7 +114,54 @@ Its primary key is the key of a row and `valid_from`. covenant fills these colum
 It is worked out from the dated files in every build, so a rebuild loses nothing and gives the same rows. `covenant diff --rows`
 is the other half: what differs between two builds, a change in your own SQL included.
 
-Four things a contract can say beyond that, each with its reason in writing:
+### Rows that stay while their input does
+
+`incremental` has a table keep the rows of the build in use whose input did not change ([what that
+promises](builds.md#rows-that-are-not-worked-out-again)). For a model you write, first write one that holds everything a row is
+made from, one row for each key, such as an order with the newest answer to it. Then name it:
+
+```yaml
+customProperties:
+- {property: layer, value: intermediate}
+- {property: incremental, value: {from: int_inputs, fingerprint: input_hash}}
+```
+
+`fingerprint` names a `VARCHAR`, `required` column of the table, which holds the hash of the input. `key` names the columns that
+the two share, if that is not the table's primary key: one row of input may give several rows. covenant writes the model
+`int_scored__pending`, the rows of `int_inputs` that have to be worked out, with that column added. Read it, and give the key and the
+fingerprint back as they are:
+
+```sql
+select order_id, slow(answer) as score, input_hash
+from {{ ref('int_scored__pending') }}
+```
+
+```python
+def model(dbt, session):
+    rows = dbt.ref("int_scored__pending").project("order_id, answer, input_hash").fetchall()
+    made = [{"order_id": o, "score": slow(a), "input_hash": h} for o, a, h in rows]
+    return pyarrow.Table.from_pylist(made, SCHEMA)  # there may be no row, so give the types
+```
+
+- **Write it as if it ran in full.** No `is_incremental()`, no filter, no `config(materialized=...)`: covenant does that part.
+- **A row may depend on its own input row and nothing else.** `covenant generate` refuses a model that reads another
+  relation, `this`, a clock, `random()` or a file, or that imports a module no build hashes; name your own under
+  `build.packages`. A window or a sum over several keys belongs in the model before or after. What a text does not show,
+  `covenant build --rebuild` finds.
+- **Leave out what decides nothing.** A row whose input has another value in any column is worked out again. So a model with
+  `_snapshot_id`, which names the file, has every row of a file that is sent again worked out.
+- **An input that gives no row is tried again in each build**, since nothing says that it was looked at. Give it a row that says so.
+
+Two kinds of table that covenant writes can have it too:
+
+- **`latest`**: `incremental: {fingerprint: <column>}`. A key is looked up again when any of its source's rows is another.
+- **`history`**: `incremental: true`. Only loads that were not read yet are read, and they end or begin versions. The
+  checks of its loads judge those too, as the others were judged in the build that read them. If a load that it was
+  made from is gone, set aside or changed, or one came that is older than the newest of its kind, it is worked out in full.
+
+### What a contract says with a reason
+
+Four things, each with its reason in writing:
 
 - **A key part that may be empty**: `keyMayBeEmpty: <reason>` on its column. Two rows that agree on the rest and both lack it are
   one key twice, and no other part may be empty. A model without a contract asks for the same in its YAML:
@@ -125,6 +172,8 @@ Four things a contract can say beyond that, each with its reason in writing:
 - **A table that is a copy** other code writes of a model: `exportOf: <model>`. `covenant check` holds it to that model's columns and
   types. A column only the copy has says `notInModel: <reason>`. A second model of the same table name says `dbtModel: <name>`, and
   `exclude_tables` takes `<contract id>.<table>` where a name alone fits two.
+- **Two projects that share a folder of contracts**: name the file under `contracts:`, without a `*`, and the others there are not
+  this project's. Where a pattern has a `*`, `covenant check` names each contract of its folder that no pattern takes in.
 - **A rule another tool runs** (`type: custom`, `engine: dbt` or `pytest`): `covenant check` fails if what its `implementation`
   names is not there. That is a file, pytest's `file::test` or `file::Class::test`, or a dbt test in a YAML file as
   `{file, model, columns, test}`, of which `columns` and `test` may be left out.

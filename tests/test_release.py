@@ -180,6 +180,18 @@ def test_every_test_the_project_declares_must_have_a_result(tmp_path: Path) -> N
     assert "could not run (stg_a_has_rows)" in verdict.reason()
 
 
+def test_an_ephemeral_model_has_no_result_and_is_missed_only_where_a_contract_promises_it(
+    tmp_path: Path,
+) -> None:
+    folder = target(tmp_path, GOOD, declared=("model.shop.passing",))
+    document = json.loads((folder / "manifest.json").read_text())
+    document["nodes"]["model.shop.passing"]["config"] = {"materialized": "ephemeral"}
+    (folder / "manifest.json").write_text(json.dumps(document))
+    assert judge(folder, EXPECTED, BUILD).passed
+    verdict = judge(folder, EXPECTED, BUILD, models=["passing"])
+    assert [i["node"] for i in verdict.model_errors] == ["passing"]
+
+
 def test_a_contract_rule_with_no_test_in_the_project_holds(tmp_path: Path) -> None:
     """A renamed or dropped test: dbt is content, the contracts are not."""
     expected = {**EXPECTED, "odcs__a__renamed_away": "error"}

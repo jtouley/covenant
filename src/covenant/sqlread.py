@@ -35,7 +35,7 @@ REF, SOURCE, VAR, MACRO = "ref__", "source__", "var__", "macro__"
 _MARK = re.compile(rb"/\*@(\d+):(\d+)\*/")
 _MARK_TEXT = re.compile(r"/\*@\d+:\d+\*/")
 _NO_WORD = re.compile(r"\W+")
-_MACRO_ALONE = re.compile(rf"{MACRO}\w+\(.*\)", re.DOTALL)
+_MACRO_ALONE = re.compile(rf"(?:select \* from )?{MACRO}\w+\(.*\)", re.DOTALL)
 _PARSE = (
     "select json_serialize_sql(?::varchar, skip_default := true, skip_empty := true, "
     "skip_null := true)"
@@ -112,6 +112,10 @@ def _without_marks(tree: Any) -> Any:
     return unmarked(tree) if isinstance(tree, str) else tree
 
 
+def _alone(sql: str) -> re.Match[str] | None:
+    return _MACRO_ALONE.fullmatch(unmarked(uncommented(sql)).strip())
+
+
 class _Returned(Exception):
     def __init__(self, value: Any) -> None:
         super().__init__()
@@ -120,6 +124,7 @@ class _Returned(Exception):
 
 class _State:
     on = True
+    alone = False  # a model that is one call of a macro, written as SQL that can be laid out
 
 
 class Word(str):
@@ -132,6 +137,13 @@ class Word(str):
         word = super().__new__(cls, name)
         word.state = state
         return word
+
+    def __copy__(self) -> "Word":
+        return self
+
+    def __deepcopy__(self, memo: object) -> "Word":
+        """The same one: sqlfluff copies what a template is given, and both readings share `on`."""
+        return self
 
     def _more(self, part: object) -> "Word":
         return Word(_NO_WORD.sub("_", f"{self}_{part}").strip("_"), self.state)
@@ -388,13 +400,22 @@ class Reader:
             if kind == "pieces":
                 return given
             text = Word(_call(MACRO + name, args, named), self.state)
+            if self.state.alone:
+                return f"select {text}"
             return f"select * from {text}" if kind == "query" else text
 
         return call
 
+    def rendered(self, text: str) -> str:
+        """A template as sqlfluff reads it: SQL, also where all of it is one call of a macro."""
+        self.state.alone = False
+        sql = self.env.from_string(text).render()
+        self.state.alone = bool(_alone(sql))
+        return self.env.from_string(text).render() if self.state.alone else sql
+
     def _tree(self, name: str, sql: str) -> Rendered | str:
         tree = parsed(sql)
-        if "error" in tree and _MACRO_ALONE.fullmatch(unmarked(uncommented(sql)).strip()):
+        if "error" in tree and _alone(sql):
             sql = f"select * from {sql}"
             tree = parsed(sql)
         if "error" in tree:

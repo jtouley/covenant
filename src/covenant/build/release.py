@@ -258,6 +258,17 @@ def _asked(verdict: Verdict, rows: Collection[Any], nodes: Mapping[str, Any], na
     verdict.asked = {name: ended.get(name, "never ran") for name in names}
 
 
+def _written_in(nodes: Mapping[str, Any], contracted: Contracted) -> set[str]:
+    """The ephemeral models, whose SQL dbt writes into what reads them: no run has a result for
+    one. A contract promises a table, so its model can't be one of them."""
+    return {
+        uid
+        for uid, node in nodes.items()
+        if (node.get("config") or {}).get("materialized") == "ephemeral"
+        and not contracted(uid, node)
+    }
+
+
 def _unreached(
     verdict: Verdict,
     nodes: Mapping[str, Any],
@@ -438,7 +449,7 @@ def judge(
     for row in rows:
         _sort_result(verdict, row, nodes.get(str(row.get("unique_id", ""))) or {}, failed)
 
-    seen = {str(row.get("unique_id", "")) for row in rows} | idle
+    seen = {str(row.get("unique_id", "")) for row in rows} | idle | _written_in(nodes, contracted)
     _unreached(verdict, nodes, seen, left_out, contracted)
     _undeclared(verdict, manifest, models, expected)
     verdict.incomplete += _changed(nodes, models, expected) + _replaced(manifest)

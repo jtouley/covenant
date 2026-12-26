@@ -54,7 +54,8 @@ def _linter(root: Path, rules: tuple[str, ...] = ()) -> tuple[Project, Any]:
 
     class Templater(JinjaTemplater):
         def construct_render_func(self, fname: Any = None, config: Any = None) -> Any:
-            return reader.env, {}, lambda text: reader.env.from_string(text).render()
+            # A function, which a copy holds as it is; a method is copied with the whole reader.
+            return reader.env, {}, lambda text: reader.rendered(text)
 
         def process(
             self, *, in_str: str, fname: str, config: Any = None, formatter: Any = None
@@ -77,10 +78,13 @@ def _linter(root: Path, rules: tuple[str, ...] = ()) -> tuple[Project, Any]:
 
 
 def _lint(root: Path, name: str) -> list[Fault]:
-    """The faults of one file."""
+    """The faults of one file. One that sqlfluff breaks on is unread, and the rest are judged."""
     project, linter = _linter(root)
     path = project.models_dir / name
-    found = linter.lint_string(path.read_text(encoding="utf-8"), fname=path.name)
+    try:
+        found = linter.lint_string(path.read_text(encoding="utf-8"), fname=path.name)
+    except Exception as exc:  # noqa: BLE001 - whatever sqlfluff raises
+        return [(path.stem, "TMP", 1, f"{type(exc).__name__}: {exc}")]
     return [
         (path.stem, fault.rule_code(), fault.line_no, fault.desc())
         for fault in found.get_violations()

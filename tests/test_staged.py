@@ -7,7 +7,9 @@ from pathlib import Path
 
 import duckdb
 import pytest
+import yaml
 from conftest import Shop, columns, custom
+from incremental_shop import KEY, MARK, contract, keep_latest
 
 from covenant.build import part, release, run, steps
 from covenant.build.run import BuildFailed, BuildHeld, build
@@ -114,6 +116,36 @@ def test_what_dbt_is_told_beside_its_project_is_part_of_the_build(typed, tmp_pat
     assert len({first, made(2), made(1, "[]")}) == 3
     with duckdb.connect(str(run.latest_build(typed.project.lake())[1]), read_only=True) as con:
         assert con.execute("select distinct rate from rates").fetchall() == [(1.01,)]
+
+
+def test_an_ephemeral_model_may_read_the_staged_files_and_leaves_nothing_behind(typed) -> None:
+    """What only feeds the build and must not be kept, such as an address that is looked up once."""
+    ephemeral = "{{ config(materialized='ephemeral') }}\n"
+    typed.write(
+        "transform/models/staging/passing.sql", f"{ephemeral}select * from {{{{ lake('orders') }}}}"
+    )
+    counted = "{{ config(materialized='table') }}\nselect count(*) as n from {{ ref('passing') }}"
+    typed.write("transform/models/intermediate/n.sql", counted)
+    checks = {"name": "passing", "columns": [{"name": "order_id", "data_tests": ["not_null"]}]}
+    typed.write("transform/models/staging/p.yml", yaml.safe_dump({"models": [checks]}))
+    first = {"staging": {"dir": "staging", "schema": "staging", "reads_lake": True}}
+
+    def config(d):
+        d["layers"] = {**first, **d["layers"]}
+        d["build"] = {"tests": "after"}
+
+    typed.edit("covenant.yaml", config)
+    made = build(typed.project, staged=Staged(files(typed)))
+    with duckdb.connect(str(run.latest_build(typed.project.lake())[1]), read_only=True) as con:
+        assert con.execute("select n > 0 from n").fetchall() == [(True,)]
+        found = con.execute("select table_name from information_schema.tables").fetchall()
+    assert ("n",) in found and ("passing",) not in found
+    # Its tests count as any other.
+    checks["columns"][0]["data_tests"] = [{"accepted_values": {"arguments": {"values": ["none"]}}}]
+    typed.write("transform/models/staging/p.yml", yaml.safe_dump({"models": [checks]}))
+    with pytest.raises(BuildFailed, match="accepted_values_passing_order_id__none"):
+        build(typed.project, staged=Staged(files(typed)))
+    assert release.latest_id(typed.project.lake() / "builds") == made.build_id
 
 
 def test_a_model_is_left_out_by_name_and_never_one_a_contract_promises(typed) -> None:
@@ -322,3 +354,58 @@ def test_a_part_is_run_over_files_and_nothing_is_served(typed, tmp_path) -> None
         part.run(typed.project, Staged({"refunds": {}}), asked, tmp_path / "part")
     with pytest.raises(ValueError, match="name the models and the tests"):
         part.run(typed.project, Staged(given), [], tmp_path / "part")
+
+
+def test_a_part_of_a_project_carries_no_rows(typed, tmp_path) -> None:
+    typed.edit("contracts/models/int_orders.odcs.yaml", keep_latest).sync()
+    days = files(typed)["orders"]
+    before = build(typed.project, staged=Staged({"orders": dict(list(days.items())[:-1])}))
+    found = part.run(
+        typed.project, Staged({"orders": days}), ["+fct_daily_sales"], tmp_path / "part"
+    )
+    assert found.passed
+    with duckdb.connect(str(found.warehouse), read_only=True) as con:
+        listed = {
+            name for (name,) in con.execute("select table_name from duckdb_tables()").fetchall()
+        }
+        rows = con.execute("select count(*) from intermediate.int_orders").fetchall()
+    assert "int_orders__before" not in listed
+    whole = build(typed.project, staged=Staged({"orders": days}))
+    said = whole.carried["int_orders"]
+    assert said["from"] == before.build_id
+    assert rows == [(said["kept"] + said["worked_out"],)]
+
+
+def test_only_what_an_incremental_table_can_reach_counts(typed) -> None:
+    """The dbt variable names the day of the run, so it is another in each build."""
+    macros, model = "transform/macros", "transform/models/intermediate/int_scored.sql"
+    scored = (
+        "select order_id, amount * {} as score, input_hash "
+        "from {{{{ ref('int_scored__pending') }}}}"
+    )
+    made = contract(
+        "int_scored",
+        [KEY, "score DECIMAL(18, 2)", MARK],
+        ("incremental", {"from": "int_orders", "fingerprint": "input_hash"}),
+    )
+    typed.write("contracts/models/int_scored.odcs.yaml", made).write(model, scored.format(2)).sync()
+    typed.write(f"{macros}/days.sql", "{% macro day() %}'{{ var('day') }}'{% endmacro %}")
+    typed.write("transform/models/intermediate/int_day.sql", "select {{ day() }} as day")
+    given = Staged(files(typed)).files
+
+    def why(day: str) -> str | None:
+        manifest = build(typed.project, staged=Staged(given, vars={"day": day}))
+        return manifest.carried["int_scored"].get("why")
+
+    assert why("1") == "no build is in use yet"
+    assert why("2") is None
+    # The model reaches it through another macro.
+    twice = "{{% macro twice() %}}({} + 0 * {{{{ day() }}}}){{% endmacro %}}"
+    typed.write(f"{macros}/twice.sql", twice.format(2)).write(model, scored.format("{{ twice() }}"))
+    assert why("2") == f"{model} changed"
+    assert why("3") == "the dbt variable day is another"
+    typed.write(f"{macros}/twice.sql", twice.format(4))
+    assert why("3") == f"the macro twice in {macros}/twice.sql changed"
+    # dbt calls this one, whoever names it.
+    typed.write(f"{macros}/own.sql", "{% macro shop__get_show_grant_sql(relation) %}{% endmacro %}")
+    assert why("3") == f"the macro shop__get_show_grant_sql in {macros}/own.sql is new"

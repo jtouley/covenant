@@ -56,6 +56,8 @@ from covenant.contracts import (
     model_named,
 )
 from covenant.history import history_of
+from covenant.history_steps import ended_at_once
+from covenant.incremental import incremental_of
 from covenant.sqltext import literal, quote
 from covenant.staging import problem_select, raw_relation, typed
 
@@ -534,7 +536,8 @@ def _history_check(table: Table, tables: Tables) -> list[Check]:
     history = history_of(table, tables)
     if history is None:
         return []
-    source, (query, reads) = history.source, history.lost()
+    source, one = history.source, incremental_of(table, tables)
+    query, reads = (ended_at_once(one, history), {}) if one else history.lost()
     whose = ", ".join(history.per) or ("period" if source.reads_text else "")
     ended = _none(
         table,
@@ -553,7 +556,10 @@ def _history_check(table: Table, tables: Tables) -> list[Check]:
             "that could not: column, reason, value as sent, file and load. Set that load aside "
             "with covenant ingest --reject, or mend how the contract reads it."
         )
-        listings = [problem_select(source, tolerated, history.read) for tolerated in (False, True)]
+        listings = [
+            problem_select(source, tolerated, history.read, history.raw_loads)
+            for tolerated in (False, True)
+        ]
         found += _read_checks(table, "loads_are_read", said, listings)
     return found
 

@@ -28,6 +28,13 @@ def test_layer_schema_and_materialization_come_from_the_config_alone(shop) -> No
     assert config["schema"] == "gold"
 
 
+def test_a_layer_without_a_schema_names_none(shop) -> None:
+    # dbt's own generate_schema_name puts a named schema behind the target's: main_main.
+    shop.edit("covenant.yaml", lambda d: d["layers"]["marts"].pop("schema", None))
+    config = model(shop.generate(), "models/marts/fct_daily_sales.yml")["config"]
+    assert config == {"contract": {"enforced": True}, "materialized": "table"}
+
+
 def test_drift_is_found_written_and_left_over_files_go(shop) -> None:
     path = shop.root / "transform/models/marts/fct_daily_sales.sql"
     path.write_text(path.read_text() + "-- edited\n")

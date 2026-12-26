@@ -113,9 +113,9 @@ class Judge:
             elif path.suffix == ".sql" and path.stem not in named:
                 into = self.sources.generated if is_generated(path) else self.sources.by_hand
                 into += map(Model, self.reader.model(path))
-        for name, path in self.reader.written_in.items():
-            if not is_generated(path):
-                self.sources.macros += map(Model, self.reader.macro(name))
+        for name, path in sorted(self.reader.written_in.items()):
+            into = self.sources.generated if is_generated(path) else self.sources.macros
+            into += map(Model, self.reader.macro(name))
         for table in self.tables.values():
             self.sources.contracts |= self._said(table)
         self.unread = self.reader.unread

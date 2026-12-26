@@ -104,7 +104,8 @@ FORMS = (
     Form(
         "type",
         "A type",
-        "`cast(x as t)`; in the first typed layer `try_cast(x as t)`, where what fails is counted",
+        "`cast(x as t)`; in the first typed layer `try_cast(x as t)`, where what fails is counted, "
+        "and anywhere in a `case` that ends in `else error(…)`",
         "It is standard SQL and says where it begins and ends. A cast that fails stops the build",
         "`x::t`; `try_cast` in a later layer, where a bad value would be an empty one that nobody "
         "counts",
@@ -381,9 +382,15 @@ def _chooses(aggregate: Node) -> bool:
     return len(given[0]["case_checks"]) == 1 and (nothing or empty)
 
 
+def _or_error(case: Node) -> bool:
+    return case.get("type") == "CASE_EXPR" and function(case["else_expr"]) == "error"
+
+
 def type_(model: Model, known: Keys) -> Iterator[Finding]:
+    """What fails is not lost where the same `case` then stops the build."""
+    said = {id(part) for case in filter(_or_error, model.parts) for part in walk(case)}
     for part in model.parts:
-        if part.get("type") == "OPERATOR_CAST" and part.get("try_cast"):
+        if part.get("type") == "OPERATOR_CAST" and part.get("try_cast") and id(part) not in said:
             yield part, "`try_cast` belongs in the first typed layer, where what fails is counted"
 
 

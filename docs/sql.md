@@ -49,9 +49,9 @@ read twice, with every variable set and with none, so that both sides of an `{% 
 either way fails and is named. A macro that asks the database is named under the gate's `ok`, as is a file that sqlfluff
 can't read and DuckDB can.
 
-covenant's own models are judged like the others. One exception stands in its code: the model of a
-[`history`](contracts.md#what-changed-from-one-load-to-the-next) may stack queries, for each step needs a window over the
-one before.
+covenant's own models and macros are judged like yours, and a test in covenant holds every kind of them to it. One exception
+stands in its code: the model of a [`history`](contracts.md#what-changed-from-one-load-to-the-next) may stack queries. Each
+step of it needs a window over the one before, and as tables every build would write them to be read once.
 
 ## Exceptions
 
@@ -159,7 +159,7 @@ The ratios below are of 8 million rows with 2 million keys, on DuckDB 2.0.1 with
 
 ### A type (`type`)
 
-`cast(x as t)`; in the first typed layer `try_cast(x as t)`, where what fails is counted
+`cast(x as t)`; in the first typed layer `try_cast(x as t)`, where what fails is counted, and anywhere in a `case` that ends in `else error(…)`
 
 - Why: It is standard SQL and says where it begins and ends. A cast that fails stops the build.
 - Refused: `x::t`; `try_cast` in a later layer, where a bad value would be an empty one that nobody counts.

@@ -1,0 +1,130 @@
+"""Every kind of model that covenant writes passes its own `sql` gate."""
+
+import pytest
+import yaml
+from conftest import columns, custom
+from incremental_shop import ANSWERS, HISTORY, KEY, SALES, contract, furnish
+
+from covenant.generate import is_generated
+from covenant.lint import sql as gate
+from covenant.project import SQL_KINDS
+
+VIEWS = """
+models:
+  stg_open_orders:
+    table: papers
+    description: Papers still open, by their latest row.
+    columns:
+      - {name: id, from: paper}
+      - {name: status, default: placed}
+      - {name: gone, default: false}
+      - {name: seen, default: {var: first_day}}
+    drop: [amount, day]
+    not_null: [seen]
+    match_vars: {day: day}
+    latest: {key: [paper], order: ["seen desc nulls last", status]}
+    retracted: gone
+    materialized: table
+    materialized_why: two models read it
+"""
+DERIVED = {"reason": "sums over many orders", "reviewed": "2026-01-01", "minimumRows": 10}
+REASON = "a step that no contract can say"
+BY_HAND = {
+    **dict.fromkeys(["int_inputs", "int_scored", "int_seen"], "parsing"),
+    "int_graded": "package",
+}
+STRICT = {
+    "levels": dict.fromkeys(SQL_KINDS, "error"),
+    "exceptions": [
+        {"kind": "by_hand", "model": name, "what": what, "reason": REASON}
+        for name, what in BY_HAND.items()
+    ],
+}
+STRICT_ALONE = {"levels": STRICT["levels"]}
+FILE = [("catalogSource", ANSWERS), ("member", "file")]
+PAPERS = ["paper VARCHAR*", "seen TIMESTAMP*", "day DATE", "status VARCHAR!", "gone BOOLEAN"]
+PAPERS.append("amount DECIMAL(18, 2)")
+LINES = ["line VARCHAR*", "at TIMESTAMP!", "wide VARCHAR"]
+
+
+def field(d: dict, column: str, name: str, value: object) -> None:
+    custom(columns(d)[column], name, value)
+
+
+def with_customs(text: str, **given: dict[str, object]) -> str:
+    """A contract with customProperties at its columns."""
+    d = yaml.safe_load(text)
+    for column, customs in given.items():
+        for name, value in customs.items():
+            field(d, column, name, value)
+    return yaml.safe_dump(d, sort_keys=False)
+
+
+def as_in_the_file(d: dict) -> None:
+    """Take out what reads a publisher's text."""
+    for column in columns(d).values():
+        column.pop("customProperties", None)
+
+
+def every_kind(shop):
+    """The incremental tables and histories of incremental_shop, and what else a contract asks."""
+    furnish(shop)
+    models = "contracts/models"
+    said = {"views": "views.yml", "handwritten": "allow", "sql": STRICT}
+    shop.edit("covenant.yaml", lambda c: c.update(said))
+    shop.write("contracts/papers.odcs.yaml", contract("papers", PAPERS, *FILE, layer=""))
+    lines = contract("lines", LINES, *FILE, ("latestBy", "at"), layer="")
+    shop.write("contracts/lines.odcs.yaml", lines)
+    shop.write("views.yml", VIEWS)
+    # A history of every load, read in full.
+    full = ("history", {"from": "snapshots"})
+    history = contract("int_full_history", HISTORY, ("source", "stg_orders"), full)
+    shop.write(f"{models}/int_full_history.odcs.yaml", history)
+    link = {"relationships": [{"to": "int_scored.order_id"}]}
+    shop.edit(f"{models}/int_orders.odcs.yaml", lambda d: columns(d)["order_id"].update(link))
+    # The columns of another model, by a key, by two keys and by the first day after.
+    fees = contract("fees", ["status VARCHAR*", "day DATE*", "fee DECIMAL(18, 2)"], *FILE, layer="")
+    shop.write("contracts/fees.odcs.yaml", fees)
+    asof = {"model": "stg_fees", "equal": ["status"], "after": "ordered_on", "key": "day"}
+    joined = contract(
+        "int_joined",
+        [KEY, "sum DECIMAL(18, 2)", "next DECIMAL(18, 2)", "state VARCHAR"],
+        ("source", "int_orders"),
+        ("asofJoin", asof),
+        ("filter", "src.amount > 0"),
+    )
+    shop.write(
+        f"{models}/int_joined.odcs.yaml",
+        with_customs(
+            joined,
+            sum={"from": "int_scored.score"},
+            next={"from": "stg_fees.fee"},
+            state={"expression": "case when src.status = 'cancelled' then 'gone' else 'open' end"},
+        ),
+    )
+    shop.edit(SALES, lambda d: custom(d, "derivedOutput", DERIVED))
+    return shop
+
+
+def test_every_model_that_covenant_writes_passes_the_gate(shop, capsys) -> None:
+    every_kind(shop).sync()
+    written = {p.stem for p in shop.project.models_dir.rglob("*.sql") if is_generated(p)}
+    assert {"stg_papers", "stg_lines", "int_full_history", "stg_open_orders"} <= written
+    assert {"int_seen_history__loads", "int_order_history__changes", "int_joined"} <= written
+    code = gate.run(shop.root)
+    assert (capsys.readouterr().out, code) == ("", 0)
+
+
+@pytest.mark.parametrize("cast", [True, False])
+def test_so_do_those_over_files_that_carry_types(shop, capsys, cast) -> None:
+    raw = {"read": "typed", "macro": "lake_rows", "cast": cast}
+    shop.edit("covenant.yaml", lambda c: (c["raw"].update(raw), c.update(sql=STRICT_ALONE)))
+    macro = "{% macro lake_rows(name) %}\nread_parquet('{{ name }}/*.parquet')\n{% endmacro %}\n"
+    shop.write("transform/macros/lake_rows.sql", macro)
+    shop.edit("contracts/orders.odcs.yaml", as_in_the_file)
+    kinds = ["number BIGINT", "at_hour TIME", "text VARCHAR"]
+    shop.write("contracts/papers.odcs.yaml", contract("papers", [*PAPERS, *kinds], layer=""))
+    lines = contract("lines", LINES, ("latestBy", "at"), layer="")
+    shop.write("contracts/lines.odcs.yaml", lines).sync()
+    code = gate.run(shop.root)
+    assert (capsys.readouterr().out, code) == ("", 0)
