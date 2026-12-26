@@ -112,6 +112,7 @@ What coffee-data-tracker needed to give up its own copies of builds, releases an
   DuckDB takes the source's, and whoever wrote it may have meant the column above.
 - **An `expression` may read a column of a join**, `of_decision.action`, which the table need not hold, and `joins` goes with a
   `grain`: `{count: rows, where: [of_rule.is_coffee]}` ([docs](docs/contracts.md#a-join-by-a-key-that-no-contract-declares)).
+- **`matching` takes a `where`**: true or false columns of the other model, which say which of its rows count.
 - **`mapped`** may give `null` for a value that it lists, while one that it does not list still stops the build.
 - **Every column can be read by an `expression` below it and by `keep`**, `mapped` and `matching` too, which DuckDB refused
   in the build. `covenant check` now has DuckDB read each model it writes, on empty tables, so what it would refuse is refused

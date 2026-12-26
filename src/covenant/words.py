@@ -406,13 +406,14 @@ class Row:
 def matches(given: Any, row: Row, model: Model, at: int, more: Collection[str] = ()) -> str:
     """That a row of another model has the same values."""
     if (
-        not _shape(given, {"model", "on", *more})
+        not _shape(given, {"model", "on", *more}, {"where"})
         or not isinstance(given["on"], dict)
         or not given["on"]
     ):
         said = "".join(f", {name}: keep or drop" for name in more)
         raise ContractError(
-            f"matching is {{model: <model>, on: {{<own column>: <its column>}}{said}}}"
+            f"matching is {{model: <model>, on: {{<own column>: <its column>}}{said}}}, with "
+            "where: [names of its true or false columns] if only some of its rows count"
         )
     other, alias = model(str(given["model"])), f"m{at}"
     asked = []
@@ -425,8 +426,25 @@ def matches(given: Any, row: Row, model: Model, at: int, more: Collection[str] =
             )
         same = "is not distinct from" if right.may_be_empty else "="
         asked.append(f"{alias}.{quote(right.name)} {same} {value}")
+    asked += that_count(given, other, f"{alias}.")
     named = f"{{{{ ref('{other.model_name}') }}}} AS {alias}"
     return f"exists (select 1 from {named} where {' and '.join(asked)})"
+
+
+def that_count(given: Mapping[str, Any], other: Table, of: str = "") -> list[str]:
+    """What the `where` of a matching asks of the other model's rows."""
+    where = given.get("where")
+    if where is None:
+        return []
+    if not isinstance(where, str) and not _names(where):
+        raise ContractError("matching: where lists columns: [is_ok, not is_partial]")
+    asked = [(holds, other.column(name)) for holds, name in rules(given)]
+    if odd := [column for _, column in asked if column.kind != "BOOLEAN"]:
+        raise ContractError(
+            f"matching: where names columns that are true or false, and {other.id}.{odd[0].name} "
+            f"is a {odd[0].kind}. Say the rule once, as a BOOLEAN column of {other.id}"
+        )
+    return [("" if holds else "not ") + of + quote(column.name) for holds, column in asked]
 
 
 def conditions(

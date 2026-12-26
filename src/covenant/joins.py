@@ -136,6 +136,7 @@ class _Join:
     empty: frozenset[str]  # the parts of the model's key that may be empty, which is a value too
     last: str | None = None  # how the last pair of an ASOF join compares, its date
     columns: list[str] = field(default_factory=list)
+    where: tuple[str, ...] = ()  # which of its rows count
     there: str = ""  # where all that is asked is whether there is such a row: "one" or "several"
 
     def hidden(self, column: str) -> str:
@@ -162,8 +163,9 @@ class _Join:
             _compared(left, sign, f"{self.alias}.{quote(f'__key{i}')}")
             for i, ((left, _), sign) in enumerate(zip(self.pairs, compared, strict=True), 1)
         ]
+        asked = f" where {' and '.join(self.where)}" if self.where else ""
         return (
-            f"{self.kind} (select {read} from {{{{ ref('{self.model}') }}}}) "
+            f"{self.kind} (select {read} from {{{{ ref('{self.model}') }}}}{asked}) "
             f"AS {self.alias} on {' and '.join(conditions)}"
         )
 
@@ -225,7 +227,8 @@ class Joins:
         alias, named = self._alias(), {theirs for _, theirs in pairs}
         sure = bool(target.key) and target.severity("primaryKey") == "error"
         there = "one" if sure and named >= {c.name for c in target.key} else "several"
-        join = _Join(alias, target.model_name, "left join", pairs, empty, there=there)
+        where = tuple(words.that_count(given, target))
+        join = _Join(alias, target.model_name, "left join", pairs, empty, where=where, there=there)
         self.matched.append(join)
         return f"{alias}.{quote(join.hidden('there'))} is not null"
 
