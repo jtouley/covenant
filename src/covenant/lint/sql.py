@@ -60,12 +60,13 @@ def _linter(root: Path, rules: tuple[str, ...] = ()) -> tuple[Project, Any]:
         def process(
             self, *, in_str: str, fname: str, config: Any = None, formatter: Any = None
         ) -> tuple[Any, list[Any]]:
-            _, _, render = self.construct_render_func()
             try:
+                reader.takes(in_str)
+                _, _, render = self.construct_render_func()
                 raw, sliced, out = self.slice_file(in_str, render_func=render, config=config)
+                return TemplatedFile(in_str, fname, out, sliced, raw), []
             except Exception as exc:  # a template may raise what it likes
                 raise SQLTemplaterError(str(exc)) from exc
-            return TemplatedFile(in_str, fname, out, sliced, raw), []
 
     text = CONFIG.read_text(encoding="utf-8")
     chosen = rules or [*_RULES.findall(text)[0].split(","), *project.config.sql.more_rules]
@@ -85,9 +86,12 @@ def _lint(root: Path, name: str) -> list[Fault]:
         found = linter.lint_string(path.read_text(encoding="utf-8"), fname=path.name)
     except Exception as exc:  # noqa: BLE001 - whatever sqlfluff raises
         return [(path.stem, "TMP", 1, f"{type(exc).__name__}: {exc}")]
+    faults = found.get_violations()
+    if found.templated_file is None and not faults:
+        return [(path.stem, "TMP", 1, "it was not rendered")]
     return [
         (path.stem, fault.rule_code(), fault.line_no, fault.desc())
-        for fault in found.get_violations()
+        for fault in faults
         if not (fault.rule_code() == _NOT_GENERATED and is_generated(path))
     ]
 
@@ -169,7 +173,7 @@ def _notes(judge: Judge, unread: set[str]) -> None:
     for where in judge.half:
         note(f"of {where} only one reading is SQL: with its variables set, or without them")
     for where in sorted(unread - set(judge.unread)):
-        note(f"sqlfluff cannot read all of {where}, which DuckDB can, and judges the rest")
+        note(f"sqlfluff cannot read all of {where}, which DuckDB can, and judges what it can")
 
 
 def _say(kind: SqlKind, found: list[Finding], fails: bool, given: object) -> None:
@@ -223,9 +227,13 @@ def _fix(root: Path, name: str) -> bool:
     project, linter = _linter(root, FIXED)
     path = project.models_dir / name
     before = path.read_text(encoding="utf-8")
-    done = linter.lint_string(before, fname=path.name, fix=True)
+    try:
+        done = linter.lint_string(before, fname=path.name, fix=True)
+    except Exception:  # noqa: BLE001 - whatever sqlfluff raises; the gate names the file
+        return True
     # Where sqlfluff cannot read the whole of a file, it lays out the rest by guesswork.
     unread = any(fault.rule_code() in _UNREAD for fault in done.get_violations())
+    unread = unread or done.templated_file is None
     after = before if unread else done.fix_string()[0]
     if after == before:
         return True

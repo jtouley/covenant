@@ -697,6 +697,8 @@ def test_fix_leaves_what_would_read_otherwise(shop, monkeypatch, capsys) -> None
     write(shop, int_a=before)
 
     class Other:
+        templated_file = "one"
+
         def lint_string(self, *_, **__):
             return self
 
@@ -853,6 +855,68 @@ def test_a_file_that_sqlfluff_breaks_on_is_named_and_the_others_are_judged(shop,
     monkeypatch.setattr(linter, "lint_string", breaks)
     found = gate._lint(shop.root, "intermediate/int_a.sql")
     assert found == [("int_a", "TMP", 1, "TypeError: not this one")]
+
+
+TERMS = """{% macro found_terms(texts, words, vocabularies) %}
+select texts.review_id, words.term
+from {{ texts }} as texts
+inner join {{ ref(words) }} as words on contains(texts.body, words.term)
+where words.vocabulary in (
+    {% for each in vocabularies %}'{{ each }}'{{ ', ' if not loop.last }}{% endfor %}
+)
+{% endmacro %}
+"""
+IS_BIG = "{% macro is_big(x) %}{{ x }} > 100{% endmacro %}"
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        """found_terms(ref('int_review_texts'), "taste_words", ["axis", "word"])""",
+        "is_big(1)",
+        "is_big(\n    1\n)",
+    ],
+)
+def test_a_model_that_is_one_call_of_a_macro_is_judged_and_laid_out(shop, capsys, call) -> None:
+    name, path = "intermediate/int_a.sql", shop.root / MODELS / "int_a.sql"
+    write(shop, macro_terms=TERMS, macro_big=IS_BIG)
+    write(shop, int_a=f"-- The terms that stand in each stored review.\n{{{{{call}}}}}\n")
+    assert [code for _, code, _, _ in gate._lint(shop.root, name)] == ["JJ01"]
+    FIXES["sql"](shop.root)
+    laid = f"-- The terms that stand in each stored review.\n{{{{ {call} }}}}\n"
+    assert path.read_text() == laid and not gate._lint(shop.root, name)
+    assert "sqlfluff cannot read" not in shown(shop, capsys)[1]
+
+
+def test_a_call_in_each_branch_is_judged_too(shop) -> None:
+    write(shop, macro_big=IS_BIG)
+    write(shop, int_a="{% if var('all') %}{{ is_big(2) }}{% else %}{{is_big(3)}}{% endif %}\n")
+    said = {code for _, code, _, _ in gate._lint(shop.root, "intermediate/int_a.sql")}
+    assert "JJ01" in said and not said & gate._UNREAD
+
+
+def test_a_file_that_sqlfluff_passes_over_is_named_and_left_as_it_is(
+    shop, monkeypatch, capsys
+) -> None:
+    """It says nothing of its own of a file whose rendering it finds at odds with itself."""
+    from sqlfluff.core.errors import SQLFluffSkipFile
+    from sqlfluff.core.templaters import JinjaTemplater
+
+    def at_odds(*_: object, **__: object) -> None:
+        raise SQLFluffSkipFile("the lengths differ")
+
+    name, sql = "intermediate/int_a.sql", "SELECT a from {{ ref('stg_orders') }}\n"
+    write(shop, int_a=sql)
+    monkeypatch.setattr(JinjaTemplater, "process_with_variants", at_odds)
+    assert gate._lint(shop.root, name) == [("int_a", "TMP", 1, "it was not rendered")]
+    assert gate._fix(shop.root, name) and (shop.root / MODELS / "int_a.sql").read_text() == sql
+    monkeypatch.setattr(
+        gate, "_each", lambda does, project, names: [(n, does(project.root, n)) for n in names]
+    )
+    assert (
+        "sqlfluff cannot read all of transform/models/intermediate/int_a.sql"
+        in shown(shop, capsys)[1]
+    )
 
 
 def test_a_template_is_read_without_dbt(shop) -> None:

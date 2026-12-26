@@ -414,12 +414,16 @@ class Reader:
 
         return call
 
+    def takes(self, template: str) -> None:
+        """Say which template `rendered` is given from now on: whether all of it is one call of a
+        macro is told by it as it was written. sqlfluff renders it again with marks of its own in
+        it, and says nothing at all of a file where the two differ."""
+        self.state.alone = False
+        self.state.alone = bool(_alone(self.rendered(template)))
+
     def rendered(self, text: str) -> str:
         """A template as sqlfluff reads it: SQL, also where all of it is one call of a macro."""
-        self.state.alone = False
-        sql = self.env.from_string(text).render()
-        self.state.alone = bool(_alone(sql))
-        return self.env.from_string(text).render() if self.state.alone else sql
+        return str(self.env.from_string(text).render())
 
     def _tree(self, name: str, sql: str) -> Rendered | str:
         tree = parsed(sql)
