@@ -790,6 +790,21 @@ def ran(
         # Filled in otherwise, as with a time or a variable of one build: nobody wrote that.
         ({"filled": {"fct_a": "select '2026-02-02'"}}, "fct_a", None),
         ({"macro": "2", "filled": {"fct_a": "select 2"}}, "fct_a", ["fct_a"]),
+        # A comment is no way to make a table, even where dbt filled in something else.
+        (
+            {
+                "sql": {"fct_a": "select /* 2 */ '--' {# 3 #} -- 4"},
+                "then": {"fct_a": "select '--' -- 1"},
+                "filled": {"fct_a": "select 5"},
+            },
+            "fct_a",
+            None,
+        ),
+        (
+            {"sql": {"fct_a": "select '-- 2'"}, "then": {"fct_a": "select '-- 1'"}},
+            "fct_a",
+            ["fct_a"],
+        ),
         ({"macro": "2"}, "fct_a", None),  # another macro that comes to the same SQL
     ],
 )

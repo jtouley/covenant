@@ -21,6 +21,7 @@ the release customers read, to compare it with.
 import json
 import re
 import tempfile
+from collections.abc import Collection, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -70,20 +71,22 @@ def only_served(directory: Path) -> bool:
     return tables_file(directory).name == SERVED
 
 
-def served(directory: Path) -> dict[str, Any]:
-    """The digest of each table that a build served, as its manifest gives it."""
+def served(directory: Path, otherwise: Collection[str]) -> dict[str, Any]:
+    """The digest of each table that a build served, as its manifest gives it. Covenant before
+    0.4.0 did not write down which those are: they are then the ones named `otherwise`."""
     outputs = json.loads((directory / "manifest.json").read_text(encoding="utf-8")).get("outputs")
-    if not (outputs or {}).get("served"):
-        raise ValueError(
-            f"{directory.name} doesn't say which tables it served, as covenant before 0.4.0 didn't "
-            "write that down, so no copy of them can be told to be whole. Build again first"
-        )
-    return {name: outputs["tables"][name] for name in outputs["served"]}
+    if not outputs:
+        raise ValueError(f"{directory.name} kept no digest of its tables, so build again first")
+    return {name: outputs["tables"][name] for name in outputs.get("served", otherwise)}
 
 
-def _differing(directory: Path, file: Path, limit: str) -> list[str]:
+def in_copy(directory: Path) -> dict[str, Any]:
+    """The digest of each table that a build served, where its copy of them is all there is."""
+    return served(directory, held(directory / SERVED))
+
+
+def _differing(recorded: Mapping[str, Any], file: Path, limit: str) -> list[str]:
     """The served tables that `file` lacks, or holds with other rows than the manifest says."""
-    recorded = served(directory)
     found = build_manifest.digests(file, among=recorded, memory_limit=limit)
     return sorted(
         name
@@ -92,13 +95,15 @@ def _differing(directory: Path, file: Path, limit: str) -> list[str]:
     )
 
 
-def write(directory: Path, memory_limit: str) -> None:
-    """Copy the served tables of a build out of its warehouse, unless that was done."""
+def write(directory: Path, today: Collection[str], memory_limit: str) -> None:
+    """Copy the served tables of a build out of its warehouse, unless that was done. `today` are
+    those that the contracts serve now, for a build that did not write down its own."""
     import duckdb
 
-    target, tables = directory / SERVED, served(directory)
+    target = directory / SERVED
     if target.is_file():
         return
+    tables = served(directory, today)
     with tempfile.TemporaryDirectory(dir=directory) as folder:
         made = Path(folder) / SERVED
         with duckdb.connect(str(made)) as con:
@@ -109,7 +114,7 @@ def write(directory: Path, memory_limit: str) -> None:
                 schema, name = map(quote, table.split(".", 1))
                 con.execute(f"CREATE SCHEMA IF NOT EXISTS {schema}")
                 con.execute(f"CREATE TABLE {schema}.{name} AS FROM built.{schema}.{name}")
-        if other := _differing(directory, made, memory_limit):
+        if other := _differing(tables, made, memory_limit):
             raise ValueError(
                 f"{', '.join(other)} of {directory.name} read otherwise than when it was built, so "
                 "no copy was kept. A served view is run anew each time it is read, and even a sum "
@@ -126,9 +131,10 @@ def check(directory: Path, memory_limit: str) -> None:
 
     try:
         json.loads((directory / "dbt/manifest.json").read_text(encoding="utf-8"))["nodes"]
-        other = _differing(directory, directory / SERVED, memory_limit)
+        recorded = in_copy(directory)
+        other = _differing(recorded, directory / SERVED, memory_limit)
         why = f"holds other rows of {', '.join(other)} than its manifest says"
-        if lacking := sorted(served(directory).keys() - held(directory / SERVED)):
+        if lacking := sorted(recorded.keys() - held(directory / SERVED)):
             why = f"lacks {', '.join(lacking)}"
     except (duckdb.Error, build_manifest.BuildManifestError, KeyError, TypeError) as exc:
         other, why = ["?"], f"can't be read ({type(exc).__name__})"

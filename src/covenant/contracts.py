@@ -945,6 +945,12 @@ def stale(built: Mapping[str, str], needed: Iterable[Table]) -> list[str]:
     ]
 
 
+def named_sources(tables: Tables) -> set[str]:
+    """The catalog's sources that contracts name."""
+    named = (table.custom("catalogSource") for table in tables.values())
+    return {str(source) for source in named if source}
+
+
 def raw_sources(tables: Tables) -> list[str]:
     return sorted({t.custom("catalogSource") for t in tables.values() if t.reads_text})
 

@@ -1,10 +1,19 @@
 """Names, values and the few clauses written into SQL in more than one place."""
 
+import re
 from collections.abc import Iterable
 from functools import cache
 from typing import Any
 
 import duckdb
+
+# What is no SQL: a comment of dbt's or of SQL's, and what stands in quotes of either kind.
+APART = re.compile(r"""\{#.*?#\}|/\*.*?\*/|--[^\n]*|'(?:[^']|'')*'|"(?:[^"]|"")*\"""", re.DOTALL)
+
+
+def uncommented(sql: str) -> str:
+    """SQL as it was written, less its comments."""
+    return APART.sub(lambda found: found[0] if found[0][0] in "'\"" else " ", sql)
 
 
 def quote(name: str) -> str:

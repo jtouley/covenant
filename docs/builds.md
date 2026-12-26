@@ -44,13 +44,16 @@ held, whatever else is new in it, until you do one of these:
   the next build is held once, since nothing says that those were right.
 - **Serve the build after all**, with `covenant rollback BUILD --reason WHY`. Later builds with the same tables pass too.
 
-The log keeps the digest of each table, so this holds after you delete the build, and on any machine that has the log.
+The log keeps the digest of each table, so this holds after you delete the build, and on any machine that has the log. One
+exception: if you then mark another column `expectedToChange`, only a machine that still has the build can tell the table
+again. Keep it until the bad file is set aside.
 
 ## When other values are let through
 
 An edited contract explains other values only in the tables built from its own, and only if the edit changed how that one is
-made: its SQL, a macro or a project setting it uses, or the fields it reads of its source. Other words, a new version, another
-rule or a comment in the SQL explain nothing, and neither does a value that dbt fills in anew each time, such as the date. If your own SQL changed and its contract did not, the build is held: edit the contract that
+made: its SQL, a macro it calls, the `vars:` or `models:` of `dbt_project.yml`, or the fields it reads of its source. Other
+words, a new version, another rule or a comment in the SQL explain nothing. Neither does a value that dbt fills in anew each
+time, such as the date, an environment variable, or a variable given to one build. If your own SQL changed and its contract did not, the build is held: edit the contract that
 promises the table, or accept the build.
 
 Tables with `derivedOutput` are never held for changed rows, since old rows move as new events join them.
@@ -97,7 +100,9 @@ the build in use, its manifests and `served.duckdb`, a copy of the served tables
   refused, after the others went: serve it as a table.
 - Staging and intermediate tables are not kept, so they are not compared there.
 - A push is refused if another machine served or took back a build that this lake's log lacks. Pull into a new lake, and
-  build there.
+  build there. It is also refused if this lake's log says that another build than `LATEST` was served last: name the right one
+  with `covenant rollback`, which also takes the build in use then.
+- A machine that keeps its lake pulls no serving log from there. Let one machine build for a dataset.
 - Every served build adds its copy to the dataset's history.
 
 ## Settings

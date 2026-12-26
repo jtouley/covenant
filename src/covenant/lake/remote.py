@@ -37,7 +37,7 @@ import os
 import shutil
 import sys
 from collections import Counter
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from fnmatch import fnmatch
 from functools import partial
@@ -47,7 +47,7 @@ from typing import Any, Protocol
 
 from covenant.build import kept as kept_build
 from covenant.build import release
-from covenant.contracts import load_tables
+from covenant.contracts import load_tables, named_sources
 from covenant.lake.sources import load_catalog, refuse_barred
 from covenant.lake.store import atomic_write, raw_problem
 from covenant.project import Dataset, Project, Remote, load_named
@@ -368,8 +368,14 @@ def _take_served(
         (lake / part).parent.mkdir(parents=True, exist_ok=True)
         os.replace(got, lake / part)
     try:
-        read_manifest(lake, build_id)
+        manifest = read_manifest(lake, build_id)
         kept_build.check(directory, limit)
+        if "served" not in (manifest.outputs or {}):
+            print(
+                f"{build_id} was made by covenant before 0.4.0, which didn't write down the tables "
+                "it served, so one that its copy lacks would not show. The next build does",
+                file=sys.stderr,
+            )
     except ValueError as exc:
         shutil.rmtree(directory)
         raise ValueError(
@@ -475,28 +481,30 @@ def configured(project: Project) -> Remote:
                 "sources under sources:, so that each one's terms are asked first"
             )
     if any(held.served for held in config.datasets.values()):
-        listed |= _made_from(project, catalog)
+        listed |= _known(named_sources(load_tables(project)), catalog, "a contract names")
     refuse_barred(catalog[source] for source in sorted(listed))
     return config
 
 
-def _made_from(project: Project, catalog: Mapping[str, Any]) -> set[str]:
-    """The sources that what is served was made from: those the contracts read now, and those that
-    the build in use read. A project that loads its own files may name none."""
-    from covenant.build.run import latest_build
-
-    found = latest_build(project.lake())
-    read = {*found[0].inputs} if found else set()
-    if project.config.catalog:
-        given = (table.custom("catalogSource") for table in load_tables(project).values())
-        read |= {str(source) for source in given if source}
-    if gone := read - catalog.keys():
+def _known(sources: Collection[str], catalog: Mapping[str, Any], who: str) -> set[str]:
+    if gone := set(sources) - catalog.keys():
         raise ValueError(
-            f"remote: what is served was made from {', '.join(sorted(gone))}, which the catalog "
-            "doesn't have, so whether a copy may be kept can't be told. Put it back, or build "
-            "again without it"
+            f"remote: {who} {', '.join(sorted(gone))}, which the catalog doesn't have, so whether "
+            "a copy of what is served may be kept can't be told. Put it back there"
         )
-    return read
+    return set(sources)
+
+
+def _refuse_barred_build(project: Project, lake: Path) -> None:
+    """The build in use may be older than the contracts, and made from a source that they no longer
+    name. Asked only of the dataset that keeps it, so that the others go all the same."""
+    from covenant.build.run import latest_build  # which reads the lake through this package
+
+    if found := latest_build(lake):
+        catalog = load_catalog(project) if project.config.catalog else {}
+        read = {*found[0].inputs, *found[0].sources}
+        who = f"{found[0].build_id} was made from"
+        refuse_barred(catalog[source] for source in sorted(_known(read, catalog, who)))
 
 
 def _reaches_sources(pattern: str) -> bool:
@@ -522,6 +530,7 @@ def _moved(project: Project, lake: Path, store: Store, action: str, name: str, t
     if action == "pull":
         return pull(store, lake, there, held, memory_limit=project.config.build.memory_limit)
     if held.served:
+        _refuse_barred_build(project, lake)
         keep_served(project, lake)
     return push(store, lake, there, held)
 

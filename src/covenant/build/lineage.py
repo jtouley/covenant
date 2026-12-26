@@ -10,7 +10,8 @@ stop, so an edited contract explains the values of a table only when
 
 Other words, another version, another rule or another comment in the SQL change neither. Nor does
 what dbt fills in anew each time, such as the folder of a build, a time or a variable that was
-given to one build: the SQL then runs otherwise though nobody wrote it otherwise.
+given to one build: the SQL then runs otherwise though nobody wrote it otherwise. An environment
+variable is such a one too, since a job may set another date in it each day.
 Hand-written SQL is read as generated SQL is. A model that no contract names counts as part of the
 ones that read it.
 """
@@ -23,6 +24,8 @@ from pathlib import Path
 from typing import Any
 
 import duckdb
+
+from covenant.sqltext import uncommented
 
 # Of what a generated source says of itself, all but this decides what is read.
 VERSION = "contract_version"
@@ -49,11 +52,11 @@ def _said(sql: str) -> list[str]:
 
 def _written(node: Mapping[str, Any], macros: Mapping[str, Any]) -> dict[str, list[str]]:
     """What people or covenant wrote of a model: its file, and each macro that it calls."""
-    found = {"": str(node.get("raw_code") or "").split()}
+    found = {"": uncommented(str(node.get("raw_code") or "")).split()}
     todo = list((node.get("depends_on") or {}).get("macros") or [])
     while todo:
         if (uid := todo.pop()) in macros and uid not in found:
-            found[uid] = str(macros[uid].get("macro_sql") or "").split()
+            found[uid] = uncommented(str(macros[uid].get("macro_sql") or "")).split()
             todo += (macros[uid].get("depends_on") or {}).get("macros") or []
     return found
 

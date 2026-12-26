@@ -10,13 +10,12 @@ import re
 
 from covenant.generate import is_generated
 from covenant.project import Project
+from covenant.sqltext import APART
 
 # round(value, places) or value.round(places)
 _CALL = re.compile(r"(\.\s*)?\bround\s*\(", re.IGNORECASE)
 _EXACT = re.compile(r"\b(?:decimal|numeric)\b", re.IGNORECASE)
 _PLACES = re.compile(r"(^|,)\s*0*[1-9][0-9]*\s*(::\s*\w+\s*)?$")
-# What is no SQL: a comment of dbt's or of SQL's, and what stands in quotes of either kind.
-_APART = re.compile(r"""\{#.*?#\}|/\*.*?\*/|--[^\n]*|'(?:[^']|'')*'|"(?:[^"]|"")*\"""", re.DOTALL)
 
 
 def _blank(found: re.Match[str]) -> str:
@@ -38,7 +37,7 @@ def _inside(sql: str, start: int) -> str:
 
 def lines(sql: str) -> list[int]:
     """The lines on which a round() to a number of decimals begins, unless a decimal is in it."""
-    text = _APART.sub(_blank, sql)
+    text = APART.sub(_blank, sql)
     calls = ((call, _inside(text, call.end())) for call in _CALL.finditer(text))
     return sorted(
         {

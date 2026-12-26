@@ -7,9 +7,9 @@ What each release asks of a repository on covenant. [Releases](docs/repositories
 Two readers who had not written v0.2.0 and v0.3.0 went through them. This release mends what they found, eight of them ways in
 which the wrong build could have been served. Take it in place of either.
 
-To take it, run `covenant generate` once, since `macros/covenant/round.sql` changed. Where machines share a lake, update them
-together: an older covenant can't read what a rollback now logs. Then build once before the next `covenant push` of a
-`served: true` dataset, since an older build did not write down which tables it served.
+To take it, run `covenant generate` once, since `macros/covenant/round.sql` changed. Where machines share a lake or a dataset,
+update them together: an older covenant can't read what a rollback now logs. A `served: true` dataset that an older covenant
+filled is still read, with a warning until the next build is pushed.
 
 **What a build now refuses**
 
@@ -23,16 +23,20 @@ together: an older covenant can't read what a rollback now logs. Then build once
 **What the release gate now holds**
 
 - Restated values after an edit that changed only words. With staged files the path of the build's folder, which is in the
-  SQL, used to pass for a change in how the table is made. So did a date or a variable that dbt filled in.
-- A table that was rolled back and comes again once `expectedToChange` was added to its contract or taken out.
+  SQL, used to pass for a change in how the table is made. So did a date, a variable or an environment variable that dbt filled
+  in, and a comment. In `dbt_project.yml` only `vars:`, `models:` and `seeds:` count now.
+- A table that was rolled back and comes again once `expectedToChange` was added to its contract or taken out, as long as the
+  build's folder is [still there](docs/builds.md#after-a-rollback).
 
 **The served tables in a dataset** (`served: true`)
 
 - A copy that lacks a served table is refused, as is one with a damaged or foreign manifest. Which tables were served is now
   written down by the build, and no longer read from the contracts of the day.
-- A pull brings the lines of the serving log that this lake lacks, so what was rolled back elsewhere stays out here too.
+- A pull into a lake without a build also brings the lines of the serving log that this lake lacks, so what was rolled back
+  elsewhere stays out here too.
 - A first build that was refused no longer keeps the served tables out.
-- A push is refused when `LATEST` is not the build that the lake's own log served last, or the log is gone.
+- A push is refused when `LATEST` is not the build that the lake's own log served last, or the log is gone. `covenant
+  rollback` then takes the build in use too, to say that it is the right one.
 - The terms asked are also those of the sources that the build in use read, and those that a `typed` contract names.
 - The same files built again may end in another last digit of a `DOUBLE` sum.
 - The other datasets are pushed first, so one that is refused keeps none of them back.

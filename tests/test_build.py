@@ -723,6 +723,47 @@ def test_other_values_need_a_contract_that_changed_how_they_are_made(built) -> N
     assert "  made otherwise than before: fct_daily_sales changed" in told
 
 
+HAND = """-- one row a day
+select cast(ordered_on as date) as ordered_on, cast(count(*) as bigint) as orders,
+  cast(sum(amount) as decimal(38, 2)) as sales
+from {{ ref('int_orders') }}
+where status <> 'cancelled' and '{{ env_var("AS_OF") }}' <> '' and {{ var("least", 1) }} = 1
+group by 1
+"""
+
+
+@pytest.mark.parametrize("settings", [False, True])
+def test_what_moves_by_itself_explains_no_restated_value(shop, monkeypatch, settings) -> None:
+    monkeypatch.setenv("AS_OF", "2026-12-24")
+
+    def by_hand(contract) -> None:
+        own = ("source", "grain", "filter")
+        kept_too = [p for p in contract["customProperties"] if p["property"] not in own]
+        contract["customProperties"] = kept_too
+        for column in columns(contract).values():
+            column.pop("customProperties", None)
+
+    shop.edit("covenant.yaml", lambda d: d.update(handwritten="allow"))
+    shop.write("transform/models/marts/fct_daily_sales.sql", HAND)
+    shop.edit(MART, by_hand).sync()
+    land(shop, shop.sample)
+    run.build(shop.project)
+    first = served(shop)
+    # The next day: other words, a comment, a version, the date, and every amount another one.
+    land(shop, restated(shop))
+    monkeypatch.setenv("AS_OF", "2026-12-25")
+    shop.write("transform/models/marts/fct_daily_sales.sql", HAND.replace("a day", "per day"))
+    shop.edit(MART, lambda c: c["schema"][0].update(description="Other words.")).sync()
+    more = {"vars": {"least": 1}} if settings else {"version": "9.9.9"}
+    shop.edit("transform/dbt_project.yml", lambda d: d.update(more))
+    if settings:  # which a person wrote there, and which the contract's edit answers for
+        run.build(shop.project)
+        assert served(shop) != first
+    else:
+        with pytest.raises(BuildHeld, match="marts.fct_daily_sales changed"):
+            run.build(shop.project)
+
+
 def test_taking_the_key_out_of_a_contract_hides_no_other_value(built) -> None:
     first = served(built)
     land(built, restated(built))
@@ -1036,15 +1077,82 @@ def test_a_copy_holds_what_the_build_served_whatever_the_contracts_say_now(built
     assert kept.held(first / "served.duckdb") == {"marts.fct_daily_sales"}
 
 
-def test_a_build_that_did_not_write_down_what_it_served_is_not_kept(built) -> None:
-    lake = built.project.lake()
-    path = lake / "builds" / served(built) / "manifest.json"
+def by_an_older_covenant(shop: Shop) -> None:
+    """The build in use as v0.3.0 wrote it down, without the names of what it served."""
+    path = shop.project.lake() / "builds" / served(shop) / "manifest.json"
     record = json.loads(path.read_text())
-    del record["outputs"]["served"]
+    del record["outputs"]["served"], record["sources"], record["settings"]
     path.chmod(0o644)
     path.write_text(json.dumps(record))
-    with pytest.raises(ValueError, match="doesn't say which tables it served.*Build again first"):
-        run.keep_served(built.project, lake)
+
+
+def test_what_an_older_covenant_served_is_still_kept_and_taken(built, tmp_path, capsys) -> None:
+    first = served(built)
+    by_an_older_covenant(built)
+    there = pushed(built)
+    capsys.readouterr()
+    remote.pull(there, tmp_path / "third", KEPT, SERVED)
+    assert release.latest_id(tmp_path / "third/builds") == first
+    assert f"{first} was made by covenant before 0.4.0" in capsys.readouterr().err
+    copy_there(there, tmp_path, "update marts.fct_daily_sales set orders = orders + 1")
+    not_taken(there, tmp_path / "fourth", "other rows of marts.fct_daily_sales")
+
+
+def test_a_rollback_to_a_build_of_an_older_covenant_reaches_the_others(built, tmp_path) -> None:
+    first = served(built)
+    by_an_older_covenant(built)
+    land(built, built.sample + MORE)
+    run.build(built.project)
+    there = pushed(built)
+    run.rollback(built.project.lake(), first, "that day is wrong", built.tables)
+    pushed(built, there)
+    remote.pull(there, tmp_path / "third", KEPT, SERVED)
+    assert release.latest_id(tmp_path / "third/builds") == first
+    assert release.serving_log(tmp_path / "third/builds")[-1]["action"] == "rollback"
+
+
+def test_the_owner_says_which_build_is_right_where_the_log_went_on(built) -> None:
+    lake, first = built.project.lake(), served(built)
+    there = pushed(built)
+    land(built, built.sample + MORE)
+    run.build(built.project)
+    (lake / "builds/LATEST").write_text(first + "\n")  # put back by hand, or by an older pull
+    with pytest.raises(AnotherLedger, match="which build is in use can't be told"):
+        pushed(built, there)
+    run.rollback(lake, first, "the later one never got out", built.tables)
+    pushed(built, there)
+    with pytest.raises(ValueError, match="already the build LATEST names"):
+        run.rollback(lake, first, "again", built.tables)
+
+
+def remote_datasets(shop: Shop, monkeypatch, **more):
+    """The store behind `remote:`, with the served tables in a dataset and `more`."""
+    there = HuggingFace(Api())
+    monkeypatch.setattr(remote, "open_store", lambda config: there)
+    datasets = {"shop-lake-served": {"served": True}, **more}
+    config = {"store": "huggingface", "datasets": datasets}
+    shop.edit("covenant.yaml", lambda d: d.update(remote=config))
+    return there
+
+
+def test_a_build_that_cannot_be_kept_keeps_no_raw_file_back(built, monkeypatch, capsys) -> None:
+    orders = {"shop-lake-orders": {"sources": ["shop-orders"]}}
+    there = remote_datasets(built, monkeypatch, **orders)
+    # LATEST names a build whose folder is gone.
+    folder = built.project.lake() / "builds" / served(built)
+    folder.rename(built.root / "aside")
+    for command, code in (("push", 1), ("pull", 1), ("check", 0)):
+        assert main(["--root", str(built.root), command]) == code, command
+    assert there.api.repos.keys() == {"owner/shop-lake-orders"}
+    assert there.api.repos["owner/shop-lake-orders"]
+    # Its source is no longer in the catalog.
+    (built.root / "aside").rename(folder)
+    path = built.root / "catalog/shop-orders.yaml"
+    entry = yaml.safe_load(path.read_text())
+    built.write("catalog/shop-v2.yaml", yaml.safe_dump(entry | {"id": "shop-v2"}))
+    path.unlink()
+    with pytest.raises(ValueError, match="was made from shop-orders, which the catalog doesn't"):
+        remote._refuse_barred_build(built.project, built.project.lake())
 
 
 @pytest.mark.parametrize("part", ["served.duckdb", "dbt/manifest.json", "manifest.json"])
@@ -1170,15 +1278,11 @@ def test_a_served_view_that_ends_in_another_digit_blocks_no_other_dataset(
     assert there.api.repos.keys() == {"owner/shop-lake-orders"}
 
 
-def test_the_terms_asked_are_those_of_what_the_build_in_use_read(built, tmp_path) -> None:
-    datasets = {"shop-lake-served": {"served": True}}
-    basis = ["https://example.com/terms: no part may be stored."]
-    built.edit("covenant.yaml", lambda d: d.update(
-        remote={"store": "huggingface", "datasets": datasets}
-    ))  # fmt: skip
+def test_the_terms_asked_are_those_of_what_the_build_in_use_read(built, monkeypatch) -> None:
+    there = remote_datasets(built, monkeypatch)
     entry = yaml.safe_load((built.root / "catalog/shop-orders.yaml").read_text())
     built.write("catalog/shop-v2.yaml", yaml.safe_dump(entry | {"id": "shop-v2"}))
-    remote.configured(built.project)
+    basis = ["https://example.com/terms: no part may be stored."]
     barred = {"read_on": "2026-01-01", "may_store": False, "basis": basis}
     built.edit("catalog/shop-orders.yaml", lambda d: d.update(terms=barred))
 
@@ -1187,8 +1291,18 @@ def test_the_terms_asked_are_those_of_what_the_build_in_use_read(built, tmp_path
         source["value"] = "shop-v2"
 
     built.edit("contracts/orders.odcs.yaml", another).sync()
+    lake = built.project.lake()
     with pytest.raises(ValueError, match="shop-orders"):
-        remote.configured(built.project)
+        list(remote.run(built.project, lake, "push"))
+    assert not there.api.repos
+    # A repository that stages its own files has no inputs of a source, only the names.
+    path = lake / "builds" / served(built) / "manifest.json"
+    record = json.loads(path.read_text())
+    assert record["sources"] == ["shop-orders"]
+    path.chmod(0o644)
+    path.write_text(json.dumps(record | {"inputs": {}}))
+    with pytest.raises(ValueError, match="shop-orders"):
+        list(remote.run(built.project, lake, "push"))
 
 
 def test_a_typed_contract_that_names_its_source_is_asked_for_its_terms(shop) -> None:

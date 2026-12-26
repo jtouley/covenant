@@ -24,6 +24,7 @@ From QuantFlux's build.py; its parts name the repositories they came from.
 """
 
 import fcntl
+import hashlib
 import json
 import os
 import re
@@ -39,6 +40,7 @@ from pathlib import Path
 from typing import Any
 
 import duckdb
+import yaml
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError
 
 from covenant.build import kept, lineage, release, rows
@@ -46,7 +48,7 @@ from covenant.build import manifest as build_manifest
 from covenant.build.manifest import BuildManifestError, DbtProject
 from covenant.build.manifest import sha256_file as file_sha256
 from covenant.build.staged import FOLDER, Prepared, Staged, StagedFile, prepare
-from covenant.contracts import Table, Tables, load_tables, raw_sources
+from covenant.contracts import Table, Tables, load_tables, named_sources, raw_sources
 from covenant.generate import generate, sync
 from covenant.lake import store
 from covenant.lake.store import Load
@@ -104,6 +106,11 @@ class BuildManifest(BaseModel):
     # Absent from builds made before the id was the hash of the pin.
     pinned: dict[str, Any] | None = None
     outputs: dict[str, Any] | None = None
+    # What the contracts name as the sources of the raw tables; `inputs` lacks those of files that
+    # a repository staged itself.
+    sources: tuple[str, ...] = ()
+    # The hash of what dbt_project.yml has dbt fill into the SQL.
+    settings: str | None = None
 
     @property
     def read(self) -> Mapping[str, Sequence[Load | StagedFile]]:
@@ -418,6 +425,8 @@ def _run(directory: Path, given: _Inputs) -> BuildManifest:
         quality=tuple(quality),
         pinned=pinned,
         outputs=outputs,
+        sources=tuple(sorted(named_sources(tables))),
+        settings=_settings(given.project),
     )
     warehouse.chmod(0o444)
     # Last and whole: its being there is what says that the build passed.
@@ -513,7 +522,7 @@ def _differing(passed: BuildManifest, given: _Inputs, again: BuildManifest) -> l
     builds, tables = given.lake / "builds", given.tables
     old, new = ((m.outputs or {}).get("tables") or {} for m in (passed, again))
     if kept.only_served(builds / passed.build_id):
-        among = kept.served(builds / passed.build_id).keys()
+        among = kept.in_copy(builds / passed.build_id).keys()
         old, new = ({n: t for n, t in side.items() if n in among} for side in (old, new))
     found = release.compare_tables(old, new)
     rows.add(
@@ -784,7 +793,10 @@ def rollback(lake: Path, build_id: str, reason: str, tables: Tables | None = Non
     digest of."""
     builds = lake / "builds"
     manifest = read_manifest(lake, build_id)
-    if release.latest_id(builds) == build_id and not release.differed(builds, build_id):
+    log = release.serving_log(builds)
+    # Where the log went on without LATEST, this says which of the two is right.
+    settled = release.latest_id(builds) == build_id and (not log or log[-1]["to"] == build_id)
+    if settled and not release.differed(builds, build_id):
         raise ValueError(f"{build_id} is already the build LATEST names")
     warehouse = builds / build_id / "warehouse.duckdb"
     if not warehouse.is_file() or file_sha256(warehouse) != manifest.warehouse_sha256:
@@ -911,7 +923,7 @@ def build_diff(
         builds / new / "dbt",
         models,
         {name: t.id for name, t in models.items() if t.id in edited},
-        settings_too=_settings(project, lake, old) != _settings(project, lake, new),
+        settings_too=_other_settings(lake, old, new),
     )
     for name, contracts in by.items():
         table = f"{models[name].schema}.{name}"
@@ -920,18 +932,24 @@ def build_diff(
     return changes
 
 
-def _settings(project: Project, lake: Path, build_id: str) -> tuple[Any, ...]:
-    """What dbt fills a model in with that the project itself says: dbt_project.yml, and the
-    environment. A build from before the pin says nothing, which differs from any."""
-    pinned = read_manifest(lake, build_id).pinned
-    if pinned is None:
-        return (build_id,)
-    name = os.path.normpath(f"{project.config.dbt}/dbt_project.yml")
-    return (pinned.get("files") or {}).get(name), pinned.get("environment")
+def _settings(project: Project) -> str:
+    """The hash of what dbt_project.yml has dbt fill into the SQL. The rest of it, such as its
+    version, makes no table otherwise."""
+    text = (project.dbt_dir / "dbt_project.yml").read_text(encoding="utf-8")
+    said = {part: (yaml.safe_load(text) or {}).get(part) for part in ("vars", "models", "seeds")}
+    return hashlib.sha256(json.dumps(said, sort_keys=True, default=str).encode()).hexdigest()
+
+
+def _other_settings(lake: Path, old: str, new: str) -> bool:
+    """Whether two builds were made with other settings, as far as both wrote them down."""
+    then, now = (read_manifest(lake, build_id).settings for build_id in (old, new))
+    return None not in (then, now) and then != now
 
 
 def keep_served(project: Project, lake: Path) -> None:
     """Write the served tables of the build in use beside it, for a dataset to keep (kept.py)."""
     found = latest_build(lake)
     if found is not None:
-        kept.write(lake / "builds" / found[0].build_id, project.config.build.memory_limit)
+        recorded = (found[0].outputs or {}).get("tables") or {}
+        today = served_tables(load_tables(project)).keys() & recorded.keys()
+        kept.write(lake / "builds" / found[0].build_id, today, project.config.build.memory_limit)
