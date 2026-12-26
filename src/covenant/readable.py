@@ -13,8 +13,10 @@ anything is written (`check`).
 """
 
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
+from functools import cache
+from typing import Any
 
 import duckdb
 
@@ -24,7 +26,7 @@ from covenant.incremental import PENDING, incremental_of
 from covenant.settings import asked_of_dbt
 from covenant.sqlread import cursor, parsed
 from covenant.sqltext import quote
-from covenant.sqltree import walk
+from covenant.sqltree import columns, function, walk
 from covenant.staging import META
 
 _REF = re.compile(r"\{\{ ref\('(\w+)'\) \}\}")
@@ -49,6 +51,56 @@ def selected(columns: Mapping[str, str]) -> str:
         f"  {made}" if made == f"given.{quote(name)}" else f"  {made} AS {quote(name)}"
         for name, made in columns.items()
     )
+
+
+@cache
+def _aggregates() -> frozenset[str]:
+    """What DuckDB works out of several rows."""
+    asked = "select function_name from duckdb_functions() where function_type = 'aggregate'"
+    with cursor() as connection:
+        return frozenset(name for (name,) in connection.execute(asked).fetchall())
+
+
+def _bare(tree: Any, inside: bool, hidden: frozenset[str]) -> Iterator[str]:
+    """The names that stand without a table, but those of a lambda and, where `inside` says that no
+    other column could stand there, those inside an aggregate."""
+    if isinstance(tree, list):
+        for part in tree:
+            yield from _bare(part, inside, hidden)
+        return
+    if not isinstance(tree, dict) or (inside and function(tree) in _aggregates()):
+        return
+    if tree.get("class") == "LAMBDA":
+        hidden |= {name for c in columns(tree["lhs"]) for name in c["column_names"]}
+    if (first := str((tree.get("column_names") or [""])[0])) and first not in hidden:
+        yield first.lower()
+    for part in tree.values():
+        yield from _bare(part, inside, hidden)
+
+
+def check_names(table: Table, source: Table) -> None:
+    """Refuse a name that is the source's column and another value of this table: DuckDB takes the
+    source's, and the reader may take the one above."""
+    theirs = {c.name.lower() for c in source.columns}
+    anew = {c.name.lower(): c.name for c in table.columns if c.name.lower() in theirs}
+    anew = {name: own for name, own in anew.items() if not _is_the_same(table.column(own))}
+    for column in table.columns:
+        text = column.custom("expression")
+        if not text or not anew:
+            continue
+        grouped = table.custom("grain") is not None
+        read = set(_bare(parsed(f"select {text}"), grouped, frozenset()))
+        if both := [own for name, own in anew.items() if name in read and own != column.name]:
+            raise ContractError(
+                f"{column.name} reads {both[0]}, which is a column of {source.id} and another "
+                f"value in this table. Write src.{both[0]} for the one of {source.id}, or give "
+                "this table's another name to read that"
+            )
+
+
+def _is_the_same(column: Column) -> bool:
+    alike = column.source_field.lower() == column.name.lower()
+    return alike and column.is_handed_on and column.custom("default") is None
 
 
 def read_by(column: Column, table: Table, source: Table) -> list[str]:

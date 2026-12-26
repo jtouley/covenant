@@ -119,6 +119,11 @@ Each word is the only way to say its thing. **What a row is**, on the table:
 **A column may be read below**, by an `expression` or by `keep`, whichever word says what it holds, and is worked out once. A
 figure of a figure, or of a row before or after, is refused with the column to read in a model after.
 
+**A name is one thing.** In an `expression` it is the source's column, or this table's where the source has none of that name. Where
+both have it and this table holds another value under it, write `src.price` for the source's; to read this table's, give it a name of
+its own. `price` alone is refused, except inside an aggregate, where only the source's can stand. `keep` and `grain` name columns of
+this table, and every other word names those of the source.
+
 **Where a value stands**, in `default`, `mapped`, `ranking`, `at` or the `values` of a source, and in the SQL of an `expression` or a `filter`:
 
 | Word | Use it when |

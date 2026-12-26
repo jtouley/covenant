@@ -241,6 +241,7 @@ def _check_readable(table: Table, resolver: Resolver) -> None:
     """Refuse a model that DuckDB would refuse in a build. In one of several sources, or a history,
     no column reads another."""
     if table.stacked is None and not table.custom("history"):
+        readable.check_names(table, resolver.model(str(table.source)))
         query = _query(table, resolver)
         unkept = _query(table, resolver, kept=False) if table.custom("keep") else query
         readable.check(table, resolver.tables, query, unkept)
