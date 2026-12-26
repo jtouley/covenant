@@ -17,7 +17,8 @@ runs all of a table's checks, those of its columns' promises too; where it does 
 check's outcome is told from its measured value.
 
 Beside the contract's own rules, some checks are generated. Every raw table read from the lake
-gets has_rows, rows_raw_to_staging, columns_have_values and values_are_read (staging.py). A
+gets has_rows, rows_raw_to_staging, columns_have_values and values_are_read (staging.py), and a
+history (history.py) rows_ended_at_once and, over files, loads_are_read. A
 column with an `enum` gets a check that it holds only the listed values, and each limit of its
 logicalTypeOptions, each part of a list or an object that promises something (promises.py), and
 each foreign key of the table a check of its own. A model in Python, on which dbt enforces no
@@ -44,7 +45,16 @@ from pydantic import BaseModel, ConfigDict
 
 from covenant.build.manifest import node_name
 from covenant.column_types import differences
-from covenant.contracts import OPERATORS, Column, ContractError, Rule, Severity, Table, Tables
+from covenant.contracts import (
+    OPERATORS,
+    Column,
+    ContractError,
+    Rule,
+    Severity,
+    Table,
+    Tables,
+    model_named,
+)
 from covenant.history import history_of
 from covenant.sqltext import literal, quote
 from covenant.staging import problem_select, raw_relation, typed
@@ -332,26 +342,30 @@ def _load_checks(table: Table) -> list[Check]:
         )
     empty = _empty_columns(table)
     found += [empty] if empty else []
-    readings: tuple[tuple[bool, str, Severity], ...] = (
-        (False, "values_are_read", "error"),
-        (True, "values_are_read_tolerated", "warning"),
+    said = (
+        "Staging could read every value as its contract's type. Lists each one it could not: "
+        "column, reason, value as sent and file."
     )
-    for tolerated, name, severity in readings:
-        listing = problem_select(table, tolerated)
-        if listing is not None:
-            found.append(
-                _none(
-                    table,
-                    name,
-                    f"select count(*) from ({listing}) as unread",
-                    "conformity",
-                    "Staging could read every value as its contract's type. Lists each one it "
-                    "could not: column, reason, value as sent and file.",
-                    severity=severity,
-                    listing=listing,
-                )
-            )
-    return found
+    listings = [problem_select(table, tolerated) for tolerated in (False, True)]
+    return found + _read_checks(table, "values_are_read", said, listings)
+
+
+def _read_checks(table: Table, name: str, said: str, listings: list[str | None]) -> list[Check]:
+    """That every value was read: an error, and a warning where the contract tolerates it."""
+    severities: tuple[Severity, ...] = ("error", "warning")
+    return [
+        _none(
+            table,
+            name if severity == "error" else f"{name}_tolerated",
+            f"select count(*) from ({listing}) as unread",
+            "conformity",
+            said,
+            severity=severity,
+            listing=listing,
+        )
+        for listing, severity in zip(listings, severities, strict=True)
+        if listing is not None
+    ]
 
 
 def _count_where(broken: str) -> str:
@@ -478,7 +492,7 @@ def _latest_check(table: Table, tables: Tables) -> list[Check]:
         typed_columns = ", ".join(f"{typed(c)} as {quote(c.name)}" for c in table.columns)
         rows, held = f"(select {typed_columns} from {raw_relation(table)})", table
     elif latest := table.custom("latest"):
-        held = next(t for t in tables.values() if table.source in (t.model_name, t.id))
+        held = model_named(tables, table.source)
         key, rows = latest["key"], f"{{{held.id}}}"
         ordered = [str(item).partition(" ") for item in latest["order"]]
         order = [f"{quote(name)} {how}".strip() for name, _, how in ordered]
@@ -520,17 +534,28 @@ def _history_check(table: Table, tables: Tables) -> list[Check]:
     history = history_of(table, tables)
     if history is None:
         return []
-    return [
-        _none(
-            table,
-            "rows_ended_at_once",
-            history.lost(TABLE),
-            "consistency",
-            f"No load of {history.source.id} lacks more than {history.may_end} of the rows held "
-            "till then. A load that holds a part of the table would end the rest of its rows. Set "
-            "it aside, or raise history.mayEnd with a reason.",
+    source, (query, reads) = history.source, history.lost()
+    whose = ", ".join(history.per) or ("period" if source.reads_text else "")
+    ended = _none(
+        table,
+        "rows_ended_at_once",
+        query,
+        "consistency",
+        f"No load of {source.id} lacks more than {history.may_end} of the rows that the one before "
+        f"it held{f', each {whose} by itself' if whose else ''}. A load that holds a part of the "
+        "table would end the rest of its rows. Set it aside, or raise history.mayEnd with a "
+        "reason.",
+    )
+    found = [replace(ended, reads=reads)]
+    if source.reads_text:
+        said = (
+            f"Every load of {source.id} could be read as its contract's types. Lists each value "
+            "that could not: column, reason, value as sent, file and load. Set that load aside "
+            "with covenant ingest --reject, or mend how the contract reads it."
         )
-    ]
+        listings = [problem_select(source, tolerated, history.read) for tolerated in (False, True)]
+        found += _read_checks(table, "loads_are_read", said, listings)
+    return found
 
 
 def checks(table: Table, tables: Tables, promises: bool | None = None) -> list[Check]:
@@ -694,13 +719,14 @@ def _is_private(table: Table) -> bool:
     return source is not None and source.access == "private"
 
 
-def unreadable(warehouse: Path, table: Table) -> list[str]:
-    """Per column, how many values staging could not read, why, and a few of them. A private
-    source's values are only counted: what this says is printed, and kept in a CI log."""
+def unreadable(warehouse: Path, table: Table, listing: str | None = None) -> list[str]:
+    """Per column, how many values staging could not read, why, and a few of them; or those of
+    another `listing` of the same source. A private source's values are only counted: what this
+    says is printed, and kept in a CI log."""
     import duckdb
 
     private = _is_private(table)
-    listing = problem_select(table, tolerated=False)
+    listing = listing or problem_select(table, tolerated=False)
     with duckdb.connect(str(warehouse), read_only=True) as connection:
         rows = connection.execute(
             "select column_name, reason, count(*), "
@@ -765,8 +791,10 @@ def failures(
             "not_evaluated": f"no row has a value in {r.column}, so nothing was judged",
         }[r.status]
         hidden = private or tables[r.contract].custom("keepNoCopy") is not None
-        if r.rule == "values_are_read" and r.status == "fail" and not hidden:
-            said = "; ".join(unreadable(warehouse, tables[r.contract]))
+        if check.listing is not None and r.status == "fail" and not hidden:
+            sent = tables[r.contract]
+            sent = sent if sent.is_raw else model_named(tables, sent.source)
+            said = "; ".join(unreadable(warehouse, sent, check.listing))
         if r.rule == SHAPE and r.status == "fail":
             said = _shape(warehouse, tables[r.contract])
         lines.append(f"{r.contract}.{r.rule}: {said}")

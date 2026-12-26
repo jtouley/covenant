@@ -6,6 +6,7 @@ import pytest
 import yaml
 from conftest import columns, custom
 
+from covenant import facts
 from covenant.contracts import ContractError
 from covenant.generate import sync
 
@@ -189,6 +190,16 @@ def test_a_generated_folder_holds_no_file_by_hand_where_others_may(shop, folder)
         shop.sync()
 
 
+def test_notes_may_lie_in_a_generated_folder(shop) -> None:
+    shop.edit("covenant.yaml", lambda d: d.update(handwritten="allow")).sync()
+    for name in ("_notes.md", "_more.yml"):
+        shop.write(f"transform/models/staging/{name}", "")
+    shop.sync()
+    shop.write("transform/models/staging/stg_x.py", "")
+    with pytest.raises(ContractError, match=r"stg_x.py is written by hand"):
+        shop.sync()
+
+
 def test_required_columns_are_constraints_where_a_layer_asks(shop) -> None:
     def held():
         entry = model(shop.generate(), "models/marts/fct_daily_sales.yml")
@@ -218,17 +229,35 @@ def test_the_contracts_facts_are_written_as_json_and_kept_up_to_date(shop) -> No
     assert any("web/facts.json" in line for line in stale())
     shop.sync()
     assert stale() == []
-    facts = json.loads((shop.root / "web/facts.json").read_text())
-    assert facts["version"] == 1
-    by_id = {c["id"]: c for c in facts["contracts"]}
+    said = json.loads((shop.root / "web/facts.json").read_text())
+    assert said["version"] == 1
+    by_id = {c["id"]: c for c in said["contracts"]}
     assert set(by_id) == {"orders", "int_orders", "fct_daily_sales", "older"}
     (table,) = by_id["orders"]["tables"]
     assert (by_id["orders"]["version"], table["key"]) == ("1.0.0", ["order_id", "updated_at"])
     assert (table["layer"], table["model"]) == ("raw", "stg_orders")
     amount = table["columns"][-1]
     assert (amount["name"], amount["type"], amount["required"]) == ("amount", "DECIMAL(18,2)", True)
+    assert amount["only_warns"] == table["only_warns"] == []
     shop.edit("contracts/orders.odcs.yaml", lambda d: d.update(version="1.0.1"))
     assert any("web/facts.json" in line for line in stale())
     (shop.root / "web/facts.json").write_text("{}")  # someone else's now
     with pytest.raises(ContractError, match="facts.json"):
         shop.sync()
+
+
+def test_the_facts_say_which_promises_only_warn(shop) -> None:
+    soft = {"severity": "warning", "reason": "the shop leaves it out at times"}
+
+    def soften(d) -> None:
+        custom(columns(d)["amount"], "promises", {"required": soft})
+        custom(d["schema"][0], "promises", {"primaryKey": soft})
+
+    shop.edit("covenant.yaml", lambda d: d.update(facts="web/facts.json"))
+    shop.edit("contracts/orders.odcs.yaml", soften)
+    (written,) = facts.files(shop.project).values()
+    (table,) = [t for c in json.loads(written)["contracts"] for t in c["tables"]
+                if t["model"] == "stg_orders"]  # fmt: skip
+    amount = table["columns"][-1]
+    assert (amount["required"], amount["only_warns"]) == (True, ["required"])
+    assert table["only_warns"] == ["primaryKey"]

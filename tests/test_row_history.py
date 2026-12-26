@@ -6,14 +6,15 @@ import re
 import duckdb
 import pytest
 import yaml
-from builds import land, served
-from conftest import columns, custom
+from builds import HEADER, ask, land, served
+from builds import row as order
+from conftest import columns, custom, keyed
 
 from covenant.build import run
 from covenant.contracts import ContractError
 from covenant.generate import Resolver, model_sql
 from covenant.lake import store
-from covenant.quality import TABLE, checks
+from covenant.quality import checks
 from covenant.status import build_problems
 
 ORDERS = "contracts/orders.odcs.yaml"
@@ -70,21 +71,40 @@ def weekly(shop):
         for column in columns(d).values():
             column.pop("customProperties", None)
 
-    shop.edit("covenant.yaml", typed).edit(ORDERS, plain)
+    shop.edit("covenant.yaml", typed).edit(ORDERS, plain).edit(
+        ORDERS, keyed("order_id", "ordered_on")
+    )
     shop.write("transform/macros/lake.sql", "{% macro lake(name) %}{{ name }}{% endmacro %}")
     return shop
 
 
-def of(shop, given: dict, rows: list[tuple], fields: list[str] | None = None) -> list[tuple]:
-    history(shop, given, [f.format("DATE") for f in fields or WEEKLY], "orders")
+def model(shop) -> str:
     tables = shop.tables
     sql = model_sql(tables["int_order_history"], Resolver(tables))
+    return re.sub(r"\{\{ ref\('\w+'\) \}\}", "orders", sql)
+
+
+def sent(rows: list[tuple]) -> duckdb.DuckDBPyConnection:
     con = duckdb.connect()
     con.execute(
-        "create table orders (order_id varchar, ordered_on date, status varchar, amount int)"
+        "create table orders (order_id varchar, ordered_on date, status varchar, "
+        "amount decimal(9, 3))"
     )
     con.executemany("insert into orders values (?, ?, ?, ?)", rows)
-    return sorted(con.execute(re.sub(r"\{\{ ref\('\w+'\) \}\}", "orders", sql)).fetchall(), key=str)
+    return con
+
+
+def of(shop, given: dict, rows: list[tuple], fields: list[str] | None = None) -> list[tuple]:
+    history(shop, given, [f.format("DATE") for f in fields or WEEKLY], "orders")
+    return sorted(sent(rows).execute(model(shop)).fetchall(), key=str)
+
+
+def ended_at_once(shop, con) -> int:
+    """The loads that ended too many rows, as the check finds them in the source's own rows."""
+    tables = shop.tables
+    (check,) = [c for c in checks(tables["int_order_history"], tables) if "ended" in c.name]
+    return con.execute(check.sql(dict.fromkeys(["{object}", *check.reads.values()], "orders")))\
+        .fetchall()[0][0]  # fmt: skip
 
 
 def day(row: tuple) -> tuple:
@@ -122,18 +142,37 @@ def test_an_untracked_column_makes_no_version(weekly) -> None:
     assert last[6] == ["amount"]
 
 
+def test_a_history_that_tracks_nothing_has_arrivals_and_removals(weekly) -> None:
+    ways = [day(row)[4:] for row in of(weekly, SEEN | {"tracks": []}, LOADS)]
+    assert [how for how in ways if how != ("first_load", None, [])] == [
+        ("first_load", "removed", []),
+        ("returned", None, []),
+        ("first_load", "removed", []),
+        ("added", None, []),
+    ]
+
+
+def test_the_date_of_a_load_is_no_change(weekly) -> None:
+    rows = [("x", f"2026-01-0{n}", "a", 1) for n in (1, 2, 3)]
+    (only,) = of(weekly, SEEN, rows, [*WEEKLY, "ordered_on DATE"])
+    assert day(only)[-1] == "01"
+
+
+def test_two_versions_are_compared_as_the_table_holds_them(weekly) -> None:
+    fields = [*WEEKLY, "amount DECIMAL(9, 2)"]
+    rows = [("x", "2026-01-01", "a", "1.001"), ("x", "2026-01-08", "a", "1.002")]
+    assert len(of(weekly, SEEN, rows, fields)) == 1
+    # The filter reads the source, as it came.
+    weekly.edit(HISTORY, lambda d: custom(d, "filter", "amount > 1.001"))
+    assert day(sent(rows).execute(model(weekly)).fetchall()[0])[1] == "08"
+
+
 def test_a_row_the_filter_leaves_out_has_ended(weekly) -> None:
     rows = [("x", "2026-01-01", "a", 1), ("x", "2026-01-08", "b", 1)]
     # The filter leaves out all of the second load, which is a load all the same.
-    given = [f.format("DATE") for f in WEEKLY]
-    history(weekly, SEEN, given, "orders")
+    history(weekly, SEEN, [f.format("DATE") for f in WEEKLY], "orders")
     weekly.edit(HISTORY, lambda d: custom(d, "filter", "status = 'a'"))
-    tables = weekly.tables
-    sql = model_sql(tables["int_order_history"], Resolver(tables))
-    con = duckdb.connect()
-    con.execute("create table orders (order_id varchar, ordered_on date, status varchar)")
-    con.executemany("insert into orders values (?, ?, ?)", [r[:3] for r in rows])
-    (row,) = con.execute(re.sub(r"\{\{ ref\('\w+'\) \}\}", "orders", sql)).fetchall()
+    (row,) = sent(rows).execute(model(weekly)).fetchall()
     assert day(row)[3:6] == ("08", "first_load", "removed")
 
 
@@ -151,7 +190,12 @@ def test_a_shop_that_was_not_reached_ends_nothing(weekly) -> None:
 
 def test_a_key_twice_in_one_load_stops_the_build(weekly) -> None:
     rows = [("x", "2026-01-01", "a", 1), ("x", "2026-01-01", "b", 1)]
-    with pytest.raises(duckdb.Error, match="orders holds a key twice in one load"):
+    with pytest.raises(duckdb.Error, match="orders holds a key twice in one load, 2026-01-01"):
+        of(weekly, SEEN, rows)
+    rows = [("x", "2026-01-01", "a", 1), (None, "2026-01-08", "a", 1)]
+    with pytest.raises(
+        duckdb.Error, match="order_id is not there or can't be read, in load 2026-01-08"
+    ):
         of(weekly, SEEN, rows)
 
 
@@ -162,18 +206,24 @@ def test_a_key_twice_in_one_load_stops_the_build(weekly) -> None:
 )  # fmt: skip
 def test_a_load_that_ends_most_rows_is_refused(weekly, limit, found) -> None:
     rows = [(str(n), "2026-01-01", "a", 1) for n in range(4)] + [("0", "2026-01-08", "a", 1)]
-    given = SEEN | ({"mayEnd": limit} if limit else {})
-    made = of(weekly, given, rows)
-    tables = weekly.tables
-    names = {c.name: c for c in checks(tables["int_order_history"], tables)}
-    con = duckdb.connect()
-    con.execute(
-        "create table h (order_id varchar, valid_from date, status varchar, valid_to date, "
-        "change varchar, ending varchar, changed varchar[])"
-    )
-    con.executemany("insert into h values (?, ?, ?, ?, ?, ?, ?)", made)
-    query = names["rows_ended_at_once"].query.replace(TABLE, "h")
-    assert con.execute(query).fetchall() == [(found,)]
+    of(weekly, SEEN | ({"mayEnd": limit} if limit else {}), rows)
+    assert ended_at_once(weekly, sent(rows)) == found
+
+
+def test_a_part_of_one_shops_rows_is_refused_however_many_the_others_have(weekly) -> None:
+    fields = ["status VARCHAR*", "order_id VARCHAR*", "valid_from DATE*", "amount INTEGER", *MADE]
+    rows = [(str(n), "2026-01-01", shop, 1) for shop in ("near", "far", "sea") for n in range(9)]
+    rows += [("0", "2026-01-08", "near", 1), *((str(n), "2026-01-08", "far", 1) for n in range(9))]
+    of(weekly, SEEN | {"per": ["status"]}, rows, fields)
+    assert ended_at_once(weekly, sent(rows)) == 1
+
+
+def test_a_load_is_compared_with_the_one_before_it(weekly) -> None:
+    """Rows that came and went earlier are not held any more."""
+    rows = [(f"{n}{k}", f"2026-01-0{n}", "a", 1) for n in (1, 2, 3) for k in range(4)]
+    rows += [("30", "2026-01-04", "a", 1)]
+    of(weekly, SEEN, rows)
+    assert ended_at_once(weekly, sent(rows)) == 3
 
 
 @pytest.mark.parametrize(
@@ -188,11 +238,23 @@ def test_a_load_that_ends_most_rows_is_refused(weekly, limit, found) -> None:
         (SEEN, ["order_id VARCHAR*", "valid_from DATE", *WEEKLY[2:]], "key of a history"),
         (SEEN, ["order_id VARCHAR*", "valid_from TIMESTAMP*", *WEEKLY[2:]], "are each a DATE"),
         (SEEN | {"mayEnd": 5}, WEEKLY, "mayEnd gives a limit and a reason"),
+        (SEEN, [*WEEKLY, "amuont INTEGER"], "orders has no column amuont"),
+        (SEEN, [*WEEKLY[:4], "change INTEGER", *WEEKLY[5:]], "change is a VARCHAR"),
+        (SEEN, [*WEEKLY, "is_current VARCHAR"], "is_current is a BOOLEAN"),
+        (SEEN, [*WEEKLY, "__Since INTEGER"], "__Since: a history gives such names to columns"),
+        (SEEN | {"seen": "updated_at"}, WEEKLY, "one row per order_id, ordered_on, so no two"),
     ],
 )  # fmt: skip
 def test_a_history_that_can_not_be_told_is_refused(weekly, given, fields, said) -> None:
     history(weekly, given, [f.format("DATE") for f in fields], "orders")
     with pytest.raises(ContractError, match=said):
+        weekly.generate()
+
+
+def test_a_source_that_keeps_the_latest_rows_has_no_loads(weekly) -> None:
+    history(weekly, SEEN, [f.format("DATE") for f in WEEKLY], "orders")
+    weekly.edit(ORDERS, lambda d: custom(d, "latestBy", "updated_at"))
+    with pytest.raises(ContractError, match="orders keeps the latest row per key, not whole loads"):
         weekly.generate()
 
 
@@ -245,3 +307,71 @@ def test_a_file_the_publisher_sent_again_leaves_its_earlier_values_in_the_histor
     store.decide(lake, "shop-orders", older, "reject", "typed by hand")
     (problem,) = build_problems(shop.tables, lake)
     assert "still holds shop-orders 2026-01, set aside since: typed by hand" in problem
+
+
+def test_a_file_from_before_a_column_was_there_is_a_load_all_the_same(shop) -> None:
+    """The newest file has to have it; an older one is empty there."""
+    land(shop, HEADER + order("A1") + order("A2"))
+
+    def gains(d) -> None:
+        more = {"name": "till", "physicalType": "VARCHAR", "logicalType": "string"}
+        read = {"name": "fetched", "physicalType": "TIMESTAMP", "logicalType": "timestamp"}
+        custom(read, "sourceField", "file:retrieved_at")
+        more["required"] = True
+        d["schema"][0]["properties"] += [column | {"description": "d"} for column in (more, read)]
+
+    shop.edit(ORDERS, gains)
+    history(shop, {"from": "snapshots"}, [*LOADED, "till VARCHAR", "fetched TIMESTAMP"])
+    # A filter may name the file that a row came with.
+    shop.edit(HISTORY, lambda d: custom(d, "filter", "_raw_sha256 <> 'x'"))
+    shop.sync()
+    with pytest.raises(run.BuildFailed, match=r"not built \(stg_orders\)"):
+        run.build(shop.project)
+    head = HEADER.replace(b"\n", b",till\n")
+    land(shop, head + order("A1").replace(b"\n", b",3\n") + order("A2").replace(b"\n", b",4\n"))
+    run.build(shop.project)
+    asked = "select till, change, changed_columns from intermediate.int_order_history order by all"
+    assert ask(shop, asked) == [
+        ("3", "changed", ["till"]),
+        ("4", "changed", ["till"]),
+        *[(None, "first_load", [])] * 2,
+    ]
+
+
+def test_a_value_that_an_older_load_holds_unread_is_no_change(shop) -> None:
+    history(shop, {"from": "snapshots", "mayEnd": {"limit": 9, "reason": "r"}}, LOADED)
+    shop.sync()
+    land(shop, HEADER + order("A1"))
+    bad = land(shop, HEADER + order("A1", amount="about 5"))
+    land(shop, HEADER + order("A1"))
+    with pytest.raises(run.BuildFailed) as failed:
+        run.build(shop.project)
+    said = f"'about 5', first in 2026-01, load {bad.dataset_version}"
+    assert "int_order_history.loads_are_read: amount: 1 value(s)" in str(failed.value)
+    assert said in str(failed.value)
+    shop.edit("catalog/shop-orders.yaml", lambda d: d.update(access="private"))
+    with pytest.raises(run.BuildFailed) as failed:
+        run.build(shop.project)
+    assert "about 5" not in str(failed.value)
+    store.decide(shop.project.lake(), "shop-orders", bad.dataset_version, "reject", "by hand")
+    run.build(shop.project)
+    assert ask(shop, "select change from intermediate.int_order_history") == [("first_load",)]
+
+
+def test_a_part_of_one_period_is_refused_however_many_the_others_have(shop) -> None:
+    history(shop, {"from": "snapshots"}, LOADED)
+    shop.sync()
+    for period in ("2026-01", "2026-02", "2026-03"):
+        land(shop, HEADER + b"".join(order(f"{period}-{n}") for n in range(9)), period)
+    land(shop, HEADER + b"".join(order(f"other-{n}") for n in range(9)))
+    with pytest.raises(run.BuildFailed, match="rows_ended_at_once: No load of orders lacks more"):
+        run.build(shop.project)
+
+
+def test_a_name_that_a_history_gives_is_no_contracts(shop) -> None:
+    history(shop, {"from": "snapshots"}, LOADED)
+    other = yaml.safe_load((shop.root / ORDERS).read_text()) | {"id": "orders_every_load"}
+    other["schema"][0]["name"] = "orders_every_load"
+    shop.write("contracts/orders_every_load.odcs.yaml", yaml.safe_dump(other))
+    with pytest.raises(ContractError, match="orders_every_load: covenant gives that name"):
+        shop.generate()

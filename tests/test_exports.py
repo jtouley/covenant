@@ -112,6 +112,13 @@ def test_a_table_may_stand_for_a_model_of_another_name(shop) -> None:
         ),
         (lambda c: custom(c["amount"], "promises", {"unique": SOFT}), "nothing here promises"),
         (
+            lambda c: (
+                c["order_id"].update(unique=True),
+                custom(c["order_id"], "promises", {"unique": SOFT}),
+            ),
+            "is the whole primary key, whose check holds it unique all the same. Soften primaryKey",
+        ),
+        (
             lambda c: custom(c["amount"], "promises", {"required": {"severity": "warning"}}),
             "reason: <why>",
         ),

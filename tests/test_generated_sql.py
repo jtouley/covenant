@@ -5,7 +5,7 @@ import re
 import duckdb
 import pytest
 import yaml
-from conftest import columns, custom
+from conftest import columns, custom, keyed
 
 from covenant.contracts import ContractError
 from covenant.generate import Resolver, model_sql, raw_sql
@@ -44,19 +44,6 @@ def int_model(shop, name: str, customs: list, fields: list[str]) -> None:
                     "properties": [column(f) for f in fields]}],
     }  # fmt: skip
     shop.write(f"contracts/models/{name}.odcs.yaml", yaml.safe_dump(document))
-
-
-def keyed(*names: str):
-    """A change that makes these columns a contract's whole primary key."""
-
-    def change(d):
-        for column in columns(d).values():
-            column.pop("primaryKey", None)
-            column.pop("primaryKeyPosition", None)
-        for place, name in enumerate(names, 1):
-            columns(d)[name].update(primaryKey=True, primaryKeyPosition=place, required=True)
-
-    return change
 
 
 ORDERS = "contracts/orders.odcs.yaml"
@@ -108,6 +95,54 @@ def test_an_asof_join_that_could_take_the_wrong_row_is_refused(shop, change, sai
     int_model(shop, "int_next", [*INT, ("asofJoin", asof)], fields)
     with pytest.raises(ContractError, match=said):
         built(shop, "int_next")
+
+
+SOFT = {"primaryKey": {"severity": "warning", "reason": "the shop sends some twice"}}
+
+
+@pytest.mark.parametrize("asof", [True, False])
+def test_a_join_to_a_key_that_only_warns_is_refused(shop, asof) -> None:
+    shop.edit(ORDERS, keyed("status", "ordered_on") if asof else keyed("order_id"))
+    shop.edit(ORDERS, lambda d: custom(d["schema"][0], "promises", SOFT))
+    how = {"model": "stg_orders", "equal": ["status"], "after": "ordered_on", "key": "ordered_on"}
+    link = {"relationships": [{"to": "orders.order_id"}]}
+    shop.edit(
+        "contracts/models/int_orders.odcs.yaml", lambda d: columns(d)["order_id"].update(link)
+    )
+    fields = ["order_id VARCHAR", "theirs INTEGER from=stg_orders.amount"]
+    int_model(shop, "int_next", [*INT, *([("asofJoin", how)] if asof else [])], fields)
+    with pytest.raises(ContractError, match="orders promises its primary key as a warning"):
+        built(shop, "int_next")
+
+
+@pytest.mark.parametrize("asof", [True, False])
+def test_a_key_part_that_may_be_empty_is_joined_as_a_value(shop, asof) -> None:
+    def may_be_empty(d) -> None:
+        keyed("status", "ordered_on")(d)
+        columns(d)["status"].pop("required")
+        custom(columns(d)["status"], "keyMayBeEmpty", "the shop files some before it knows")
+
+    shop.edit(ORDERS, may_be_empty)
+    pair = {"from": ["int_orders.status", "int_orders.ordered_on"],
+            "to": ["orders.status", "orders.ordered_on"]}  # fmt: skip
+    if not asof:
+        shop.edit(
+            "contracts/models/int_orders.odcs.yaml",
+            lambda d: d["schema"][0].update(relationships=[pair]),
+        )
+    how = {"model": "stg_orders", "equal": ["status"], "on_or_after": "ordered_on",
+           "key": "ordered_on"}  # fmt: skip
+    fields = ["order_id VARCHAR", "theirs INTEGER from=stg_orders.amount"]
+    int_model(shop, "int_next", [*INT, *([("asofJoin", how)] if asof else [])], fields)
+    day = "date '2026-01-01'"
+    rows = {
+        "int_orders": f"('known', 'a', {day}), ('empty', null, {day}), ('none', 'b', {day})) "
+        "t(order_id, status, ordered_on)",
+        "stg_orders": f"('a', {day}, 10), (null, {day}, 20)) t(status, ordered_on, amount)",
+    }
+    found = sorted(run(built(shop, "int_next"), rows))
+    # With on_or_after, a row that finds none is left out.
+    assert found == [("empty", 20), ("known", 10), *([] if asof else [("none", None)])]
 
 
 def test_two_foreign_keys_to_one_model_are_told_apart_by_via(shop) -> None:
@@ -342,6 +377,18 @@ def test_rows_that_are_equally_late_are_named_and_decided_alike(shop) -> None:
 
     assert value(TIED.format("a", "b")) == 1
     assert value(TIED.format("a", "a")) == 0, "one row sent twice is one row"
+
+
+def test_the_latest_row_is_judged_in_the_table_the_model_reads(shop) -> None:
+    # A source is named by its model first, and by its contract's id after that.
+    other = yaml.safe_load((shop.root / ORDERS).read_text()) | {"id": "stg_orders"}
+    other["schema"][0]["name"] = "stg_orders"
+    custom(other, "dbtModel", "stg_others")
+    shop.write("contracts/a_first.odcs.yaml", yaml.safe_dump(other))
+    tables = shop.tables
+    read = re.findall(r"ref\('(\w+)'\)", built(shop, "int_orders"))
+    asked = {c.name: c for c in checks(tables["int_orders"], tables)}["latest_is_one_row"]
+    assert read == [*asked.reads.values()] == ["stg_orders"]
 
 
 def test_the_latest_row_of_a_source_that_may_lack_its_key_is_refused(shop) -> None:

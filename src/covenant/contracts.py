@@ -21,8 +21,9 @@ model tables (`layer` names a layer of covenant.yaml)
     history                 {from: snapshots, seen, per, tracks, mayEnd}: one row per key and
                             span of loads in which it stayed the same (history.py). `seen` is the
                             source's column that dates a load, `per` the part of the key whose load
-                            it is, `tracks` the columns that make a new version (default: all), and
-                            `mayEnd: {limit, reason}` how many rows a load may end (default: half)
+                            it is, `tracks` the columns that make a new version (default: all but
+                            the key and the date of the load), and `mayEnd: {limit, reason}` how
+                            many of the rows a load may end (default: half)
     asofJoin                {model, equal: [columns], after | on_or_after: column, key}: `from`
                             columns of that model come from its first row after a source date, or
                             on it or after. With `after`, a source row that has none is kept and
@@ -808,6 +809,7 @@ class Table:
         self._check_key()
         made = {"primaryKey": self.key, "relationships": self.foreign_keys}
         _check_promises("", self.customs, made)
+        self._check_softened_key()
         self._check_rules()
         self._check_moves()
         self._check_no_copy()
@@ -854,6 +856,18 @@ class Table:
             raise ContractError(
                 "expectedToChange on every column of a table without a primary key leaves nothing "
                 "to compare two builds by"
+            )
+
+    def _check_softened_key(self) -> None:
+        """The key's own check holds a column that is all of it unique, whatever that one says."""
+        if len(self.key) != 1 or self.severity("primaryKey") != "error":
+            return
+        (column,) = self.key
+        if column.severity("unique") != "error":
+            raise ContractError(
+                f"{column.name}: promises softens unique, and the column is the whole primary "
+                "key, whose check holds it unique all the same. Soften primaryKey, in the table's "
+                "own promises"
             )
 
     def _check_no_copy(self) -> None:
@@ -1067,6 +1081,15 @@ def pooled(column: Column) -> str | None:
 
 
 Tables = dict[str, Table]
+
+
+def model_named(tables: Tables, name: str | None) -> Table:
+    """The table of a dbt model, named by the model or by its contract. The model's name comes
+    first: with dbtModel it may be another contract's."""
+    found = next((t for t in tables.values() if t.model_name == name), None)
+    if found is None and (found := tables.get(str(name))) is None:
+        raise ContractError(f"No contract defines model {name}")
+    return found
 
 
 def read_contract(path: Path) -> dict[str, Any]:

@@ -15,6 +15,8 @@ What coffee-data-tracker needed to give up its own copies of builds, releases an
   filled can't be pulled: push once from the machine that has the build.
 - Where machines share a lake or a dataset, update them together. An older covenant can't read the new lines in the serving log.
 - dbt no longer gets `HF_TOKEN`, unless a file of the dbt project asks for it.
+- A model written by hand (`.sql` or `.py`) in the folder of the raw models or the views is refused, with `handwritten: allow`
+  too. Move it to a folder of its own. Notes and YAML may stay.
 
 **Builds** ([docs](docs/builds.md))
 
@@ -47,7 +49,7 @@ What coffee-data-tracker needed to give up its own copies of builds, releases an
   ([#30](https://github.com/jtouley/covenant/issues/30)).
 - **`promises`**: a required, unique or related column that only warns.
 - **`dbtModel`** and **`exportOf`**: a model under another name, and a table that is a copy of one.
-- **`constraints: true`** on a layer has dbt check keys and required columns as it writes a table.
+- **`constraints: true`** on a layer has DuckDB check required columns as dbt writes a table.
 - **Data products** may follow ODPS v1.1.0 and name inputs that no contract describes.
 - `covenant check` finds a `dbt` or `pytest` rule whose test is not there, an Arrow schema in your code that differs from its
   contract, and a test or a macro that reads the lake by itself.
