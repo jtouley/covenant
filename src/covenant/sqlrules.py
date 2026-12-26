@@ -24,10 +24,11 @@ from covenant.generate import is_generated
 from covenant.incremental import PENDING
 from covenant.layers import Medallion
 from covenant.project import Project, SqlException, SqlKind
-from covenant.sqlforms import CHECKS, Keys
+from covenant.sqlforms import CHECKS
 from covenant.sqlorigin import Origins
 from covenant.sqlread import MACRO, Place, Reader, Rendered, parsed, written
 from covenant.sqlrepeat import Group, repeated, rule_shape
+from covenant.sqlties import Keys
 from covenant.sqltree import Model, Node, depth, function, of_type, span, walk
 
 # What one `expression` of a contract may hold, in calls, comparisons and choices.

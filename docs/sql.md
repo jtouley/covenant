@@ -116,7 +116,7 @@ The ratios below are of 8 million rows with 2 million keys, on DuckDB 2.0.1 with
 `qualify row_number() over (partition by <key> order by <when> desc, <key of the rows>) = 1`
 
 - Why: One place says which row wins, and it wins whole. The order ends with columns no two rows share, so every build picks the same row.
-- Refused: `distinct on`; `order by … limit 1`; `row_number()` compared outside `qualify`; `any_value`, `first` and `last`, which give what came first (`min` says the same of a group that holds one value); several `arg_max` over one order, which pick a row in pieces; an order that leaves ties. One column's newest value beside other aggregates is `arg_max(x, (<when>, x))`.
+- Refused: `distinct on`; `order by … limit 1`; a sample; `row_number()` compared outside `qualify`; `rank()` or `dense_rank()` in its place, which keep every row that ties; `any_value`, `first` and `last`, which give what came first (`min` says the same of a group that holds one value), and `mode`, which does so among the most frequent; several `arg_max` over one order, which pick a row in pieces, as each skips the rows where its own value is empty; an [order that leaves ties](#an-order-that-leaves-ties). One column's newest value beside other aggregates is `arg_max(x, (<when>, x))`, or `arg_max(x, (<when>, <key>))` where a contract says the key.
 - What would change it: Another form that picks the same rows in less than 0.8 of the time or memory. `distinct on` took 1.4 times as long, and `arg_max` 1.2 to 1.4 times.
 - Found by: covenant's own check.
 
@@ -245,3 +245,22 @@ Lower case; four spaces; a comma at the end of a line; `as` before each alias; l
 - Refused: Any other.
 - What would change it: Nothing.
 - Found by: sqlfluff's LT01, LT02, LT04, LT05, CP01, CP03, CP04, CP05, AL01, AL02.
+
+## An order that leaves ties
+
+Where two rows are equal in an order, DuckDB gives whichever it met first, and the next build may give the other. This is
+asked of whatever takes a row, or a number, by its place:
+
+- `row_number()`, also as a column, `ntile`, `lag`, `lead`, `first_value`, `last_value`, `nth_value`, and any window counted
+  in `rows`;
+- `limit`, and a `limit` without an order;
+- `list`, `array_agg` and `string_agg` with an `order by`, and `string_agg(…)` and `list(…)[1]` without one;
+- `asof join`, which takes one of the rows that are equally near.
+
+An order leaves no ties if it holds, together with what the rows are partitioned or grouped by, a key of the rows it reads.
+That is the primary key or a `unique` column in the contract of the model it reads, what a query below groups by, all the
+columns of a `select distinct`, or what that query keeps one row for. A join that adds no row changes nothing in this. The
+value itself will do where only that is taken: `first_value(x) over (partition by k order by x)`.
+
+Where nothing says what is unique, an order is believed. Only one that has a single term and picks a row, in `qualify`,
+`limit` or `[1]`, is refused even then. `rank()` as a column gives equal rows the same number, so it is let be.
