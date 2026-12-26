@@ -254,9 +254,14 @@ class Rules:
         env = self.writer.env if self.named else jinja2.sandbox.SandboxedEnvironment()
         self.writer.asked = tuple(v for rule in self.named.values() for v in rule.variables)
         try:
+
+            def setting(_: object, name: str, kind: str) -> str:
+                return f"cast({_some(kind)} as {kind})"
+
             return env.from_string(sql).render(
                 var=lambda _: jinja2.ChainableUndefined(),  # `var("a")["b"]` asks inside one
-                covenant_setting=lambda _, name, kind: f"cast({_some(kind)} as {kind})",
+                covenant_setting=setting,
+                covenant_setting_list=setting,
             )
         finally:
             self.writer.asked = ()
@@ -471,7 +476,8 @@ def _unquoted(text: str) -> str:
 def _bare_variable(name: str) -> str:
     return (
         f"what the variable {name} holds becomes SQL. Put it in quotes, with each quote in it "
-        "doubled, take a $setting as an argument, or make a list a table, which a contract matches"
+        f"doubled, or take it as an argument, which a contract gives as a $setting: settings: "
+        f"{{{name}: {{type: DOUBLE}}}}, or VARCHAR[] for a list of texts"
     )
 
 

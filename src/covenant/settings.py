@@ -7,11 +7,12 @@ value stands in neither:
     settings:
       as_of: {type: DATE}
       may_differ: {type: DOUBLE, var: pages.may_differ}    # a value inside a variable
+      too_common: {type: "VARCHAR[]"}                      # a list of values
 
 Only a whole `$name` counts: not one inside a text, as in '$5 off' or 'foo$', nor in a comment.
 What is written into the model asks for the variable by its name, so that a build knows which models
 use it (build/decided.py), and stops where it has no value, or one that the type would change
-(macros/setting.sql).
+(macros/setting.sql, and setting_list.sql for a list).
 """
 
 import json
@@ -71,7 +72,8 @@ def typed(sql: str, settings: Settings) -> str:
 def _call(name: str, setting: Setting) -> str:
     first, *rest = (setting.var or name).split(".")
     variable = f'var("{first}")' + "".join(f'["{part}"]' for part in rest)
-    return f'covenant_setting({variable}, "{name}", {json.dumps(setting.type)})'
+    macro = "covenant_setting_list" if setting.type.endswith("[]") else "covenant_setting"
+    return f'{macro}({variable}, "{name}", {json.dumps(setting.type)})'
 
 
 def asked_of_dbt(sql: str, settings: Settings) -> str:

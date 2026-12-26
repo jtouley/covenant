@@ -149,6 +149,7 @@ that holds it if that has another name; the value stays in `vars:` of `dbt_proje
 settings:
   as_of: {type: DATE}
   may_differ: {type: DOUBLE, var: pages.may_differ}   # `may_differ` inside the variable `pages`
+  too_common: {type: "VARCHAR[]"}                     # a list of values
 ```
 
 ```yaml
@@ -160,7 +161,8 @@ settings:
   has no value, or one that its type would round.
 - **Another value is a change of the tables that name it.** An [`incremental`](#rows-that-stay-while-their-input-does) one is worked out
   again, and one that does not name it keeps its rows.
-- **It is one value.** A list of words is a table of its own, which a contract joins or matches.
+- **It is one value, or a list of some**, as in `not list_contains($too_common, word)`. A list whose values have more to them than
+  themselves is a table of its own, which a contract joins or matches.
 - **A quality rule names none, and neither does the `filter` of a `history`.** Both are refused. For a rule, compare with the setting
   in the `expression` of a true or false column, and have the rule judge that column. For a history, put the condition in the
   `filter` of a model that reads it.
@@ -190,7 +192,8 @@ The generated model holds `{{ normalise("producer") }}`, so the text stays in th
 - **A rule only computes from its arguments.** Its text is judged like an `expression`: no table, query, window, clock, file or
   environment variable, and no name that is not an argument. More functions go under `sql_functions:`.
 - **A variable is a text.** One that the macro asks for is listed under `variables`, and stands in the SQL in quotes, with each
-  quote in it doubled. A number or a date is an argument, which a contract gives as a `$setting`.
+  quote in it doubled. A number, a date or a list that stands bare in the SQL is an argument, which a contract gives as a
+  `$setting`: `suspect(rows, $fewest_rows)` or `own_words(words, $too_common)`.
 - **Types are checked**: what a contract gives it, and what it `returns`. Where the type can't be told, as in a `lambda`, write
   `normalise(cast(x as varchar))`.
 - **Another text is a change of the tables that call it.** An [`incremental`](#rows-that-stay-while-their-input-does) one is worked out

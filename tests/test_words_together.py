@@ -409,3 +409,26 @@ def test_what_cannot_be_read_below_is_refused(shop_of_flags, properties, columns
     with pytest.raises(ValueError, match=why) as refused:
         shop_of_flags.generate()
     assert "contracts/models/int_made.odcs.yaml, int_made: " in str(refused.value)
+
+
+def test_a_build_with_dbt_reads_such_columns_too(shop) -> None:
+    fields = [KEY, "is_open BOOLEAN", "is_there BOOLEAN", "said VARCHAR"]
+    path = "contracts/models/int_open.odcs.yaml"
+    kept = ("keep", ["is_there", "not is_open"])
+    shop.write(path, contract("int_open", fields, ("source", "int_orders"), kept))
+    pairs = {"placed": True, "shipped": False, "cancelled": False}
+
+    def says(document) -> None:
+        _, is_open, is_there, said = document["schema"][0]["properties"]
+        custom(is_open, "sourceField", "status")
+        custom(is_open, "mapped", {"map": pairs})
+        custom(is_there, "matching", {"model": "stg_orders", "on": {"order_id": "order_id"}})
+        custom(said, "expression", "concat(is_there, ' and ', is_open)")
+
+    shop.edit(path, says)
+    shop.sync()
+    land(shop, HEADER + row("O1") + row("O2", status="shipped") + row("O3", status="cancelled"))
+    build(shop.project)
+    said = "true and false"
+    assert ask(shop, "from intermediate.int_open order by all") == [
+        ("O2", False, True, said), ("O3", False, True, said)]  # fmt: skip

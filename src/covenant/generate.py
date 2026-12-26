@@ -17,6 +17,7 @@ latest-row base models and coffee-data-tracker's models over typed Parquet.
 """
 
 import re
+from collections.abc import Collection
 from pathlib import Path
 from typing import Any
 
@@ -493,7 +494,7 @@ def schema_yaml(table: Table, resolver: Resolver) -> str:
 
 
 def macro_files(
-    lake: bool, empty_parts: bool = False, steps: bool = False, settings: bool = False
+    lake: bool, empty_parts: bool = False, steps: bool = False, settings: Collection[str] = ()
 ) -> dict[str, str]:
     """The macros and generic tests the generated files call, for macros/covenant/."""
     mark = "{# " + MARK + ": copied from the package. Do not edit. #}\n"
@@ -504,6 +505,8 @@ def macro_files(
         del texts["incremental"]
     if not settings:
         del texts["setting"]
+    if not any(kind.endswith("[]") for kind in settings):
+        del texts["setting_list"]
     if empty_parts:  # the test of the same name that takes may_be_empty stands in for this one
         texts["generic_tests"] = _KEY_TEST.sub("", texts["generic_tests"])
     else:
@@ -567,8 +570,8 @@ def generate(project: Project, tables: Tables) -> dict[str, str]:
         files[f"models/{project.config.raw.dir}/_raw_sources.yml"] = listed
     if project.config.views:
         files |= views.files(project, tables)
-    parts, named = _empty_parts(project, files), bool(project.config.settings)
-    return macro_files(bool(read), parts, bool(steps), named) | {
+    parts, kinds = _empty_parts(project, files), [s.type for s in project.config.settings.values()]
+    return macro_files(bool(read), parts, bool(steps), kinds) | {
         path: laid_out(text) if path.endswith(".sql") else text for path, text in files.items()
     }
 

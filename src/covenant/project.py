@@ -358,7 +358,8 @@ class SqlRules(Strict):
 
 
 class Setting(Strict):
-    """A value the project keeps as a dbt variable, which contracts name `$name` (settings.py)."""
+    """A value the project keeps as a dbt variable, or a list of some, which contracts name `$name`
+    (settings.py)."""
 
     type: str
     # The variable, if it has another name; `pages.may_differ` is a value inside one.
@@ -366,12 +367,15 @@ class Setting(Strict):
 
     @field_validator("type")
     @classmethod
-    def is_of_one_value(cls, given: str) -> str:
+    def is_of_plain_values(cls, given: str) -> str:
         from covenant.column_types import canonical, is_nested
 
         kind = canonical(given)
-        if is_nested(kind) or kind == "JSON":
-            raise ValueError(f"{given} holds many values; those belong in a table")
+        if is_nested(one := kind.removesuffix("[]")) or one == "JSON":
+            raise ValueError(
+                f"{given} is no type of a setting: it is one value, or a list such as VARCHAR[]. "
+                "What has more to it belongs in a table"
+            )
         return kind
 
 
