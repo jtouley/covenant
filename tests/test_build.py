@@ -6,61 +6,23 @@ import re
 import shutil
 import subprocess
 import sys
-from datetime import UTC, date, datetime
+from datetime import date
 
 import duckdb
 import msgpack
 import pytest
 import yaml
+from builds import HEADER, KEPT, SERVED, ask, land, pushed, row, served
 from conftest import Api, Shop, columns, custom
 
-from covenant.build import kept, release, run
+from covenant.build import kept, release, run, steps
 from covenant.build.run import BuildFailed, BuildHeld
 from covenant.cli import main
-from covenant.lake import ingest, remote, store
+from covenant.lake import remote, store
 from covenant.lake.huggingface import HuggingFace
 from covenant.lake.remote import AnotherLedger
-from covenant.lake.sources import context, load_catalog
 from covenant.project import Dataset, Project
 from covenant.status import build_problems, lines
-
-
-def land(shop: Shop, content: bytes, period: str = "2026-01", source: str = "shop-orders"):
-    path = shop.root / "by-hand.csv"
-    path.write_bytes(content)
-    project = shop.project
-    ctx = context(project, load_catalog(project)[source], shop.tables)
-    entry = ingest.load_file(ctx, period, path)
-    path.unlink()
-    return entry
-
-
-def served(shop: Shop) -> str | None:
-    return release.latest_id(shop.project.lake() / "builds")
-
-
-def ask(shop: Shop, sql: str):
-    _, warehouse = run.latest_build(shop.project.lake())
-    with duckdb.connect(str(warehouse), read_only=True) as con:
-        return con.execute(sql).fetchall()
-
-
-@pytest.fixture(scope="module")
-def built_once(template, tmp_path_factory):
-    root = tmp_path_factory.mktemp("built") / "shop"
-    shutil.copytree(template, root)
-    shop = Shop(root)
-    land(shop, shop.sample)
-    run.build(shop.project, now=datetime(2026, 2, 2, tzinfo=UTC))
-    return root
-
-
-@pytest.fixture
-def built(built_once, tmp_path, monkeypatch):
-    for name in ("COVENANT_LAKE", "COVENANT_BUILD_PIN", "COVENANT_PROJECT"):
-        monkeypatch.delenv(name, raising=False)
-    shutil.copytree(built_once, tmp_path / "shop")
-    return Shop(tmp_path / "shop")
 
 
 @pytest.fixture
@@ -346,7 +308,7 @@ def test_a_lost_latest_is_put_back_before_anything_is_served(built) -> None:
 
 def test_dbt_starts_where_a_module_of_the_projects_has_a_name_of_pythons(shop) -> None:
     shop.write("calendar.py", "raise SystemExit('this is not the calendar dbt needs')")
-    command = run.dbt_command(shop.project, "build", "--help")
+    command = steps.dbt_command(shop.project, "build", "--help")
     done = subprocess.run(command, cwd=shop.root, capture_output=True, text=True, check=False)
     assert done.returncode == 0, done.stderr
 
@@ -359,7 +321,7 @@ def test_dbt_reads_by_the_config_the_build_was_given(shop, monkeypatch) -> None:
     shop.edit("nightly.yaml", lambda d: d.update(catalog="nightly"))
     project = Project.load(shop.root, shop.root / "nightly.yaml")
     monkeypatch.setenv(
-        "COVENANT_CONFIG", run.dbt_environment(project, shop.root)["COVENANT_CONFIG"]
+        "COVENANT_CONFIG", steps.dbt_environment(project, shop.root)["COVENANT_CONFIG"]
     )
     plugin = Plugin("covenant_raw", {"project": str(shop.root)})
     assert plugin.project.config.catalog == "nightly"
@@ -421,13 +383,6 @@ def test_a_failed_build_is_reported_while_a_new_one_would_read_the_same(built) -
     ):
         path.write_text(json.dumps(failed | pinned))
         assert build_problems(built.tables, lake) == expected
-
-
-def row(order, day="2026-02-03", status="placed", amount="5.00"):
-    return f"{order},{day},{status},{amount},{day} 10:00:00\n".encode()
-
-
-HEADER = b"order_id,order_date,status,amount,updated_at\n"
 
 
 @pytest.mark.parametrize(
@@ -936,34 +891,13 @@ def test_a_failed_rule_at_warning_is_served_and_recorded(built) -> None:
 
 # ------------------------------------- the served tables on a machine without earlier builds
 
-SERVED = Dataset(served=True)
-KEPT = "owner/shop-lake-served"
-
-
-def pushed(shop: Shop, there=None):
-    """The store, once the served tables of the build in use went to it."""
-    there = there or HuggingFace(Api())
-    run.keep_served(shop.project, shop.project.lake())
-    remote.push(there, shop.project.lake(), KEPT, SERVED)
-    return there
-
-
-@pytest.fixture
-def elsewhere(built, tmp_path, monkeypatch):
-    """The lake of a machine that starts empty, once it pulled what the first one pushed. It lands
-    the shop's files itself."""
-    there = pushed(built)
-    lake = tmp_path / "elsewhere"
-    remote.pull(there, lake, KEPT, SERVED)
-    monkeypatch.setenv("COVENANT_LAKE", str(lake))
-    return there
-
 
 def test_a_job_that_starts_empty_holds_a_build_that_lost_rows(built, elsewhere) -> None:
     lake, first = built.project.lake(), served(built)
     assert sorted(p.name for p in (lake / "builds" / first).iterdir()) == [
         "dbt",
         "manifest.json",
+        "served",
         "served.duckdb",
     ]
     land(built, b"".join(built.sample.splitlines(keepends=True)[:55]))
@@ -1002,15 +936,8 @@ def not_taken(there, lake, said: str) -> None:
 
 
 def test_a_damaged_copy_of_the_served_tables_is_not_taken(built, elsewhere, tmp_path) -> None:
-    kept = elsewhere.api.repos[KEPT]
-    (name,) = (file for file in kept if file.endswith("served.duckdb"))
-    other = tmp_path / "other.duckdb"
-    other.write_bytes(kept[name])
-    with duckdb.connect(str(other)) as con:
-        con.execute("update marts.fct_daily_sales set orders = orders + 1")
-    kept[name] = other.read_bytes()
-    lake = tmp_path / "third"
-    not_taken(elsewhere, lake, "other rows of marts.fct_daily_sales")
+    copy_there(elsewhere, tmp_path, "select * replace (orders + 1 as orders)")
+    not_taken(elsewhere, tmp_path / "third", "other rows of marts.fct_daily_sales")
 
 
 def test_push_keeps_the_served_tables_as_the_config_says(built, tmp_path, monkeypatch) -> None:
@@ -1021,8 +948,8 @@ def test_push_keeps_the_served_tables_as_the_config_says(built, tmp_path, monkey
     built.edit("covenant.yaml", lambda d: d.update(remote=config))
     assert main(["--root", str(built.root), "push"]) == 0
     first = f"builds/{served(built)}"
-    names = ("LATEST", "serving_log.jsonl")
-    parts = ("manifest.json", "dbt/manifest.json", "served.duckdb")
+    names = ("LATEST", "serving_log.jsonl", "runs.jsonl")
+    parts = ("manifest.json", "dbt/manifest.json", "served/marts.fct_daily_sales.parquet")
     assert api.repos[KEPT].keys() == {f"builds/{n}" for n in names} | {
         f"{first}/{p}" for p in parts
     }
@@ -1038,14 +965,13 @@ RECORDS, LOGS = "owner/shop-lake-records", Dataset(files=["builds/serving_log.js
 
 
 def copy_there(there, tmp_path, sql) -> None:
-    """Change the copy of the served tables that a dataset holds."""
+    """Change the copy of the served table that a dataset holds."""
     held = there.api.repos[KEPT]
-    (name,) = (file for file in held if file.endswith("served.duckdb"))
-    other = tmp_path / "changed.duckdb"
-    other.write_bytes(held[name])
-    with duckdb.connect(str(other)) as con:
-        con.execute(sql)
-    held[name] = other.read_bytes()
+    (name,) = (file for file in held if file.endswith("fct_daily_sales.parquet"))
+    old, new = tmp_path / "old.parquet", tmp_path / "new.parquet"
+    old.write_bytes(held[name])
+    duckdb.sql(f"COPY ({sql} from read_parquet('{old}')) TO '{new}' (FORMAT parquet)")
+    held[name] = new.read_bytes()
 
 
 def with_a_mean(shop, sql: str = "avg(amount::double)") -> None:
@@ -1059,9 +985,10 @@ def with_a_mean(shop, sql: str = "avg(amount::double)") -> None:
 
 
 def test_a_copy_that_lacks_a_served_table_is_not_taken(built, elsewhere, tmp_path) -> None:
-    copy_there(elsewhere, tmp_path, "drop table marts.fct_daily_sales")
+    held = elsewhere.api.repos[KEPT]
+    del held[next(file for file in held if file.endswith("fct_daily_sales.parquet"))]
     lake = tmp_path / "third"
-    not_taken(elsewhere, lake, "lacks marts.fct_daily_sales.*damaged.*Delete builds/")
+    not_taken(elsewhere, lake, "lacks builds/.*fct_daily_sales.parquet.*Delete builds/")
 
 
 def test_a_copy_holds_what_the_build_served_whatever_the_contracts_say_now(built, tmp_path) -> None:
@@ -1075,40 +1002,6 @@ def test_a_copy_holds_what_the_build_served_whatever_the_contracts_say_now(built
     remote.pull(there, third, KEPT, SERVED)
     first = third / "builds" / served(built)
     assert kept.held(first / "served.duckdb") == {"marts.fct_daily_sales"}
-
-
-def by_an_older_covenant(shop: Shop) -> None:
-    """The build in use as v0.3.0 wrote it down, without the names of what it served."""
-    path = shop.project.lake() / "builds" / served(shop) / "manifest.json"
-    record = json.loads(path.read_text())
-    del record["outputs"]["served"], record["sources"], record["settings"]
-    path.chmod(0o644)
-    path.write_text(json.dumps(record))
-
-
-def test_what_an_older_covenant_served_is_still_kept_and_taken(built, tmp_path, capsys) -> None:
-    first = served(built)
-    by_an_older_covenant(built)
-    there = pushed(built)
-    capsys.readouterr()
-    remote.pull(there, tmp_path / "third", KEPT, SERVED)
-    assert release.latest_id(tmp_path / "third/builds") == first
-    assert f"{first} was made by covenant before 0.4.0" in capsys.readouterr().err
-    copy_there(there, tmp_path, "update marts.fct_daily_sales set orders = orders + 1")
-    not_taken(there, tmp_path / "fourth", "other rows of marts.fct_daily_sales")
-
-
-def test_a_rollback_to_a_build_of_an_older_covenant_reaches_the_others(built, tmp_path) -> None:
-    first = served(built)
-    by_an_older_covenant(built)
-    land(built, built.sample + MORE)
-    run.build(built.project)
-    there = pushed(built)
-    run.rollback(built.project.lake(), first, "that day is wrong", built.tables)
-    pushed(built, there)
-    remote.pull(there, tmp_path / "third", KEPT, SERVED)
-    assert release.latest_id(tmp_path / "third/builds") == first
-    assert release.serving_log(tmp_path / "third/builds")[-1]["action"] == "rollback"
 
 
 def test_the_owner_says_which_build_is_right_where_the_log_went_on(built) -> None:
@@ -1155,7 +1048,9 @@ def test_a_build_that_cannot_be_kept_keeps_no_raw_file_back(built, monkeypatch, 
         remote._refuse_barred_build(built.project, built.project.lake())
 
 
-@pytest.mark.parametrize("part", ["served.duckdb", "dbt/manifest.json", "manifest.json"])
+@pytest.mark.parametrize(
+    "part", ["served/marts.fct_daily_sales.parquet", "dbt/manifest.json", "manifest.json"]
+)
 def test_a_part_that_is_cut_short_or_another_builds_is_not_taken(
     built, elsewhere, tmp_path, part
 ) -> None:
@@ -1251,7 +1146,7 @@ def test_a_mean_that_ends_in_another_digit_is_the_same_build(shop, tmp_path, mon
     run.keep_served(shop.project, third)
     remote.push(there, third, KEPT, SERVED)
     assert there.api.repos[KEPT] == now
-    assert remote.pull(there, tmp_path / "fourth", KEPT, SERVED) == 5
+    assert remote.pull(there, tmp_path / "fourth", KEPT, SERVED) == 6
 
 
 def test_a_served_view_that_ends_in_another_digit_blocks_no_other_dataset(
@@ -1395,3 +1290,75 @@ def test_a_column_that_is_expected_to_change_is_not_counted(built) -> None:
     assert table["expected"] == ["weeks"] and table["past"]["changed"] == 0 and not table["same"]
     said = "\n".join(release.describe(changes))
     assert "not counted, as its contract expects it: weeks" in said
+
+
+SOFT = {"severity": "warning", "reason": "a benchmark: nothing fails a build on it"}
+
+
+def in_python(shop: Shop, sql: str) -> None:
+    """Write the mart as a model in Python that gives these rows."""
+    text = f"""
+def model(dbt, session):
+    dbt.config(materialized="table")
+    orders = dbt.ref("int_orders")
+    return session.sql("{sql}")
+"""
+    shop.write("transform/models/marts/mart_orders.py", text)
+
+
+@pytest.fixture(params=["rule", "table"])
+def by_hand(shop, request) -> Shop:
+    """A mart in Python: its key may lack the status, and two promises of its contract only warn."""
+
+    def contract(d) -> None:
+        d.update(id="mart_orders", customProperties=[{"property": "layer", "value": "marts"}])
+        d["schema"][0]["name"] = "mart_orders"
+        found = columns(d)
+        found["status"].update(primaryKey=True, primaryKeyPosition=2, required=False)
+        custom(found["status"], "keyMayBeEmpty", "the shop files some before it knows")
+        found["ordered_on"].update(unique=True)
+        custom(found["ordered_on"], "promises", {"unique": SOFT, "required": SOFT})
+
+    d = yaml.safe_load((shop.root / "contracts/models/int_orders.odcs.yaml").read_text())
+    contract(d)
+    shop.write("contracts/models/mart_orders.odcs.yaml", yaml.safe_dump(d))
+    port = {"name": "orders", "version": "1.0.0", "contractId": "mart_orders"}
+    shop.edit("products/sales.odps.yaml", lambda p: p["outputPorts"].append(port))
+    settings = {"handwritten": "allow", "tests_per": request.param}
+    shop.edit("covenant.yaml", lambda c: c.update(settings))
+    shop.edit("covenant.yaml", lambda c: c["layers"]["marts"].update(constraints=True))
+    in_python(shop, "select status, ordered_on, order_id, amount from orders")
+    shop.sync()
+    land(shop, shop.sample)
+    return shop
+
+
+def test_a_model_in_python_is_held_to_its_contracts_columns(by_hand) -> None:
+    said = {r.rule: (r.status, r.severity) for r in run.build(by_hand.project).quality}
+    assert said["columns_and_types"] == ("pass", "error")
+    assert said["not_null_ordered_on"] == ("pass", "warning")
+    assert said["unique_ordered_on"] == ("warn", "warning")  # served all the same
+    in_python(by_hand, "select status, ordered_on, order_id, amount::double as amount from orders")
+    with pytest.raises(BuildFailed, match=r"amount is DOUBLE in the model, not DECIMAL\(18,2\)"):
+        run.build(by_hand.project)
+
+
+def test_a_key_part_that_may_be_empty_is_compared_as_a_value(by_hand) -> None:
+    twice = (
+        "select distinct on (order_id) * replace ({} as status) from orders union all from orders"
+    )
+    in_python(by_hand, twice.format("null"))
+    run.build(by_hand.project)
+    in_python(by_hand, f"{twice.format('null')} union all {twice.format('null')}")
+    with pytest.raises(BuildFailed, match="Only status may be empty, which counts as a value"):
+        run.build(by_hand.project)
+
+
+def test_a_required_column_can_be_a_constraint_too(shop) -> None:
+    shop.edit("covenant.yaml", lambda c: c["raw"].update(constraints=True)).sync()
+    land(shop, shop.sample)
+    run.build(shop.project)
+    # A constraint stops the model itself; a test would let it be made, and judge it afterwards.
+    land(shop, HEADER + row("", amount="2"), "2026-02")
+    with pytest.raises(BuildFailed, match=r"model\(s\) not built \(stg_orders\)"):
+        run.build(shop.project)

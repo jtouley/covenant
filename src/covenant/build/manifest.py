@@ -49,7 +49,7 @@ from covenant.contracts import read_contract
 from covenant.project import Project, read_yaml
 from covenant.sqltext import quote
 
-MANIFEST_VERSION = 2
+MANIFEST_VERSION = 3
 OUTPUTS_VERSION = 1
 ENGINES = ("dbt-core", "dbt-duckdb", "duckdb")
 # dbt's own output and per-user files in its project: never an input.
@@ -234,6 +234,15 @@ def _git_state(root: Path, git: Callable[..., bytes]) -> tuple[str | None, str |
     return head, digest.hexdigest()
 
 
+def _named_commit(variable: str) -> str | None:
+    given = os.environ.get(variable, "").strip()
+    if given and not re.fullmatch("[0-9a-f]{40}([0-9a-f]{24})?", given):
+        raise BuildManifestError(
+            f"{variable}, the build.commit_from of covenant.yaml, holds no full git commit id"
+        )
+    return given or None
+
+
 def package_hash(module: str) -> str:
     """The hash of the installed package a module belongs to, whatever git says."""
     found = import_module(module.partition(".")[0])
@@ -246,13 +255,28 @@ def package_hash(module: str) -> str:
 
 
 def code_state(
-    root: Path | None, *, git: Callable[..., bytes], adapters: Sequence[str] = ()
+    root: Path | None,
+    *,
+    git: Callable[..., bytes],
+    adapters: Sequence[str] = (),
+    packages: Sequence[str] = (),
+    commit_from: str | None = None,
 ) -> dict[str, Any]:
     """The code a build ran. `git(root, *args)` returns git's output and raises on
-    failure. A null commit means there was no git checkout to read."""
+    failure. Where there is no checkout to read, as in an image, the environment variable
+    `commit_from` names the commit; a null one means that nothing does. `packages` are the
+    project's own, hashed as they are installed."""
     commit, uncommitted = _git_state(root, git) if root else (None, None)
+    named = _named_commit(commit_from) if commit_from else None
+    if commit and named and commit != named:
+        raise BuildManifestError(
+            f"{commit_from} names the commit {named}, and the checkout here is at {commit}, so "
+            "which code this is can't be told"
+        )
+    commit = commit or named
     lock = root / "uv.lock" if root else None
     return {
+        "packages_sha256": {name: package_hash(name) for name in sorted(packages)},
         "commit": commit,
         "uncommitted_sha256": uncommitted,
         "uv_lock_sha256": sha256_file(lock) if lock and lock.is_file() else None,
@@ -463,6 +487,7 @@ def digests(
     among: Collection[str] | None = None,
     expected: Mapping[str, Collection[str]] | None = None,
     memory_limit: str = "6GB",
+    without: Collection[str] = (),
 ) -> dict[str, dict[str, Any]]:
     """The content digest of each table in a build's DuckDB file, or of those `among` the names
     given, and of each of these `views`. A view is run to be read, so only what is served is.
@@ -496,6 +521,7 @@ def digests(
             )
             for schema, name, is_view in held
             if (among is None or f"{schema}.{name}" in among)
+            and f"{schema}.{name}" not in without
             and (not is_view or f"{schema}.{name}" in views)
         }
     except duckdb.Error as e:
@@ -513,11 +539,12 @@ def output_digest(
     memory_limit: str = "6GB",
     views: Collection[str] = (),
     expected: Mapping[str, Collection[str]] | None = None,
+    without: Collection[str] = (),
 ) -> dict[str, Any]:
     """The digest of every table a build wrote and of the `views` it serves, and one sha256 over
     them all. Other views are left out: each is a query over the tables, pinned with the
-    transform code."""
-    tables = digests(db, views=views, expected=expected, memory_limit=memory_limit)
+    transform code. So are the tables `without` names, which only report."""
+    tables = digests(db, views=views, expected=expected, memory_limit=memory_limit, without=without)
     if not tables:
         raise BuildManifestError(f"the build's database {db} holds no tables, so no build wrote it")
     return {

@@ -1,21 +1,29 @@
-"""The served tables of the build in use, kept where a machine without earlier builds finds them.
+"""The served tables of each build that was in use, kept where other machines find them.
 
 A scheduled job on a hosted runner starts with an empty lake, so it has no build to hold a new one
-against. A dataset with `served: true` under `remote:` keeps what that takes, and no more:
+against, nor one to go back to. A dataset with `served: true` under `remote:` keeps what that
+takes, and no more:
 
-    builds/LATEST                   the build in use
-    builds/serving_log.jsonl        which builds were served and taken back
-    builds/<id>/manifest.json       what it read, and the digest of every table
-    builds/<id>/dbt/manifest.json   how each table was made, for what explains other values
-    builds/<id>/served.duckdb       the served tables, each view written out as a table
+    builds/LATEST                          the build in use
+    builds/serving_log.jsonl               which builds were served and taken back
+    builds/runs.jsonl                      every run, whether it passed or not
+    builds/<id>/manifest.json              what it read, and the digest of every table
+    builds/<id>/dbt/manifest.json          how each table was made, for what explains other values
+    builds/<id>/served/<schema.table>.parquet   each served table
 
-`covenant push` writes served.duckdb from the warehouse and sends them. `covenant pull` brings
-them to a lake that has no LATEST, and only once every table that the build served is there with
-the digest that the manifest gives. Which those are the build itself wrote down: the contracts may
-have changed since. A lake that has a LATEST keeps its own.
+`covenant push` writes the tables out of the warehouse and sends them. `covenant pull` brings them
+to a lake that has no LATEST, and only once every table that the build served is there with the
+digest that the manifest gives; it then puts them into builds/<id>/served.duckdb, which is what a
+later build is compared with. Which tables those are the build itself wrote down: the contracts
+may have changed since. A lake that has a LATEST keeps its own. `covenant pull --build` brings an
+earlier build beside it, to go back to.
 
-From coffee-data-tracker's quality.stage_previous_release, which gives each build local copies of
-the release customers read, to compare it with.
+A table whose contract says `keepNoCopy` never leaves the machine that built it, so what a person
+asks to be deleted is not kept in the copy of every week. Its digest and its number of rows are.
+
+One Parquet file for each table is how coffee-data-tracker keeps its releases and how
+health-data-registry publishes its own, so the files serve their readers too. Comparing with them
+is from coffee-data-tracker's quality.stage_previous_release.
 """
 
 import json
@@ -30,21 +38,33 @@ from covenant.build import release
 from covenant.sqltext import literal, quote
 
 WAREHOUSE = "warehouse.duckdb"
+# What a pull made of the files below, on this machine alone.
 SERVED = "served.duckdb"
+TABLES = "served"
 LATEST = f"builds/{release.LATEST}"
 LOG = f"builds/{release.SERVING_LOG}"
-PARTS = ("manifest.json", "dbt/manifest.json", SERVED)
-_NAME = re.compile(rf"builds/(?:{release.LATEST}|[\w-]+/(?:{'|'.join(map(re.escape, PARTS))}))")
-
-
-def names(build_id: str) -> list[str]:
-    """The files that are kept of a build, beside LATEST and the log."""
-    return [f"builds/{build_id}/{part}" for part in PARTS]
+RUNS = f"builds/{release.RUNS}"
+PARTS = ("manifest.json", "dbt/manifest.json")
+_NAME = re.compile(
+    rf"builds/(?:{release.LATEST}|[\w-]+/"
+    rf"(?:{'|'.join(map(re.escape, PARTS))}|{TABLES}/[^/]+[.]parquet))"
+)
 
 
 def is_name(file: str) -> bool:
     """Whether a file is LATEST or one kept of a build."""
     return _NAME.fullmatch(file) is not None
+
+
+def _file(table: str) -> str:
+    """The file of a table. Its name is the contract's, so it holds no separator of a path."""
+    return f"{TABLES}/{table}.parquet"
+
+
+def names(directory: Path) -> list[str]:
+    """The files that are kept of a build, beside LATEST and the logs, once its manifest is here."""
+    parts = [*PARTS, *map(_file, sorted(served(directory)))]
+    return [f"builds/{directory.name}/{part}" for part in parts]
 
 
 def held(file: Path) -> set[str]:
@@ -62,8 +82,8 @@ def held(file: Path) -> set[str]:
 
 def tables_file(directory: Path) -> Path:
     """The file a build's served tables are read from: its warehouse, or the copy kept of them."""
-    warehouse, served = directory / WAREHOUSE, directory / SERVED
-    return served if served.is_file() and not warehouse.is_file() else warehouse
+    warehouse, copied = directory / WAREHOUSE, directory / SERVED
+    return copied if copied.is_file() and not warehouse.is_file() else warehouse
 
 
 def only_served(directory: Path) -> bool:
@@ -71,22 +91,20 @@ def only_served(directory: Path) -> bool:
     return tables_file(directory).name == SERVED
 
 
-def served(directory: Path, otherwise: Collection[str]) -> dict[str, Any]:
-    """The digest of each table that a build served, as its manifest gives it. Covenant before
-    0.4.0 did not write down which those are: they are then the ones named `otherwise`."""
+def served(directory: Path) -> dict[str, Any]:
+    """The digest of each table that is kept of a build, as its manifest gives it."""
     outputs = json.loads((directory / "manifest.json").read_text(encoding="utf-8")).get("outputs")
-    if not outputs:
-        raise ValueError(f"{directory.name} kept no digest of its tables, so build again first")
-    return {name: outputs["tables"][name] for name in outputs.get("served", otherwise)}
-
-
-def in_copy(directory: Path) -> dict[str, Any]:
-    """The digest of each table that a build served, where its copy of them is all there is."""
-    return served(directory, held(directory / SERVED))
+    if not outputs or "served" not in outputs:
+        raise ValueError(
+            f"{directory.name} was made by an older covenant, which did not write down the tables "
+            "it served, so no copy of it can be kept. Build again first"
+        )
+    without = outputs.get("no_copy", ())
+    return {name: outputs["tables"][name] for name in outputs["served"] if name not in without}
 
 
 def _differing(recorded: Mapping[str, Any], file: Path, limit: str) -> list[str]:
-    """The served tables that `file` lacks, or holds with other rows than the manifest says."""
+    """The kept tables that `file` lacks, or holds with other rows than the manifest says."""
     found = build_manifest.digests(file, among=recorded, memory_limit=limit)
     return sorted(
         name
@@ -95,50 +113,84 @@ def _differing(recorded: Mapping[str, Any], file: Path, limit: str) -> list[str]
     )
 
 
-def write(directory: Path, today: Collection[str], memory_limit: str) -> None:
-    """Copy the served tables of a build out of its warehouse, unless that was done. `today` are
-    those that the contracts serve now, for a build that did not write down its own."""
+def put_together(directory: Path, tables: Collection[str], target: Path, limit: str) -> None:
+    """Make one DuckDB file of the Parquet files of a build."""
     import duckdb
 
-    target = directory / SERVED
-    if target.is_file():
+    with duckdb.connect(str(target)) as con:
+        con.execute("SET TimeZone = 'UTC'")
+        con.execute(f"SET memory_limit = '{limit}'")
+        for table in sorted(tables):
+            schema, name = map(quote, table.split(".", 1))
+            con.execute(f"CREATE SCHEMA IF NOT EXISTS {schema}")
+            path = literal(str(directory / _file(table)))
+            con.execute(f"CREATE TABLE {schema}.{name} AS FROM read_parquet({path})")
+
+
+def write(directory: Path, memory_limit: str) -> None:
+    """Write the served tables of a build out of its warehouse, unless that was done. They are
+    read back before they count: a type that Parquet has not would come back as another."""
+    import duckdb
+
+    target = directory / TABLES
+    if target.is_dir():
         return
-    tables = served(directory, today)
+    tables = served(directory)
     with tempfile.TemporaryDirectory(dir=directory) as folder:
-        made = Path(folder) / SERVED
-        with duckdb.connect(str(made)) as con:
+        made = Path(folder) / TABLES
+        made.mkdir()
+        with duckdb.connect(str(directory / WAREHOUSE), read_only=True) as con:
             con.execute("SET TimeZone = 'UTC'")
             con.execute(f"SET memory_limit = '{memory_limit}'")
-            con.execute(f"ATTACH {literal(str(directory / WAREHOUSE))} AS built (READ_ONLY)")
             for table in sorted(tables):
                 schema, name = map(quote, table.split(".", 1))
-                con.execute(f"CREATE SCHEMA IF NOT EXISTS {schema}")
-                con.execute(f"CREATE TABLE {schema}.{name} AS FROM built.{schema}.{name}")
-        if other := _differing(tables, made, memory_limit):
+                con.execute(
+                    f"COPY (FROM {schema}.{name}) TO {literal(str(Path(folder) / _file(table)))} "
+                    "(FORMAT parquet, COMPRESSION zstd)"
+                )
+        whole = Path(folder) / SERVED
+        put_together(Path(folder), tables, whole, memory_limit)
+        if other := _differing(tables, whole, memory_limit):
             raise ValueError(
                 f"{', '.join(other)} of {directory.name} read otherwise than when it was built, so "
                 "no copy was kept. A served view is run anew each time it is read, and even a sum "
                 "of DOUBLE can then end in another digit: build it as a table (materialized: table "
-                "on its layer in covenant.yaml)"
+                "on its layer in covenant.yaml). A column of a type that Parquet has not, such as "
+                "HUGEINT, comes back as another too: give it one of the contract's types"
             )
-        made.chmod(0o444)
+        for path in made.iterdir():
+            path.chmod(0o444)
         made.replace(target)
 
 
-def check(directory: Path, memory_limit: str) -> None:
-    """Refuse a copy whose tables are not the ones that the build's manifest digested."""
+def take(directory: Path, memory_limit: str) -> None:
+    """Make the file that later builds are compared with from what a pull brought, and refuse it
+    where a table is not the one that the build's manifest digested."""
     import duckdb
 
+    made = directory / f".{SERVED}"
+    other, why = ["?"], ""
     try:
         json.loads((directory / "dbt/manifest.json").read_text(encoding="utf-8"))["nodes"]
-        recorded = in_copy(directory)
-        other = _differing(recorded, directory / SERVED, memory_limit)
+        recorded = served(directory)
+        put_together(directory, recorded, made, memory_limit)
+        other = _differing(recorded, made, memory_limit)
         why = f"holds other rows of {', '.join(other)} than its manifest says"
-        if lacking := sorted(recorded.keys() - held(directory / SERVED)):
-            why = f"lacks {', '.join(lacking)}"
     except (duckdb.Error, build_manifest.BuildManifestError, KeyError, TypeError) as exc:
-        other, why = ["?"], f"can't be read ({type(exc).__name__})"
+        why = f"can't be read ({type(exc).__name__})"
     except json.JSONDecodeError:
-        other, why = ["?"], "has a manifest that is cut short"
+        why = "has a manifest that is cut short"
     if other:
+        made.unlink(missing_ok=True)
         raise ValueError(f"the copy of {directory.name} {why}, so it is damaged and was not taken")
+    made.chmod(0o444)
+    made.replace(directory / SERVED)
+
+
+def check(directory: Path, memory_limit: str) -> None:
+    """Refuse to go back to a copy that is not what was pulled any more."""
+    if other := _differing(served(directory), directory / SERVED, memory_limit):
+        raise ValueError(
+            f"the copy of {directory.name} holds other rows of {', '.join(other)} than its "
+            f"manifest says. Delete {directory}, then covenant pull --build {directory.name}"
+        )

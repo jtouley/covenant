@@ -14,6 +14,7 @@ From wine-registry's warehouse.py, which stages its own lines and runs dbt on th
 coffee-data-tracker's `coffeedata build`, whose dbt variables decide what a release is.
 """
 
+import hashlib
 import json
 from collections.abc import Collection, Iterator, Mapping
 from dataclasses import dataclass, field
@@ -55,12 +56,25 @@ class Staged:
     a table that has none yet gives none. `vars` are dbt variables. `paths` are too, each a file or
     a folder of this machine, whose content is what counts. `leave_out` names models that this
     build does without, with the project's own tests that read them; none may have a contract, nor
-    be read by a contract's rule."""
+    be read by a contract's rule. `attached` are documents that decide what the build is, such as
+    the owner's decisions that `vars` were made from: they are kept in its manifest."""
 
     files: Mapping[str, Mapping[str, Path]]
     vars: Mapping[str, Any] = field(default_factory=dict)
     paths: Mapping[str, Path] = field(default_factory=dict)
     leave_out: Collection[str] = ()
+    attached: Mapping[str, Any] = field(default_factory=dict)
+
+
+def document_hash(document: Any) -> str:
+    """The hash of a document as JSON has it."""
+    try:
+        text = json.dumps(document, sort_keys=True, allow_nan=False)
+    except (TypeError, ValueError) as exc:
+        raise BuildManifestError(f"an attached document can't be written as JSON: {exc}") from None
+    if json.loads(text) != document:
+        raise BuildManifestError("an attached document reads otherwise once written as JSON")
+    return hashlib.sha256(text.encode()).hexdigest()
 
 
 def _stamp(path: Path) -> Stamp:
@@ -147,8 +161,7 @@ class Prepared:
 
     def arguments(self) -> list[str]:
         """What dbt is told beside its project."""
-        said = ["--vars", _as_yaml({**self.pinned["vars"], **self.places()})]
-        return said + (["--exclude", *sorted(self.given.leave_out)] if self.given.leave_out else [])
+        return ["--vars", _as_yaml({**self.pinned["vars"], **self.places()})]
 
 
 def prepare(given: Staged) -> Prepared:
@@ -181,6 +194,7 @@ def prepare(given: Staged) -> Prepared:
     }
     pinned = {
         "vars": _plain(given.vars),
+        "attached": {name: document_hash(held) for name, held in given.attached.items()},
         "paths": {name: held(path) for name, path in given.paths.items()},
         "leave_out": sorted(given.leave_out),
     }

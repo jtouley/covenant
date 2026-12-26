@@ -33,7 +33,7 @@ from dbt.adapters.duckdb.utils import SourceConfig
 from covenant.lake.formats import Wanted
 from covenant.lake.reading import PinnedLoadRefused, batches, schema
 from covenant.lake.sources import load_catalog
-from covenant.lake.store import Load, newest_per_period
+from covenant.lake.store import Load, manifests, newest_per_period
 from covenant.project import Project
 
 
@@ -91,12 +91,16 @@ class Plugin(BasePlugin):
         env = DuckDBConnectionManager.env()
         env.__dict__.setdefault("load_source", once(env.load_source))
 
-    def _entries(self, source: str) -> list[Load]:
+    def _entries(self, source: str, every: bool) -> list[Load]:
         if self.inputs is None:
-            return newest_per_period(self.lake, source)
+            kept = manifests(self.lake, source) if every else newest_per_period(self.lake, source)
+            return list(kept)
         if source not in self.inputs:
             raise PinnedLoadRefused(f"{source} is not in the build pin")
-        return self.inputs[source]
+        if every:
+            return self.inputs[source]
+        # Oldest first in the pin, which names every load where a history is made from them.
+        return list({entry.period: entry for entry in self.inputs[source]}.values())
 
     def load(self, source_config: SourceConfig) -> pyarrow.RecordBatchReader:
         meta = source_config.meta
@@ -108,7 +112,7 @@ class Plugin(BasePlugin):
             fields={str(k): str(v) for k, v in meta["columns"].items()},
             may_be_absent=frozenset(meta.get("may_be_absent") or []),
         )
-        entries = self._entries(source)
+        entries = self._entries(source, bool(meta.get("every_load")))
         if not entries:
             print(f"WARNING: {source} has no files in the lake", file=sys.stderr)
         # dbt may load two tables at once, so each has a folder and a cursor of its own.

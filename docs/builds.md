@@ -87,13 +87,17 @@ remote:
 ```
 
 The job then runs `covenant pull --if-there`, `covenant build` and `covenant push`. The dataset holds the serving log and, of
-the build in use, its manifests and `served.duckdb`, a copy of the served tables. Good to know:
+each build that was in use at a push, its manifests and one Parquet file per served table under `builds/<id>/served/`. Good
+to know:
 
 - A pull takes them only into a lake without a build of its own, and only if every table that the build served is there with
   the digest its manifest gives. A damaged copy is refused: delete that build's folder in the dataset and push again from a
   machine that has it.
-- `covenant rollback` can't go to a build whose served tables alone are here. If a bad file is found there, set it aside and
-  build, or roll back on a machine that has the whole build.
+- Any machine can go back: `covenant pull --build previous`, then `covenant rollback previous --reason WHY`, then `covenant
+  push`. An id works in place of `previous`, which is the newest build that was in use before this one and may be served. The
+  copy is checked against its manifest first.
+- A served table with `{property: keepNoCopy, value: "a person may ask for their rows to be deleted"}` is never copied. There
+  only its number of rows is compared.
 - The same files built again there must give the same tables. The last digit of a `DOUBLE` sum may differ, and so may a
   column that is `expectedToChange`; the dataset then keeps the copy it has.
 - A served view is run anew for the copy. If its sum of a `DOUBLE` then ends in another digit, the push of this dataset is
@@ -104,6 +108,49 @@ the build in use, its manifests and `served.duckdb`, a copy of the served tables
   with `covenant rollback`, which also takes the build in use then.
 - A machine that keeps its lake pulls no serving log from there. Let one machine build for a dataset.
 - Every served build adds its copy to the dataset's history.
+- `builds/runs.jsonl` goes there too: a line for each run of dbt, passed or refused, with names and numbers and no value of a
+  row. `COVENANT_WHO` and `COVENANT_RUN` say who asked for a run and where it ran; GitHub Actions is told by itself.
+- A busy store or a dropped connection is tried again for up to two minutes. A refused key is not.
+
+## Files for your own readers
+
+A website or a notebook may read fixed names in the same dataset. `exports:` writes them with each build:
+
+```yaml
+remote:
+  store: huggingface
+  datasets:
+    shop-lake-served:
+      served: true
+      exports:
+        - {path: "marts/{table}.parquet", tables: ["marts.*"]}
+        - {path: "own/{table}.parquet", tables: ["staging.*"], with: run}
+        - {files: "shop.release:files", with: release}
+```
+
+- `with: release`, the default, goes in the same commit as `LATEST`, so no reader sees one without the other.
+- `with: run` goes after every run that is no draft, a refused one too, with the tables it could build.
+- `path` takes `{table}`, `{schema}`, `{build}` and `{date}`. For any other layout, `files` names a function of yours. It gets
+  an [`Event`](../src/covenant/lake/exports.py) and an empty folder, and returns names and files.
+- They are never read back, and a push writes them only when a build was served or ran. So what you delete from one stays
+  deleted until the next release. `covenant serve LATEST --reason WHY` has the next push write them once more.
+
+## Which rows moved
+
+```sh
+covenant diff OLD NEW --rows marts.fct_daily_sales               # the counts, and the first 20 rows
+covenant diff OLD NEW --rows marts.fct_daily_sales --out moved.parquet
+```
+
+The file has the table's own columns after `_change`: `removed`, `added`, and for a row that changed `before` and `after`. Rows
+are matched by the contract's key, and what counts as changed is what the guard counts. Any two builds that are here can be
+compared, one that was pulled with `--build` too. So a program that follows a table keeps the id of the last build it read, and
+asks from there. This command prints values; `covenant build` prints counts only.
+
+## A draft
+
+`covenant build --draft WHY` builds and judges, and leaves `LATEST` where it is. `covenant serve BUILD --reason WHY` then
+serves that build. It is refused if another build was served since: what the draft was compared with is no longer in use.
 
 ## Settings
 
@@ -115,7 +162,33 @@ build:
   command: shop-build           # what builds here, if not covenant build
   memory_limit: 6GB
   time_limit_s: 3600            # dbt is stopped after this; without it, never
+  tests: after                  # all models first, then the tests; with, the default, stops at the first bad table
+  report_only: reporting        # models with this tag run last, and no failure of theirs holds a build
+  servable_if: [verdicts]       # a build where this test only warned is kept, and never served
+  commit_from: SHOP_COMMIT      # the variable with the commit, where there is no Git checkout
+  packages: [shop]              # your own Python packages whose code decides what a build is
+  private: true                 # print names and numbers only
 ```
+
+- **`report_only`** is for tables about the build itself. A served table can't be one of them, nor read one.
+- **`servable_if`** names tests that may warn. The build passes, and `LATEST` stays. To serve one all the same:
+  `covenant rollback BUILD --without verdicts --reason WHY`. Such a build stays on this machine: a push refuses it.
+- **`commit_from`** is refused when it names another commit than the checkout.
+- **`private`** sends dbt's own words to `logs/` in the build's folder, since they may repeat a value.
+
+How much a served table may lose or change is set for all by `shrink_limit`. One that moves more by its nature says so in its
+own contract, with the reason:
+
+```yaml
+customProperties:
+  - property: mayChange
+    value: {limit: "20%", reason: "a shop's latest price is in its row"}
+  - property: mayLose
+    value: {limit: "not judged", reason: "it lists what is new this week"}
+```
+
+A `limit` is a share, a number of rows, or `not judged`. A table that loses all its rows is held even so. The limit counts from
+the build that brings it, so read such an edit with care; the log names each table that one let through, with its reason.
 
 Name a `command` when your own code checks something first and then calls `covenant.build.run.build`. `covenant build` then
 refuses and names it, and so does the message of a held build, so give it `--accept-shrink BUILD --reason WHY` too, and pass
@@ -140,15 +213,21 @@ build(project, staged=Staged(files, vars={"as_of": "2026-01-01"}))
 
 All that this page promises then holds for it. covenant hashes the files, and links them in one folder,
 `$COVENANT_STAGED/<table>/<name>`, which is there while dbt runs. Read that folder in the macro that `raw.macro` names, and
-nothing else of the lake is in reach. Three more things can be given:
+nothing else of the lake is in reach. Four more things can be given:
 
 - `vars`: dbt variables. They are part of the build's id.
 - `paths`: variables that name a file or a folder of this machine. What is in it is part of the id, and where it lies is not.
+- `attached`: documents that decide what the build is, such as the owner's decisions that `vars` came from. The manifest keeps
+  them, and the id takes their hash.
 - `leave_out`: models to do without, with your own tests that read them. One that a contract promises is refused, and so is one
   that a contract's rule reads.
 
 The files are linked there only while dbt runs, so whatever reads them, or a folder under `paths`, has to be a table:
 `materialized: table` under `raw:`. A view of them is refused. Keys inside `vars` have to be text.
+
+Where the lake is at a store, `covenant.lake.fixed.fetch` brings its files as they were at one moment, checks each against the
+store's list and keeps them for the next build. `build(..., notes={...})` writes what you want remembered into the manifest
+and the log of runs; it is no part of the id. dbt is not given the store's key unless one of your dbt files asks for it.
 
 Name your command under `build.command`, so that messages point to it. A bad file is taken out by your own code: the next
 build is then another one. If other tables came with the bad build, that one is held once, as after a mended contract.
@@ -159,6 +238,12 @@ and then `dbt test` leaves it no model built. It holds a run whose files are not
 now, one without a model or a test the contracts ask for, and one made with `--empty` or `--sample`.
 
 If you run dbt by hand on another file than covenant.yaml, name its full path in `COVENANT_CONFIG`.
+
+## Releases from before covenant
+
+`covenant.build.adopt.adopt` takes in a release that your repository made earlier, from its tables as Parquet. The first build
+here is then compared with it, and you can go back to it. Give them oldest first, and the one that is served now with
+`in_use=True`.
 
 ## When a query fills the disk
 

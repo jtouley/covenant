@@ -1,11 +1,12 @@
-"""Data products (ODPS v1.0.0) over the contracts (ODCS v3.2.0).
+"""Data products (ODPS v1.0.0 or v1.1.0) over the contracts (ODCS v3.2.0).
 
 <products>/<id>.odps.yaml groups contracts into a data product: its input ports name the
 contracts it reads, its output ports the tables it serves. Each file must pass the official ODPS
 schema (standards.py), and then:
 
 - every port's contractId names a table or a contract, and its version is that contract's
-  version, so a contract change shows up as a product change;
+  version, so a contract change shows up as a product change. ODPS v1.1.0 allows an input port
+  without a contractId, such as a publisher's site; it is no part of the lineage;
 - every table of a served layer is the output of exactly one product;
 - each generated output is built only from the product's inputs, and every input is used. What a
   hand-written model reads is not known here, so a product with one is not judged on that.
@@ -20,7 +21,7 @@ from covenant.contracts import ContractError, Table, Tables
 from covenant.generate import Resolver
 from covenant.layers import reads
 from covenant.project import Project, read_yaml
-from covenant.standards import conform
+from covenant.standards import conform, product_kind
 
 
 @dataclass(frozen=True)
@@ -57,13 +58,18 @@ def _ports(document: dict[str, Any], kind: str, tables: Tables) -> dict[str, str
     """Each port's tables: the one it names, or every table of the contract it names."""
     named: dict[str, str] = {}
     for port in document.get(kind) or []:
-        wanted = port["contractId"]
+        if (wanted := port.get("contractId")) is None:
+            if kind == "outputPorts":
+                raise ContractError(f"output port {port['name']} names no contractId")
+            continue
         found = [t for t in tables.values() if t.id == wanted]
         found = found or [t for t in tables.values() if t.contract_id == wanted]
         if not found:
             raise ContractError(f"no contract {wanted}")
-        if port["version"] != found[0].version:
-            raise ContractError(f"{wanted} is version {found[0].version}, not {port['version']}")
+        if (given := port.get("version")) != found[0].version:
+            raise ContractError(
+                f"{wanted} is version {found[0].version}, not {given or 'left out'}"
+            )
         named |= {t.id: t.version for t in found}
     return named
 
@@ -94,7 +100,7 @@ def load_products(project: Project, tables: Tables) -> dict[str, Product]:
     served: dict[str, str] = {}
     for path in sorted((project.root / project.config.products).glob("*.odps.yaml")):
         document = read_yaml(path)
-        conform("odps", document, path.name)
+        conform(product_kind(document), document, path.name)
         try:
             product = _product(path.name, document, tables, resolver)
             for output in product.outputs:

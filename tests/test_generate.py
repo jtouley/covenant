@@ -1,5 +1,7 @@
 """The dbt files a contract becomes, and that nothing hand-written is ever overwritten."""
 
+import json
+
 import pytest
 import yaml
 from conftest import columns, custom
@@ -174,3 +176,59 @@ def test_a_view_that_leaves_a_question_open_is_refused(shop, old, new, said) -> 
     said = said.replace("a name no contract has", "takes a snake_case name no contract has")
     with pytest.raises(ContractError, match=said):
         with_views(shop, VIEWS.replace(old, new)).generate()
+
+
+@pytest.mark.parametrize("folder", ["staging", "staging/old", "staging/generated"])
+def test_a_generated_folder_holds_no_file_by_hand_where_others_may(shop, folder) -> None:
+    shop.write("contracts/views.yaml", VIEWS)
+    views = {"views": "contracts/views.yaml", "views_dir": "staging/generated"}
+    shop.edit("covenant.yaml", lambda d: d.update(handwritten="allow", **views)).sync()
+    shop.write("transform/models/intermediate/int_x.sql", "select 1").sync()  # a layer's folder
+    shop.write(f"transform/models/{folder}/stg_x.sql", "select 1")
+    with pytest.raises(ContractError, match=r"stg_x.sql is written by hand, and its folder holds"):
+        shop.sync()
+
+
+def test_required_columns_are_constraints_where_a_layer_asks(shop) -> None:
+    def held():
+        entry = model(shop.generate(), "models/marts/fct_daily_sales.yml")
+        return [c.get("constraints") for c in entry["columns"]]
+
+    assert held() == [None] * 3
+    shop.edit("covenant.yaml", lambda d: d["layers"]["marts"].update(constraints=True))
+    mart = "contracts/models/fct_daily_sales.odcs.yaml"
+    shop.edit(mart, lambda d: columns(d)["orders"].pop("required"))
+    assert held() == [[{"type": "not_null"}], None, [{"type": "not_null"}]]
+    shop.edit("covenant.yaml", lambda d: d["layers"]["intermediate"].update(constraints=True))
+    with pytest.raises(ValueError, match="a view holds no constraints"):
+        shop.generate()
+
+
+def test_the_contracts_facts_are_written_as_json_and_kept_up_to_date(shop) -> None:
+    def stale():
+        project, tables = shop.project, shop.tables
+        return sync(project, tables, shop.generate(), write=False)
+
+    assert not list(shop.root.rglob("facts.json"))
+    shop.edit("covenant.yaml", lambda d: d.update(facts="web/facts.json", exclude_tables=["gone"]))
+    gone = yaml.safe_load((shop.root / "contracts/orders.odcs.yaml").read_text())
+    gone.update(id="older")
+    gone["schema"][0]["name"] = "gone"
+    shop.write("contracts/gone.odcs.yaml", yaml.safe_dump(gone))
+    assert any("web/facts.json" in line for line in stale())
+    shop.sync()
+    assert stale() == []
+    facts = json.loads((shop.root / "web/facts.json").read_text())
+    assert facts["version"] == 1
+    by_id = {c["id"]: c for c in facts["contracts"]}
+    assert set(by_id) == {"orders", "int_orders", "fct_daily_sales", "older"}
+    (table,) = by_id["orders"]["tables"]
+    assert (by_id["orders"]["version"], table["key"]) == ("1.0.0", ["order_id", "updated_at"])
+    assert (table["layer"], table["model"]) == ("raw", "stg_orders")
+    amount = table["columns"][-1]
+    assert (amount["name"], amount["type"], amount["required"]) == ("amount", "DECIMAL(18,2)", True)
+    shop.edit("contracts/orders.odcs.yaml", lambda d: d.update(version="1.0.1"))
+    assert any("web/facts.json" in line for line in stale())
+    (shop.root / "web/facts.json").write_text("{}")  # someone else's now
+    with pytest.raises(ContractError, match="facts.json"):
+        shop.sync()

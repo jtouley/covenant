@@ -2,6 +2,56 @@
 
 What each release asks of a repository on covenant. [Releases](docs/repositories.md#releases) says what the numbers promise.
 
+## v0.5.0
+
+What coffee-data-tracker needed to give up its own copies of builds, releases and contract checks
+([#35](https://github.com/jtouley/covenant/issues/35)). Everything here is off until you ask for it, except what stands under
+"To take it".
+
+**To take it**
+
+- A build of the same files gets a new id once, so the first build after this one is made anew and compared as usual.
+- `served: true` now keeps one Parquet file for each table and each build, in place of one `served.duckdb`. A dataset that v0.4.0
+  filled can't be pulled: push once from the machine that has the build.
+- Where machines share a lake or a dataset, update them together. An older covenant can't read the new lines in the serving log.
+- dbt no longer gets `HF_TOKEN`, unless a file of the dbt project asks for it.
+
+**Builds** ([docs](docs/builds.md))
+
+- **Go back from any machine**: `covenant pull --build previous`, then `covenant rollback previous --reason WHY`.
+- **Which rows moved**: `covenant diff OLD NEW --rows TABLE` lists each row that was added, removed or changed
+  ([#26](https://github.com/jtouley/covenant/issues/26)).
+- **Drafts**: `covenant build --draft WHY` serves nothing, and `covenant serve BUILD --reason WHY` does so later.
+- **`exports:`** writes files for your own readers, in the same commit as `LATEST`.
+- **`builds/runs.jsonl`** has a line for each run of dbt, refused ones too.
+- **`tests: after`**, **`report_only`**, **`servable_if`**, **`commit_from`**, **`packages`** and **`private`** are new under `build:`.
+- **`mayLose`** and **`mayChange`** give one table its own limit, with the reason. **`keepNoCopy`** keeps one out of every copy.
+- **`Staged(attached=...)`** keeps the documents that decided a build in its manifest, and `build(notes=...)` what you want
+  remembered of it.
+- **`covenant.lake.fixed.fetch`** brings a dataset's files as they were at one moment.
+- **`covenant.build.adopt.adopt`** takes in a release from before covenant, to compare with and go back to.
+- A push or a pull tries again when the store is busy, and a push also when somebody else wrote to the dataset meanwhile.
+- A manifest that a newer covenant wrote is named as that, and not as damaged.
+
+**What changed in a source** ([docs](docs/contracts.md#what-changed-from-one-load-to-the-next))
+
+- **`history: {from: snapshots}`** gives a table with every version a row has had: from which load to which, whether it was added,
+  changed, removed or came back, and in which columns ([#4](https://github.com/jtouley/covenant/issues/4)). Worked out from
+  the dated files, so a rebuild gives the same rows. A build then reads every load of that source, not only the newest.
+
+**Contracts** ([docs](docs/contracts.md))
+
+- **`keyMayBeEmpty`**: a part of the key that may be empty, with the reason
+  ([#30](https://github.com/jtouley/covenant/issues/30)).
+- **`promises`**: a required, unique or related column that only warns.
+- **`dbtModel`** and **`exportOf`**: a model under another name, and a table that is a copy of one.
+- **`constraints: true`** on a layer has dbt check keys and required columns as it writes a table.
+- **Data products** may follow ODPS v1.1.0 and name inputs that no contract describes.
+- `covenant check` finds a `dbt` or `pytest` rule whose test is not there, an Arrow schema in your code that differs from its
+  contract, and a test or a macro that reads the lake by itself.
+- The contracts can be written out as JSON, for code that runs without covenant
+  ([#32](https://github.com/jtouley/covenant/issues/32)).
+
 ## v0.4.0
 
 Two readers who had not written v0.2.0 and v0.3.0 went through them. This release mends what they found, eight of them ways in

@@ -7,6 +7,7 @@ contracts, never a branch in the library. Unknown keys are refused, so a typo is
 import json
 import os
 import re
+from functools import cached_property
 from importlib import import_module, metadata
 from importlib.resources import files
 from pathlib import Path
@@ -82,11 +83,15 @@ class RawLayer(Strict):
     materialized: Materialized | None = None
     # With `typed`, cast each column to its contract's type instead of taking it as it is.
     cast: bool = True
+    # Whether a required column is a not_null constraint too: DuckDB then stops the model that would
+    # break it, where a test finds out once the table is there.
+    constraints: bool = False
 
     @model_validator(mode="after")
     def reader(self) -> "RawLayer":
         if (self.read == "typed") != (self.macro is not None):
             raise ValueError("raw.macro goes with read: typed, and only with it")
+        _tables_only(self)
         return self
 
 
@@ -99,6 +104,18 @@ class ModelLayer(Strict):
     materialized: Materialized | None = None
     # Whether hand-written models here may read the lake, as a second staging layer does.
     reads_lake: bool = False
+    # As under raw.
+    constraints: bool = False
+
+    @model_validator(mode="after")
+    def holds_constraints(self) -> "ModelLayer":
+        _tables_only(self)
+        return self
+
+
+def _tables_only(layer: RawLayer | ModelLayer) -> None:
+    if layer.constraints and layer.materialized == "view":
+        raise ValueError("a view holds no constraints; set materialized: table, or leave them out")
 
 
 class Reference(Strict):
@@ -149,11 +166,61 @@ class Build(Strict):
     memory_limit: str = Field(default="6GB", pattern=r"^[0-9]+(MB|GB)$")
     # How long dbt may take before it is stopped; unset, as long as it needs.
     time_limit_s: float | None = Field(default=None, gt=0)
+    # `with` runs a test right after its model and skips what depends on one that failed; `after`
+    # builds every model first and then runs every test (build/steps.py).
+    tests: Literal["with", "after"] = "with"
+    # The dbt tag of nodes that run last and never decide whether a build passes.
+    report_only: str | None = Field(default=None, pattern=r"^[\w-]+$")
+    # dbt tests that must have run and passed before a build is served. One that warned, or was
+    # turned off, leaves the build recorded and not servable.
+    servable_if: list[str] = []
+    # The environment variable that names the commit where no git checkout is, as in an image.
+    commit_from: str | None = Field(default=None, pattern=r"^[A-Za-z_][A-Za-z0-9_]*$")
+    # Whether what is printed holds names and numbers only: dbt's own words, which may repeat a
+    # value, then go to a file beside the build.
+    private: bool = False
+    # The project's own Python packages, whose code is part of what a build is.
+    packages: list[Annotated[str, Field(pattern=NAME)]] = []
     # Other folders whose files decide what a build is, such as a semantic layer.
     pinned: list[str] = []
     # The command this project builds with, where its own code checks more and then calls
     # covenant.build.run.build. Messages name it, and `covenant build` leaves the build to it.
     command: str | None = Field(default=None, min_length=1)
+
+
+class Export(Strict):
+    """Files that a push writes for a repository's own readers (lake/exports.py): some tables, or
+    what a function of its own gives."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, populate_by_name=True)
+
+    path: str = ""
+    # By name in the warehouse, such as marts.*.
+    tables: list[str] = []
+    # `package.module:function`, which is given an exports.Event and a folder.
+    files: str | None = Field(default=None, pattern=r"^[\w.]+:\w+$")
+    when: Literal["release", "run"] = Field(default="release", alias="with")
+
+    @model_validator(mode="after")
+    def one_way(self) -> "Export":
+        if bool(self.files) == bool(self.path or self.tables) or bool(self.path) != bool(
+            self.tables
+        ):
+            raise ValueError("an export gives a path and its tables, or a function under files")
+        if self.path:
+            try:
+                named = {name: self.path.format(**{**_PLACES, name: "?"}) for name in _PLACES}
+            except (KeyError, IndexError, ValueError):
+                raise ValueError(
+                    f"{self.path!r}: a path is written with {{table}}, {{schema}}, {{build}} and "
+                    "{date}"
+                ) from None
+            if named["table"] == self.path.format(**_PLACES):
+                raise ValueError(f"{self.path!r} lacks {{table}}, so two tables would share it")
+        return self
+
+
+_PLACES = dict.fromkeys(("table", "schema", "build", "date"), "x")
 
 
 class Dataset(Strict):
@@ -166,11 +233,15 @@ class Dataset(Strict):
     fixed: list[str] = []
     # The served tables of the build in use, and the serving log (build/kept.py).
     served: bool = False
+    # What else goes there with each build, for the project's own readers.
+    exports: list[Export] = []
 
     @model_validator(mode="after")
     def one_kind(self) -> "Dataset":
         if bool(self.sources) == bool(self.files or self.fixed or self.served):
             raise ValueError("a dataset holds sources or files, one of the two")
+        if self.exports and not self.served:
+            raise ValueError("exports go with the builds, so to a dataset with served: true")
         return self
 
 
@@ -204,6 +275,15 @@ class Workaround(Strict):
     kinds: list[WorkaroundKind] = Field(min_length=1)
 
 
+class ArrowSchemas(Strict):
+    """A mapping of each table's name to its pyarrow.Schema, in the project's code."""
+
+    schemas: str = Field(pattern=r"^[\w.]+:\w+$")
+    # Whether a required column is one whose field is not nullable. `ignore` is for code that leaves
+    # every field nullable, so that older files read back.
+    nullable: Literal["compare", "ignore"] = "compare"
+
+
 class Config(Strict):
     version: Literal[1]
     name: str = Field(pattern=NAME)
@@ -235,6 +315,14 @@ class Config(Strict):
     exclude_tables: list[str] = []
     # customProperties the project's own code reads. Any other unknown one is refused.
     custom_properties: list[str] = []
+    # Those of them that say nothing a reader or a build relies on, such as a link: a change to one
+    # needs a patch version. It counts from the change after the one that adds it here.
+    metadata_properties: list[str] = []
+    # The Arrow schemas the project's own code writes, which `covenant check` compares with the
+    # contracts.
+    arrow: ArrowSchemas | None = None
+    # Where `covenant generate` writes what the contracts say as JSON, for code without covenant.
+    facts: str | None = Field(default=None, pattern=r"^\w[\w.-]*(/\w[\w.-]*)*\.json$")
     required: Required = Required()
     # Whether a contract holds one table, and the file, the contract and the table share a name.
     one_table_per_contract: bool = False
@@ -270,6 +358,11 @@ class Config(Strict):
             object.__setattr__(self, "build", self.build.model_copy(update={"served_layers": last}))
         if unknown := set(self.build.served_layers) - set(self.layers):
             raise ValueError(f"build.served_layers names no layer: {', '.join(sorted(unknown))}")
+        if unknown := set(self.metadata_properties) - set(self.custom_properties):
+            raise ValueError(
+                f"metadata_properties names {', '.join(sorted(unknown))}, which custom_properties "
+                "does not list"
+            )
         named = {self.views_layer or "raw", *(self.contracted_layers or [])}
         if unknown := named - {"raw", *self.layers}:
             raise ValueError(f"no layer is named {', '.join(sorted(unknown))}")
@@ -333,6 +426,11 @@ class Project:
     @property
     def models_dir(self) -> Path:
         return self.dbt_dir / "models"
+
+    @cached_property
+    def python_models(self) -> frozenset[str]:
+        """The dbt models written in Python, by name."""
+        return frozenset(path.stem for path in self.models_dir.rglob("*.py"))
 
     def contract_paths(self) -> list[Path]:
         found: dict[Path, None] = {}

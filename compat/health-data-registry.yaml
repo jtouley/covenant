@@ -12,15 +12,16 @@ layers:
   flag: {dir: null, schema: flags}
 build: {served_layers: [marts]}
 custom_properties:
-  [askedAs, attribution, calendar, candidateKey, caseDefinitionYearsUnrecorded, caseDefinitions,
-   caseStatusByCondition, citation, codeList, conformedDimensions, countsDeaths,
-   countsDeathsAges, coverage, declaration, derivedBy, displayFor, evidence, flagCodes, flagFor,
-   footnoteKey, gbdCauseProposals, gbdScope, geographyBasis, idDimensions, incidenceCounterpart,
-   inlineCodes, inputs, labelCrosswalk, licence, licenceNote, licenceSource, mayBeEmpty,
-   measureMeaning, noCasesCode, noPlaceKey, notIncidence, notIncidenceLabel, noteFor,
-   openQuestions, overStoredReads, partialPlaces, percentSign, periodMarks, periodSpans,
-   periodThrough, placeKey, placeKeyNotQueued, placeKeyQueue, placeKeyWhere, places,
-   printedBeside, printedUnder, publisherSuggestedCitation, rateDenominator, rawLoad,
-   readFromCopy, redistribution, refresh, releaseStatus, renamedLabels, role, sourceModel,
-   stacks, suppression, tableShape, thousandsSeparator, tier, totalRows, unit, unnests,
-   unreliableRule, valueBands, view]
+  [areasOutsideUsTotal, askedAs, attribution, calendar, candidateKey,
+   caseDefinitionYearsUnrecorded, caseDefinitions, caseStatusByCondition, citation, codeList,
+   conformedDimensions, countsDeaths, countsDeathsAges, coverage, declaration, derivedBy,
+   displayFor, evidence, flagCodes, flagFor, footnoteKey, gbdCauseProposals, gbdScope,
+   geographyBasis, idDimensions, incidenceCounterpart, inlineCodes, inputs, labelCrosswalk,
+   licence, licenceNote, licenceSource, mayBeEmpty, measureMeaning, noCasesCode, noPlaceKey,
+   notIncidence, notIncidenceLabel, noteFor, noteUnless, openQuestions, overStoredReads,
+   partialPlaces, percentSign, periodMarks, periodSpans, periodThrough, placeKey,
+   placeKeyNotQueued, placeKeyQueue, placeKeyWhere, places, printedBeside, printedUnder,
+   publisherSuggestedCitation, rateDenominator, rawLoad, readFromCopy, redistribution, refresh,
+   releaseStatus, renamedLabels, role, sourceModel, stacks, suppression, tableShape,
+   thousandsSeparator, tier, totalRows, unit, unnests, unreliableRule, valueBands, view,
+   viewNote]

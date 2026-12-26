@@ -21,7 +21,7 @@ ARROW = {
     "string": "VARCHAR", "large_string": "VARCHAR", "bool": "BOOLEAN", "binary": "BLOB",
     "date32[day]": "DATE",
 }  # fmt: skip
-_ARROW_TIMESTAMP = re.compile(r"timestamp\[(s|ms|us|ns)(, tz=[^\]]+)?\]")
+ARROW_TIMESTAMP = re.compile(r"timestamp\[(s|ms|us|ns)(, tz=[^\]]+)?\]")
 # A type's own words, so the text can be handed to DuckDB to judge: no quote-breaking, no comment.
 _TYPE_TEXT = re.compile(r"""[A-Za-z][A-Za-z0-9_ ,()\[\]"]*""")
 
@@ -61,7 +61,7 @@ def duckdb_type(prop: Mapping[str, Any]) -> str:
     logical = prop.get("logicalType")
     if physical in ARROW:
         return ARROW[physical]
-    if match := _ARROW_TIMESTAMP.fullmatch(physical):
+    if match := ARROW_TIMESTAMP.fullmatch(physical):
         return "TIMESTAMP WITH TIME ZONE" if match[2] else "TIMESTAMP"
     if physical.startswith(("list<", "large_list<")):
         return duckdb_type(prop["items"]) + "[]"
@@ -91,3 +91,21 @@ def is_nested(kind: str) -> bool:
 def dbt_spelling(kind: str) -> str:
     """As an enforced dbt contract names the type; a struct's field names keep their case."""
     return kind if "STRUCT" in kind.upper() else kind.lower()
+
+
+def differences(
+    asked: Mapping[str, str], held: Mapping[str, str], whose: str, in_a_file: bool = False
+) -> list[str]:
+    """How the columns that were `asked` for, by name with DuckDB's type, differ from those `whose`
+    table holds. The order says nothing. A file has no JSON type, so there JSON is text."""
+
+    def same(one: str, other: str) -> bool:
+        return one == other or (in_a_file and {one, other} == {"JSON", "VARCHAR"})
+
+    found = [f"{whose} has no {name}" for name in asked if name not in held]
+    found += [f"{whose} has {name}, which is not listed" for name in held if name not in asked]
+    return found + [
+        f"{name} is {held[name]} in {whose}, not {kind}"
+        for name, kind in asked.items()
+        if name in held and not same(kind, held[name])
+    ]

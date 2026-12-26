@@ -4,6 +4,7 @@ import hashlib
 import shutil
 import subprocess
 from collections.abc import Callable, Iterator
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -178,3 +179,40 @@ class Api:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(self.states[repo, revision][name])
         return str(path)
+
+
+@pytest.fixture(scope="session")
+def built_once(template, tmp_path_factory):
+    root = tmp_path_factory.mktemp("built") / "shop"
+    shutil.copytree(template, root)
+    shop = Shop(root)
+    from builds import land
+
+    from covenant.build import run
+
+    land(shop, shop.sample)
+    run.build(shop.project, now=datetime(2026, 2, 2, tzinfo=UTC))
+    return root
+
+
+@pytest.fixture
+def built(built_once, tmp_path, monkeypatch):
+    for name in ("COVENANT_LAKE", "COVENANT_BUILD_PIN", "COVENANT_PROJECT"):
+        monkeypatch.delenv(name, raising=False)
+    shutil.copytree(built_once, tmp_path / "shop")
+    return Shop(tmp_path / "shop")
+
+
+@pytest.fixture
+def elsewhere(built, tmp_path, monkeypatch):
+    """The lake of a machine that starts empty, once it pulled what the first one pushed. It lands
+    the shop's files itself."""
+    from builds import KEPT, SERVED, pushed
+
+    from covenant.lake import remote
+
+    there = pushed(built)
+    lake = tmp_path / "elsewhere"
+    remote.pull(there, lake, KEPT, SERVED)
+    monkeypatch.setenv("COVENANT_LAKE", str(lake))
+    return there

@@ -29,6 +29,10 @@ _REF_CALL = re.compile(r"\bref\(")
 _BY_SCHEMA = re.compile(r'\b(?:from|join)\s+"?(\w+)"?\s*\.\s*"?(\w+)', re.IGNORECASE)
 
 
+def _uncommented(path: Path) -> str:
+    return _COMMENTS.sub(lambda m: m[1] or " ", path.read_text(encoding="utf-8"))
+
+
 def reads(table: Table) -> list[str]:
     """The models a generated model is built from, by name."""
     if table.is_raw or table.source is None:
@@ -50,6 +54,7 @@ class Medallion:
             self.folders[config.views_dir] = config.views_layer or "raw"
         self.folders |= {layer.dir: name for name, layer in config.layers.items() if layer.dir}
         self.of_model = {t.model_name: t.layer for t in tables.values()}
+        self.contracted = {*tables, *self.of_model}
 
     def rank(self, layer: str) -> int:
         return self.names.index(layer)
@@ -129,12 +134,29 @@ class Medallion:
             if schema.lower() in ours
         ]
 
+    def _calls_raw(self, text: str) -> bool:
+        macro = self.project.config.raw.macro
+        return macro is not None and re.search(rf"(?<!macro )\b{macro}\(", text) is not None
+
+    def past_the_models(self) -> list[str]:
+        """The dbt tests and macros that read the lake themselves: what they read is typed by no
+        contract, and dbt does not know that they read it."""
+        from covenant.generate import is_generated
+
+        return [
+            f"{self.project.relative(path)} calls {self.project.config.raw.macro}(), which reads "
+            "the lake past the contracts; read the raw model with ref()"
+            for folder in ("tests", "macros")
+            for path in sorted((self.project.dbt_dir / folder).rglob("*.sql"))
+            if not is_generated(path) and self._calls_raw(_uncommented(path))
+        ]
+
     def _file_problems(self, name: str, path: Path, layer: str | None) -> list[str]:
         where = self.project.relative(path)
         config = self.project.config
         if layer is None:
             return [f"{where} is in no layer's folder"]
-        text = _COMMENTS.sub(lambda m: m[1] or " ", path.read_text(encoding="utf-8"))
+        text = _uncommented(path)
         named = _REF.findall(text)
         found = [self._later(name, layer, read) for read in dict.fromkeys(named)]
         found += self._hidden(where, text)
@@ -142,13 +164,15 @@ class Medallion:
             found.append(
                 f"{where}: write the model's name inside ref(), so that a check can read it"
             )
-        macro = config.raw.macro
-        lake = _SOURCE.search(text) or (macro and re.search(rf"\b{macro}\(", text))
-        if lake and layer != "raw" and not config.layers[layer].reads_lake:
+        if (
+            (_SOURCE.search(text) or self._calls_raw(text))
+            and layer != "raw"
+            and not config.layers[layer].reads_lake
+        ):
             found.append(f"{where} reads the lake, which {layer} models do not")
         contracted = config.contracted_layers
         if contracted is None:
             contracted = config.build.served_layers
-        if layer in contracted and name not in self.tables:
+        if layer in contracted and name not in self.contracted:
             found.append(f"{where} is in {layer} and has no contract")
         return [f for f in found if f]

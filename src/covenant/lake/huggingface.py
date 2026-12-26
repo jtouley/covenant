@@ -8,7 +8,7 @@ from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
 
-from covenant.lake.remote import RemoteError
+from covenant.lake.remote import RemoteError, Unsteady
 
 try:
     import httpx2
@@ -18,6 +18,10 @@ except ImportError as exc:
     raise RemoteError("install the extra first: odcs-covenant[huggingface]") from exc
 
 KIND = "dataset"
+# What the Hub answers when the same request may go through later, as health-data-registry's
+# retries.py has it. 412: somebody committed since the push looked, so it looks again, and refuses
+# then if what they sent was a build. A refused key is none of these.
+AGAIN = frozenset({408, 412, 429, 500, 502, 503, 504})
 
 
 @contextmanager
@@ -33,7 +37,10 @@ def _said(dataset: str) -> Iterator[None]:
         ) from None
     except (httpx2.HTTPError, OSError) as exc:
         said = next(iter(str(exc).splitlines()), "") or type(exc).__name__
-        raise RemoteError(f"Hugging Face, {dataset}: {said}") from exc
+        status = getattr(getattr(exc, "response", None), "status_code", None)
+        dropped = status is None and isinstance(exc, httpx2.TransportError)
+        kind = Unsteady if dropped or status in AGAIN else RemoteError
+        raise kind(f"Hugging Face, {dataset}: {said}") from exc
 
 
 class HuggingFace:

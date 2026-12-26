@@ -37,7 +37,7 @@ NEW = "20261102T000000Z-000000000002"
 NEXT = "20261103T000000Z-000000000003"
 LAST = "20261104T000000Z-000000000004"
 MART = "marts.fct_daily_sales"
-SERVED = {MART}
+SERVED: release.Allowed = {MART: {}}
 
 
 def target(
@@ -408,7 +408,7 @@ def test_a_missing_mart_is_a_shrink_unless_its_contract_was_removed() -> None:
     changes = {"contracts": {"removed": {}}, "tables": {MART: gone}}
     assert release.shrunk(changes, 0.01, SERVED) == [f"{MART} lost 5 of 5 rows (100.0%)"]
     # Its contract gone, it is no longer among the served tables.
-    assert release.shrunk(changes, 0.01, set()) == []
+    assert release.shrunk(changes, 0.01, {}) == []
 
 
 def test_a_shrunk_build_is_held_until_the_owner_accepts_it(shop: Shop) -> None:
@@ -628,25 +628,25 @@ def test_past_rows_that_went_or_changed_are_not_hidden_by_new_ones(
     past = changes["tables"][BARS]["past"]
     # A last digit that moved with the order of a sum is not a change.
     assert past == {"gone": 3, "changed": 3, "pooled": False}
-    assert release.shrunk(changes, 0.01, {BARS}) == [
+    assert release.shrunk(changes, 0.01, {BARS: {}}) == [
         f"{BARS} lost 3 of 200 rows (1.5%)",
         f"{BARS} changed 3 of 200 rows (1.5%)",
     ]
     # An edited contract explains nothing by being edited: what it changed of the table does, and
     # never a missing row.
     changes["contracts"]["changed"] = {"daily_bars": {"old": "1", "new": "2"}}
-    assert len(release.shrunk(changes, 0.01, {BARS})) == 2
-    assert release.let_through(changes, 0.01, {BARS}) == []
+    assert len(release.shrunk(changes, 0.01, {BARS: {}})) == 2
+    assert release.let_through(changes, 0.01, {BARS: {}}) == []
     changes["tables"][BARS]["by"] = ["daily_bars"]
-    assert release.shrunk(changes, 0.01, {BARS}) == [f"{BARS} lost 3 of 200 rows (1.5%)"]
-    assert release.let_through(changes, 0.01, {BARS}) == [
+    assert release.shrunk(changes, 0.01, {BARS: {}}) == [f"{BARS} lost 3 of 200 rows (1.5%)"]
+    assert release.let_through(changes, 0.01, {BARS: {}}) == [
         f"{BARS} changed 3 of 200 rows (1.5%): daily_bars changed how it is made"
     ]
     # Pooled rows are meant to move: never held, and always said.
     del changes["tables"][BARS]["by"]
     past["pooled"] = True
-    assert release.shrunk(changes, 0.01, {BARS}) == [f"{BARS} lost 3 of 200 rows (1.5%)"]
-    assert release.let_through(changes, 0.01, {BARS}) == [
+    assert release.shrunk(changes, 0.01, {BARS: {}}) == [f"{BARS} lost 3 of 200 rows (1.5%)"]
+    assert release.let_through(changes, 0.01, {BARS: {}}) == [
         f"{BARS} changed 3 of 200 rows (1.5%): its rows are pooled"
     ]
 

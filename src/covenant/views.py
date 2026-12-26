@@ -131,7 +131,7 @@ def _check_latest(spec: dict[str, Any], table: Table) -> None:
     if not isinstance(latest, dict) or set(latest) != {"key", "order"} or not all(latest.values()):
         raise ContractError("latest takes exactly a key and an order")
     for name in latest["key"]:
-        if not table.column(name).required and name not in (spec.get("not_null") or []):
+        if not table.column(name).never_empty and name not in (spec.get("not_null") or []):
             raise ContractError(
                 f"latest would take all rows without {name} for one, and keep one: list it under "
                 "not_null"

@@ -42,7 +42,7 @@ You need [uv](https://docs.astral.sh/uv/) 0.11.32 or later and Git, on Linux or 
 
 ```sh
 mkdir my_project && cd my_project && git init
-uvx --from git+https://github.com/jtouley/covenant@v0.4.0 covenant init my_project
+uvx --from git+https://github.com/jtouley/covenant@v0.5.0 covenant init my_project
 uv sync
 uv run covenant ingest shop-orders 2026-01 --file sample/2026-01.csv
 uv run covenant build

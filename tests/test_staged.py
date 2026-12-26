@@ -9,7 +9,7 @@ import duckdb
 import pytest
 from conftest import Shop, columns, custom
 
-from covenant.build import release, run
+from covenant.build import release, run, steps
 from covenant.build.run import BuildFailed, BuildHeld, build
 from covenant.build.staged import Staged, prepare
 
@@ -160,7 +160,7 @@ def test_dbt_keeps_the_lock_when_the_build_that_started_it_is_gone(typed, monkey
         left.append(subprocess.Popen(["sleep", "30"], pass_fds=pass_fds))  # noqa: S603, S607
         raise KeyboardInterrupt
 
-    monkeypatch.setattr(run.subprocess, "run", goes_on)
+    monkeypatch.setattr(steps.subprocess, "run", goes_on)
     given = Staged(files(typed))
     monkeypatch.setattr(run, "git", lambda root, *args: b"")
     try:

@@ -1,0 +1,108 @@
+"""The rows that were added, removed or changed between two builds, one line for each, as a change
+feed gives them.
+
+BigQuery's CHANGES and DuckLake's table_changes read this from a log that the table keeps, which
+knows an update only where one was written as such: after a table was replaced, as every build here
+does, they call all of its rows new. The two builds and the contract's key say it either way, so any
+two builds that are kept can be asked about, and a build's id is the place where a reader left off.
+
+What counts as changed is what the shrink guard counts (rows.py), so the list and the numbers agree.
+"""
+
+from collections.abc import Collection, Iterator
+from pathlib import Path
+from typing import Any
+
+import duckdb
+
+from covenant.build.rows import EXACT, LOOSE, columns_of, differs, side_by_side
+from covenant.sqltext import literal, quote
+
+# The first column of the list. A contract can't declare it.
+CHANGE = "_change"
+SHOWN = 20
+
+
+def write(
+    old: Path,
+    new: Path,
+    table: str,
+    key: list[str],
+    target: Path,
+    *,
+    apart: Collection[str] = (),
+    memory_limit: str = "6GB",
+) -> None:
+    """Write the list of one table as Parquet, by its key. A row that changed is two: `before` and
+    `after`. `apart` are the columns that move with every build: shown, and not compared."""
+    with side_by_side(old, new, target.parent, memory_limit) as con:
+        was, now = (columns_of(con, side, table) for side in ("a_db", "b_db"))
+        for build, held in (("older", was), ("newer", now)):
+            if not held:
+                raise ValueError(f"the {build} build holds no {table}")
+            if not key or not set(key) <= held.keys():
+                raise ValueError(
+                    f"{table} has no primary key that both builds hold, so nothing says which "
+                    "row is which"
+                )
+        both = [c for c in was if c in now and c not in key and c not in apart]
+        loose = [c for c in both if now[c] in LOOSE]
+        rest = ", ".join(quote(c) for c in both if c not in loose) or "0"
+        # A column of another type is compared as the new type holds it.
+        cast = [
+            f"TRY_CAST({quote(c)} AS {now[c]}) AS {quote(c)}"
+            for c in was
+            if c in now and was[c] != now[c]
+        ]
+        recast = f" REPLACE ({', '.join(cast)})" if cast else ""
+        schema, name = map(quote, table.split(".", 1))
+        a = f"(SELECT *{recast} FROM a_db.{schema}.{name})"
+        a, b = (
+            f"(SELECT *, hash({rest}) AS {EXACT} FROM {side})"
+            for side in (a, f"b_db.{schema}.{name}")
+        )
+        same_key = " AND ".join(f"a.{quote(c)} IS NOT DISTINCT FROM b.{quote(c)}" for c in key)
+        changed = " OR ".join([f"a.{EXACT} <> b.{EXACT}", *map(differs, loose)])
+        parts = (
+            f"SELECT 'removed' AS {CHANGE}, a.* FROM {a} a ANTI JOIN {b} b ON {same_key}",
+            f"SELECT 'before' AS {CHANGE}, a.* FROM {a} a SEMI JOIN {b} b "
+            f"ON {same_key} AND ({changed})",
+            f"SELECT 'after' AS {CHANGE}, b.* FROM {b} b SEMI JOIN {a} a "
+            f"ON {same_key} AND ({changed})",
+            f"SELECT 'added' AS {CHANGE}, b.* FROM {b} b ANTI JOIN {a} a ON {same_key}",
+        )
+        by = ", ".join([*map(quote, key), f"{CHANGE} DESC"])
+        con.execute(
+            f"COPY (SELECT * EXCLUDE ({EXACT}) FROM ({' UNION ALL BY NAME '.join(parts)}) "
+            f"ORDER BY {by}) TO {literal(str(target))} (FORMAT parquet, COMPRESSION zstd)"
+        )
+
+
+def describe(path: Path, key: list[str], limit: int = SHOWN) -> Iterator[str]:
+    """The list for a person: how many of each, then the first ones, with what is another value."""
+    with duckdb.connect() as con:
+        listed = f"read_parquet({literal(str(path))})"
+        counted = f"SELECT {CHANGE}, count(*) FROM {listed} GROUP BY ALL"
+        found = dict(con.execute(counted).fetchall())
+        counts = [found.get(change, 0) for change in ("removed", "after", "added")]
+        yield "{:,} removed, {:,} changed, {:,} added".format(*counts)
+        rows = con.execute(f"FROM {listed} LIMIT {2 * limit}")
+        names = [column[0] for column in rows.description or ()]
+        held = [dict(zip(names, row, strict=True)) for row in rows.fetchall()]
+    shown = 0
+    before: dict[str, Any] = {}
+    for row in held:
+        if shown == limit:
+            break
+        change = row.pop(CHANGE)
+        if change == "before":
+            before = row
+            continue
+        shown += 1
+        which = ", ".join(f"{c}={row[c]}" for c in key)
+        moved = [c for c in row if change == "after" and c not in key and row[c] != before[c]]
+        values = "; ".join(f"{c}: {before[c]} -> {row[c]}" for c in moved)
+        what = "changed" if change == "after" else change
+        yield f"  {what} {which}{f': {values}' if values else ''}"
+    if (left := sum(counts) - shown) > 0:
+        yield f"  and {left:,} more: --out FILE.parquet writes them all"

@@ -42,7 +42,7 @@ FUNCTIONS = frozenset(
     "abs ceil floor round trunc sqrt exp ln log2 log10 sign greatest least coalesce "
     "nullif isnan isinf isfinite pow power "
     # text
-    "lower upper trim ltrim rtrim length substring replace concat left right "
+    "lower upper trim ltrim rtrim length substring substr replace concat left right "
     "split_part strpos lpad starts_with ends_with contains regexp_matches "
     "regexp_full_match regexp_extract regexp_replace "
     # dates and times

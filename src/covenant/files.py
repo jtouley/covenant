@@ -10,12 +10,24 @@ from typing import Any
 
 
 def who() -> str:
-    """The account this runs as, for a record: by its number where it has no name, as in a
-    container started with a user id of its own."""
+    """Who does this, for a record: whom $COVENANT_WHO names, as where a person asked a job for it,
+    or the account this runs as, by its number where it has no name, as in a container started with
+    a user id of its own."""
+    if given := os.environ.get("COVENANT_WHO", "").strip():
+        return given
     try:
         return getpass.getuser()
     except OSError:
         return f"uid {os.getuid()}"
+
+
+def run_url() -> dict[str, str]:
+    """The job this runs in, for a record: $COVENANT_RUN, or the run of GitHub Actions."""
+    given = os.environ.get("COVENANT_RUN", "").strip()
+    parts = [os.environ.get(f"GITHUB_{name}") for name in ("SERVER_URL", "REPOSITORY", "RUN_ID")]
+    if not given and all(parts):
+        given = "{}/{}/actions/runs/{}".format(*parts)
+    return {"run": given} if given else {}
 
 
 def append_record(path: Path, entry: Mapping[str, Any]) -> None:

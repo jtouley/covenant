@@ -35,6 +35,7 @@ from covenant.changes import (
     load_config,
     parse_config,
     problems,
+    with_metadata,
 )
 from covenant.contracts import load_tables
 from covenant.products import load_products
@@ -140,12 +141,16 @@ def _glob(pattern: str) -> re.Pattern[str]:
     return re.compile(translate(pattern, recursive=True, include_hidden=True, seps="/"))
 
 
-def _base_patterns(project: Project, root: Path, commit: str) -> list[str]:
-    """What named the contracts at the base; nothing when it had no covenant.yaml."""
+def _base_settings(project: Project, root: Path, commit: str) -> dict[str, Any]:
+    """covenant.yaml at the base; empty when it had none."""
     path = (project.config_path or project.root / CONFIG_FILE).resolve()
     if not path.is_relative_to(root):
-        return []
-    config = _earlier(root, commit, path.relative_to(root).as_posix())
+        return {}
+    return _earlier(root, commit, path.relative_to(root).as_posix())
+
+
+def _base_patterns(config: Mapping[str, Any]) -> list[str]:
+    """What named the contracts at the base; nothing when it had no covenant.yaml."""
     default = Config.model_fields["contracts"].default if config else []
     return [str(pattern) for pattern in config.get("contracts") or default]
 
@@ -157,12 +162,17 @@ def top(root: Path) -> Path:
 
 def configs(project: Project, base: str) -> list[ChangeConfig]:
     """The change classes of the working tree, and those the base was judged by: its own, or
-    covenant's when it had none."""
+    covenant's when it had none. Each with the metadata_properties of its own covenant.yaml."""
     root = top(project.root)
     where = (project.root / CONFIG).relative_to(root).as_posix()
     old = show(root, base, where)
     before = load_config(PACKAGED.parent) if old is None else parse_config(_doc(old, where))
-    return [load_config(project.root), before]
+    named = _base_settings(project, root, base).get("metadata_properties") or []
+    now = load_config(project.root)
+    return [
+        with_metadata(now, project.config.metadata_properties),
+        with_metadata(before, map(str, named)),
+    ]
 
 
 def _removed(
@@ -234,7 +244,7 @@ def check(project: Project, base: str) -> list[str]:
     root = top(project.root)
     commit = merge_base(root, base)
     now = _matcher(project, project.config.contracts)
-    before = _matcher(project, _base_patterns(project, root, commit))
+    before = _matcher(project, _base_patterns(_base_settings(project, root, commit)))
     is_contract: Is = lambda path: now(path) or before(path)  # noqa: E731
     rules = configs(project, commit)
     changed = changed_files(root, commit)

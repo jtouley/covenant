@@ -3,6 +3,13 @@
 Any contract that passes the official ODCS v3.2.0 schema can be read, with one or many tables.
 A table's customProperties (its own, else its contract's) say what the library builds:
 
+any table
+    dbtModel                the dbt model it stands for, where that has another name
+    promises                {primaryKey: {severity: warning, reason: ...}}: this promise only
+                            warns. `relationships` is for the foreign keys declared on the table
+    exportOf                the model it is a copy of, written elsewhere. It holds that model's
+                            columns, with their types, and those that say notInModel. Nothing is
+                            generated for it
 raw tables (no `layer`, or `layer: raw`)
     catalogSource, member   the catalog source and the part of its files the table reads
     latestBy                keep one row per primary key: the last by this column
@@ -11,11 +18,19 @@ model tables (`layer` names a layer of covenant.yaml)
                             source the SQL is hand-written, and the contract is enforced on it
     filter, grain           which source rows are kept, and the columns rows are rolled up to
     latest                  {key: [columns], order: ["column desc", ...]}: one row per key
+    history                 {from: snapshots, seen, per, tracks, mayEnd}: one row per key and
+                            span of loads in which it stayed the same (history.py). `seen` is the
+                            source's column that dates a load, `per` the part of the key whose load
+                            it is, `tracks` the columns that make a new version (default: all), and
+                            `mayEnd: {limit, reason}` how many rows a load may end (default: half)
     asofJoin                {model, equal: [columns], after | on_or_after: column, key}: `from`
                             columns of that model come from its first row after a source date, or
                             on it or after. With `after`, a source row that has none is kept and
                             those columns are empty; with `on_or_after` it is left out until the
                             model holds a later row. equal and key are that model's whole key
+    mayLose, mayChange      {limit, reason}: how many rows a new build may lose, or hold with other
+                            values: 5%, a number of rows, or the words not judged
+    keepNoCopy              why this served table never leaves the machine that built it
     derivedOutput           {reason, reviewed, minimumRows}: every row pools at least minimumRows
                             rows. A figure is count(*); a count, sum or avg of one column or its sum
                             of squares, empty where fewer rows have a value; or the last of its days
@@ -34,6 +49,10 @@ Columns:
     expression              SQL over the source's columns
     expectedToChange        why its value moves with every build, such as "one more each week". The
                             release gate leaves it out when it counts the rows that changed
+    keyMayBeEmpty           why this part of the primary key may be empty. Empty then counts as a
+                            value like any other, and no other part may be empty
+    promises                as on a table, for required, unique and relationships
+    notInModel              of an export: why it holds this column and its model does not
 
 Any other customProperty must be listed under custom_properties in covenant.yaml, so a typo
 cannot silently drop a rule.
@@ -51,7 +70,7 @@ from typing import Any, Literal
 
 from covenant import promises
 from covenant.changes import flatten
-from covenant.column_types import dbt_spelling, duckdb_type, is_nested
+from covenant.column_types import dbt_spelling, differences, duckdb_type, is_nested
 from covenant.project import NAME, Project, read_yaml
 from covenant.sqltext import quote
 from covenant.standards import conform
@@ -82,12 +101,29 @@ NO_TABLES = frozenset(
     "stream topic".split()
 )
 RAW_ONLY = ("catalogSource", "member", "latestBy")
-MODEL_ONLY = ("source", "filter", "grain", "latest", "asofJoin", "derivedOutput")
-TABLE_PROPERTIES = frozenset(("layer", *RAW_ONLY, *MODEL_ONLY))
+# What a table may lose, or hold with other values, from one build to the next.
+MOVES = ("mayLose", "mayChange")
+# What only a generated model can say.
+DERIVES = ("filter", "grain", "latest", "history", "asofJoin")
+MODEL_ONLY = (
+    "source",
+    "filter",
+    "grain",
+    "latest",
+    "history",
+    "asofJoin",
+    "derivedOutput",
+    *MOVES,
+    "keepNoCopy",
+)
+TABLE_PROPERTIES = frozenset(("layer", "dbtModel", "promises", "exportOf", *RAW_ONLY, *MODEL_ONLY))
 READING = ("dateFormat", "booleanValues", "missingCodes", "mayBeAbsent", "tolerateUnreadable")
 COLUMN_PROPERTIES = frozenset(
-    ("sourceField", "from", "via", "expression", "expectedToChange", *READING)
+    ("sourceField", "from", "via", "expression", "expectedToChange", "keyMayBeEmpty")
+    + ("promises", "notInModel", *READING)
 )
+# What a column of an export may promise only where its model's column does: nothing checks a copy.
+_COPIED = ("primaryKey", "required", "unique", "relationships", "enum", "logicalTypeOptions")
 # strptime's year, month, day and time of day only, with plain separators between them.
 _DATE_LAYOUT = re.compile(r"(%[YmbdByHMSpI]|[-/., :T])+")
 ORDER = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)( (asc|desc))?( nulls (first|last))?")
@@ -104,6 +140,45 @@ _CALL = re.compile(r"\s*(env_var|ref|var|source|doc)\s*\(.+\)\s*")
 
 class ContractError(ValueError):
     """A contract this library cannot carry out as written."""
+
+
+@dataclass(frozen=True)
+class Allowance:
+    """How many of the rows a table had a new build may lose, or hold with other values: a share
+    of them, a number, or, with neither, as many as it likes, as in a window that rolls on."""
+
+    reason: str
+    share: float | None = None
+    rows: int | None = None
+
+    @classmethod
+    def read(cls, name: str, given: Any) -> "Allowance":
+        """`{limit: 5%, reason: ...}`; the limit is a percentage, a number of rows, or the words
+        `not judged`."""
+        limit = given.get("limit") if isinstance(given, dict) and len(given) == 2 else None
+        reason = given.get("reason") if limit is not None else None
+        if isinstance(reason, str) and reason.strip():
+            if type(limit) is int and limit >= 0:
+                return cls(reason.strip(), rows=limit)
+            if limit == "not judged":
+                return cls(reason.strip())
+            share = re.fullmatch(r"([0-9]+(?:\.[0-9]+)?)%", str(limit))
+            if share and float(share[1]) <= 100:
+                return cls(reason.strip(), share=float(share[1]) / 100)
+        raise ContractError(
+            f"{name} gives a limit and a reason: {{limit: 5%, reason: ...}}. The limit is a "
+            "percentage of the rows, a number of rows, or the words not judged"
+        )
+
+    def covers(self, n: int, before: int) -> bool:
+        if self.rows is not None:
+            return n <= self.rows
+        return self.share is None or n <= self.share * before
+
+    def __str__(self) -> str:
+        if self.rows is not None:
+            return f"{self.rows:,} row{'' if self.rows == 1 else 's'}"
+        return "any number of rows" if self.share is None else f"{self.share * 100:.4g}%"
 
 
 def refuse_templates(document: Any) -> None:
@@ -152,6 +227,44 @@ def _codes(given: Any) -> bool:
             for code in given
         )
     )
+
+
+def _asks(promise: Any) -> Any:
+    """A promise without the options that only describe the values, such as a time zone."""
+    if isinstance(promise, dict):
+        return {name: value for name, value in promise.items() if name not in promises.DESCRIBES}
+    return promise
+
+
+def _reason(given: Any) -> bool:
+    return isinstance(given, str) and bool(given.strip())
+
+
+def _severity(customs: Mapping[str, Any], promise: str) -> Severity:
+    """How a promise that is broken is judged: an error, unless `promises` says that it warns."""
+    return "warning" if promise in (customs.get("promises") or {}) else "error"
+
+
+def _check_promises(where: str, customs: Mapping[str, Any], made: Mapping[str, Any]) -> None:
+    """`made` holds each promise that may only warn, and what of it the contract makes."""
+    given = customs.get("promises")
+    if given is None:
+        return
+    if not isinstance(given, dict) or not given or not set(given) <= set(made):
+        raise ContractError(f"{where}promises names one or more of {', '.join(made)}")
+    for promise, how in given.items():
+        if (
+            not isinstance(how, dict)
+            or set(how) != {"severity", "reason"}
+            or how["severity"] != "warning"
+            or not _reason(how["reason"])
+        ):
+            raise ContractError(
+                f"{where}promises gives {promise} as {{severity: warning, reason: <why>}}; without "
+                "it a broken promise is an error"
+            )
+        if not made[promise]:
+            raise ContractError(f"{where}promises softens {promise}, which nothing here promises")
 
 
 def _parent(to: str) -> str:
@@ -266,10 +379,10 @@ class Column:
 
     @cached_property
     def _written(self) -> bool:
-        from covenant.column_types import _ARROW_TIMESTAMP, ARROW
+        from covenant.column_types import ARROW, ARROW_TIMESTAMP
 
         physical = str(self.doc.get("physicalType") or "")
-        arrow = physical in ARROW or _ARROW_TIMESTAMP.fullmatch(physical)
+        arrow = physical in ARROW or ARROW_TIMESTAMP.fullmatch(physical)
         return not (arrow or physical.startswith(("list<", "large_list<", "struct<")))
 
     @cached_property
@@ -299,6 +412,20 @@ class Column:
     @property
     def unique(self) -> bool:
         return bool(self.doc.get("unique"))
+
+    def severity(self, promise: str) -> Severity:
+        """Of `required`, `unique` or `relationships`."""
+        return _severity(self.customs, promise)
+
+    @property
+    def never_empty(self) -> bool:
+        """Required, and no build is served where it is empty."""
+        return self.required and self.severity("required") == "error"
+
+    @property
+    def may_be_empty(self) -> bool:
+        """A part of the key that may be empty, by the contract."""
+        return self.custom("keyMayBeEmpty") is not None
 
     @property
     def is_key(self) -> bool:
@@ -393,10 +520,22 @@ class Column:
         if self.custom("via") and not taken:
             raise ContractError(f"{self.name}: via goes with from")
         self._check_expected()
+        self._check_empty_part()
+        made = {"required": self.required, "unique": self.unique, "relationships": self.parents}
+        _check_promises(f"{self.name}: ", self.customs, made)
+
+    def _check_empty_part(self) -> None:
+        if not self.may_be_empty:
+            return
+        if not _reason(self.custom("keyMayBeEmpty")) or not self.is_key or self.required:
+            raise ContractError(
+                f"{self.name}: keyMayBeEmpty gives a written reason, on a column of the "
+                "primary key that is not required"
+            )
 
     def _check_expected(self) -> None:
         why = self.custom("expectedToChange")
-        if why is not None and (not isinstance(why, str) or not why.strip() or self.is_key):
+        if why is not None and (not _reason(why) or self.is_key):
             raise ContractError(
                 f"{self.name}: expectedToChange gives a written reason, on a column outside the "
                 "primary key, since the key says which row is which"
@@ -517,7 +656,16 @@ class Table:
 
     @property
     def is_raw(self) -> bool:
-        return self.layer == "raw"
+        return self.layer == "raw" and not self.is_export
+
+    @property
+    def is_export(self) -> bool:
+        """A copy of a model that other code writes. load_tables checks it and leaves it out."""
+        return self.custom("exportOf") is not None
+
+    def severity(self, promise: str) -> Severity:
+        """Of `primaryKey`, or `relationships`, the foreign keys declared on the table."""
+        return _severity(self.customs, promise)
 
     @property
     def source(self) -> str | None:
@@ -528,8 +676,15 @@ class Table:
     def hand_written(self) -> bool:
         return not self.is_raw and self.source is None
 
+    @cached_property
+    def is_python(self) -> bool:
+        """A hand-written model in Python, on which dbt enforces no contract."""
+        return self.hand_written and self.model_name in self.project.python_models
+
     @property
     def model_name(self) -> str:
+        if (named := self.custom("dbtModel")) is not None:
+            return str(named)
         return f"{self.project.config.raw.prefix}{self.id}" if self.is_raw else self.id
 
     @property
@@ -550,6 +705,13 @@ class Table:
         return (config.raw if self.is_raw else config.layers[self.layer]).materialized
 
     @property
+    def constraints(self) -> bool:
+        """Whether required columns are constraints too, which only a contract dbt enforces has."""
+        config = self.project.config
+        asked = (config.raw if self.is_raw else config.layers[self.layer]).constraints
+        return asked and not self.is_python
+
+    @property
     def is_served(self) -> bool:
         return self.layer in self.project.config.build.served_layers
 
@@ -562,6 +724,12 @@ class Table:
     def expected_to_change(self) -> tuple[str, ...]:
         """The columns whose values move with every build, by the contract."""
         return tuple(c.name for c in self.columns if c.custom("expectedToChange") is not None)
+
+    @cached_property
+    def moves(self) -> dict[str, Allowance]:
+        """What the contract allows a new build to lose and to change, where it says so."""
+        given = {name: self.custom(name) for name in MOVES}
+        return {n: Allowance.read(n, value) for n, value in given.items() if value is not None}
 
     @cached_property
     def table_rules(self) -> tuple[Rule, ...]:
@@ -630,11 +798,7 @@ class Table:
         names = [c.name for c in self.columns]
         if len({n.lower() for n in names}) != len(names):
             raise ContractError("two columns share a name")
-        if not self.is_raw and self.layer not in config.layers:
-            raise ContractError(f"covenant.yaml has no layer {self.layer}")
-        if not self.is_raw and not self.id.startswith(config.layers[self.layer].prefix):
-            prefix = config.layers[self.layer].prefix
-            raise ContractError(f"a {self.layer} table starts {prefix}")
+        self._check_name()
         self._check_required()
         if config.one_table_per_contract:
             self._check_one_table()
@@ -642,12 +806,33 @@ class Table:
         for column in self.columns:
             column.check()
         self._check_key()
-        _ = self.foreign_keys
+        made = {"primaryKey": self.key, "relationships": self.foreign_keys}
+        _check_promises("", self.customs, made)
         self._check_rules()
+        self._check_moves()
+        self._check_no_copy()
+        if self.is_export:
+            self._check_export()
+            return
+        if stray := [c.name for c in self.columns if c.custom("notInModel") is not None]:
+            raise ContractError(f"{stray[0]}: notInModel belongs to a table with exportOf")
         if self.is_raw:
             self._check_raw()
         else:
             self._check_model(names)
+
+    def _check_name(self) -> None:
+        if self.is_export:
+            return
+        if self.custom("dbtModel") is not None and not re.fullmatch(NAME, self.model_name):
+            raise ContractError("dbtModel is the snake_case name of a dbt model")
+        if self.is_raw:
+            return
+        layers = self.project.config.layers
+        if self.layer not in layers:
+            raise ContractError(f"covenant.yaml has no layer {self.layer}")
+        if not self.model_name.startswith(prefix := layers[self.layer].prefix):
+            raise ContractError(f"a {self.layer} table starts {prefix}")
 
     def _check_customs(self, declared: set[str]) -> None:
         unknown = set(self.customs) - TABLE_PROPERTIES - declared
@@ -671,6 +856,20 @@ class Table:
                 "to compare two builds by"
             )
 
+    def _check_no_copy(self) -> None:
+        why = self.custom("keepNoCopy")
+        if why is not None and not (isinstance(why, str) and why.strip() and self.is_served):
+            raise ContractError(
+                "keepNoCopy gives a written reason, on a served table: others are never copied"
+            )
+
+    def _check_moves(self) -> None:
+        if self.moves and not self.is_served:
+            raise ContractError(
+                f"{', '.join(self.moves)} is for a served table, since only those are compared "
+                "with the build before (build.served_layers)"
+            )
+
     def _check_rules(self) -> None:
         rules = self.rules()
         for _, rule in rules:
@@ -692,6 +891,46 @@ class Table:
         if rule.metric == "duplicateValues" and not (listed and set(listed) <= set(self._by_name)):
             raise ContractError(f"{rule.name}: a table duplicateValues lists properties")
 
+    def _check_export(self) -> None:
+        """What only a model can say, or a build check, is said in its model's contract."""
+        named = ("layer", "dbtModel", "promises", *RAW_ONLY, *MODEL_ONLY)
+        idle = [name for name in named if self.custom(name) is not None]
+        idle += ["relationships"] if self.foreign_keys else []
+        for column in self.columns:
+            idle += [f"{column.name}.{n}" for n in column.customs if n in COLUMN_PROPERTIES]
+            if (why := column.custom("notInModel")) is not None:
+                idle.remove(f"{column.name}.notInModel")
+                if not _reason(why):
+                    raise ContractError(f"{column.name}: notInModel gives a written reason")
+        idle += [rule.name for _, rule in self.rules() if rule.runs_here]
+        if idle:
+            raise ContractError(
+                f"{', '.join(idle)}: nothing here builds or measures an export; say it in the "
+                f"contract of {self.custom('exportOf')}"
+            )
+
+    def against(self, model: "Table") -> list[str]:
+        """How an export differs from the model it says it is a copy of."""
+        own = {c.name: c for c in self.columns if c.custom("notInModel") is None}
+        there = {c.name: c for c in model.columns}
+        found = [
+            f"{c.name} says notInModel, and {model.id} has it"
+            for c in self.columns
+            if c.name not in own and c.name in there
+        ]
+        kinds = {name: c.kind for name, c in own.items()}
+        found += differences(
+            kinds, {name: c.kind for name, c in there.items()}, model.id, in_a_file=True
+        )
+        for name in (n for n in own if n in there):
+            for promise in _COPIED:
+                asked, given = (_asks(side[name].doc.get(promise)) for side in (own, there))
+                if asked and asked != given:
+                    found.append(
+                        f"{name} promises {promise}, and {model.id} promises another or none"
+                    )
+        return found
+
     def _check_raw(self) -> None:
         for name in MODEL_ONLY:
             if self.custom(name) is not None:
@@ -704,7 +943,7 @@ class Table:
             self.column(latest)
             if not self.key:
                 raise ContractError("latestBy keeps one row per primary key; declare the key")
-            if empty := [c.name for c in self.key if not c.required]:
+            if empty := [c.name for c in self.key if not c.never_empty]:
                 raise ContractError(
                     f"latestBy would take all rows without {' or '.join(empty)} for one, and keep "
                     "one: a key column is required"
@@ -734,7 +973,7 @@ class Table:
                 if column.custom(name) is not None:
                     raise ContractError(f"{column.name}: {name} reads raw text, not a model")
         if self.hand_written:
-            derivations = [n for n in ("filter", "grain", "latest", "asofJoin") if self.custom(n)]
+            derivations = [n for n in DERIVES if self.custom(n)]
             derivations += [
                 c.name for c in self.columns if c.custom("from") or c.custom("expression")
             ]
@@ -889,24 +1128,67 @@ def load_tables(project: Project) -> Tables:
     if not paths:
         raise ContractError(f"no contract matches {', '.join(project.config.contracts)}")
     faults += _unread(project, paths)
-    excluded = set(project.config.exclude_tables)
-    for table in _declared(project, paths, faults):
-        if table.id in excluded:
-            excluded.discard(table.id)
+    declared = list(_declared(project, paths, faults))
+    excluded = _excluded(project, declared, faults)
+    copies: Tables = {}
+    for table in declared:
+        if table in excluded:
             continue
+        held = copies if table.is_export else found
         try:
             table.check()
-            if table.id in found:
-                raise ContractError("the table is in two contracts")
+            if table.id in held:
+                raise ContractError(
+                    f"the table is in two contracts, this and {held[table.id].relative_path}. If "
+                    "one is a copy, its contract says exportOf; if they are two models, rename one "
+                    "table and name its model under dbtModel"
+                )
         except ContractError as exc:
             faults.append(f"{table.relative_path}, {table.id}: {exc}")
-        found[table.id] = table
-    if excluded:
-        faults.append(f"exclude_tables names no table: {', '.join(sorted(excluded))}")
+        held[table.id] = table
+    faults += _not_copies(copies, found) if not faults else []
     if faults:
         raise ContractError("\n".join(faults))
     _check_models(found.values())
     return dict(sorted(found.items(), key=lambda item: not item[1].is_raw))
+
+
+def _excluded(project: Project, declared: list[Table], faults: list[str]) -> set[Table]:
+    """The tables exclude_tables names, each by its name, or by its contract's id and its name."""
+    found: set[Table] = set()
+    for name in project.config.exclude_tables:
+        fits = [t for t in declared if name in (t.id, f"{t.contract_id}.{t.id}")]
+        if not fits:
+            faults.append(f"exclude_tables names no table: {name}")
+        if len(fits) > 1:
+            named = " or ".join(f"{t.contract_id}.{t.id}" for t in fits)
+            faults.append(
+                f"exclude_tables: {name} is in {' and '.join(t.relative_path for t in fits)}. Say "
+                f"which: {named}"
+            )
+        found |= {*fits}
+    return found
+
+
+def _not_copies(copies: Tables, tables: Tables) -> list[str]:
+    """What is wrong with each export: its model has no contract, or it is no copy of it."""
+    models = {**tables, **{t.model_name: t for t in tables.values()}}
+    found = []
+    for copy in copies.values():
+        model = models.get(name := str(copy.custom("exportOf")))
+        wrong = copy.against(model) if model else [f"exportOf: no contract describes {name}"]
+        found += [f"{copy.relative_path}, {copy.id}: {what}" for what in wrong]
+    return found
+
+
+def every_table(project: Project) -> list[Table]:
+    """Every table of every contract, those that exclude_tables names and exports too. load_tables
+    has said by now what is wrong with a file."""
+    return [
+        table
+        for path in project.contract_paths()
+        for table in tables_in(read_yaml(path), path, project)
+    ]
 
 
 def _declared(project: Project, paths: Iterable[Path], faults: list[str]) -> Iterator[Table]:

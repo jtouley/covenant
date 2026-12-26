@@ -6,7 +6,7 @@ import subprocess
 import sys
 
 import pytest
-from conftest import columns, git
+from conftest import columns, custom, git
 
 from covenant import changes, contracts, skills_sync
 from covenant.changes import ChangeConfigError, classify, load_config
@@ -247,3 +247,47 @@ def test_the_packaged_validator_accepts_the_scaffolds_contracts(shop) -> None:
             [sys.executable, str(script), str(path)], capture_output=True, text=True, check=False
         )
         assert done.returncode == 0, done.stdout + done.stderr
+
+
+def _product_1_1(d):
+    d.update(apiVersion="v1.1.0")
+    d["inputPorts"].append({"name": "publisher-site"})
+
+
+def test_a_product_of_odps_1_1_may_have_an_input_no_contract_describes(shop) -> None:
+    file = "products/sales.odps.yaml"
+    shop.edit(file, _product_1_1)
+    assert load_products(shop.project, shop.tables)["sales"].inputs == {"orders": "1.0.0"}
+    shop.edit(file, lambda d: d.update(apiVersion="v1.0.0"))
+    with pytest.raises(ValueError, match=r"does not conform to odps-json-schema-v1\.0\.0"):
+        load_products(shop.project, shop.tables)
+    shop.edit(file, _product_1_1).edit(file, lambda d: d["outputPorts"][0].pop("contractId"))
+    with pytest.raises(ValueError, match="output port daily-sales names no contractId"):
+        load_products(shop.project, shop.tables)
+
+
+def test_a_link_and_a_property_the_project_calls_metadata_are_words(shop) -> None:
+    def own(d):
+        d.update(custom_properties=["askedBy", "unit"], metadata_properties=["askedBy"])
+
+    shop.edit("covenant.yaml", own)
+    _on_main(shop)
+    link = [{"url": "https://example.com/orders", "type": "canonical"}]
+    shop.edit(RAW, lambda d: d.update(authoritativeDefinitions=link, version="1.0.1"))
+    shop.edit(RAW, lambda d: custom(columns(d)["amount"], "askedBy", "the shop"))
+    shop.edit("products/sales.odps.yaml", lambda d: d["inputPorts"][0].update(version="1.0.1"))
+    assert check(shop.project, "main") == []
+    shop.edit(RAW, lambda d: custom(columns(d)["amount"], "unit", "dollars"))
+    assert any("unit" in line for line in check(shop.project, "main"))
+
+
+def test_metadata_properties_count_from_the_change_after(shop) -> None:
+    shop.edit("covenant.yaml", lambda d: d.update(custom_properties=["askedBy"]))
+    _on_main(shop)
+    shop.edit("covenant.yaml", lambda d: d.update(metadata_properties=["askedBy"]))
+    shop.edit(RAW, lambda d: d.update(version="1.0.1"))
+    shop.edit(RAW, lambda d: custom(columns(d)["amount"], "askedBy", "the shop"))
+    assert any("askedBy" in line for line in check(shop.project, "main"))
+    shop.edit("covenant.yaml", lambda d: d.update(metadata_properties=["askdBy"]))
+    with pytest.raises(ValueError, match="metadata_properties names askdBy"):
+        _ = shop.project

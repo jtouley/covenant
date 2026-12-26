@@ -14,7 +14,8 @@ from typing import Any
 from covenant.build import manifest as build_manifest
 from covenant.build import release
 from covenant.build.run import BuildManifest, latest_build
-from covenant.contracts import Tables, load_tables, raw_sources, stale
+from covenant.contracts import Tables, load_tables, stale
+from covenant.history import loads_read
 from covenant.lake import store
 from covenant.lake.landing import landings
 from covenant.lake.sources import Source, adapter_type, barred, context, load_catalog
@@ -46,7 +47,7 @@ class _Now:
     """What a build made now would read. Its commit is left out, which changes the id of a build
     and none of its tables, and so is the environment, which is this shell's and not the build's."""
 
-    inputs: dict[str, dict[str, str]]  # source -> period -> version
+    inputs: dict[str, dict[str, str]]  # source -> version -> period
     contracts: dict[str, dict[str, str]]
     files: dict[str, str]
 
@@ -54,8 +55,8 @@ class _Now:
     def of(cls, tables: Tables, lake: Path) -> "_Now":
         project = next(iter(tables.values())).project
         inputs = {
-            source: {e.period: e.dataset_version for e in store.newest_per_period(lake, source)}
-            for source in raw_sources(tables)
+            source: {e.dataset_version: e.period for e in loads}
+            for source, loads in loads_read(tables, lake).items()
         }
         files = build_manifest.project_files(project)
         return cls(inputs, build_manifest.contract_files(project), files)
@@ -63,7 +64,7 @@ class _Now:
     def is_what(self, pinned: Mapping[str, Any]) -> bool:
         """Whether a build that pinned this read the same, as far as its pin says."""
         read = {
-            source: {e["period"]: e["dataset_version"] for e in loads}
+            source: {e["dataset_version"]: e["period"] for e in loads}
             for source, loads in pinned["inputs"].items()
             if source in self.inputs  # what a repository stages itself, only its own code can tell
         }
@@ -103,21 +104,38 @@ def _other_inputs(lake: Path, manifest: BuildManifest, now: _Now) -> list[str]:
     """The publishers' files a build lacks, and those it holds that the lake does not give."""
     problems = []
     for source, versions in now.inputs.items():
-        held = {e.period: e.dataset_version for e in manifest.inputs.get(source, [])}
-        # A version begins with the time it was fetched, so the later one is the greater.
-        newer = [period for period, version in versions.items() if version > held.get(period, "")]
-        if newer:
-            problems.append(f"LATEST lacks {len(newer)} newer file(s) of {source}; build again")
-        aside = store.rejected(lake, source)
-        for period, version in held.items():
+        held = {e.dataset_version: e.period for e in manifest.inputs.get(source, [])}
+        # Where a history is worked out from every load, an older one counts as the newest does.
+        every = any(len(_newest(side)) < len(side) for side in (held, versions))
+        if lacking := _apart(versions, held, every):
+            kind = "" if every else "newer "
+            problems.append(f"LATEST lacks {len(lacking)} {kind}file(s) of {source}; build again")
+        aside, gone = store.rejected(lake, source), _apart(held, versions, every)
+        for version, period in held.items():
             if version in aside:
                 why = f"set aside since: {aside[version]}"
-            elif versions.get(period, "") < version:
+            elif version in gone:
                 why = "which is not in the lake any more"
             else:
                 continue
             problems.append(f"LATEST still holds {source} {period}, {why}; build again")
     return problems
+
+
+def _apart(ours: Mapping[str, str], theirs: Mapping[str, str], every: bool) -> list[str]:
+    """The versions only one side has. Unless every one counts, those alone that are newer than the
+    other side's of their period: a version begins with the time it was fetched."""
+    newest = _newest(theirs)
+    return [
+        version
+        for version, period in ours.items()
+        if version not in theirs and (every or version > newest.get(period, ""))
+    ]
+
+
+def _newest(versions: Mapping[str, str]) -> dict[str, str]:
+    """The last version of each period."""
+    return {versions[version]: version for version in sorted(versions)}
 
 
 def build_problems(tables: Tables, lake: Path) -> list[str]:
