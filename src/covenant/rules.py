@@ -255,7 +255,8 @@ class Rules:
         self.writer.asked = tuple(v for rule in self.named.values() for v in rule.variables)
         try:
             return env.from_string(sql).render(
-                var=str, covenant_setting=lambda _, name, kind: f"cast({_some(kind)} as {kind})"
+                var=lambda _: jinja2.ChainableUndefined(),  # `var("a")["b"]` asks inside one
+                covenant_setting=lambda _, name, kind: f"cast({_some(kind)} as {kind})",
             )
         finally:
             self.writer.asked = ()
