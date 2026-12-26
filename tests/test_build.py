@@ -1178,11 +1178,15 @@ def test_a_mean_that_ends_in_another_digit_is_the_same_build(shop, tmp_path, mon
     again = run.build(shop.project)
     assert again.build_id == first.build_id == served(shop)
     assert ask(shop, "select count(*) > 0 from marts.fct_daily_sales") == [(True,)]
+
     # The dataset keeps the copy it has, which is what the manifest beside it says.
-    now = dict(there.api.repos[KEPT])
+    def kept_there() -> dict[str, bytes]:  # all but the record of the runs, which this one is in
+        return {n: b for n, b in there.api.repos[KEPT].items() if n != "builds/runs.jsonl"}
+
+    now = kept_there()
     run.keep_served(shop.project, third)
     remote.push(there, third, KEPT, SERVED)
-    assert there.api.repos[KEPT] == now
+    assert kept_there() == now
     assert remote.pull(there, tmp_path / "fourth", KEPT, SERVED) == 6
 
 

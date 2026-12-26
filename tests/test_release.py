@@ -265,6 +265,7 @@ def test_an_account_with_no_name_serves_a_build_that_others_can_read(
         raise OSError("No username set in the environment")
 
     monkeypatch.setattr(files.getpass, "getuser", nameless)
+    monkeypatch.delenv("GITHUB_ACTOR", raising=False)
     old_build(tmp_path, OLD, 3)
     builds = tmp_path / "builds"
     before = os.umask(0o022)
