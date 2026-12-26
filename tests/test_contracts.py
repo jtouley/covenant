@@ -186,6 +186,21 @@ def test_a_contract_no_pattern_takes_in_is_named(shop, name) -> None:
         _ = shop.tables
 
 
+def test_a_contract_named_by_its_file_says_nothing_of_the_others_in_its_folder(shop) -> None:
+    """Two projects of one repository may each take their own contracts of one folder."""
+    held = sorted(
+        p.relative_to(shop.root).as_posix() for p in shop.root.glob("contracts/**/*.odcs.yaml")
+    )
+    shop.edit("covenant.yaml", lambda d: d.update(contracts=held))
+    before = set(shop.tables)
+    text = (shop.root / "contracts/orders.odcs.yaml").read_text()
+    shop.write("contracts/another.odcs.yaml", text)
+    assert set(shop.tables) == before
+    shop.edit("covenant.yaml", lambda d: d["contracts"].append("contracts/gone.odcs.yaml"))
+    with pytest.raises(ContractError, match="contracts/gone.odcs.yaml: no such file"):
+        _ = shop.tables
+
+
 def test_two_contracts_share_no_id_and_no_table(shop) -> None:
     text = (shop.root / "contracts/orders.odcs.yaml").read_text()
     shop.write("contracts/again.odcs.yaml", text)
