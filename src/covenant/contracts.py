@@ -585,6 +585,11 @@ class Column:
             raise ContractError(f"{self.name}: {ways[0]} names what it reads, not sourceField")
 
     @property
+    def is_of_the_build(self) -> bool:
+        """Whether it holds the id of the build that makes the row (buildid.py)."""
+        return str(self.custom("expression") or "").strip() == "$build_id"
+
+    @property
     def says(self) -> bool:
         """Whether a property says what it holds, and it is not the source's column of its name."""
         return any(self.custom(way) is not None for way in (*WAYS, "default", "sourceField"))
@@ -813,7 +818,9 @@ class Table:
         return tuple(
             c.name
             for c in self.columns
-            if c.custom("expectedToChange") is not None or c.name == self.fingerprint
+            if c.custom("expectedToChange") is not None
+            or c.name == self.fingerprint
+            or c.is_of_the_build
         )
 
     @property
@@ -1152,8 +1159,9 @@ class Table:
         self._check_words(grain)
 
     def _check_stacked(self) -> None:
-        from covenant import stacked  # which reads this module
+        from covenant import buildid, stacked  # which read this module
 
+        buildid.check(self)
         stacked.check(self)
         if idle := self._derivations() + [c.name for c in self.columns if c.says]:
             raise ContractError(
@@ -1169,8 +1177,9 @@ class Table:
 
     def _check_words(self, grain: list[str]) -> None:
         """One model does one step, so what asks for two is two models."""
-        from covenant import joins, keep  # which read this module
+        from covenant import buildid, joins, keep  # which read this module
 
+        buildid.check(self)
         keep.check(self)
         joins.check(self)
         rows = [name for name in _ROWS if self.custom(name)]

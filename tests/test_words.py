@@ -297,6 +297,50 @@ def test_a_match_that_could_mean_either_is_refused(opened, asked, said) -> None:
     refused(opened, said, {"cup": "INTEGER!"}, matching=[{"model": "int_open", **asked}])
 
 
+_SOLD = "('a', true, false), ('a', true, null), ('b', true, true), ('c', false, false)) t"
+SALES = {"int_sales": _SOLD + "(shop, is_open, is_old)"}
+OF_SALES = {"model": "int_sales", "on": {"shop": "shop"}}
+
+
+@pytest.mark.parametrize(
+    ("where", "found"),
+    [
+        (["is_open", "not is_old"], {"a": True, "b": False}),
+        (["is_open"], {"a": True, "b": True}),
+        ("is_old", {"a": False, "b": True}),
+        (["not is_open"], {"a": False, "b": False}),
+    ],
+)
+def test_only_the_rows_count_that_where_names(cups, where, found) -> None:
+    table(cups, "int_sales", {"shop": "VARCHAR*", "is_open": "BOOLEAN", "is_old": "BOOLEAN"})
+    asked = OF_SALES | {"where": where}
+    sold = ("BOOLEAN*", {"matching": asked})
+    fields = {"cup": "INTEGER!", "shop": "VARCHAR*", "sold": sold}
+    rows = made(cups, fields, SALES)
+    assert {shop: held for _, shop, held in rows} == found
+    # What is read again is worked out by a join.
+    fields["unsold"] = ("BOOLEAN", {"expression": "not sold"})
+    assert made(cups, fields, SALES) == [(*row, not row[2]) for row in rows]
+    kept = made(cups, {"cup": "INTEGER!", "shop": "VARCHAR*"}, SALES,
+                matching=[asked | {"rows": "keep"}])  # fmt: skip
+    assert {shop for _, shop in kept} == {shop for shop, held in found.items() if held}
+
+
+@pytest.mark.parametrize(
+    ("where", "said"),
+    [
+        (["shop"], "true or false, and int_sales.shop is a VARCHAR"),
+        (["is_new"], "int_sales has no column is_new"),
+        ([], "where lists columns"),
+        ({"is_open": True}, "where lists columns"),
+    ],
+)
+def test_where_of_a_matching_names_true_or_false_columns(cups, where, said) -> None:
+    table(cups, "int_sales", {"shop": "VARCHAR*", "is_open": "BOOLEAN"})
+    asked = OF_SALES | {"where": where, "rows": "keep"}
+    refused(cups, said, {"cup": "INTEGER!"}, matching=[asked])
+
+
 # ---------------------------------------------------------------------- what a row is
 
 

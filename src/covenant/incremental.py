@@ -32,6 +32,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
+from covenant import joined
 from covenant.build import moved
 from covenant.build.rows import LOOSE
 from covenant.contracts import WAYS, Column, ContractError, Table, Tables, model_named
@@ -196,7 +197,11 @@ def _as_is(column: Column) -> bool:
 
 def _from_elsewhere(table: Table) -> list[str]:
     """The columns that read another model, in part or as a whole."""
-    return [c.name for c in table.columns if c.custom("from") or reads_elsewhere(c)]
+    return [
+        c.name
+        for c in table.columns
+        if c.custom("from") or reads_elsewhere(c) or joined.read_by(table, c)
+    ]
 
 
 def _check_one_row_each(table: Table) -> None:

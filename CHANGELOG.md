@@ -117,6 +117,13 @@ What coffee-data-tracker needed to give up its own copies of builds, releases an
 - **`rules:`** in `covenant.yaml` names a macro of the project that contracts call, as in `normalise(producer)`. It may only
   compute from its arguments, whose types are checked. The same text by hand is refused, and another text works out again only
   the incremental tables that call it.
+- **A column that is taken over as it is keeps its kind.** A number declared as a text, a time as a date, or a `DOUBLE` as a whole
+  number is refused, unless an `expression` says the change; before, it was made without a word.
+- **A name in an `expression` that could be the source's column or another value of this table is refused**: write `src.price`.
+  DuckDB takes the source's, and whoever wrote it may have meant the column above.
+- **An `expression` may read a column of a join**, `of_decision.action`, which the table need not hold, and `joins` goes with a
+  `grain`: `{count: rows, where: [of_rule.is_coffee]}` ([docs](docs/contracts.md#a-join-by-a-key-that-no-contract-declares)).
+- **`matching` takes a `where`**: true or false columns of the other model, which say which of its rows count.
 - **`mapped`** may give `null` for a value that it lists, while one that it does not list still stops the build.
 - **Every column can be read by an `expression` below it and by `keep`**, `mapped` and `matching` too, which DuckDB refused
   in the build. `covenant check` now has DuckDB read each model it writes, on empty tables, so what it would refuse is refused
@@ -124,7 +131,9 @@ What coffee-data-tracker needed to give up its own copies of builds, releases an
 - **An `expression` may use the element that `elements` gives, or its place**, as in `shares[place]`; it was refused before.
 - **An element that `elements` gives, or its place, is a key**: `via`, `joins` and `matching` may name it.
 - **`settings:`** in `covenant.yaml` declares a value that the project keeps as a dbt variable, and `$name` stands for it in a contract
-  ([docs](docs/contracts.md#settings)).
+  ([docs](docs/contracts.md#settings)). It is one value or a list, `VARCHAR[]`,
+  and with `may_be_empty: true` a null where a build is given none.
+- **`$build_id`** in the `expression` of a column says which build made its row. No comparison of two builds counts the column.
 - **`keyMayBeEmpty`**: a part of the key that may be empty, with the reason
   ([#30](https://github.com/jtouley/covenant/issues/30)).
 - **`promises`**: a required, unique or related column that only warns.

@@ -94,7 +94,7 @@ Each word is the only way to say its thing. **What a row is**, on the table:
 | `source: <model>` | the table is made from the rows of one model |
 | `source: [{model, columns: {<own>: <its column>}, values: {<own>: <value>}}, ...]` | it holds the rows of several models, one below the other. `columns` names what is called otherwise there. `values` gives what the model does not hold: a fixed value, `null` or `{expression: <SQL over its columns>}`; without it a missing column is refused. A part may have a `filter` and a `matching` of its own, and one model may stand in several |
 | `filter: <SQL>` | rows stay by what they hold themselves |
-| `matching: [{model, on: {<own>: <its column>}, rows: keep}]` | rows stay because another model has a row with the same values, or with `rows: drop` because it has none |
+| `matching: [{model, on: {<own>: <its column>}, rows: keep}]` | rows stay because another model has a row with the same values, or with `rows: drop` because it has none. With `where: [is_coffee, not is_old]`, only its rows for which those true or false columns hold count, or don't |
 | `keep: [is_sound, not is_partial]` | rows stay by true or false columns that this table works out. Each has to hold, and an empty one holds for neither. The rows are worked out first, so one that goes still counts in a `measure` and as a neighbour; with `latest`, only those that stay compete |
 | `elements: {of, element, position}` | each element of the list `of` is a row. `element` and `position` (from 1, optional) name the columns that hold it. An empty list gives none |
 | `grain: [columns]` | several rows are rolled up to one. The columns are the source's own, taken whole |
@@ -111,13 +111,18 @@ Each word is the only way to say its thing. **What a row is**, on the table:
 | `from: <join.column>`, with `joins` on the table | [a join that the table names](#a-join-by-a-key-that-no-contract-declares) reaches it |
 | `default` | something stands where there is no value: a fixed value, `{column: <the source's>}`, `{from: <model.column>}`, or a list of these, of which the first that is there counts. A fixed one stands last |
 | `mapped: {map: {<value>: <value or null>}, otherwise}` | each value becomes another, or `null` where it says nothing here. A value that is not listed stops the build, unless `otherwise` says what it becomes, `null` too. An empty one stays empty |
-| `matching: {model, on}` | it says, true or false, whether another model has a row with the same values |
+| `matching: {model, on}`, with `where` | it says, true or false, whether another model has a row with the same values, of all or of those that `where` names |
 | `measure` | it is one figure of a group, in a table with a `grain` |
 | `previous`, `next`: `{column, per, by, steps}` | it is that column of the row before or after, among the rows with the same `per`, in the order of `by`. Rows that `filter` or `matching` leaves out are no neighbours |
 | `expression: <SQL>` | none of these says it |
 
 **A column may be read below**, by an `expression` or by `keep`, whichever word says what it holds, and is worked out once. A
 figure of a figure, or of a row before or after, is refused with the column to read in a model after.
+
+**A name is one thing.** In an `expression` it is the source's column, or this table's where the source has none of that name. Where
+both have it and this table holds another value under it, write `src.price` for the source's; to read this table's, give it a name of
+its own. `price` alone is refused, except inside an aggregate, where only the source's can stand. `keep` and `grain` name columns of
+this table, and every other word names those of the source.
 
 **Where a value stands**, in `default`, `mapped`, `ranking`, `at` or the `values` of a source, and in the SQL of an `expression` or a `filter`:
 
@@ -128,9 +133,9 @@ figure of a figure, or of a row before or after, is refused with the column to r
 
 The figures of a `measure` are `{count: rows}`; `count`, `count_distinct`, `sum`, `min`, `max`, `average` and `median` of a column, as
 in `{sum: price}`; `any` and `every` of a true or false one; `{quantile: price, at: 0.9}`; and `{last: status, by: [day]}` or `first`,
-whose `by` is never empty. `where` lists true or false columns of the source that all have to hold, or not, as `not is_returned`
-says. `has price` in it takes the rows where `price` is not empty, of any type. It takes no SQL, so a rule is worked out once, in a
-column with a name.
+whose `by` is never empty. `where` lists true or false columns of the source, or of a [join](#a-join-by-a-key-that-no-contract-declares) as
+`of_rule.is_coffee`, that all have to hold, or not, as `not is_returned` says. `has price` in it takes the rows where `price` is not
+empty, of any type. It takes no SQL, so a rule is worked out once, in a column with a name.
 
 - **`last` gives what the last row holds**, empty or not, and `first` that of the first. For the newest value that is there, write
   `{last: price, by: [day], where: [has price]}`. Where two rows tie in `by`, `last` takes the greatest of their values and `first`
@@ -140,6 +145,10 @@ column with a name.
   that is worked out before rows are grouped by it.
 - **What could give two answers is refused.** The order of `latest`, `previous` and `next` has to hold the source's whole primary
   key, and the message names the column to add. So is a `map` that leaves out a value of the enum, or lists one it lacks.
+- **What a column takes over keeps its kind.** By `sourceField`, `from`, `default`, `previous`, `next`, or as the `last`, `first`, `min`
+  or `max` of a `measure`, a number that becomes a text (where 10 stands before 2), a time that becomes a date, a `DOUBLE` that becomes a
+  whole number or fewer decimals are refused. Declare the type it has, or say the change: `{property: expression, value: cast(n as
+  varchar)}`. A wider number is fine, and in a narrower one a value that doesn't fit stops the build.
 - **An average, a median or a quantile in a `DECIMAL` column** is made a decimal first and then rounded, so no half cent goes
   [the wrong way](#rounding).
 
@@ -154,6 +163,7 @@ that holds it if that has another name; the value stays in `vars:` of `dbt_proje
 settings:
   as_of: {type: DATE}
   may_differ: {type: DOUBLE, var: pages.may_differ}   # `may_differ` inside the variable `pages`
+  too_common: {type: "VARCHAR[]"}                     # a list of values
 ```
 
 ```yaml
@@ -165,7 +175,14 @@ settings:
   has no value, or one that its type would round.
 - **Another value is a change of the tables that name it.** An [`incremental`](#rows-that-stay-while-their-input-does) one is worked out
   again, and one that does not name it keeps its rows.
-- **It is one value.** A list of words is a table of its own, which a contract joins or matches.
+- **It is one value, or a list of some**, as in `not list_contains($too_common, word)`. A list whose values have more to them than
+  themselves is a table of its own, which a contract joins or matches.
+- **What only some builds are given**, such as the day of a weekly run, says `may_be_empty: true`. Where `vars:` has it as null or
+  `""`, it is a null; else a build stops there.
+- **`$build_id` is the build's own**, and needs no declaring: a `VARCHAR` column with `{property: expression, value: $build_id}` says
+  which build made its row, and is empty where dbt runs for no build. It is another one each time, so
+  [no comparison of two builds](builds.md) counts the column, no table that keeps its rows may hold it, and nothing is worked
+  out of it. A table that reads this one says it too.
 - **A quality rule names none, and neither does the `filter` of a `history`.** Both are refused. For a rule, compare with the setting
   in the `expression` of a true or false column, and have the rule judge that column. For a history, put the condition in the
   `filter` of a model that reads it.
@@ -195,7 +212,10 @@ The generated model holds `{{ normalise("producer") }}`, so the text stays in th
 - **A rule only computes from its arguments.** Its text is judged like an `expression`: no table, query, window, clock, file or
   environment variable, and no name that is not an argument. More functions go under `sql_functions:`.
 - **A variable is a text.** One that the macro asks for is listed under `variables`, and stands in the SQL in quotes, with each
-  quote in it doubled. A number or a date is an argument, which a contract gives as a `$setting`.
+  quote in it doubled. A number, a date or a list that stands bare in the SQL is an argument, which a contract gives as a
+  `$setting`: `suspect(rows, $fewest_rows)` or `own_words(words, $too_common)`.
+- **A rule rounds with `covenant_round`**, `{{ covenant_round(price ~ ' / ' ~ grams, 2) }}`, or rounds a decimal. `round` of a
+  `DOUBLE` is [refused](#rounding).
 - **Types are checked**: what a contract gives it, and what it `returns`. Where the type can't be told, as in a `lambda`, write
   `normalise(cast(x as varchar))`.
 - **Another text is a change of the tables that call it.** An [`incremental`](#rows-that-stay-while-their-input-does) one is worked out
@@ -224,7 +244,13 @@ together with a fixed part, the table names the join:
   so a row finds one row or none. A part that is missing is refused, with its name.
 - **An empty value finds nothing**, unless that part of the key [may be empty](#what-a-contract-says-with-a-reason); then empty finds empty.
 - **One model may be joined twice**, by two keys under two names, and a source may be joined to itself. A key that a contract
-  declares is refused here, and so is a join that no column uses. It doesn't go with a `grain`: join before it, or after.
+  declares is refused here unless SQL reads the join, and so is a join that no column uses.
+- **SQL reads it by its name**, and the table does not have to hold the column: `case of_decision.action when 'include' then true else
+  is_coffee end` in an `expression`, or in what it gives a rule. A model's name is none in SQL, also where a foreign key is declared:
+  name the join, and then use that name in `from` too. A column as it stands is `from`. The `filter` is asked of the source's own
+  rows, so say it in a true or false column and `keep` by that.
+- **In a table with a `grain`** a row is joined before rows are grouped. An `expression` reads the join inside its aggregates, and a
+  `measure` by its `where`: `{count: rows, where: [of_rule.is_coffee]}`. A column by `from` belongs in a model before, or after.
 - **An element is a key too.** `on` may name the column that `elements` fills with an element or its place, and so may the `on` of
   a `matching`. Where that column declares a foreign key, `via` names it: `{property: via, value: note}`. If the source has a column
   of that name as well, it is refused.

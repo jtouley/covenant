@@ -269,6 +269,29 @@ def test_a_rule_only_computes_from_its_arguments(named, body, said) -> None:
     assert told.startswith("covenant.yaml, rules: own_rule (macro own in transform/macros/own.sql")
 
 
+def test_a_rule_rounds_with_the_macro_that_does_it_alike_on_every_version(named) -> None:
+    body = "round({{ price }} * 0.335, 2)"
+    rule = {"arguments": ["DOUBLE"], "returns": "DOUBLE", "macro": "share", "description": WHY}
+    fields = {**ONE, "third": ("DOUBLE", {"expression": "third(cast(price as double))"})}
+
+    def says(body: str) -> None:
+        named.write(
+            "transform/macros/share.sql", f"{{% macro share(price) %}}{body}{{% endmacro %}}"
+        )
+        with_rules(named, third=rule)
+
+    says(body)
+    told = refused(
+        named, r"rounds a DOUBLE.*covenant_round\('<value>', 2\) }} in the macro", fields
+    )
+    assert "third (macro share in transform/macros/share.sql)" in told
+    says("{{ covenant_round(price ~ ' * 0.335', 2) }}")
+    sql = named.generate()["models/intermediate/int_made.sql"]
+    macro = named.generate()["macros/covenant/round.sql"]
+    found = by_hand(written(named, macro + sql, {}))
+    assert found == [(1, 0.67), (2, 1.01), (3, None), (4, 1.68)]
+
+
 @pytest.mark.parametrize(
     ("name", "more", "said"),
     [

@@ -27,6 +27,7 @@ from typing import Any
 import duckdb
 
 from covenant.contracts import ORDER, Column, ContractError, Table, one_row_per_key
+from covenant.joined import read_by
 from covenant.settings import Settings, as_type, named
 from covenant.sqltext import directed, literal, quote
 
@@ -175,11 +176,16 @@ def _only(name: str, given: Mapping[str, Any]) -> str:
         raise ContractError(
             f"{name}: measure: where lists columns: [is_ok, not is_partial, has price]"
         )
-    asked = [
-        f"{src(name)} is not null" if how == HAS else f"{how}{src(name)}"
-        for how, name in rules(given)
-    ]
-    return f" filter (where {' and '.join(asked)})"
+    return f" filter (where {' and '.join(_asked(how, _rule(of)) for how, of in rules(given))})"
+
+
+def _asked(how: str, of_sql: str) -> str:
+    return f"{of_sql} is not null" if how == HAS else f"{how}{of_sql}"
+
+
+def _rule(name: str) -> str:
+    """A column of the source, or `join.column`, for which joined.py puts the join's own name."""
+    return ".".join(map(quote, name.split("."))) if "." in name else src(name)
 
 
 def _neighbour(where: str, given: Any, call: str) -> str:
@@ -245,7 +251,8 @@ def _check_measure(column: Column, given: Mapping[str, Any], source: Table) -> N
     if "by" in given:
         _check_by(where, given["by"], source)
     for how, rule in rules(given):
-        if source.column(rule).kind != "BOOLEAN" and how != HAS:
+        # joins.py knows one of a join.
+        if "." not in rule and source.column(rule).kind != "BOOLEAN" and how != HAS:
             raise ContractError(
                 f"{where}: where names columns that are true or false, and {source.id}.{rule} is "
                 f"a {source.column(rule).kind}. Say the rule once, as a BOOLEAN column of "
@@ -408,13 +415,14 @@ class Row:
 def matches(given: Any, row: Row, model: Model, at: int, more: Collection[str] = ()) -> str:
     """That a row of another model has the same values."""
     if (
-        not _shape(given, {"model", "on", *more})
+        not _shape(given, {"model", "on", *more}, {"where"})
         or not isinstance(given["on"], dict)
         or not given["on"]
     ):
         said = "".join(f", {name}: keep or drop" for name in more)
         raise ContractError(
-            f"matching is {{model: <model>, on: {{<own column>: <its column>}}{said}}}"
+            f"matching is {{model: <model>, on: {{<own column>: <its column>}}{said}}}, with "
+            "where: [names of its true or false columns] if only some of its rows count"
         )
     other, alias = model(str(given["model"])), f"m{at}"
     asked = []
@@ -427,8 +435,25 @@ def matches(given: Any, row: Row, model: Model, at: int, more: Collection[str] =
             )
         same = "is not distinct from" if right.may_be_empty else "="
         asked.append(f"{alias}.{quote(right.name)} {same} {value}")
+    asked += that_count(given, other, f"{alias}.")
     named = f"{{{{ ref('{other.model_name}') }}}} AS {alias}"
     return f"exists (select 1 from {named} where {' and '.join(asked)})"
+
+
+def that_count(given: Mapping[str, Any], other: Table, of: str = "") -> list[str]:
+    """What the `where` of a matching asks of the other model's rows."""
+    where = given.get("where")
+    if where is None:
+        return []
+    if not isinstance(where, str) and not _names(where):
+        raise ContractError("matching: where lists columns: [is_ok, not is_partial, has price]")
+    asked = [(how, other.column(name)) for how, name in rules(given)]
+    if odd := [column for how, column in asked if column.kind != "BOOLEAN" and how != HAS]:
+        raise ContractError(
+            f"matching: where names columns that are true or false, and {other.id}.{odd[0].name} "
+            f"is a {odd[0].kind}. Say the rule once, as a BOOLEAN column of {other.id}"
+        )
+    return [_asked(how, of + quote(column.name)) for how, column in asked]
 
 
 def conditions(
@@ -548,5 +573,6 @@ def models(table: Table) -> Iterable[str]:
             yield str(one["model"])
     for column in table.columns:
         yield from (joined(table, name) for name in reads_elsewhere(column))
+        yield from (joined(table, name) for name in read_by(table, column))
         if taken := column.custom("from"):
             yield joined(table, str(taken))

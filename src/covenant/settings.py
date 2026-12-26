@@ -7,11 +7,12 @@ value stands in neither:
     settings:
       as_of: {type: DATE}
       may_differ: {type: DOUBLE, var: pages.may_differ}    # a value inside a variable
+      too_common: {type: "VARCHAR[]"}                      # a list of values
 
 Only a whole `$name` counts: not one inside a text, as in '$5 off' or 'foo$', nor in a comment.
 What is written into the model asks for the variable by its name, so that a build knows which models
 use it (build/decided.py), and stops where it has no value, or one that the type would change
-(macros/setting.sql).
+(macros/setting.sql, and setting_list.sql for a list).
 """
 
 import json
@@ -25,6 +26,7 @@ from covenant.project import Setting
 from covenant.sqltext import APART
 
 Settings = Mapping[str, Setting]
+BUILD_ID = "build_id"  # covenant's own (buildid.py)
 _NAMED = re.compile(r"\$([A-Za-z_]\w*)")
 # What dbt writes into holds no setting any more.
 _EITHER = re.compile(rf"(?:\{{\{{.*?\}}\}}|{APART.pattern})|{_NAMED.pattern}", re.DOTALL)
@@ -38,7 +40,18 @@ def named(value: Any) -> str | None:
     return found[1] if found else None
 
 
+def names_in(value: Any) -> set[str]:
+    """The settings that a value of a contract names, in SQL and wherever else one may stand."""
+    if isinstance(value, dict):
+        value = list(value.values())
+    if isinstance(value, list):
+        return {name for one in value for name in names_in(one)}
+    return {m[1] for m in _EITHER.finditer(value) if m[1]} if isinstance(value, str) else set()
+
+
 def _declared(name: str, settings: Settings) -> Setting:
+    if name == BUILD_ID:
+        return Setting(type="VARCHAR")
     if name not in settings:
         raise ContractError(
             f"${name} is no setting of this project. Declare its type in covenant.yaml, as "
@@ -69,9 +82,14 @@ def typed(sql: str, settings: Settings) -> str:
 
 
 def _call(name: str, setting: Setting) -> str:
+    if name == BUILD_ID:
+        return "covenant_build_id()"
     first, *rest = (setting.var or name).split(".")
     variable = f'var("{first}")' + "".join(f'["{part}"]' for part in rest)
-    return f'covenant_setting({variable}, "{name}", {json.dumps(setting.type)})'
+    macro = "covenant_setting_list" if setting.type.endswith("[]") else "covenant_setting"
+    if setting.may_be_empty:
+        macro = "covenant_setting_or_null"
+    return f'{macro}({variable}, "{name}", {json.dumps(setting.type)})'
 
 
 def asked_of_dbt(sql: str, settings: Settings) -> str:

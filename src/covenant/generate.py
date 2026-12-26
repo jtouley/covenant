@@ -17,6 +17,7 @@ latest-row base models and coffee-data-tracker's models over typed Parquet.
 """
 
 import re
+from collections.abc import Collection
 from pathlib import Path
 from typing import Any
 
@@ -26,12 +27,14 @@ from covenant import (
     facts,
     incremental,
     incremental_files,
+    joined,
     keep,
     quality,
     readable,
     roads,
     rules,
     stacked,
+    taken,
     words,
 )
 from covenant.contracts import (
@@ -48,7 +51,7 @@ from covenant.history_steps import history_sql
 from covenant.incremental import Incremental, incremental_of
 from covenant.joins import Joins, Resolver
 from covenant.layers import Medallion
-from covenant.project import Project
+from covenant.project import Project, Setting
 from covenant.readable import Beside, Query, may_stop, selected
 from covenant.settings import asked_of_dbt
 from covenant.sqllayout import laid_out
@@ -211,6 +214,8 @@ def _value(column: Column, source: Table, joins: Joins, beside: Beside) -> str:
             return joins.matches(given)
         return words.matches(given, joins.row, joins.resolver.model, 0)
     expression = words.value(column, source) or column.custom("expression")
+    if joined.read_by(joins.table, column):
+        expression = joined.put(joins.table, str(expression), joins.read_for(column))
     if expression and may_stop(column) and column.name in beside.read:
         return beside.take(column, expression)
     if expression:
@@ -239,6 +244,7 @@ def _check_readable(table: Table, resolver: Resolver) -> None:
     """Refuse a model that DuckDB would refuse in a build. In one of several sources, or a history,
     no column reads another."""
     if table.stacked is None and not table.custom("history"):
+        readable.check_names(table, resolver.model(str(table.source)))
         query = _query(table, resolver)
         unkept = _query(table, resolver, kept=False) if table.custom("keep") else query
         readable.check(table, resolver.tables, query, unkept)
@@ -493,7 +499,11 @@ def schema_yaml(table: Table, resolver: Resolver) -> str:
 
 
 def macro_files(
-    lake: bool, empty_parts: bool = False, steps: bool = False, settings: bool = False
+    lake: bool,
+    empty_parts: bool = False,
+    steps: bool = False,
+    settings: Collection[Setting] = (),
+    of_the_build: bool = False,
 ) -> dict[str, str]:
     """The macros and generic tests the generated files call, for macros/covenant/."""
     mark = "{# " + MARK + ": copied from the package. Do not edit. #}\n"
@@ -504,6 +514,12 @@ def macro_files(
         del texts["incremental"]
     if not settings:
         del texts["setting"]
+    if not any(one.type.endswith("[]") for one in settings):
+        del texts["setting_list"]
+    if not any(one.may_be_empty for one in settings):
+        del texts["setting_or_null"]
+    if not of_the_build:
+        del texts["build_id"]
     if empty_parts:  # the test of the same name that takes may_be_empty stands in for this one
         texts["generic_tests"] = _KEY_TEST.sub("", texts["generic_tests"])
     else:
@@ -532,6 +548,7 @@ def _table_files(table: Table, tables: Tables, resolver: Resolver) -> dict[str, 
         _check_readable(table, resolver)
         settings = table.project.config.settings
         files[f"{base}.sql"] = asked_of_dbt(model_sql(table, resolver), settings)
+        taken.check(table, resolver)
     if one := incremental_of(table, tables):
         header = HEADER.format(path=table.relative_path)
         beside = incremental.files(one, header)
@@ -567,8 +584,9 @@ def generate(project: Project, tables: Tables) -> dict[str, str]:
         files[f"models/{project.config.raw.dir}/_raw_sources.yml"] = listed
     if project.config.views:
         files |= views.files(project, tables)
-    parts, named = _empty_parts(project, files), bool(project.config.settings)
-    return macro_files(bool(read), parts, bool(steps), named) | {
+    parts, settings = _empty_parts(project, files), project.config.settings.values()
+    of_the_build = any(column.is_of_the_build for t in tables.values() for column in t.columns)
+    return macro_files(bool(read), parts, bool(steps), settings, of_the_build) | {
         path: laid_out(text) if path.endswith(".sql") else text for path, text in files.items()
     }
 

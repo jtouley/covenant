@@ -254,9 +254,16 @@ class Rules:
         env = self.writer.env if self.named else jinja2.sandbox.SandboxedEnvironment()
         self.writer.asked = tuple(v for rule in self.named.values() for v in rule.variables)
         try:
+
+            def setting(_: object, name: str, kind: str) -> str:
+                return f"cast({_some(kind)} as {kind})"
+
             return env.from_string(sql).render(
                 var=lambda _: jinja2.ChainableUndefined(),  # `var("a")["b"]` asks inside one
-                covenant_setting=lambda _, name, kind: f"cast({_some(kind)} as {kind})",
+                covenant_build_id=lambda: "cast(null as varchar)",
+                covenant_setting=setting,
+                covenant_setting_list=setting,
+                covenant_setting_or_null=setting,
             )
         finally:
             self.writer.asked = ()
@@ -412,6 +419,14 @@ def _check_name(rules: Rules, name: str) -> None:
         )
 
 
+# A rule is a macro, so it may call covenant's own, which a contract can't.
+_ROUND = (
+    " In place of round(<value>, 2) write {{ covenant_round('<value>', 2) }} in the macro, which "
+    "rounds the number as it is written out and gives a DOUBLE; or round a decimal: "
+    "round(cast(<value> as decimal(38, 8)), 2)"
+)
+
+
 def _check_text(rules: Rules, name: str, on: bool) -> None:
     rule = rules.named[name]
     given = dict(zip(stand_ins(rule), rule.arguments, strict=True))
@@ -426,6 +441,8 @@ def _check_text(rules: Rules, name: str, on: bool) -> None:
         why = str(exc)
         for at, called in enumerate(rules.writer.bodies[rule.macro].arguments, 1):
             why = why.replace(f"{_ARGUMENT}{at}", str(called))
+        if why.startswith("it rounds a "):
+            why = why.partition(" Round a decimal")[0] + _ROUND
         raise rules.fault(name, f"a rule computes from its arguments alone ({why})") from exc
     if held != canonical(rule.returns):
         raise rules.fault(name, f"it gives a {held}; write returns: {held}, or cast it there")
@@ -471,7 +488,8 @@ def _unquoted(text: str) -> str:
 def _bare_variable(name: str) -> str:
     return (
         f"what the variable {name} holds becomes SQL. Put it in quotes, with each quote in it "
-        "doubled, take a $setting as an argument, or make a list a table, which a contract matches"
+        f"doubled, or take it as an argument, which a contract gives as a $setting: settings: "
+        f"{{{name}: {{type: DOUBLE}}}}, or VARCHAR[] for a list of texts"
     )
 
 
