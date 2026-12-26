@@ -60,7 +60,8 @@ def made_once(tmp_path_factory) -> Path:
         [*git, "archive", OLD, "src", "tests"], capture_output=True, check=True
     )
     subprocess.run(["tar", "-x", "-C", str(code)], input=kept_then.stdout, check=True)
-    env = {k: v for k, v in os.environ.items() if not k.startswith("COVENANT_")}
+    # Its lines are not this version's: coverage would look for them once the folder is gone.
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("COVENANT_", "COV"))}
     env["PYTHONPATH"] = os.pathsep.join([str(code / "src"), str(code / "tests")])
     subprocess.run([sys.executable, "-c", MADE_BY, str(at)], env=env, check=True, cwd=at)
     shutil.rmtree(code)
