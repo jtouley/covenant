@@ -54,10 +54,13 @@ ten had 9 or fewer, and the longest 25.
 
 **dbt is not run.** What only a build knows stands for itself: `ref`, `source`, `var`, and a call of a macro. A template is
 read twice, with every variable set and with none, so that both sides of an `{% if %}` are read. A model that is no SQL
-either way fails and is named. A macro that asks the database is named under the gate's `ok`, as is a file that sqlfluff
+either way fails and is named. So is a macro, each by itself as dbt has it. What neither reading holds is not judged, and the
+gate names the file and its lines: a branch such as `{% if x is none %}`, a statement given to `run_query`, or a piece of SQL
+that no model calls. A macro that asks the database is named under the gate's `ok` with the reason, as is a file that sqlfluff
 can't read and DuckDB can.
 
-covenant's own models and macros are judged like yours, and a test in covenant holds every kind of them to it. One exception
+covenant's own models and macros are judged like yours, and a test in covenant holds every kind of them to it. What stands
+twice in its macros alone is not told you, for you can't mend it. One exception
 stands in its code: the model of a [`history`](contracts.md#what-changed-from-one-load-to-the-next) may stack queries. Each
 step of it needs a window over the one before, and as tables every build would write them to be read once.
 

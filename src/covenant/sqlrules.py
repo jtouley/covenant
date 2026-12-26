@@ -91,6 +91,7 @@ class Judge:
         self.tables: Tables = {}
         self._used: set[int] = set()
         self.faults = False  # in the contracts; `covenant check` names each
+        self.unsaid: list[str] = []  # what a contract says in SQL that is none
         self._read()
 
     # ------------------------------------------------------------------- what is read
@@ -115,6 +116,12 @@ class Judge:
         self.unread = self.reader.unread
         self.unknown = self.reader.unknown
         self.half = self.reader.half
+        # What covenant writes is held to this in its own tests.
+        self.unseen = {
+            name: lines
+            for name, lines in self.reader.unseen().items()
+            if not is_generated(self.project.root / name)
+        }
 
     def _said(self, table: Table) -> dict[str, Model]:
         """The SQL a contract holds, by what it is for."""
@@ -126,8 +133,11 @@ class Judge:
         for name, sql in said.items():
             at = lines.get(str(sql).strip()) or [1]
             line = at.pop(0) if len(at) > 1 else at[0]
-            made[f"{table.model_name}.{name}"] = self._fragment(table, str(sql), line)
-        return {name: model for name, model in made.items() if model}
+            if model := self._fragment(table, str(sql), line):
+                made[f"{table.model_name}.{name}"] = model
+            else:
+                self.unsaid.append(f"{table.relative_path}:{line} ({name})")
+        return made
 
     def _fragment(self, table: Table, sql: str, line: int) -> Model | None:
         """A contract's `expression` or `filter`, as a query of it alone."""
@@ -205,8 +215,11 @@ class Judge:
         sources = self.sources
         written = {name for name, kind in self.reader.kinds.items() if kind in ("query", "table")}
         wrote = [*sources.by_hand, *sources.macros, *sources.contracts.values()]
+        # Twice in covenant's own macros and nowhere else is nothing that a project can mend.
+        ours = {model.name for model in sources.generated if model.name.startswith("macro ")}
         for group in repeated(wrote, sources.generated, written, Origins(self._readings())):
-            if stands := self._stands(group):
+            stands = self._stands(group)
+            if set(stands.values()) - ours:
                 yield Finding(group.kind, next(iter(stands.values())), _told(group, stands))
 
     def _readings(self) -> dict[str, list[Model]]:
@@ -223,15 +236,16 @@ class Judge:
             if rule.macro not in self.reader.bodies:
                 continue
             given = self.reader.bodies[rule.macro].arguments
-            for read in self.reader.macro(rule.macro, len(rule.arguments)):
-                for model, part in _saying(read, given, wrote):
-                    text = model.read.text(*span(part))
-                    said = (
-                        f"{_where(model, part)}: `{written(text)}` is the rule {name} of "
-                        f"covenant.yaml. Call it: {name}(...) in a contract, "
-                        f"{{{{ {rule.macro}(...) }}}} in a model by hand"
-                    )
-                    yield Finding("repeated_rule", model.name, said, rule_shape(text))
+            if not (read := self.reader.reading(rule.macro, True, len(rule.arguments))):
+                continue
+            for model, part in _saying(read, given, wrote):
+                text = model.read.text(*span(part))
+                said = (
+                    f"{_where(model, part)}: `{written(text)}` is the rule {name} of "
+                    f"covenant.yaml. Call it: {name}(...) in a contract, "
+                    f"{{{{ {rule.macro}(...) }}}} in a model by hand"
+                )
+                yield Finding("repeated_rule", model.name, said, rule_shape(text))
 
     def _stands(self, group: Group) -> dict[Place, str]:
         """Where a group stands, but for the models excused; nothing when that is one place."""

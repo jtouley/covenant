@@ -42,6 +42,9 @@ What coffee-data-tracker needed to give up its own copies of builds, releases an
 - **`covenant lint sql`** judges every model, those by hand and those covenant writes. It finds a query that stands twice, a
   business rule in two models or contracts, queries stacked on one another, a model by hand that is no algorithm, and what is
   written another way than the one form covenant keeps for it. sqlfluff checks the layout, with one configuration for all.
+- The gate reads each macro by itself, with its variables set and without, as it reads a model. Where a macro called another of
+  its file that uses `return()`, its own text was lost, and so was the other side of its `{% if %}`: expect a finding or two
+  more. It names each file and line that it could not judge, and why. `macro-paths` of `dbt_project.yml` is followed.
 - **One switch for each kind** under `sql:` in covenant.yaml, and exceptions by model with a reason. One that excuses nothing
   any more is an error, and there is no baseline. A model by hand is a warning so far.
 - **[The forms](docs/sql.md#the-forms)** stand in one table, each with why, and what would change it.

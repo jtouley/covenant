@@ -167,9 +167,17 @@ def _notes(judge: Judge, unread: set[str]) -> None:
     """What the gate let through, or could not look at."""
     if judge.faults:
         note("the contracts have faults, so what they say is not judged: see `covenant check`")
+    for where in judge.unsaid:
+        note(f"{where} is no SQL, and is not judged: see `covenant check`")
     if judge.unknown:
         named = ", ".join(judge.unknown)
         note(f"not judged, for only a build knows what they write: macros {named}")
+    for where, lines in judge.unseen.items():
+        note(
+            f"of {where} nothing reads line {_listed(lines)}: it is in no model, and in no macro "
+            "that is SQL by itself or that a model calls, with variables set or without. It is not "
+            "judged; if no build needs it, take it out"
+        )
     for where in judge.half:
         note(f"of {where} only one reading is SQL: with its variables set, or without them")
     for where in sorted(unread - set(judge.unread)):

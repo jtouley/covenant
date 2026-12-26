@@ -88,30 +88,9 @@ class _Writer(Reader):
     def _undefined(self) -> type[jinja2.Undefined]:
         return jinja2.StrictUndefined
 
-    def __init__(self, dbt_dir: Path, name: Callable[[Path], str]) -> None:
-        self.texts: dict[str, str] = {}
-        super().__init__(dbt_dir, name)
-        for macro, text in self.texts.items():
-            try:
-                self.bodies[macro] = getattr(self.env.from_string(text).module, macro)
-            except Exception as exc:  # dbt says more of it
-                self.unread[self.name(self.written_in[macro])] = " ".join(str(exc).split())
-
-    def _load(self, path: Path) -> None:
-        """Each macro by itself, as dbt has it: one that calls another of its file and gets a value
-        back goes on with it."""
-        from dbt_common.clients.jinja import extract_toplevel_blocks  # which takes its time
-
-        try:
-            text = path.read_text(encoding="utf-8")
-            blocks = extract_toplevel_blocks(text, allowed_blocks={"macro"}, collect_raw_data=False)
-        except Exception as exc:
-            self.unread[self.name(path)] = " ".join(str(exc).split())
-            return
-        for block in blocks:
-            name = str(getattr(block, "block_name", ""))
-            self.texts[name], self.written_in[name] = str(block.full_block), path
-            self.env.globals[name] = self._opaque(name)
+    def _marked(self, path: Path) -> str:
+        """As it was written: nobody asks here from which line a text came."""
+        return path.read_text(encoding="utf-8")
 
     def _opaque(self, name: str) -> Callable[..., Any]:
         return lambda *args, **named: self._body(name, args, named)

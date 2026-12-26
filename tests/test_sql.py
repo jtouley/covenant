@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 import yaml
-from incremental_shop import contract
+from incremental_shop import contract, furnish
 from pydantic import ValidationError
 from sqlfluff.core import Linter
 
@@ -17,7 +17,7 @@ from covenant.lint import FIXES
 from covenant.lint import sql as gate
 from covenant.project import SqlRules
 from covenant.sqllayout import laid_out
-from covenant.sqlread import Reader, Word, _Item, _State, parsed
+from covenant.sqlread import Reader, Word, _Item, _State, parsed, unmarked
 from covenant.sqlrules import Judge
 from covenant.sqltree import depth
 
@@ -736,13 +736,138 @@ def test_a_file_that_cannot_be_read_is_named(shop, capsys) -> None:
     assert {Path(name).stem for name in named} == {"int_a", "int_b", "macro_c"}
 
 
+def test_an_expression_that_is_no_sql_is_named(shop, capsys) -> None:
+    shop.edit(MART, lambda d: d["schema"][0]["properties"][-1].update(customProperties=[NO_SQL]))
+    path = shop.root / MART
+    line = 1 + path.read_text()[: path.read_text().index("sum(amount +")].count("\n")
+    _, said = shown(shop, capsys)
+    name = yaml.safe_load(path.read_text())["schema"][0]["properties"][-1]["name"]
+    assert f"{MART}:{line} ({name}) is no SQL, and is not judged: see `covenant check`" in said
+
+
 def test_a_macro_that_asks_the_database_is_noted(shop, capsys) -> None:
     write(
         shop,
         macro_c="{% macro c() %}{{ run_query('x').columns[0].values()[0] + 1 / 0 }}{% endmacro %}",
     )
     code, said = shown(shop, capsys)
-    assert code == 0 and "only a build knows what they write: macros c" in said
+    named = "macros c (transform/macros/macro_c.sql: ZeroDivisionError: division by zero)"
+    assert code == 0 and f"only a build knows what they write: {named}" in said
+
+
+NO_SQL = {"property": "expression", "value": "sum(amount +"}
+HELD = """{% macro in_turn(text) %}
+{% set ns = namespace(sql=text) %}
+{% for c in ['a', 'b'] %}{% set ns.sql = "replace(" ~ ns.sql ~ ", '" ~ c ~ "', '')" %}{% endfor %}
+{{ return(ns.sql) }}
+{% endmacro %}
+{% macro tidy(text) %}
+trim({{ in_turn(text) }}, '-')
+{% endmacro %}
+{% macro words() %}{{ return(['x', 'y']) }}{% endmacro %}
+{% macro all_known() %}{{ words() | join(' is not null and ') }} is not null{% endmacro %}
+"""
+
+
+def test_a_macro_goes_on_after_another_of_its_file_has_returned(shop) -> None:
+    """dbt has each macro by itself, so that `return` ends the one it stands in and no other."""
+    write(shop, macro_text=HELD)
+    reader = Reader(shop.project.dbt_dir, shop.project.relative)
+    said = {
+        name: unmarked(read.sql.decode()).split()
+        for name in reader.bodies
+        for read in reader.macro(name)
+    }
+    assert "".join(said["tidy"]) == "selecttrim(macro__in_turn(text),'-')"
+    assert " ".join(said["all_known"]) == "select x is not null and y is not null"
+    assert " ".join(said["in_turn"]) == "select replace(replace(text, 'a', ''), 'b', '')"
+    assert "words" not in said and not reader.unknown
+
+
+def test_what_a_macro_says_behind_one_that_returned_is_judged(shop) -> None:
+    rule = (
+        "{% macro held() %}{{ words() | length }} + case when amount > 5 then 1 end{% endmacro %}"
+    )
+    write(shop, macro_text=HELD + rule)
+    (said,) = found(
+        shop, "repeated_rule", int_a="select 2 + case when amount > 5 then 1 end as b from STG\n"
+    )
+    assert "macro held" in said and "macro_text.sql:11" in said
+
+
+def test_a_list_of_a_macro_in_a_later_file_is_gone_through(shop) -> None:
+    write(
+        shop, macro_a="{% macro sides() %}{% for x in words() %}{{ x }} {% endfor %}{% endmacro %}"
+    )
+    write(shop, macro_text=HELD)
+    (read,) = Reader(shop.project.dbt_dir, shop.project.relative).macro("sides")
+    assert unmarked(read.sql.decode()).split() == ["select", "x", "y"]
+
+
+def test_a_macro_that_calls_itself_is_read(shop, capsys) -> None:
+    again = (
+        "{% macro again(text, times=3) %}{% if times > 0 %}"
+        "{{ again('trim(' ~ text ~ ')', times - 1) }}{% else %}{{ text }}{% endif %}{% endmacro %}"
+    )
+    write(shop, macro_again=again, int_a="select {{ again('a') }} as a from STG\n")
+    judge = Judge(shop.project)
+    assert not judge.unknown and "macro again" in {model.name for model in judge.sources.macros}
+    endless = "{% macro again() %}{{ again() }}{{ again() }}{% endmacro %}"
+    write(shop, macro_again=endless, int_a="select a from STG\n")
+    assert "macros again (transform/macros/macro_again.sql: Rec" in shown(shop, capsys)[1]
+
+
+def test_the_other_side_of_a_macros_if_is_judged(shop) -> None:
+    rule = "case when amount > 5 then 1 end"
+    sides = "{% macro side(x) %}{% if var('all') %}{{ x }} + 1{% else %}{{ x }} + RULE{% endif %}"
+    write(shop, macro_side=(sides + "{% endmacro %}").replace("RULE", rule))
+    (said,) = found(shop, "repeated_rule", int_a=f"select {rule} as b from STG\n")
+    assert "macro side" in said
+
+
+@pytest.mark.parametrize(
+    ("macro", "lines"),
+    [
+        # A piece of SQL that no model calls.
+        ("\nwhere a = 1\n  and b = 2\n", "2,3"),
+        ("\n{% do run_query('delete from t') %}\n", "2"),
+        ("{% call statement('x') %}\ndelete from t\n{% endcall %}", "2"),
+        ("a{% endmacro %}\n-- a note\nselect 1\n{% macro c() %}b", "3"),
+        ("\n{% set b %}\nselect 1\n{% endset %}\na\n", "3"),
+        ("\n{% if x is string and x is mapping %}\nb\n{% endif %}a", "3"),
+    ],
+)
+def test_a_macros_text_that_nothing_reads_is_named(shop, capsys, macro, lines) -> None:
+    write(shop, macro_c=f"{{% macro one(x) %}}{macro}{{% endmacro %}}")
+    code, said = shown(shop, capsys)
+    assert code == 0 and f"of transform/macros/macro_c.sql nothing reads line {lines}:" in said
+
+
+def test_a_models_text_that_nothing_reads_is_named(shop, capsys) -> None:
+    write(shop, int_a="{% if false %}\nselect 2 as a\n{% endif %}select a from STG\n")
+    assert f"of {MODELS}/int_a.sql nothing reads line 2:" in shown(shop, capsys)[1]
+
+
+@pytest.mark.parametrize(
+    "macro",
+    [
+        "\n{% if not execute %}{{ return('') }}{% endif %}\n{{ x }} + 1\n",
+        "{# where a = 1 #}\n-- where a = 1\n/* and\n b = 1 */\n{{ x }}\n",
+        "\n{% for each in x %}\n{{ each }} > 1\n{% if not loop.last %} and {% endif %}{% endfor %}",
+        "{% do log('it is done') %}{{ return(none) }}",
+    ],
+)
+def test_nothing_is_said_of_a_macro_that_is_read_whole(shop, capsys, macro) -> None:
+    write(shop, macro_c=f"{{% macro one(x) %}}{macro}{{% endmacro %}}")
+    assert shown(shop, capsys) == (0, "")
+
+
+def test_macros_stand_where_the_dbt_project_says(shop) -> None:
+    path = shop.project.dbt_dir / "dbt_project.yml"
+    said = yaml.safe_load(path.read_text()) | {"macro-paths": ["macros", "more"]}
+    path.write_text(yaml.safe_dump(said))
+    shop.write("transform/more/one.sql", "{% macro one() %}1 + 1{% endmacro %}")
+    assert "one" in Reader(shop.project.dbt_dir, shop.project.relative).bodies
 
 
 def test_a_template_reaches_no_python(shop, tmp_path) -> None:
@@ -806,6 +931,12 @@ def test_the_sql_of_a_history_a_view_and_a_join_passes_too(shop, capsys) -> None
     assert any("int_order_history.sql" in name for name in wrote)
     assert any("stg_open_orders.sql" in name for name in wrote)
     assert shown(shop, capsys) == (0, "")
+
+
+def test_the_macros_of_an_incremental_table_pass_too(shop) -> None:
+    judge = Judge(furnish(shop).project)
+    by_others = [f.text for f in judge.findings() if f.kind != "by_hand"]
+    assert not by_others and not judge.unread and not judge.unknown and not judge.unseen
 
 
 def test_each_of_sqlfluffs_rules_is_taken_or_left_out_for_a_reason() -> None:

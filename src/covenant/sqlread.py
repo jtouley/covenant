@@ -7,12 +7,15 @@ whole query is read as `select * from macro__name(...)`, and one that writes a p
 stands for nothing by itself is written out.
 
 A template is rendered twice, once with every variable set and once with none, so that both sides
-of an `{% if %}` are read. A loop over what only a build knows runs once.
+of an `{% if %}` are read. A loop over what only a build knows runs once. What neither reading gives
+is not lost without a word: `unseen` has the lines, by file.
 """
 
 import bisect
+import itertools
 import json
 import re
+from collections import defaultdict
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from functools import cache
@@ -28,15 +31,28 @@ from dbt_common.clients.jinja import (
     DocumentationExtension,
     MaterializationExtension,
     TestExtension,
+    extract_toplevel_blocks,
 )
 
-from covenant.sqltext import uncommented
+from covenant.sqltext import APART, uncommented
 
 REF, SOURCE, VAR, MACRO = "ref__", "source__", "var__", "macro__"
 _MARK = re.compile(rb"/\*@(\d+):(\d+)\*/")
 _MARK_TEXT = re.compile(r"/\*@\d+:\d+\*/")
 _NO_WORD = re.compile(r"\W+")
 _MACRO_ALONE = re.compile(rf"(?:select \* from )?{MACRO}\w+\(.*\)", re.DOTALL)
+# What stands between the turns of a loop, which runs once here, is no SQL by itself.
+_SOME_SQL = re.compile(
+    r"\b(?!(?:and|or|not|union|except|intersect|all|by|name|end|as|on)\b)[^\W_]", re.IGNORECASE
+)
+# What dbt takes from a file of macros, each by itself.
+_BLOCKS = {"macro", "materialization", "test", "data_test"}
+# A text inside a tag that is a statement, as in `{% do run_query("delete from ...") %}`.
+_STATEMENT = re.compile(
+    r"""(['"]\s*)((?:select\s|with\s+\w+\s+as\b|insert\s+into\s|delete\s+from\s|update\s+\w+\s+set\s"""
+    r"|merge\s+into\s|create\s+(?:or\s+replace\s+)?(?:temp\w*\s+)?(?:table|view|macro)\s).*)",
+    re.IGNORECASE | re.DOTALL,
+)
 _PARSE = (
     "select json_serialize_sql(?::varchar, skip_default := true, skip_empty := true, "
     "skip_null := true)"
@@ -231,6 +247,15 @@ class _Item(Word):
         return iter([self._more("first"), self._more("second")])
 
 
+class _Adapter(Word):
+    """dbt's way to the database, of which a name in quotes is known without one."""
+
+    __slots__ = ()
+
+    def quote(self, name: object) -> Word:
+        return Word(_NO_WORD.sub("_", unmarked(str(name)).strip()), self.state)
+
+
 def _expression(value: object) -> str:
     """An argument as SQL: itself where it is some, else a text."""
     if value is None or isinstance(value, bool):
@@ -264,10 +289,43 @@ def _written(text: str) -> str:
     return "expression" if tree.get("from_table", {}).get("type") == "EMPTY" else "pieces"
 
 
-def _given(dbt_dir: Path) -> dict[str, Any]:
+def _given(said: dict[str, Any]) -> dict[str, Any]:
     """The project's variables that hold more than one value."""
-    said = yaml.safe_load((dbt_dir / "dbt_project.yml").read_text(encoding="utf-8")) or {}
     return {k: v for k, v in (said.get("vars") or {}).items() if v and isinstance(v, dict | list)}
+
+
+def _macros(module: Any) -> dict[str, Any]:
+    return {k: v for k, v in vars(module).items() if isinstance(v, jinja2.runtime.Macro)}
+
+
+def _said(tokens: list[tuple[int, str, str]]) -> list[str]:
+    """Each piece of a file as long as it is, with a blank for what is a tag or a comment."""
+
+    def blank(text: str) -> str:
+        return re.sub(r"[^\n]", " ", text)
+
+    whole = "".join(value if kind == "data" else blank(value) for _, kind, value in tokens)
+    bare = APART.sub(lambda m: m[0] if m[0][0] in "'\"" else blank(m[0]), whole)
+    ends = [0, *itertools.accumulate(len(value) for _, _, value in tokens)]
+    return [bare[start:end] for start, end in itertools.pairwise(ends)]
+
+
+def _apart(text: str) -> bool:
+    """Whether a mark can stand before it: a word may go on where a tag ends."""
+    return not re.match(r"\w", text)
+
+
+def _with_sql(tokens: list[tuple[int, str, str]]) -> Iterator[int]:
+    """The lines of a file that get a mark and hold some SQL."""
+    before = ""
+    for (line, kind, value), said in zip(tokens, _said(tokens), strict=True):
+        if kind == "string" and _STATEMENT.fullmatch(value):
+            yield line
+        elif kind == "data":
+            first = 0 if before and _apart(value) else 1
+            held = enumerate(said.split("\n"))
+            yield from (line + at for at, part in held if at >= first and _SOME_SQL.search(part))
+        before = before if kind == "whitespace" else kind
 
 
 class Reader:
@@ -276,14 +334,19 @@ class Reader:
     def __init__(self, dbt_dir: Path, name: Callable[[Path], str]) -> None:
         self.name = name
         self.state = _State()
-        self.given = _given(dbt_dir)
+        said = yaml.safe_load((dbt_dir / "dbt_project.yml").read_text(encoding="utf-8")) or {}
+        self.given = _given(said)
         self.files: list[str] = []
         self.kinds: dict[str, str] = {}
         self.bodies: dict[str, Any] = {}
         self.written_in: dict[str, Path] = {}  # each macro's file
         self.unread: dict[str, str] = {}
-        self.unknown: list[str] = []  # macros that write what only a build knows
+        self.unknown: list[str] = []  # macros that write what only a build knows, and why
         self.half: list[str] = []  # files of which only one reading is SQL
+        self.failed: dict[str, str] = {}  # why a macro gave nothing
+        self.inside: list[str] = []  # the macros that are being written out
+        self.wrote: dict[str, set[int]] = {}  # each file's lines with some SQL
+        self.seen: dict[str, set[int]] = defaultdict(set)  # and those that some reading holds
         extensions = [TestExtension, MaterializationExtension, DocumentationExtension]
         self.env = jinja2.sandbox.SandboxedEnvironment(  # as in dbt, a template reaches no Python
             extensions=["jinja2.ext.do", "jinja2.ext.loopcontrols", *extensions],
@@ -291,8 +354,15 @@ class Reader:
             keep_trailing_newline=True,
         )
         self.env.globals.update(self._context())
-        for path in sorted((dbt_dir / "macros").rglob("*.sql")):
-            self._load(path)
+        folders = said.get("macro-paths") or ["macros"]
+        made = [
+            template
+            for path in sorted({p for folder in folders for p in (dbt_dir / folder).rglob("*.sql")})
+            for template in self._load(path)
+        ]
+        # A template takes the names around it once, so each is made again when all are known.
+        for template in made:
+            self.bodies |= _macros(template.make_module())
 
     def _undefined(self) -> type[jinja2.Undefined]:
         state = self.state
@@ -342,7 +412,8 @@ class Reader:
             "this": Word("this__", self.state),
             "target": Word("target__", self.state),
             "is_incremental": lambda: self.state.on,
-            "execute": False,
+            "adapter": _Adapter("adapter", self.state),
+            "execute": Word("execute", self.state),
             "return": returns,
             "config": nothing,
             "log": nothing,
@@ -350,32 +421,39 @@ class Reader:
             "exceptions": SimpleNamespace(raise_compiler_error=nothing, warn=nothing),
         }
 
-    def _load(self, path: Path) -> None:
+    def _load(self, path: Path) -> list[jinja2.Template]:
+        """Each macro of a file by itself, as dbt has it: one that calls another gets what that
+        returns, and goes on with it."""
         name = self.name(path)
         try:
-            module = self.env.from_string(self._marked(path)).module
+            text = self._marked(path)
+            self.env.from_string(text)  # a fault outside of the macros is one too
+            blocks = extract_toplevel_blocks(text, _BLOCKS, collect_raw_data=False)
+            made = [self.env.from_string(str(block.full_block)) for block in blocks]
+            names = [each for template in made for each in _macros(template.module)]
         except Exception as exc:  # a template may raise what it likes
             self.unread[name] = _why(exc)
-            return
-        for made, body in vars(module).items():
-            if isinstance(body, jinja2.runtime.Macro):
-                self.written_in[made] = path
-                self.bodies[made] = body
-                self.env.globals[made] = self._opaque(made)
+            return []
+        self.written_in |= dict.fromkeys(names, path)
+        self.env.globals.update({each: self._opaque(each) for each in names})
+        return made
 
     def _marked(self, path: Path) -> str:
         """The template with a comment where each line of its SQL begins."""
         source = path.read_text(encoding="utf-8")
         self.files.append(self.name(path))
+        tokens = list(self.env.lex(source))
         n, out, before, tag = len(self.files) - 1, [], "", ""
-        for line, kind, value in self.env.lex(source):
+        self.wrote[self.name(path)] = set(_with_sql(tokens))
+        for line, kind, value in tokens:
             if kind == "data":
                 parts = value.split("\n")
                 marked = [f"/*@{n}:{line + i}*/{part}" for i, part in enumerate(parts)]
-                # A word may go on where a tag ends.
-                if before and not re.match(r"\w", value):
-                    parts[0] = marked[0]
-                value = "\n".join([parts[0], *marked[1:]])
+                value = "\n".join(
+                    [marked[0] if before and _apart(value) else parts[0], *marked[1:]]
+                )
+            elif kind == "string" and (found := _STATEMENT.fullmatch(value)):
+                value = f"{found[1]}/*@{n}:{line}*/{found[2]}"
             elif kind == "name" and before == "block_begin":
                 tag = value
             elif kind == "block_end" and tag == "macro":
@@ -386,17 +464,26 @@ class Reader:
 
     def _body(self, name: str, args: tuple[object, ...], named: dict[str, object]) -> Any:
         """What a macro gives: its text, or what it returns."""
+        self.inside.append(name)
         try:
             return str(self.bodies[name](*args, **named)).strip()
         except _Returned as found:
             return found.value
-        except RecursionError:
-            return None
-        except Exception:  # it asks dbt or the database, or a variable for what it is
-            return None
+        except RecursionError as exc:
+            if len(self.inside) > 1:
+                raise
+            self.failed[name] = _why(exc)
+        except Exception as exc:  # it asks dbt or the database, or a variable for what it is
+            self.failed[name] = _why(exc)
+        finally:
+            self.inside.pop()
+        return None
 
     def _opaque(self, name: str) -> Callable[..., Any]:
         def call(*args: object, **named: object) -> Any:
+            # How often a macro calls itself is for a build to know, where a value of its is.
+            if name in self.inside and any(isinstance(v, Word) for v in (*args, *named.values())):
+                return Word(_call(MACRO + name, args, named), self.state)
             given = self._body(name, args, named)
             if isinstance(given, bool):  # what it asks dbt may be so in a build, or not
                 given = None
@@ -434,6 +521,8 @@ class Reader:
             return str(tree["error"])
         raw = sql.encode()
         marks = tuple((m.end(), int(m[1]), int(m[2])) for m in _MARK.finditer(raw))
+        for _, file, line in marks:
+            self.seen[self.files[file]].add(line)
         return Rendered(name, raw, tree, tuple(self.files), marks)
 
     def model(self, path: Path) -> list[Rendered]:
@@ -456,25 +545,39 @@ class Reader:
             self.half.append(name)
         return list(found.values())
 
-    def macro(self, name: str, given: int | None = None) -> list[Rendered]:
-        """A macro's own SQL, each argument named as the macro names it, or as many as are `given`.
-        What writes a piece of SQL is read where it is called, and what gives a list or asks the
-        database is none."""
+    def macro(self, name: str) -> list[Rendered]:
+        """Both readings of a macro's own SQL, or one where they are the same. What writes a piece
+        of SQL is read where it is called, and what gives a list or asks the database is none."""
+        self.failed.pop(name, None)
+        read = [each for on in (True, False) if (each := self.reading(name, on))]
+        if not read and name in self.failed:
+            file = self.name(self.written_in[name])
+            self.unknown.append(f"{name} ({file}: {self.failed[name]})")
+        return list({unmarked(each.sql.decode()): each for each in reversed(read)}.values())[::-1]
+
+    def reading(self, name: str, on: bool, given: int | None = None) -> Rendered | None:
+        """One of them, each argument named as the macro names it, or as many as are `given`."""
         body = self.bodies[name]
-        args = (Word(each, self.state) for each in body.arguments[: given or _asked(body)])
-        text = self._body(name, tuple(args), {})
-        if text is None:
-            self.unknown.append(name)
-        if not isinstance(text, str) or not text:
-            return []
-        kind = self.kinds.setdefault(name, _written(text))
-        if kind == "pieces":
-            return []
-        got = self._tree(f"macro {name}", text if kind == "query" else f"select {text}")
+        self.state.on = on
+        try:
+            args = (Word(each, self.state) for each in body.arguments[: given or _asked(body)])
+            text = self._body(name, tuple(args), {})
+            kind = _written(text) if isinstance(text, str) and text else "pieces"
+            if kind == "pieces":
+                return None
+            self.kinds.setdefault(name, kind)
+            got = self._tree(f"macro {name}", text if kind == "query" else f"select {text}")
+        finally:
+            self.state.on = True
         if isinstance(got, Rendered):
-            return [got]
-        self.unknown.append(name)
-        return []
+            return got
+        self.failed[name] = got
+        return None
+
+    def unseen(self) -> dict[str, list[int]]:
+        """The lines of each file read whose SQL stands in no reading of a model or a macro."""
+        left = {name: sorted(lines - self.seen[name]) for name, lines in self.wrote.items()}
+        return {name: lines for name, lines in left.items() if lines and name not in self.unread}
 
 
 def _asked(body: Any) -> int:
