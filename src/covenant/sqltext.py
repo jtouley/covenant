@@ -41,9 +41,10 @@ def literal(value: Any) -> str:
 
 def latest_row(key: Iterable[str], order: Iterable[str], rest: Iterable[str]) -> str:
     """The first row per key by an order. Rows that tie are decided alike in every build."""
-    last = ", ".join(rest)
+    last = ", ".join(f"{name} asc" for name in rest)
     return (
-        f"qualify row_number() over (\n  partition by {', '.join(key)} order by {', '.join(order)}"
-        + (f"\n  , {last} -- where those tie" if last else "")
-        + "\n) = 1"
+        f"qualify\n  row_number() over (\n    partition by {', '.join(key)}\n"
+        f"    order by\n      {', '.join(order)}"
+        + (f",\n      -- where those tie\n      {last}" if last else "")
+        + "\n  ) = 1"
     )

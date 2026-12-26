@@ -209,18 +209,21 @@ class History:
         return [
             *self._loads(f"{{{{ {relation} }}}}", self.own),
             "compared as (",
-            "  select *,",
+            "  select",
+            "    *,",
             "    __n - lag(__n) over in_order as __since,",
             f"    {same} as __same,",
-            f"    list_filter([{names}]::varchar[], lambda name: name is not null) as __changed",
+            f"    list_filter(cast([{names}] as varchar[]), lambda name: name is not null) "
+            "as __changed",
             "  from held",
             f"  window in_order as (partition by {self._row} order by __n)",
             "),",
             "versions as (",
-            "  select *, sum(__begins::integer) over in_order as __version",
+            "  select *, sum(cast(__begins as integer)) over in_order as __version",
             "  from (",
-            f"    select *, case {self._stops()}",
-            "      else __since is distinct from 1 or not __same end as __begins",
+            f"    select\n      *,\n      case\n        {self._stops()}",
+            "        else __since is distinct from 1 or not __same",
+            "      end as __begins",
             "    from compared",
             "  )",
             f"  window in_order as (partition by {self._row} order by __n)",
@@ -234,7 +237,7 @@ class History:
             "  from spans where __begins",
             ")",
             "select",
-            ",\n".join(f"  {self._value(c)} AS {quote(c.name)}" for c in self.table.columns),
+            ",\n".join(f"  {self._value(c)}" for c in self.table.columns),
             "from ended as src",
             f"left join {self._until('src.__last')}",
         ]
@@ -258,6 +261,8 @@ class History:
         taken += [f"{seen} AS __load", f"{named} AS __name", f"coalesce({kept}, false) AS __kept"]
         whose = "".join(f"{name}, " for name in self._whose)
         by = f"partition by {whose[:-2]} " if whose else ""
+        joined = [*self._whose, "__load"]
+        same = " and ".join(f"every_row.{name} = loads.{name}" for name in joined)
         return [
             "with every_row as (",
             f"  select {', '.join(taken)}",
@@ -269,7 +274,9 @@ class History:
             f"  from (select distinct {whose}__load from every_row)",
             "),",
             "held as (",
-            f"  select * from (from every_row where __kept) join loads using ({whose}__load)",
+            "  select every_row.*, loads.__n",
+            f"  from every_row inner join loads on {same}",
+            "  where every_row.__kept",
             "),",
         ]
 
@@ -282,10 +289,11 @@ class History:
         twice = literal(f"{said} holds a key twice in one load, ")
         return (
             f"when {lacking} then error({none} || __name)\n"
-            f"      when __since = 0 then error({twice} || __name)"
+            f"        when __since = 0 then error({twice} || __name)"
         )
 
     def _value(self, column: Column) -> str:
+        """A column of the model, under its name."""
         made: Mapping[str, str] = {
             FROM: "src.__load",
             TO: "until.__load",
@@ -298,7 +306,7 @@ class History:
         }
         if column.name not in made:
             return f"src.{quote(column.name)}"
-        return f"CAST({made[column.name]} AS {column.type})"
+        return f"CAST({made[column.name]} AS {column.type}) AS {quote(column.name)}"
 
     def lost(self) -> tuple[str, dict[str, str]]:
         """How many loads ended more of the rows held before than the contract allows, each load

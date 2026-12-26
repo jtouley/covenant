@@ -30,6 +30,7 @@ from covenant.guard import ContractSqlRefused, guard
 from covenant.history import every_load, history_of
 from covenant.layers import Medallion
 from covenant.project import Project
+from covenant.sqllayout import laid_out
 from covenant.sqltext import latest_row, literal, plain, quote
 from covenant.staging import EVERY_LOAD, keeps_the_moment, typed
 
@@ -77,21 +78,25 @@ def raw_sql(table: Table) -> str:
         lines.append("-- Every column the contract lists. No filter, no dedupe.")
     else:
         lines.append("-- The files are append-only: of the lines that share a key, the latest.")
-    lines += ["select"] if latest is None else ["select * from (", "select"]
     if table.reads_text:
-        lines += [f"  {typed(c)} AS {quote(c.name)}," for c in table.columns]
-        lines.append("  " + ",\n  ".join(quote(name) for name, _ in META_COLUMNS))
-        lines.append(f"from {{{{ source('raw', '{table.id}') }}}}")
+        taken = [f"{typed(c)} AS {quote(c.name)}" for c in table.columns]
+        taken += [quote(name) for name, _ in META_COLUMNS]
+        relation = f"source('raw', '{table.id}')"
     else:
-        lines.append(",\n".join(f"  {_taken(c, raw.cast)}" for c in table.columns))
-        lines.append(f"from {{{{ {raw.macro}('{table.id}') }}}}")
-    if latest is not None:
+        taken = [_taken(c, raw.cast) for c in table.columns]
+        relation = f"{raw.macro}('{table.id}')"
+    listed = [f"  {each}," for each in taken[:-1]] + [f"  {taken[-1]}"]
+    query = ["select", *listed, f"from {{{{ {relation} }}}}"]
+    if latest is None:
+        lines += query
+    else:
         # Outside the brackets, so that rows are ordered by what was read and not by its text.
         names = [c.name for c in table.columns]
         names += [name for name, _ in META_COLUMNS] if table.reads_text else []
         key = [c.name for c in table.key]
         rest = [quote(name) for name in names if name not in (*key, latest)]
-        lines += [")", latest_row(map(quote, key), [f"{quote(latest)} desc"], rest)]
+        lines += ["select *", "from (", *(f"  {line}" for line in query), ")"]
+        lines += [latest_row(map(quote, key), [f"{quote(latest)} desc"], rest)]
     return "\n".join([*lines, ""])
 
 
@@ -349,28 +354,34 @@ def model_sql(table: Table, resolver: Resolver) -> str:
         return "\n".join([HEADER.format(path=table.relative_path), *history.sql(), ""])
     source = resolver.model(str(table.source))
     joins = _Joins(table, source, resolver)
-    selects = [
-        f"  CAST({_value(column, source, joins)} AS {column.type}) AS {quote(column.name)}"
+    values = {
+        column.name: f"CAST({_value(column, source, joins)} AS {column.type})"
         for column in table.columns
-    ]
+    }
     lines = [
         HEADER.format(path=table.relative_path),
         "select",
-        ",\n".join(selects),
+        ",\n".join(f"  {value} AS {quote(name)}" for name, value in values.items()),
         f"from {{{{ ref('{source.model_name}') }}}} AS src",
         *joins.sql(),
     ]
     if table.custom("filter"):
         lines.append(f"where {table.custom('filter')}")
-    return "\n".join([*lines, *_rows(table, source), ""])
+    return "\n".join([*lines, *_rows(table, source, values), ""])
 
 
-def _rows(table: Table, source: Table) -> list[str]:
+def _directed(how: str) -> str:
+    """How a column is ordered, with the direction a contract may leave out."""
+    return how if how.startswith(("asc", "desc")) else f"asc {how}".strip()
+
+
+def _rows(table: Table, source: Table, values: dict[str, str]) -> list[str]:
     """What decides how many rows there are: a grain, or the latest row per key."""
     lines = []
     if grain := table.custom("grain"):
-        positions = [str(i) for i, c in enumerate(table.columns, 1) if c.name in grain]
-        lines.append("group by " + ", ".join(positions))
+        # By the value and not its name, which DuckDB would take for the source's column.
+        grouped = [f"  {value}" for name, value in values.items() if name in grain]
+        lines += ["group by", ",\n".join(grouped)]
     if derived := table.custom("derivedOutput"):
         # A group of fewer rows is left out; _value does the same for a figure of fewer values.
         lines.append(f"having count(*) >= {int(derived['minimumRows'])}")
@@ -381,7 +392,7 @@ def _rows(table: Table, source: Table) -> list[str]:
                 "and keep one: its key columns are required there"
             )
         ordered = [str(item).partition(" ") for item in latest["order"]]
-        order = [f"src.{quote(name)} {how}".strip() for name, _, how in ordered]
+        order = [f"src.{quote(name)} {_directed(how)}" for name, _, how in ordered]
         decided = {*latest["key"], *(name for name, _, _ in ordered)}
         rest = [f"src.{quote(c.name)}" for c in source.columns if c.name not in decided]
         lines.append(latest_row((f"src.{quote(name)}" for name in latest["key"]), order, rest))
@@ -604,7 +615,9 @@ def generate(project: Project, tables: Tables) -> dict[str, str]:
         files[f"models/{project.config.raw.dir}/_raw_sources.yml"] = listed
     if project.config.views:
         files |= views.files(project, tables)
-    return macro_files(bool(read), _empty_parts(project, files)) | files
+    return macro_files(bool(read), _empty_parts(project, files)) | {
+        path: laid_out(text) if path.endswith(".sql") else text for path, text in files.items()
+    }
 
 
 def is_generated(path: Path) -> bool:

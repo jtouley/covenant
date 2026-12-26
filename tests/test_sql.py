@@ -1,0 +1,572 @@
+"""The `sql` gate: each kind of finding seen, and what is close to it let be."""
+
+import datetime as dt
+import re
+from pathlib import Path
+
+import pytest
+import yaml
+from pydantic import ValidationError
+from sqlfluff.core import Linter
+
+from covenant import sqlforms
+from covenant.cli import main
+from covenant.lint import FIXES
+from covenant.lint import sql as gate
+from covenant.project import SqlRules
+from covenant.sqllayout import laid_out
+from covenant.sqlread import Reader, parsed
+from covenant.sqlrules import Judge
+from covenant.sqltree import depth
+
+MODELS = "transform/models/intermediate"
+MART = "contracts/models/fct_daily_sales.odcs.yaml"
+TODAY = dt.date(2026, 6, 1)
+STG = "{{ ref('stg_orders') }}"
+
+
+def write(shop, **models: str) -> None:
+    """Models by hand, and macros where a name begins with `macro_`."""
+    for name, sql in models.items():
+        folder = "transform/macros" if name.startswith("macro_") else MODELS
+        shop.write(f"{folder}/{name}.sql", sql.replace("STG", STG))
+
+
+def found(shop, kind: str, **models: str) -> list[str]:
+    write(shop, **models)
+    return [f.text for f in Judge(shop.project).findings() if f.kind == kind]
+
+
+def rules(shop, **given) -> None:
+    shop.edit("covenant.yaml", lambda d: d.update(sql=given))
+
+
+def excused(shop, *exceptions: dict[str, str]) -> None:
+    rules(shop, exceptions=[{"reason": "the reason of a test"} | each for each in exceptions])
+
+
+def named(contract: dict, name: str) -> dict:
+    return next(p for p in contract["customProperties"] if p["property"] == name)
+
+
+def shown(shop, capsys, today: dt.date = TODAY) -> tuple[int, str]:
+    code = gate.run(shop.root, today)
+    return code, capsys.readouterr().out
+
+
+# ------------------------------------------------------------------- what is repeated
+
+OPEN = "select order_id, amount from {} where status = 'open' and amount > 5"
+
+
+def test_a_query_that_stands_twice_is_found_whatever_it_is_called(shop) -> None:
+    (said,) = found(
+        shop,
+        "repeated_query",
+        int_a="with big as (select status, sum(amount) as s from STG group by status)\n"
+        "select status from big",
+        int_b="select t.s from (\n  SELECT o.status, SUM(o.amount) AS s\n  FROM STG as o\n"
+        "  GROUP BY o.status -- each\n) as t",
+    )
+    assert f"int_a ({MODELS}/int_a.sql:1), int_b ({MODELS}/int_b.sql:2)" in said
+    assert "Make it a model of its own" in said
+
+
+def test_a_query_that_stands_twice_in_one_model_is_found_too(shop) -> None:
+    query = "select status, max(amount) as m from STG group by status"
+    said = found(
+        shop,
+        "repeated_query",
+        int_a=f"with a as ({query}),\nb as ({query})\nselect a.m from a inner join b on a.m = b.m",
+    )
+    assert len(said) == 1
+
+
+def test_a_macro_that_writes_a_query_is_one_when_two_models_call_it(shop) -> None:
+    said = found(
+        shop,
+        "repeated_query",
+        macro_paid="{% macro paid() %}select order_id from {{ ref('stg_orders') }} where "
+        "status = 'paid'{% endmacro %}",
+        int_a="with p as ({{ paid() }}) select order_id from p",
+        int_b="with q as ({{ paid() }}) select order_id from q",
+    )
+    assert len(said) == 1 and "int_a" in said[0] and "int_b" in said[0]
+
+
+def test_a_repeated_query_that_reads_nothing_is_to_be_a_variable(shop) -> None:
+    query = "with day as (select cast('2026-01-01' as date) as d) select d from day"
+    (said,) = found(shop, "repeated_query", int_a=query, int_b=query.replace("day", "one"))
+    assert "make it a variable or a macro" in said
+
+
+def test_columns_taken_from_one_model_are_no_repeated_query(shop) -> None:
+    query = "with o as (select order_id, status from STG) select status from o"
+    joined = "select status from STG as o where exists (select 1 from STG as x where x.a = o.b)"
+    assert not found(shop, "repeated_query", int_a=query, int_b=query, int_c=joined, int_d=joined)
+
+
+@pytest.mark.parametrize(
+    ("one", "other"),
+    [
+        ("select a from STG where a > 100", "select 1 as x from STG as o where 100<o.A"),
+        ("select a from STG where a in ('x', 'y')", "select b from STG where a in ('x','y') and b"),
+        ("select a from STG where flag is not true", "select b from STG where flag is not true"),
+        (
+            "select case when a > 1 then 'x' else 'y' end as c from STG",
+            "select d, case when a > 1 then 'x' else 'y' end as e from STG",
+        ),
+        ("select coalesce(a, 'none') as a from STG", "select b, coalesce(a, 'none') as c from STG"),
+        (
+            "select a from STG where paid and not sent",
+            "select b from STG where b = 1 and not sent and paid",
+        ),
+        (
+            "select a from STG qualify row_number() over (partition by k order by t desc, a) = 1",
+            "select b from STG qualify row_number() over (partition by k order by t desc, b) = 1",
+        ),
+        ("select quantile_cont(p, 0.9) as q from STG", "select k, quantile_cont(p, 0.9) from STG"),
+        (
+            "select count(*) filter (where sent) as q from STG",
+            "select k, count(*) filter (where sent) as r from STG",
+        ),
+        ("select a from STG where d between 1 and 9", "select b from STG where d between 1 and 9"),
+        ("select a from STG where n < {{ var('m') }}", "select 1 from t where n < {{ var('m') }}"),
+    ],
+)  # fmt: skip
+def test_a_rule_that_stands_in_two_models_is_found(shop, one, other) -> None:
+    (said,) = found(shop, "repeated_rule", int_a=one, int_b=other)
+    assert "int_a" in said and "int_b" in said and "Make it a column" in said
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "select a.x from STG as a inner join STG as b on a.k = b.k and a.d >= b.d",
+        "select x from STG where x is not null and y is null",
+        "select sum(x) as x, max(y) as y from STG",
+        "select x from STG where status = 'open'",
+        "select x from STG where amount > 0",
+        "select coalesce(x, 0) as x, coalesce(y, '') as y from STG",
+        "select first_name || ' ' || last_name as name from STG",
+        "select x from read_parquet('f', hive_partitioning = false, filename = true)",
+    ],
+)
+def test_what_decides_nothing_is_no_rule(shop, sql) -> None:
+    assert not found(shop, "repeated_rule", int_a=sql, int_b=sql)
+
+
+def test_a_rule_in_a_macro_and_in_a_model_stands_twice_and_in_a_macro_alone_once(shop) -> None:
+    macro = "{% macro is_big(x) %}({{ x }} > 100 and paid is true){% endmacro %}"
+    calls = "select a from STG where {{ is_big('amount') }}"
+    assert not found(shop, "repeated_rule", macro_big=macro, int_a=calls, int_b=calls)
+    again = "select a from STG where paid is true"
+    (said,) = found(shop, "repeated_rule", int_c=again)
+    assert "macro is_big (transform/macros/macro_big.sql:1)" in said and "int_c" in said
+
+
+def test_a_rule_of_a_contract_counts_with_its_line(shop) -> None:
+    shop.edit(MART, lambda d: named(d, "filter").update(value="amount > 100"))
+    (said,) = found(shop, "repeated_rule", int_a="select a from STG where amount > 100")
+    line = int(re.search(rf"{MART}:(\d+)", said)[1])
+    assert "amount > 100" in (shop.root / MART).read_text().split("\n")[line - 1]
+
+
+def test_both_sides_of_a_branch_are_read(shop) -> None:
+    sql = "select a from STG {% if var('x') %}where n > 5{% else %}where n > 6{% endif %}"
+    said = found(
+        shop,
+        "repeated_rule",
+        int_a=sql,
+        int_b="select b from STG where n > 5",
+        int_c="select c from STG where n > 6",
+    )
+    assert len(said) == 2
+
+
+# ------------------------------------------------------------------------- stacked
+
+
+@pytest.mark.parametrize(
+    ("sql", "deep"),
+    [
+        ("select a from t", 0),
+        ("with x as (select a from t) select a from x", 1),
+        ("with x as (select a from t), y as (select a from u) select x.a from x join y on true", 1),
+        ("with x as (select a from t), y as (select a from x) select a from y", 2),
+        ("select a from (select a from t) as x", 1),
+        ("select a from (select a from (select a from t) as x) as y", 2),
+        ("with x as (select a from t) select a from t where exists (select 1 from x)", 1),
+        ("with x as (select a from t), y as (select a from t where a in (select a from x)) "
+         "select a from y", 2),
+        ("with recursive x as (select 1 as a union all select a + 1 as a from x) "
+         "select a from x", 1),
+    ],
+)  # fmt: skip
+def test_how_deep_queries_stack(sql, deep) -> None:
+    assert len(depth(parsed(sql))) == deep
+
+
+def test_a_stacked_model_is_named_with_its_queries_and_the_limit_can_be_moved(shop) -> None:
+    sql = "with x as (select a from STG), y as (select a from x) select a from y"
+    (said,) = found(shop, "stacked", int_a=sql)
+    assert "int_a stacks 2 queries" in said and "y < x" in said
+    rules(shop, depth=2)
+    assert not found(shop, "stacked")
+
+
+# ------------------------------------------------------------------------- by hand
+
+
+def test_a_model_by_hand_is_a_finding_unless_it_is_an_algorithm(shop) -> None:
+    recursive = (
+        "with recursive x as (select 1 as a union all select a + 1 as a from x where a < 9)"
+        "\nselect a from x"
+    )
+    write(shop, int_a="select a from STG", int_walk=recursive, int_text="select a from STG")
+    write(shop, int_files="select a from {{ from_files() }}")
+    shop.write("transform/macros/f.sql", "{% macro from_files() %}read_csv('x'){% endmacro %}")
+    shop.write(f"{MODELS}/int_python.py", "def model(dbt, session):\n    return None\n")
+    whys = {"walk": "recursive", "text": "parsing", "files": "files", "python": "package"}
+    assert len(found(shop, "by_hand")) == 5
+    excused(shop, *({"kind": "by_hand", "model": f"int_{n}", "what": w} for n, w in whys.items()))
+    (said,) = found(shop, "by_hand")
+    assert "int_a.sql is written by hand" in said
+
+
+@pytest.mark.parametrize("what", ["recursive", "files", "package"])
+def test_a_reason_the_model_does_not_bear_is_a_finding(shop, what) -> None:
+    excused(shop, {"kind": "by_hand", "model": "int_a", "what": what})
+    (said,) = found(shop, "by_hand", int_a="select a from STG")
+    assert f"excused as {what}" in said
+
+
+@pytest.mark.parametrize(
+    ("expression", "said"),
+    [
+        ("(select max(amount) from stg_orders)", "a query"),
+        ("case when a > 1 then case when b > 1 then 1 end end", "a case inside a case"),
+        (" + ".join(f"abs(c{n})" for n in range(8)), "15 calls, comparisons and choices"),
+        ("sum(amount) filter (where status = 'paid')", None),
+    ],
+)
+def test_an_expression_of_a_contract_has_a_limit(shop, monkeypatch, expression, said) -> None:
+    """The guard refuses some of these as well; here only the length is asked."""
+    judge = Judge(shop.project)
+    table = judge.tables["fct_daily_sales"]
+    monkeypatch.setattr(type(table), "custom", lambda self, key: {"filter": expression}.get(key))
+    judge.sources.contracts = judge._said(table)
+    texts = [f.text for f in judge._long_expressions()]
+    assert [said in text for text in texts] == ([True] if said else [])
+
+
+# ---------------------------------------------------------------------------- forms
+
+NEWEST = "select a from t qualify row_number() over (partition by k order by {}) = 1"
+OTHERS = [
+    ("one_row_per_key", "select distinct on (k) k, a from STG"),
+    ("one_row_per_key", "select a from STG order by t desc limit 1"),
+    ("one_row_per_key", "select k, any_value(a) as a from STG group by k"),
+    ("one_row_per_key", "select k, arg_max(a, t) as a from STG group by k"),
+    ("one_row_per_key", "select arg_max(a, (t, k)) as a, arg_max(b, (t, k)) as b from STG"),
+    ("one_row_per_key", NEWEST.format("t desc")),
+    ("one_row_per_key", "select n from (select row_number() over () as n from t) where n = 1"),
+    ("present_or_absent", "select a from STG where a in (select b from t)"),
+    ("present_or_absent", "select a from STG where a not in (select b from t)"),
+    ("present_or_absent", "select a from STG as s left join t on s.a = t.b where t.b is null"),
+    ("present_or_absent", "select a from STG as s anti join t on s.a = t.b"),
+    ("empty_values_compared", "select a from STG where coalesce(a, '') = coalesce(b, '')"),
+    ("choice", "select if(a, 1, 2) as x from STG"),
+    ("conditional_aggregate", "select sum(case when a then b end) as x from STG"),
+    ("conditional_aggregate", "select sum(case when a then 1 else 0 end) as x from STG"),
+    ("conditional_aggregate", "select count_if(a) as x from STG"),
+    ("type", "select try_cast(a as date) as x from STG"),
+    ("names_of_columns", "select a, sum(b) as b from STG group by all"),
+    ("rows_below_each_other", "select a from STG union select a from t"),
+    ("rows_below_each_other", "select a from STG union by name select a from t"),
+    ("rows_below_each_other", "select a from STG union all select a from t"),
+    ("distinct", "select distinct s.a from STG as s inner join t on s.a = t.a"),
+    ("no_order", "select a from STG order by a"),
+    ("join", "select s.a from STG as s natural join t"),
+]  # fmt: skip
+COMMITTED = [
+    NEWEST.format("t desc, a"),
+    "select k, arg_max(a, (t, a)) as a, arg_max(b, (t, b)) as b from STG group by k",
+    "select a from STG as s where not exists (select 1 from t where t.b = s.a)",
+    "select a from STG as s left join t on s.a = t.b where t.other is null",
+    "select a from STG where a is distinct from b and coalesce(a, 1) = 1",
+    "select case when a then 1 else 2 end as x from STG",
+    "select sum(b) filter (where a) as x, sum(case when a then 1 when b then 2 end) as y from STG",
+    "select max(case when a then b else 0 end) as x, sum(case when a then b else c end) from t",
+    "select cast(a as date) as x from STG",
+    "select a, sum(b) as b from STG group by a",
+    "select a from STG union all by name select a from t",
+    "select distinct a from STG",
+    "select a from STG order by a, b limit 10",
+    "select first_value(a) over (partition by b order by c) as x from STG",
+]
+
+
+@pytest.mark.parametrize(("form", "sql"), OTHERS)
+def test_what_is_written_another_way_is_found(shop, form, sql) -> None:
+    said = found(shop, "form", int_a=sql)
+    assert said and all(f"({form})" in text for text in said)
+
+
+@pytest.mark.parametrize("sql", COMMITTED)
+def test_the_committed_form_passes(shop, sql) -> None:
+    assert not found(shop, "form", int_a=sql)
+
+
+def test_an_order_that_misses_the_known_key_leaves_ties_however_long_it_is(shop) -> None:
+    """int_orders holds one row for each order_id."""
+    newest = NEWEST.replace("from t ", "from {{{{ ref('int_orders') }}}} ")
+    (said,) = found(shop, "form", int_a=newest.format("ordered_on desc, status"))
+    assert "(order_id)" in said
+    assert not found(shop, "form", int_a=newest.format("order_id"))
+
+
+def test_a_cast_that_may_fail_belongs_in_the_first_typed_layer(shop) -> None:
+    shop.write("transform/models/staging/stg_more.sql", "select try_cast(a as date) as a from t")
+    assert not [f for f in Judge(shop.project).findings() if f.what == "type"]
+
+
+def test_each_form_is_checked_and_the_page_shows_the_table() -> None:
+    names = [form.name for form in sqlforms.FORMS]
+    assert set(sqlforms.CHECKS) <= set(names) and len(set(names)) == len(names)
+    listed = gate._RULES.findall(gate.CONFIG.read_text())[0].split(",")
+    for form in sqlforms.FORMS:
+        assert form.rules or form.name in sqlforms.CHECKS
+        assert set(form.rules) <= set(listed)
+    page = (Path(__file__).parents[1] / "docs/sql.md").read_text()
+    assert sqlforms.table() in page, "docs/sql.md: put in what covenant.sqlforms.table() writes"
+
+
+# ----------------------------------------------------------- exceptions and the switch
+
+
+def test_an_exception_names_the_model_and_one_that_excuses_nothing_fails(shop, capsys) -> None:
+    write(shop, int_a="select a from STG where n > 5\n", int_b="select b from STG where n > 5\n")
+    code, said = shown(shop, capsys)
+    assert code == 1 and "FAIL repeated_rule: `n > 5` stands in int_a" in said
+    excused(shop, {"kind": "repeated_rule", "model": "int_b", "what": "5 < N"})
+    assert shown(shop, capsys)[0] == 0
+    excused(
+        shop,
+        {"kind": "repeated_rule", "model": "int_b", "what": "n > 5"},
+        {"kind": "stacked", "model": "int_b"},
+        {"kind": "form", "model": "int_a", "what": "choice"},
+        {"kind": "sqlfluff", "model": "int_a", "what": "LT01"},
+        {"kind": "by_hand", "model": "int_gone", "what": "parsing"},
+    )
+    code, said = shown(shop, capsys)
+    assert code == 1 and said.count("which breaks no such rule: take it out") == 4
+
+
+def test_an_exception_lets_each_kind_through(shop, capsys) -> None:
+    write(
+        shop,
+        int_a="with x as (select A from STG), y as (select a from x)\n"
+        "select if(a, 1, 2) as b from y\n",
+    )
+    assert shown(shop, capsys)[0] == 1
+    excused(
+        shop,
+        {"kind": "stacked", "model": "int_a"},
+        {"kind": "form", "model": "int_a", "what": "choice"},
+        {"kind": "by_hand", "model": "int_a", "what": "parsing"},
+    )  # fmt: skip
+    assert shown(shop, capsys) == (0, "")
+
+
+@pytest.mark.parametrize(
+    "exception",
+    [
+        {"kind": "stacked", "model": "m", "reason": "short"},
+        {"kind": "stacked", "model": "m", "reason": "long enough", "what": "x"},
+        {"kind": "form", "model": "m", "reason": "long enough"},
+        {"kind": "by_hand", "model": "m", "reason": "long enough", "what": "quicker"},
+        {"kind": "other", "model": "m", "reason": "long enough"},
+    ],
+)
+def test_an_exception_needs_its_parts(exception) -> None:
+    with pytest.raises(ValidationError):
+        SqlRules(exceptions=[exception])
+
+
+def test_a_warning_ends_and_only_by_hand_may_stay_one(shop, capsys) -> None:
+    write(shop, int_a="select if(a, 1, 2) as b from STG\n")
+    code, said = shown(shop, capsys)
+    line = "sql:\n  levels: {form: {warn_until: 2026-07-01}}"
+    assert code == 1 and line in said and "WARN by_hand" in said
+    given = yaml.safe_load(said[said.index("sql:\n") :])
+    shop.edit("covenant.yaml", lambda d: d.update(given))
+    code, said = shown(shop, capsys, dt.date(2026, 7, 1))
+    assert code == 0 and "WARN form" in said and "note: 1 of form are warnings" in said
+    assert shown(shop, capsys, dt.date(2026, 7, 2))[0] == 1
+    rules(shop, levels={"by_hand": "error"})
+    assert "FAIL by_hand" in shown(shop, capsys)[1]
+    with pytest.raises(ValidationError, match="warn_until"):
+        SqlRules(levels={"form": "warn"})
+
+
+def test_a_warning_that_has_nothing_left_to_warn_of_is_noted(shop, capsys) -> None:
+    rules(shop, levels={"stacked": {"warn_until": TODAY}})
+    assert "stacked finds nothing any more" in shown(shop, capsys)[1]
+
+
+# -------------------------------------------------------- sqlfluff, and what cannot be read
+
+
+def test_one_layout_is_asked_and_fix_writes_it(shop, capsys) -> None:
+    before = (
+        "SELECT a,\n       Sum(b)::DOUBLE total, c != 2 as d -- why\n"
+        "from {{ ref('stg_orders') }} s\nJOIN t on s.a = t.a\ngroup by a, c\n"
+    )
+    write(shop, int_a=before)
+    code, said = shown(shop, capsys)
+    codes = set(re.findall(r"\(([A-Z]{2}\d\d)\)$", said, re.MULTILINE))
+    assert code == 1 and {"LT02", "CP01", "CP03", "AL01", "AM05", "CV01", "CV11"} <= codes
+    FIXES["sql"](shop.root)
+    after = (shop.root / MODELS / "int_a.sql").read_text()
+    assert "cast(sum(b) as double) as total, c <> 2 as d -- why" in after.replace("\n", " ")
+    assert "inner join t on s.a = t.a" in after
+    assert shown(shop, capsys)[0] == 0
+
+
+def test_fix_leaves_what_would_read_otherwise(shop, monkeypatch, capsys) -> None:
+    before = "select a, b  from {{ ref('stg_orders') }}\n"
+    write(shop, int_a=before)
+
+    class Other:
+        def lint_string(self, *_, **__):
+            return self
+
+        def get_violations(self):
+            return []
+
+        def fix_string(self):
+            return before.replace("a, b", "b, a"), True
+
+    monkeypatch.setattr(gate, "_linter", lambda root, rules: (shop.project, Other()))
+    monkeypatch.setattr(gate, "_each", lambda does, p, names: ((n, does(p.root, n)) for n in names))
+    gate.fix(shop.root)
+    assert (shop.root / MODELS / "int_a.sql").read_text() == before
+    assert "int_a.sql is as it was" in capsys.readouterr().out
+
+
+def test_no_model_sets_sqlfluff_itself(shop, capsys) -> None:
+    write(shop, int_a="-- sqlfluff:rules:CP01\nselect a FROM STG -- noqa\n")
+    code, said = shown(shop, capsys)
+    assert code == 1 and "sets sqlfluff itself" in said and "(CP01)" in said
+
+
+def test_more_of_sqlfluffs_rules_can_be_asked(shop, capsys) -> None:
+    write(shop, int_a='select "name" from STG\n')
+    assert shown(shop, capsys)[0] == 0
+    rules(shop, more_rules=["RF06"])
+    assert "(RF06)" in shown(shop, capsys)[1]
+
+
+def test_a_file_that_cannot_be_read_is_named(shop, capsys) -> None:
+    write(shop, int_a="select from where\n", int_b="{% if %}\n", macro_c="{% macro c( %}")
+    code, said = shown(shop, capsys)
+    named = re.findall(r"FAIL (\S+) cannot be read as SQL", said)
+    assert code == 1
+    assert {Path(name).stem for name in named} == {"int_a", "int_b", "macro_c"}
+
+
+def test_a_macro_that_asks_the_database_is_noted(shop, capsys) -> None:
+    write(
+        shop,
+        macro_c="{% macro c() %}{{ run_query('x').columns[0].values()[0] + 1 / 0 }}{% endmacro %}",
+    )
+    code, said = shown(shop, capsys)
+    assert code == 0 and "only a build knows what they write: macros c" in said
+
+
+# ----------------------------------------------------------------- what covenant writes
+
+
+def test_what_covenant_writes_passes(shop, capsys) -> None:
+    assert main(["--root", str(shop.root), "lint", "sql"]) == 0
+    assert capsys.readouterr().out == ""
+
+
+VIEWS = """
+models:
+  stg_open_orders:
+    table: orders
+    description: Orders still open, by their latest row.
+    columns: [{name: id, from: order_id}, ordered_on, {name: status, default: placed}]
+    drop: [updated_at, amount]
+    latest: {key: [order_id], order: ["updated_at desc nulls last"]}
+"""
+
+
+def test_the_sql_of_a_history_a_view_and_a_join_passes_too(shop, capsys) -> None:
+    fields = {"order_id": "string", "valid_from": "timestamp", "status": "string"}
+    kinds = {"string": "VARCHAR", "timestamp": "TIMESTAMP", "array": "VARCHAR[]"}
+    made = {"valid_to": "timestamp", "change": "string", "ending": "string"}
+    made |= {"changed_columns": "array"}
+    listed = [
+        {"name": name, "logicalType": kind, "physicalType": kinds[kind], "description": "d"}
+        | (
+            {"items": {"logicalType": "string", "physicalType": "VARCHAR"}}
+            if kind == "array"
+            else {}
+        )
+        for name, kind in (fields | made).items()
+    ]
+    for place in (1, 2):
+        listed[place - 1] |= {"required": True, "primaryKey": True, "primaryKeyPosition": place}
+    document = yaml.safe_load((shop.root / "contracts/models/int_orders.odcs.yaml").read_text())
+    document |= {"id": "int_order_history"}
+    document["schema"] = [
+        {"name": "int_order_history", "physicalType": "table", "description": "d"}
+        | {"properties": listed}
+    ]
+    document["customProperties"] = [
+        {"property": "layer", "value": "intermediate"},
+        {"property": "source", "value": "orders"},
+        {"property": "history", "value": {"from": "snapshots"}},
+    ]
+    shop.write("contracts/models/int_order_history.odcs.yaml", yaml.safe_dump(document))
+    shop.write("views.yml", VIEWS).edit("covenant.yaml", lambda d: d.update(views="views.yml"))
+    wrote = shop.sync()
+    assert any("int_order_history.sql" in name for name in wrote)
+    assert any("stg_open_orders.sql" in name for name in wrote)
+    assert shown(shop, capsys) == (0, "")
+
+
+def test_each_of_sqlfluffs_rules_is_taken_or_left_out_for_a_reason() -> None:
+    """A release of sqlfluff with a new rule asks for a decision."""
+    config = gate.CONFIG.read_text()
+    rules_there = {rule.code for rule in Linter(dialect="duckdb").rule_tuples()}
+    assert rules_there <= set(re.findall(r"\b[A-Z]{2}\d\d\b", config))
+
+
+def test_names_keep_their_case_and_a_text_its_blanks() -> None:
+    before = (
+        "SELECT\n  CAST(src.\"A\" AS TIMESTAMPTZ) AS \"A\", 'It''S  AND\n  x', Day,\n"
+        "  struct_pack(Name := 1), SUM(x) FILTER (WHERE y IS NOT NULL) -- WHY\n"
+        "FROM {{ ref('X_Y') }} AS src\n"
+    )
+    assert laid_out(before) == (
+        "select\n    cast(src.\"A\" as timestamptz) as \"A\", 'It''S  AND\n  x', Day,\n"
+        "    struct_pack(Name := 1), sum(x) filter (where y is not null) -- WHY\n"
+        "from {{ ref('X_Y') }} as src\n"
+    )
+
+
+def test_a_template_is_read_without_dbt(shop) -> None:
+    sql = (
+        "{{ config(materialized='table') }}\n{% set most = var('most') %}\n"
+        "select a from {{ source('raw', 'orders') }}\n"
+        "where {% for each in run_query('x') %}a = {{ each }} and {% endfor %}true\n"
+        "{% if is_incremental() %}and b > (select max(b) from {{ this }}){% endif %}\n"
+    )
+    write(shop, int_a=sql)
+    reader = Reader(shop.project.dbt_dir, shop.project.relative)
+    assert len(reader.model(shop.root / MODELS / "int_a.sql")) == 2
+    assert not reader.unread

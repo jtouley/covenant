@@ -18,6 +18,20 @@ What coffee-data-tracker needed to give up its own copies of builds, releases an
 - dbt no longer gets `HF_TOKEN`, unless a file of the dbt project asks for it.
 - A model written by hand (`.sql` or `.py`) in the folder of the raw models or the views is refused, with `handwritten: allow`
   too. Move it to a folder of its own. Notes and YAML may stay.
+- Run `covenant generate` once. covenant now writes its SQL in the forms it asks of yours: lower case, four spaces, the whole
+  values under `group by` and not their numbers, and a direction for each column of an order. The rows are the same. For the
+  first build after it, a table with a `grain` or a `latest` counts as one whose SQL changed.
+- `covenant lint` has a new gate, `sql`. Run `covenant lint --fix sql` first, which lays your models out and changes no query.
+  For what is left, the gate prints the lines that make it a warning up to a day.
+
+**SQL** ([docs](docs/sql.md))
+
+- **`covenant lint sql`** judges every model, those by hand and those covenant writes. It finds a query that stands twice, a
+  business rule in two models or contracts, queries stacked on one another, a model by hand that is no algorithm, and what is
+  written another way than the one form covenant keeps for it. sqlfluff checks the layout, with one configuration for all.
+- **One switch for each kind** under `sql:` in covenant.yaml, and exceptions by model with a reason. One that excuses nothing
+  any more is an error, and there is no baseline. A model by hand is a warning so far.
+- **[The forms](docs/sql.md#the-forms)** stand in one table, each with why, and what would change it.
 
 **Builds** ([docs](docs/builds.md))
 
