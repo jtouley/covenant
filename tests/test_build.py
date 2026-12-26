@@ -302,9 +302,11 @@ def test_a_lost_latest_is_put_back_before_anything_is_served(built) -> None:
         run.build(built.project)
     run.rollback(lake, first, "LATEST was lost")
     assert run.build(built.project).build_id == served(built) == first
-    # A log pulled to another machine names builds that were never there: nothing was lost.
+    # A log on another machine names a build that was never there. A new one has nothing to be
+    # compared with, unless the project keeps no build elsewhere, only the log.
     shutil.copy(lake / "builds" / release.SERVING_LOG, built.root)
-    assert release.lost(built.root) is None
+    assert "whose tables are not here" in str(release.lost(built.root))
+    assert release.lost(built.root, alone=True) is None
 
 
 def test_dbt_starts_where_a_module_of_the_projects_has_a_name_of_pythons(shop) -> None:
@@ -1150,8 +1152,8 @@ def test_an_older_build_never_takes_a_newer_ones_place_there(built, elsewhere) -
     (old / "builds/serving_log.jsonl").unlink()
     with pytest.raises(AnotherLedger, match="2 line.s. that this lake lacks"):
         remote.push(elsewhere, old, KEPT, SERVED)
-    remote.pull(elsewhere, old, KEPT, SERVED)  # brings the log, and LATEST stays its own
-    with pytest.raises(AnotherLedger, match="which build is in use can't be told"):
+    remote.pull(elsewhere, old, KEPT, SERVED)  # brings no log, as LATEST stays its own
+    with pytest.raises(AnotherLedger, match="2 line.s. that this lake lacks"):
         remote.push(elsewhere, old, KEPT, SERVED)
     assert elsewhere.api.repos[KEPT] == now
 

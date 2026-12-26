@@ -299,6 +299,37 @@ def test_an_expression_of_a_latest_row_looks_at_that_row_alone(furnished, expres
     refused(furnished, "int_orders: incremental: placed has the .* looks at several rows")
 
 
+PLACED = {"name": "placed", "physicalType": "DECIMAL(18, 2)", "logicalType": "number"}
+RULED = {"arguments": ["DECIMAL(18, 2)"], "returns": "DECIMAL(18, 2)"}
+RULED |= {"description": "invented for these tests"}
+
+
+@pytest.mark.parametrize(
+    ("body", "said"),
+    [
+        ("cast(sum({{ x }}) as decimal(18, 2))", r"placed has the aggregate sum\(\), which looks"),
+        ("cast({{ x }} * random() as decimal(18, 2))", r"int_orders\.placed calls random\. A row"),
+        ("cast({{ x }} * year(now()) as decimal(18, 2))", r"int_orders\.placed calls now\. A row"),
+        ("cast({{ x }} * year(age(date '2020-01-01')) as decimal(18, 2))",
+         r"int_orders\.placed calls age, which is as old as it is today"),
+    ],
+)  # fmt: skip
+@pytest.mark.parametrize("named", [True, False])
+def test_a_rule_does_nothing_that_an_expression_of_a_kept_row_may_not(
+    furnished, body, said, named
+) -> None:
+    """The project may let its contracts call such a function, for tables worked out in full."""
+    furnished.write("transform/macros/own.sql", f"{{% macro own(x) %}}{body}{{% endmacro %}}")
+    more = {"rules": {"own_rule": {**RULED, "macro": "own"}}} if named else {}
+    functions = ["random", "now", "age"]
+    furnished.edit("covenant.yaml", lambda c: c.update(sql_functions=functions, **more))
+    column = {**PLACED, "description": "d"}
+    custom(column, "expression", "own_rule(amount)" if named else body.replace("{{ x }}", "amount"))
+    path = "contracts/models/int_orders.odcs.yaml"
+    furnished.edit(path, lambda d: d["schema"][0]["properties"].append(column))
+    refused(furnished, said)
+
+
 def test_a_name_that_covenant_gives_is_nobody_elses(furnished) -> None:
     furnished.write(f"{INT}/int_scored__changes.sql", "select 1 as one")
     refused(furnished, "int_scored__changes: covenant gives that name")

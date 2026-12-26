@@ -22,6 +22,7 @@ from covenant.lake import ingest, remote, store
 from covenant.lake.huggingface import HuggingFace
 from covenant.lake.landing import landings
 from covenant.lake.sources import context, load_catalog
+from covenant.project import Dataset, Export
 
 MACROS, MODELS = "transform/macros", "transform/models/intermediate"
 SCORED, GRADED = f"{MODELS}/int_scored.sql", f"{MODELS}/int_graded.py"
@@ -444,3 +445,26 @@ def test_no_export_writes_what_stands_beside_a_table_that_is_not_copied(silver, 
             t for (t,) in con.sql("select table_name from information_schema.tables").fetchall()
         }
     assert {f"{name}__pending", f"{name}__changes"} <= made
+
+
+@pytest.mark.parametrize("since", ["the build", "the push"])
+def test_nothing_beside_a_table_that_never_leaves_its_machine_does(silver, since) -> None:
+    """The rows it works out and those it changed stand in tables of their own."""
+    lake = silver.project.lake()
+    if since == "the push":
+        pushed(silver)  # which writes the copies beside the build
+    silver.edit(
+        "contracts/models/int_scored.odcs.yaml",
+        lambda d: custom(d, "keepNoCopy", "names of people"),
+    )
+    if since == "the build":
+        run.build(silver.project)
+    export = {"path": "own/{table}.parquet", "tables": ["intermediate.*"], "with": "run"}
+    held = Dataset(served=True, exports=[Export.model_validate(export)])
+    never = run.never_copied_now(silver.tables)
+    there = HuggingFace(Api())
+    run.keep_served(silver.project, lake)
+    remote.push(there, lake, KEPT, held, never=never)
+    sent = {name for name in there.api.repos[KEPT] if name.endswith(".parquet")}
+    assert "own/int_order_history.parquet" in sent
+    assert not [name for name in sent if "int_scored" in name]

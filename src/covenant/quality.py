@@ -722,6 +722,21 @@ def _is_private(table: Table) -> bool:
     return source is not None and source.access == "private"
 
 
+def hides_values(tables: Tables) -> bool:
+    """Whether no value of a row may be printed or written into a record: the project is `private`,
+    a table is never copied, or a source is private. What a model says of its rows it may say of
+    those of the tables that it reads, so this holds for all of them."""
+    project = next(iter(tables.values())).project
+    return (
+        project.config.build.private
+        or any(table.custom("keepNoCopy") is not None for table in tables.values())
+        or (
+            project.config.catalog is not None
+            and any(_is_private(table) for table in tables.values() if table.is_raw)
+        )
+    )
+
+
 def unreadable(warehouse: Path, table: Table, listing: str | None = None) -> list[str]:
     """Per column, how many values staging could not read, why, and a few of them; or those of
     another `listing` of the same source. A private source's values are only counted: what this
@@ -792,17 +807,15 @@ def _why(r: QualityResult, check: Check, tables: Tables, warehouse: Path, hidden
     return check.description if r.value is None else _broken(check, r.value)
 
 
-def failures(
-    quality: list[QualityResult], tables: Tables, warehouse: Path, *, private: bool = False
-) -> list[str]:
+def failures(quality: list[QualityResult], tables: Tables, warehouse: Path) -> list[str]:
     """The rules that held a build, one line each. release.judge names every node. No line repeats
-    a value of a `private` build, or of a table of which no copy is kept."""
+    a value where those are not to be shown (hides_values)."""
+    hidden = hides_values(tables)
     lines = _broken_promises(tables, warehouse)
     asked = {(table.id, c.name): c for table in built(tables) for c in checks(table, tables)}
     for r in quality:
         if r.reported or r.status not in HELD:
             continue
-        hidden = private or tables[r.contract].custom("keepNoCopy") is not None
         why = _why(r, asked[r.contract, r.rule], tables, warehouse, hidden)
         lines.append(f"{r.contract}.{r.rule}: {why}")
     return lines

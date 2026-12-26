@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 from conftest import columns, custom
 
+from covenant import standards
 from covenant.cli import main
 from covenant.column_types import canonical, duckdb_type
 from covenant.contracts import ContractError
@@ -119,6 +120,21 @@ def test_a_mistake_in_a_raw_contract_is_refused_by_name(shop, change, said) -> N
     with pytest.raises(ContractError, match=re.escape(said)) as refused:
         _ = shop.tables
     assert "orders.odcs.yaml" in str(refused.value)
+
+
+def test_a_contract_is_held_to_the_schema_once_and_again_when_it_changes(shop, monkeypatch) -> None:
+    judged, validator = [], standards._validator
+    monkeypatch.setattr(
+        standards, "_validator", lambda kind: judged.append(kind) or validator(kind)
+    )
+    shop.edit("contracts/orders.odcs.yaml", lambda d: d.update(tags=["never read before"]))
+    assert shop.tables and judged == ["odcs"]
+    assert shop.tables and judged == ["odcs"]
+    shop.edit("contracts/orders.odcs.yaml", lambda d: d.update(status=1))
+    for _ in range(2):  # a refusal is remembered as such
+        with pytest.raises(ContractError, match=r"orders\.odcs\.yaml does not conform.*status"):
+            _ = shop.tables
+    assert judged == ["odcs", "odcs"]
 
 
 BROKEN_MODEL = [

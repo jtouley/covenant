@@ -97,7 +97,24 @@ def problems(project: Project, tables: Tables) -> list[str]:
             sql = path.suffix == ".sql"
             told = _sql(path, one, reader(), macros()) if sql else _python(path, one, project)
             found += [f"{project.relative(path)} {what}" for what in told]
+    found += [said for one in found_tables for said in _contract(one)]
     return [*found, *_plugins(project, found_tables), *_strangers(project, found_tables, by_hand)]
+
+
+def _contract(one: Incremental) -> Iterator[str]:
+    """What the SQL of a contract asks for beside its row, by a function that the project let it
+    call under `sql_functions`: in an expression, or in the macro of a rule that one calls."""
+    if one.kind != "latest":
+        return
+    table = one.table
+    asked = [(c.name, c.custom("expression")) for c in table.columns]
+    for name, text in [*asked, ("filter", table.custom("filter"))]:
+        sql = table.project.rules.expanded(str(text)) if text else ""
+        found = [*_other_than_input(sql)]
+        found += [f"calls age, which is as old as it is today. {RULE}"] * asks_the_day(
+            parsed(f"select {sql or 'null'}")
+        )
+        yield from (f"{table.relative_path}, {table.id}.{name} {what}" for what in found)
 
 
 def _plugins(project: Project, tables: Sequence[Incremental]) -> Iterator[str]:
@@ -316,13 +333,19 @@ def _imported(nodes: Sequence[ast.AST]) -> Iterator[str]:
             yield (node.module or "").partition(".")[0] if not node.level else "."
 
 
+@cache
+def _installed() -> Mapping[str, Sequence[str]]:
+    """The packages that hold each module here. Asking opens the record of every installed one."""
+    return metadata.packages_distributions()
+
+
 def _not_hashed(module: str, project: Project) -> str | None:
     """Why no build says which code this module is: neither uv.lock nor a hash of covenant's."""
     module = module.partition(".")[0]
     named = {name.partition(".")[0] for name in project.config.build.packages}
     if module in sys.stdlib_module_names or module in named | {"covenant"}:
         return None
-    found = metadata.packages_distributions().get(module)
+    found = _installed().get(module)
     if not found:
         return "which no installed package has"
     for name in found:

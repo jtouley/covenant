@@ -46,12 +46,6 @@ ALONG = {"per": ["shop"], "by": ["day", "cup"]}
             GROUP,
             {"measure": {"quantile": "price", "at": 0.9}},
         ),
-        (
-            "DOUBLE",
-            "sum(price) filter (where grade is not null)",
-            GROUP,
-            {"measure": {"sum": "price", "where": ["has grade"]}},
-        ),
         # arg_max passes over the last cup of shop a, which has no price.
         (
             "DOUBLE",
@@ -83,6 +77,7 @@ ALONG = {"per": ["shop"], "by": ["day", "cup"]}
         ),
         ("DOUBLE", "coalesce(sum(price), 0)", GROUP, {"measure": {"sum": "price"}, "default": 0}),
         ("VARCHAR", "coalesce(grade, 'none')", {}, {"sourceField": "grade", "default": "none"}),
+        ("VARCHAR", "coalesce(grade, '')", {}, {"sourceField": "grade", "default": ""}),
         (
             "VARCHAR",
             "coalesce(grade, shop, 'none')",
@@ -113,6 +108,18 @@ ALONG = {"per": ["shop"], "by": ["day", "cup"]}
             {},
             {"sourceField": "grade", "mapped": {"map": {"good": 1, "best": 2}, "otherwise": None}},
         ),
+        (
+            "INTEGER",
+            "case shop when 'a' then 1 when 'b' then null end",
+            {},
+            {"sourceField": "shop", "mapped": {"map": {"a": 1, "b": None}, "otherwise": None}},
+        ),
+        (
+            "INTEGER",
+            "case shop when 'a' then 1 when 'b' then null else error('new') end",
+            {},
+            {"sourceField": "shop", "mapped": {"map": {"a": 1, "b": None}}},
+        ),
     ],
 )
 def test_what_a_word_says_is_found_and_the_word_gives_the_same(
@@ -132,6 +139,9 @@ def test_what_a_word_says_is_found_and_the_word_gives_the_same(
         ("DOUBLE", "sum(price) / count(*)", GROUP),
         ("DOUBLE", "sum(price) filter (where cup > 1)", GROUP),
         ("DOUBLE", "sum(distinct price)", GROUP),
+        # `where: [has grade]` says it too, and either may stand.
+        ("DOUBLE", "sum(price) filter (where grade is not null)", GROUP),
+        ("DOUBLE", "sum(price) filter (where is_hot and grade is not null)", GROUP),
         ("VARCHAR", "string_agg(grade, ',' order by grade)", GROUP),
         # `by` has to be there in every row, and goes from the least to the most.
         ("INTEGER", "arg_max(cup, price)", GROUP),

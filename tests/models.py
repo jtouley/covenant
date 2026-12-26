@@ -6,7 +6,8 @@ import re
 import duckdb
 import yaml
 
-from covenant.generate import Resolver, model_sql
+from covenant.generate import model_sql
+from covenant.joins import Resolver
 
 LOGICAL = {"DATE": "date", "BOOLEAN": "boolean", "VARCHAR": "string", "DOUBLE": "number"}
 LOGICAL |= {"INTEGER": "integer", "BIGINT": "integer", "TIMESTAMP": "timestamp"}
@@ -15,7 +16,8 @@ LOGICAL |= {"INTEGER": "integer", "BIGINT": "integer", "TIMESTAMP": "timestamp"}
 def _column(name: str, given: str | tuple) -> dict:
     kind, words = (given, {}) if isinstance(given, str) else given
     plain = kind.rstrip("!*")
-    logical = LOGICAL.get(plain, "array" if plain.endswith("[]") else "number")
+    whole = "array" if plain.endswith("[]") else "object" if plain.startswith("MAP") else "number"
+    logical = LOGICAL.get(plain, whole)
     made = {"name": name, "physicalType": plain, "logicalType": logical, "description": "d"}
     if kind != plain:
         made["required"] = True

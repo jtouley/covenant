@@ -10,6 +10,33 @@ import duckdb
 # What is no SQL: a comment of dbt's or of SQL's, and what stands in quotes of either kind.
 APART = re.compile(r"""\{#.*?#\}|/\*.*?\*/|--[^\n]*|'(?:[^']|'')*'|"(?:[^"]|"")*\"""", re.DOTALL)
 
+# The kinds of DuckDB's errors that speak of the SQL alone. Any other may repeat a value of a row.
+OF_THE_SQL = ("Binder", "Catalog", "Parser")
+# How dbt itself opens the message of a node that did not build.
+DBTS_KINDS = ("Runtime", "Database", "Compilation")
+KIND = re.compile(r"\b((?:[A-Z]\w*[ ])(?:\w+[ ]){0,3}?)Error\b")
+# A test's own message, which holds a number.
+COUNTED = re.compile(r"Got [\d,]+ results?, configured to (?:fail|warn) if [^\n]*")
+AT_COLUMN = re.compile(
+    r"when casting from source column (\w+)$|NOT NULL constraint failed: ([\w.]+)$"
+    r'|Duplicate key "(\w+):',
+    re.MULTILINE,
+)
+
+
+def without_values(message: str) -> str:
+    """What dbt or DuckDB says of a node, without any value of a row: the kind of error and the
+    column. What speaks of the SQL alone stays whole."""
+    if not message or COUNTED.fullmatch(message.strip()):
+        return message
+    kinds = [kind.strip() for kind in KIND.findall(message)]
+    kind = next((k for k in kinds if k not in DBTS_KINDS), None)
+    if kind in OF_THE_SQL:
+        return message
+    columns = [next(filter(None, found)) for found in AT_COLUMN.findall(message)]
+    said = f"{kind or next(iter(kinds), 'Unknown')} Error"
+    return f"{said} in the column {columns[-1]}" if columns else said
+
 
 def uncommented(sql: str) -> str:
     """SQL as it was written, less its comments."""

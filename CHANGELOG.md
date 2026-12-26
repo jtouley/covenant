@@ -11,9 +11,14 @@ What coffee-data-tracker needed to give up its own copies of builds, releases an
 **To take it**
 
 - A build of the same files gets a new id once, so the first build after this one is made anew and compared as usual.
-- `served: true` now keeps one Parquet file for each table and each build, in place of one `served.duckdb`. This version can't pull
-  a dataset that v0.4.0 filled. So pull once with v0.4.0 and push that lake with this version, or push from the machine that has
-  the build.
+- `served: true` now keeps one Parquet file for each table and each build, in place of one `served.duckdb`. There is nothing to do:
+  `covenant pull` reads what v0.4.0 kept, the first build is compared with it, and the next push writes the new files. The same
+  holds for a lake that v0.4.0 built. A dataset that v0.3.0 or older filled needs one build and one push with v0.4.0 first.
+- `covenant build` refuses where the serving log names a build in use and `builds/LATEST` is gone, if a dataset has `served: true`,
+  and after a pull that failed. Before, it was compared with nothing and served. The refusal says how to go on.
+- `covenant push` refuses a build that was served here without being compared with the one in use in the dataset.
+- Where a contract says `keepNoCopy` or a source has `access: private`, dbt's own words go to `logs/` in the build's folder and no
+  longer to the screen, as with `private: true`. The refusal names the model, the column and the kind of error.
 - Where machines share a lake or a dataset, update them together. An older covenant can't read the new lines in the serving log.
 - dbt no longer gets `HF_TOKEN`, unless a file of the dbt project asks for it.
 - A model written by hand (`.sql` or `.py`) in the folder of the raw models or the views is refused, with `handwritten: allow`
@@ -43,6 +48,9 @@ What coffee-data-tracker needed to give up its own copies of builds, releases an
 - **`covenant lint sql`** judges every model, those by hand and those covenant writes. It finds a query that stands twice, a
   business rule in two models or contracts, queries stacked on one another, a model by hand that is no algorithm, and what is
   written another way than the one form covenant keeps for it. sqlfluff checks the layout, with one configuration for all.
+- The gate reads each macro by itself, with its variables set and without, as it reads a model. Where a macro called another of
+  its file that uses `return()`, its own text was lost, and so was the other side of its `{% if %}`: expect a finding or two
+  more. It names each file and line that it could not judge, and why. `macro-paths` of `dbt_project.yml` is followed.
 - **One switch for each kind** under `sql:` in covenant.yaml, and exceptions by model with a reason. One that excuses nothing
   any more is an error, and there is no baseline. A model by hand is a warning so far.
 - **[The forms](docs/sql.md#the-forms)** stand in one table, each with why, and what would change it.
@@ -63,12 +71,15 @@ What coffee-data-tracker needed to give up its own copies of builds, releases an
 - **`tests: after`**, **`report_only`**, **`servable_if`**, **`commit_from`**, **`packages`** and **`private`** are new under `build:`.
 - **`reportOnly`** in a contract lets a table have one and still hold no build back. **`unit_tests: false`** under `build:` leaves
   dbt's unit tests to your CI, and the manifest says so.
-- **`mayLose`** and **`mayChange`** give one table its own limit, with the reason. **`keepNoCopy`** keeps one out of every copy.
+- **`mayLose`** and **`mayChange`** give one table its own limit, with the reason. **`keepNoCopy`** keeps one out of every copy,
+  also of the builds from before the contract said so. A push names the files that a dataset still has of it.
 - **`Staged(attached=...)`** keeps the documents that decided a build in its manifest, and `build(notes=...)` what you want
   remembered of it.
 - **`covenant.lake.fixed.fetch`** brings a dataset's files as they were at one moment.
 - **`covenant.build.adopt.adopt`** takes in a release from before covenant, to compare with and go back to.
 - A push or a pull tries again when the store is busy, and a push also when somebody else wrote to the dataset meanwhile.
+- Less of a build's time goes to anything but the queries: dbt reads the project whole once a build and not once a step
+  (`tests: after`, `report_only`), and a contract is held to the ODCS schema once a process.
 - A manifest that a newer covenant wrote is named as that, and not as damaged.
 - A layer with `schema: null` builds into dbt's own target schema. Where a project kept dbt's `generate_schema_name`, it was `main_main`.
 
@@ -97,6 +108,21 @@ What coffee-data-tracker needed to give up its own copies of builds, releases an
   `matching` for a column; `matching`, `elements`, a `source` of several models and a `ranking` in `latest` for a table.
   `{last: price, by: [day]}` gives what the last row holds, empty or not, where `arg_max` passes over an empty one. For the last
   that is there, add `where: [has price]`, as `covenant lint --fix contracts` does for an `arg_max`.
+- **`keep: [name, not name]`** has rows stay by true or false columns that the table itself works out: joined, measured, or
+  one of the first of a group.
+- **Each model of a `source` of several** may have a `filter`, a `matching` and values worked out by an `{expression: ...}` of
+  its own, and may stand in several parts.
+- **`joins:`** names a row of another model by its whole key, where no contract declares the key: a column for each part, or a
+  fixed value. `from: of_bean.body` takes a column of it. One model may be joined twice, and a source to itself.
+- **`rules:`** in `covenant.yaml` names a macro of the project that contracts call, as in `normalise(producer)`. It may only
+  compute from its arguments, whose types are checked. The same text by hand is refused, and another text works out again only
+  the incremental tables that call it.
+- **`mapped`** may give `null` for a value that it lists, while one that it does not list still stops the build.
+- **Every column can be read by an `expression` below it and by `keep`**, `mapped` and `matching` too, which DuckDB refused
+  in the build. `covenant check` now has DuckDB read each model it writes, on empty tables, so what it would refuse is refused
+  there.
+- **An `expression` may use the element that `elements` gives, or its place**, as in `shares[place]`; it was refused before.
+- **An element that `elements` gives, or its place, is a key**: `via`, `joins` and `matching` may name it.
 - **`settings:`** in `covenant.yaml` declares a value that the project keeps as a dbt variable, and `$name` stands for it in a contract
   ([docs](docs/contracts.md#settings)).
 - **`keyMayBeEmpty`**: a part of the key that may be empty, with the reason

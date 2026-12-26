@@ -349,7 +349,7 @@ def _gate(args: argparse.Namespace) -> int:
     from covenant.contracts import load_tables
     from covenant.generate import generate, sync
     from covenant.project import read_yaml
-    from covenant.quality import built, expected_tests
+    from covenant.quality import built, expected_tests, hides_values
 
     project = _project(args)
     tables = load_tables(project)
@@ -370,6 +370,7 @@ def _gate(args: argparse.Namespace) -> int:
         report_only=build.report_only,
         reports=[t.model_name for t in built(tables) if t.reports_only],
         unit_tests=build.unit_tests,
+        hidden=hides_values(tables),
     )
     if verdict.passed and (other := not_as_read(target, files)):
         verdict.incomplete.append(
@@ -533,13 +534,16 @@ def _is_duckdbs(exc: Exception) -> bool:
 
 
 def _duckdbs_words(args: argparse.Namespace, exc: Exception) -> str:
-    """They may repeat a value, so a private project gets the kind of error alone."""
+    """They may repeat a value, so where none may be shown it is the kind of error alone."""
+    from covenant.contracts import load_tables
+    from covenant.quality import hides_values
+
     kind = type(exc).__name__
     try:
-        private = _project(args).config.build.private
+        hidden = hides_values(load_tables(_project(args)))
     except (OSError, ValueError):
-        private = True
-    return kind if private else next(iter(str(exc).splitlines()), kind)
+        hidden = True
+    return kind if hidden else next(iter(str(exc).splitlines()), kind)
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -16,6 +16,7 @@ named under `layer_exceptions`, with the reason.
 import re
 from pathlib import Path
 
+from covenant import stacked
 from covenant.contracts import Table, Tables
 from covenant.project import Project
 from covenant.words import models
@@ -42,8 +43,7 @@ def reads(table: Table) -> list[str]:
         given = table.custom("incremental")
         return [str(given["from"])] if isinstance(given, dict) and "from" in given else []
     names = [table.source] if table.source else []
-    names += models(table)
-    names += [str(c.custom("from")).split(".", 1)[0] for c in table.columns if c.custom("from")]
+    names += [*stacked.models(table), *models(table)]
     return list(dict.fromkeys(names))
 
 

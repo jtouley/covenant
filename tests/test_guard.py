@@ -235,6 +235,13 @@ def test_a_row_for_each_element_makes_the_key_of_the_source_no_key(cups) -> None
     table(cups, "int_made", fields, source="int_cups", elements=each)
     with pytest.raises(ContractSqlRefused, match="elements makes several rows of one"):
         built_sql(cups)
+    fields["x"] = ("INTEGER", {"expression": "row_number() over (order by cup, nth)"})
+    table(cups, "int_made", fields, source="int_cups", elements=each)
+    built_sql(cups)  # the place in the list of one row is there once
+    below = {"cup": "INTEGER!", "x": fields["x"], "nth": "BIGINT!", "note": "VARCHAR"}
+    table(cups, "int_made", below, source="int_cups", elements=each)
+    with pytest.raises(ContractSqlRefused):
+        built_sql(cups)
 
 
 @pytest.mark.parametrize(

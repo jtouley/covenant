@@ -27,9 +27,10 @@ from typing import Any
 import duckdb
 import yaml
 
-from covenant import words
+from covenant import rules, words
 from covenant.column_types import holds_every
 from covenant.contracts import Column, ContractError, Table, Tables, load_tables, model_named
+from covenant.guard import takes_rules
 from covenant.project import Project
 from covenant.settings import named, typed
 from covenant.sqltext import quote
@@ -102,6 +103,10 @@ def _of(table: Table, source: Table) -> Iterator[Road]:
         elif text and (said := (reader := _Reader(table, source)).of(column)) is not None:
             why = f"{text!r} is what a word says"
             yield Road(table, column, why, said, reader.changes(said, column))
+        elif text and (called := _named(table, source, text)) is not None:
+            rule = called.partition("(")[0]
+            why = f"{text!r} is what the rule {rule} of covenant.yaml says"
+            yield Road(table, column, why, {"expression": called})
 
 
 def _in_a_grain(table: Table, column: Column, source: Table) -> Road:
@@ -122,6 +127,29 @@ def _renamed(column: Column, source: Table) -> Said | None:
     if of is None or not holds_every(of.kind, column.kind):
         return None
     return {} if of.name == column.name else {"sourceField": of.name}
+
+
+def _named(table: Table, source: Table, text: str) -> str | None:
+    """The call of a rule that the project names, if an expression is the text of one."""
+    named, tree = table.project.rules, _tree(text)
+    for name, rule in named.named.items() if tree else ():
+        given = rules.stand_ins(rule)
+        if (found := rules.match(_tree(named.text(name, given)), tree, given)) is None:
+            continue
+        values = [_part(text, found[one]) if one in found else None for one in given]
+        called = f"{name}({', '.join(map(str, values))})"
+        if None not in values and _fits(called, table, source):
+            return called
+    return None
+
+
+def _fits(called: str, table: Table, source: Table) -> bool:
+    """Whether generate takes this call of a rule here."""
+    columns = {c.name: c.type for c in reversed([*source.columns, *table.columns])}
+    known = table.project.config
+    return takes_rules(
+        typed(called, known.settings), columns, known.sql_functions, table.project.rules
+    )
 
 
 # ---------------------------------------------------------------- what SQL says
@@ -332,7 +360,7 @@ class _Reader:
 
     def _measure(self, tree: Node) -> Said | None:
         name, given = str(tree["function_name"]).lower(), _arguments(tree)
-        where = self._rules(tree["filter"]) if tree["filter"] else []
+        where = self._where(tree)
         if where is None or tree["order_bys"]["orders"]:
             return None
         only = {"where": where} if where else {}
@@ -365,6 +393,12 @@ class _Reader:
         if passes and not self.source.column(of).never_empty and has not in where:
             where = [*where, has]
         return {"measure": {word: of, "by": by, **({"where": where} if where else {})}}
+
+    def _where(self, tree: Node) -> list[str] | None:
+        """The names that a figure is of. `filter (where x is not null)` is no worse than `has x`,
+        and may stay."""
+        where = self._rules(tree["filter"]) if tree["filter"] else []
+        return None if any(rule.startswith(words.HAS) for rule in where or []) else where
 
     def _rules(self, node: Node) -> list[str] | None:
         """The names in `a and not b`."""
@@ -403,19 +437,23 @@ class _Reader:
             if when["type"] != "COMPARE_EQUAL":
                 return None
             of.add(self._column(when["left"]))
+            then = _value(check["then_expr"])
+            if then is None and not _is_null(check["then_expr"]):
+                return None
             # Of two that are alike SQL takes the first.
-            pairs.setdefault(_value(when["right"]), _value(check["then_expr"]))
+            pairs.setdefault(_value(when["right"]), then)
         rest = tree["else_expr"]
         otherwise = None if _is_null(rest) else _value(rest)
-        if len(of) != 1 or None in (*of, *pairs, *pairs.values()):
+        if len(of) != 1 or None in (*of, *pairs):
             return None
         (name,) = of
-        # `else` takes a value that is empty too, and mapped leaves that one empty.
-        if not _is_null(rest) and (
-            otherwise is None or not self.source.column(str(name)).never_empty
-        ):
-            return None
         taken = {} if name == column.name else {"sourceField": name}
+        sure = self.source.column(str(name)).never_empty
+        if sure and str(rest.get("function_name")).lower() == "error":
+            return {**taken, "mapped": {"map": pairs}}
+        # `else` takes a value that is empty too, and mapped leaves that one empty.
+        if not _is_null(rest) and (otherwise is None or not sure):
+            return None
         return {**taken, "mapped": {"map": pairs, "otherwise": otherwise}}
 
 
@@ -448,7 +486,8 @@ def _value(node: Any) -> Any:
     if isinstance(node, dict) and node.get("class") == "PARAMETER":
         return f"${node['identifier']}"  # a setting
     read = _READ.get(_kind(node))
-    held = read(node["literal"]["text"]) if read else None
+    # DuckDB leaves out the `text` of an empty one.
+    held = read(node["literal"].get("text", "")) if read else None
     return None if named(held) else held  # as a value, that text would be a setting
 
 

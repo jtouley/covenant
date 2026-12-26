@@ -19,6 +19,7 @@ from pathlib import Path
 
 import yaml
 
+from covenant import rules
 from covenant.contracts import ContractError, Table, Tables, load_tables
 from covenant.generate import is_generated
 from covenant.incremental import PENDING
@@ -81,16 +82,6 @@ def _lines(text: str) -> dict[str, list[int]]:
     return found
 
 
-def _fragment(table: Table, sql: str, line: int) -> Model | None:
-    """A contract's `expression` or `filter`, as a query of it alone."""
-    text = f"select {sql}"
-    tree = parsed(text)
-    if "error" in tree:
-        return None  # guard.py says why
-    where = (table.relative_path,)
-    return Model(Rendered(table.model_name, text.encode(), tree, where, ((0, 0, line),)))
-
-
 class Judge:
     def __init__(self, project: Project) -> None:
         self.project = project
@@ -100,6 +91,7 @@ class Judge:
         self.tables: Tables = {}
         self._used: set[int] = set()
         self.faults = False  # in the contracts; `covenant check` names each
+        self.unsaid: list[str] = []  # what a contract says in SQL that is none
         self._read()
 
     # ------------------------------------------------------------------- what is read
@@ -124,11 +116,16 @@ class Judge:
         self.unread = self.reader.unread
         self.unknown = self.reader.unknown
         self.half = self.reader.half
+        # What covenant writes is held to this in its own tests.
+        self.unseen = {
+            name: lines
+            for name, lines in self.reader.unseen().items()
+            if not is_generated(self.project.root / name)
+        }
 
     def _said(self, table: Table) -> dict[str, Model]:
         """The SQL a contract holds, by what it is for."""
-        said = {c.name: c.custom("expression") for c in table.columns if c.custom("expression")}
-        said |= {"filter": table.custom("filter")} if table.custom("filter") else {}
+        said = rules.sql_of(table)
         if not said:
             return {}
         lines = _lines((self.project.root / table.relative_path).read_text(encoding="utf-8"))
@@ -136,8 +133,23 @@ class Judge:
         for name, sql in said.items():
             at = lines.get(str(sql).strip()) or [1]
             line = at.pop(0) if len(at) > 1 else at[0]
-            made[f"{table.model_name}.{name}"] = _fragment(table, str(sql), line)
-        return {name: model for name, model in made.items() if model}
+            if model := self._fragment(table, str(sql), line):
+                made[f"{table.model_name}.{name}"] = model
+            else:
+                self.unsaid.append(f"{table.relative_path}:{line} ({name})")
+        return made
+
+    def _fragment(self, table: Table, sql: str, line: int) -> Model | None:
+        """A contract's `expression` or `filter`, as a query of it alone."""
+        try:
+            text = f"select {self.project.rules.as_macros(sql)}"
+        except ContractError:
+            return None  # `covenant check` says why
+        tree = parsed(text)
+        if "error" in tree:
+            return None  # guard.py says why
+        where = (table.relative_path,)
+        return Model(Rendered(table.model_name, text.encode(), tree, where, ((0, 0, line),)))
 
     @cached_property
     def keys(self) -> Keys:
@@ -189,6 +201,7 @@ class Judge:
     def findings(self) -> list[Finding]:
         found = [
             *self._repeated(),
+            *self.excused(self._named_again()),
             *self.excused(self._stacked()),
             *self._by_hand(),
             *self._long_expressions(),
@@ -200,8 +213,11 @@ class Judge:
         sources = self.sources
         written = {name for name, kind in self.reader.kinds.items() if kind in ("query", "table")}
         wrote = [*sources.by_hand, *sources.macros, *sources.contracts.values()]
+        # Twice in covenant's own macros and nowhere else is nothing that a project can mend.
+        ours = {model.name for model in sources.generated if model.name.startswith("macro ")}
         for group in repeated(wrote, sources.generated, written, Origins(self._readings())):
-            if stands := self._stands(group):
+            stands = self._stands(group)
+            if set(stands.values()) - ours:
                 yield Finding(group.kind, next(iter(stands.values())), _told(group, stands))
 
     def _readings(self) -> dict[str, list[Model]]:
@@ -209,6 +225,25 @@ class Judge:
         for model in [*self.sources.by_hand, *self.sources.generated]:
             found[model.name.lower()].append(model)
         return found
+
+    def _named_again(self) -> Iterator[Finding]:
+        """What a rule of covenant.yaml says, written out where it could be called."""
+        sources = self.sources
+        wrote = [*sources.by_hand, *sources.macros, *sources.contracts.values()]
+        for name, rule in self.project.rules.named.items():
+            if rule.macro not in self.reader.bodies:
+                continue
+            given = self.reader.bodies[rule.macro].arguments
+            if not (read := self.reader.reading(rule.macro, True, len(rule.arguments))):
+                continue
+            for model, part in _saying(read, given, wrote):
+                text = model.read.text(*span(part))
+                said = (
+                    f"{_where(model, part)}: `{written(text)}` is the rule {name} of "
+                    f"covenant.yaml. Call it: {name}(...) in a contract, "
+                    f"{{{{ {rule.macro}(...) }}}} in a model by hand"
+                )
+                yield Finding("repeated_rule", model.name, said, rule_shape(text))
 
     def _stands(self, group: Group) -> dict[Place, str]:
         """Where a group stands, but for the models excused; nothing when that is one place."""
@@ -304,6 +339,19 @@ class Judge:
             for path in self.project.models_dir.rglob("*.sql")
             if medallion.layer_of(path) in first
         }
+
+
+def _saying(
+    read: Rendered, given: Iterable[str], wrote: list[Model]
+) -> Iterator[tuple[Model, Node]]:
+    """Where models say what a macro does, whatever stands for its arguments there. One that calls
+    it says nothing again, and one that only calls another says nothing of its own."""
+    (said, *_) = read.tree["select_list"]
+    if function(said).startswith(MACRO):
+        return
+    for model in wrote:
+        if model.name != read.name:
+            yield from ((model, p) for p in model.parts if rules.match(said, p, given) is not None)
 
 
 def _is_query(group: Group) -> bool:

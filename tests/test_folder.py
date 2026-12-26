@@ -1,5 +1,7 @@
 """The lake off this machine, where that is a folder (lake/folder.py)."""
 
+import os
+import shutil
 from pathlib import Path
 
 import pytest
@@ -53,8 +55,6 @@ def test_a_folder_that_changed_meanwhile_takes_no_push(tmp_path, disk) -> None:
 
 
 def test_the_build_in_use_is_named_last(tmp_path, disk, monkeypatch) -> None:
-    import os
-
     disk.create_private("shop")
     _write(tmp_path / "file", "x")
     moved, replace = [], os.replace
@@ -72,3 +72,32 @@ def test_who_started_a_run_of_github_actions_is_named(monkeypatch) -> None:
     assert who() == "octocat"
     monkeypatch.setenv("COVENANT_WHO", "an owner")
     assert who() == "an owner"
+
+
+@pytest.mark.parametrize("stops_at", ["the copy", "a move"])
+def test_a_commit_that_is_stopped_is_whole_or_absent(tmp_path, disk, monkeypatch, stops_at) -> None:
+    """Else a new export stands beside the LATEST of the build before."""
+    disk.create_private("shop")
+    names = ["builds/LATEST", "builds/b/manifest.json", "marts/orders.parquet"]
+    for text in ("old", "new"):
+        _write(tmp_path / text, text)
+    disk.commit("shop", dict.fromkeys(names, tmp_path / "old"), "one", disk.state("shop")[1])
+    module, name = (os, "replace") if stops_at == "a move" else (shutil, "copyfile")
+    real, done = getattr(module, name), []
+
+    def stops(*given):
+        if done:
+            raise KeyboardInterrupt
+        done.append(real(*given))
+
+    after = disk.state("shop")[1]
+    monkeypatch.setattr(module, name, stops)
+    with pytest.raises(KeyboardInterrupt):
+        disk.commit("shop", dict.fromkeys(names, tmp_path / "new"), "two", after)
+    monkeypatch.setattr(module, name, real)
+    _, state = disk.state("shop")
+    assert disk.files("shop", state) == {*names}
+    held = {(disk.home("shop") / n).read_text() for n in names}
+    assert held == ({"new"} if stops_at == "a move" else {"old"})
+    disk.commit("shop", dict.fromkeys(names, tmp_path / "new"), "three", state)
+    assert not [p for p in disk.home("shop").iterdir() if p.name.startswith(".")]

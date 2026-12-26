@@ -40,9 +40,12 @@ from covenant.build.manifest import BUILD_ID_ENV, node_name
 from covenant.contracts import Allowance
 from covenant.files import append_record, read_records, run_url, who
 from covenant.lake.store import atomic_write
+from covenant.sqltext import without_values
 
 LATEST = "LATEST"
 SERVING_LOG = "serving_log.jsonl"
+# In builds/ of a lake without a build, until a pull that is to bring the one in use is done.
+PULLING = ".pull-unfinished"
 # One line for each run of dbt, whether its build passed or not.
 RUNS = "runs.jsonl"
 OWNERS_CHOICE = ("rollback", "accept_shrink")
@@ -145,15 +148,21 @@ def _name(uid: str, node: Mapping[str, Any]) -> str:
 
 
 def _sort_result(
-    verdict: Verdict, result: Mapping[str, Any], node: Mapping[str, Any], failed: Collection[str]
+    verdict: Verdict,
+    result: Mapping[str, Any],
+    node: Mapping[str, Any],
+    failed: Collection[str],
+    hidden: bool,
 ) -> None:
-    """`failed` are the models that did not build, so a test of one had nothing to judge."""
+    """`failed` are the models that did not build, so a test of one had nothing to judge. dbt's
+    message may repeat a value, which `hidden` leaves out."""
     uid = str(result.get("unique_id", ""))
     kind, status = _kind(uid, node), str(result.get("status", ""))
+    message = str(result.get("message") or "")
     item = {
         "node": _name(uid, node),
         "status": status,
-        "message": str(result.get("message") or "")[:500],
+        "message": (without_values(message) if hidden else message)[:500],
     }
     untested = kind in TEST_TYPES and status == "error" and _reads(node) & {*failed}
     if status == "skipped" or untested:
@@ -401,6 +410,7 @@ def judge(
     reports: Collection[str] = (),
     asked: Collection[str] = (),
     unit_tests: bool = True,
+    hidden: bool = False,
 ) -> Verdict:
     """Sort one dbt build (run_results.json and manifest.json in `target`).
 
@@ -411,7 +421,7 @@ def judge(
     runs that belong to the same build and came first, as where the models ran apart from the tests.
     `report_only` is the tag of nodes that decide nothing, and `reports` names the models of the
     contracts that say so of themselves. `asked` names the tests whose outcome is wanted. Without
-    `unit_tests` dbt's own decide nothing either.
+    `unit_tests` dbt's own decide nothing either. `hidden` says that no value of a row may be told.
     """
     verdict = Verdict()
     runs = [
@@ -447,7 +457,8 @@ def judge(
         and row.get("status") != "success"
     ]
     for row in rows:
-        _sort_result(verdict, row, nodes.get(str(row.get("unique_id", ""))) or {}, failed)
+        node = nodes.get(str(row.get("unique_id", ""))) or {}
+        _sort_result(verdict, row, node, failed, hidden)
 
     seen = {str(row.get("unique_id", "")) for row in rows} | idle | _written_in(nodes, contracted)
     _unreached(verdict, nodes, seen, left_out, contracted)
@@ -498,17 +509,54 @@ def serving_log(builds: Path) -> list[dict[str, Any]]:
     return read_records(builds / SERVING_LOG)
 
 
-def lost(builds: Path) -> str | None:
-    """What to do when LATEST itself is gone and the build it named is still here. A log pulled to
-    another machine names builds this one never had, and there nothing is lost."""
-    log = serving_log(builds) if latest_id(builds) is None else []
-    last: str | None = log[-1]["to"] if log else None
-    if not last or not (builds / last / "manifest.json").is_file():
+def in_use(log: Iterable[Mapping[str, Any]]) -> str | None:
+    """The build that a serving log says LATEST names: that of its last move. A build that is held
+    or drafted while LATEST is gone is logged beside no build, and does not hide the one before."""
+    moved = [entry["to"] for entry in log if entry["action"] in MOVES]
+    return moved[-1] if moved else None
+
+
+def lost(builds: Path, *, alone: bool = False) -> str | None:
+    """What to do when LATEST is gone, though the log says that a build was in use: a new one would
+    be compared with nothing, and served. With `alone` that is told only where that build is here:
+    a draft is served by nobody unasked, and a project may keep the log elsewhere and no build."""
+    if latest_id(builds) is not None:
         return None
+    last = in_use(serving_log(builds))
+    if last is None:
+        if not (builds / PULLING).exists():
+            return None
+        return (
+            "the pull that was to bring the build in use did not finish, so a new build would be "
+            f"compared with nothing. Pull again, or delete {builds / PULLING} to do without"
+        )
     said = f"{builds / LATEST} is missing, and the serving log says it named {last}"
-    if not (builds / last / "warehouse.duckdb").is_file():
-        return f"{said}, whose warehouse is gone. Move {builds / last} elsewhere and build again"
-    return f"{said}. Put it back first: covenant rollback {last} --reason 'LATEST was lost'"
+    back = f"covenant rollback {last} --reason 'LATEST was lost'"
+    tables = ("warehouse.duckdb", "served.duckdb")
+    if (builds / last / "manifest.json").is_file() and any(
+        (builds / last / file).is_file() for file in tables
+    ):
+        return f"{said}. Put it back first: {back}"
+    if alone:
+        return None
+    return (
+        f"{said}, whose tables are not here, so a new build would be compared with nothing. Where "
+        f"a dataset keeps them: covenant pull, or covenant pull --build {last} and then {back}. "
+        "Where no copy is left: covenant build --draft WHY, and then covenant serve BUILD "
+        "--reason WHY once you have looked at it"
+    )
+
+
+def compared(moves: Iterable[Mapping[str, Any]], base: str) -> set[str]:
+    """`base`, and the builds that these moves of LATEST served once the guard had compared them
+    with it, by themselves or by way of another, or that the owner served by name."""
+    found = {base}
+    for entry in moves:
+        if entry["action"] not in MOVES:
+            continue
+        if entry["from"] in found or entry["action"] in ("rollback", "serve_draft"):
+            found.add(entry["to"])
+    return found
 
 
 def _entry(builds: Path, build_id: str, action: str, reason: str, to: str | None) -> dict[str, Any]:

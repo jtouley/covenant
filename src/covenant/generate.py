@@ -17,20 +17,28 @@ latest-row base models and coffee-data-tracker's models over typed Parquet.
 """
 
 import re
-from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 import yaml
 
-from covenant import facts, incremental, incremental_files, quality, roads, words
+from covenant import (
+    facts,
+    incremental,
+    incremental_files,
+    keep,
+    quality,
+    readable,
+    roads,
+    rules,
+    stacked,
+    words,
+)
 from covenant.contracts import (
     Column,
     ContractError,
     Table,
     Tables,
-    model_named,
-    one_row_per_key,
     pooled,
 )
 from covenant.files import mirror
@@ -38,8 +46,10 @@ from covenant.guard import ContractSqlRefused, guard
 from covenant.history import NEW_LOADS, every_load, history_of
 from covenant.history_steps import history_sql
 from covenant.incremental import Incremental, incremental_of
+from covenant.joins import Joins, Resolver
 from covenant.layers import Medallion
 from covenant.project import Project
+from covenant.readable import Beside, Query, may_stop, selected
 from covenant.settings import asked_of_dbt
 from covenant.sqllayout import laid_out
 from covenant.sqltext import latest_row, literal, plain, quote
@@ -193,175 +203,24 @@ def raw_sources_yaml(tables: list[Table], every: set[str], steps: list[Increment
 # ---------------------------------------------------------------- model tables
 
 
-class Resolver:
-    """Find the join for a `from: model.column` reference."""
-
-    def __init__(self, tables: Tables) -> None:
-        self.tables = tables
-
-    def model(self, name: str) -> Table:
-        """The table of a dbt model, named by the model or by its contract."""
-        return model_named(self.tables, name)
-
-    def join_columns(
-        self, source: Table, target: Table, via: str | None = None
-    ) -> list[tuple[str, str]]:
-        """(source column, target key column) pairs for a many-to-one join.
-
-        A one-column target key is reached by a source column that names it as its foreign key,
-        or names the same parent key the target's key names (two children of one parent, joined
-        one to one). Where several do, `via` says which. A key of several columns is reached when
-        the source has every key column by name with the same type, as daily events join daily
-        bars on (symbol, day).
-        """
-        if not target.key:
-            raise ContractError(f"{target.id} has no key to be joined to")
-        one_row_per_key(target)
-        if len(target.key) == 1:
-            return [(_foreign_key(source, target, via), target.key[0].name)]
-        if via is not None:
-            raise ContractError(f"{target.id} is joined by its whole key, so via says nothing")
-        columns = {c.name: c for c in source.columns}
-        for key in target.key:
-            own = columns.get(key.name)
-            if own is None or own.kind != key.kind:
-                raise ContractError(f"{source.id} lacks key column {key.name} of {target.id}")
-        return [(key.name, key.name) for key in target.key]
-
-
-def _foreign_key(source: Table, target: Table, via: str | None) -> str:
-    """The source's column that reaches the target's key of one column."""
-    key = target.key[0]
-    # The column itself may be the parent the target's key names.
-    wanted = {f"{target.id}.{key.name}", *key.parents}
-    reaching = [c.name for c in source.columns if wanted & {f"{source.id}.{c.name}", *c.parents}]
-    if not reaching:
-        raise ContractError(f"{source.id} declares no foreign key that reaches {target.id}")
-    if via is not None and via not in reaching:
-        raise ContractError(f"via {via} is no foreign key of {source.id} to {target.id}")
-    if via is None and len(reaching) > 1:
-        raise ContractError(
-            f"{', '.join(reaching)} of {source.id} all reach {target.id}: say which with a "
-            "custom property via"
-        )
-    return via or reaching[0]
-
-
-def _asof_pairs(table: Table, source: Table, target: Table) -> list[tuple[str, str]]:
-    """Equal-column pairs, plus (date, key) last, for the declared ASOF join."""
-    asof = table.custom("asofJoin")
-    date = asof.get("after") or asof["on_or_after"]
-    pairs = [*((c, c) for c in asof["equal"]), (date, asof["key"])]
-    for own, to in pairs:
-        if source.column(own).kind != target.column(to).kind:
-            raise ContractError(
-                f"asofJoin compares {source.id}.{own}, a {source.column(own).kind}, with "
-                f"{target.id}.{to}, a {target.column(to).kind}; give both one type"
-            )
-    key, used = {c.name for c in target.key}, {to for _, to in pairs}
-    if not key or not key <= used:
-        missing = ", ".join(sorted(key - used)) or "it declares none"
-        raise ContractError(
-            f"asofJoin takes one row of {target.id} by its whole primary key, in equal and key "
-            f"(missing: {missing})"
-        )
-    one_row_per_key(target)
-    return pairs
-
-
-def _asof_kind(asof: dict[str, Any]) -> tuple[str, str]:
-    """The join, and how the source's date compares with the target's key.
-
-    after: the first later row, or nulls. on_or_after: the first row that day or later; a source
-    row with none is left out until there is one, since it counts on that day.
-    """
-    return ("asof left join", " < ") if "after" in asof else ("asof join", " <= ")
-
-
-@dataclass
-class _Join:
-    """One model a table takes columns from: how it is reached, and what is read of it."""
-
-    alias: str
-    model: str
-    kind: str
-    pairs: list[tuple[str, str]]
-    empty: frozenset[str]  # the parts of the model's key that may be empty, which is a value too
-    last: str | None = None  # how the last pair of an ASOF join compares, its date
-    columns: list[str] = field(default_factory=list)
-
-    def hidden(self, column: str) -> str:
-        """The column's name inside the join, where it can clash with nothing."""
-        return f"__{self.alias}_{column}"
-
-    def take(self, column: str) -> str:
-        if column not in self.columns:
-            self.columns.append(column)
-        return f"{self.alias}.{quote(self.hidden(column))}"
-
-    def sql(self) -> str:
-        keys = [
-            f"{quote(right)} AS {quote(f'__key{i}')}" for i, (_, right) in enumerate(self.pairs, 1)
-        ]
-        read = ", ".join(keys + [f"{quote(c)} AS {quote(self.hidden(c))}" for c in self.columns])
-        compared = [
-            " is not distinct from " if right in self.empty else " = " for _, right in self.pairs
-        ]
-        compared[-1] = self.last or compared[-1]
-        conditions = [
-            f"src.{quote(left)}{sign}{self.alias}.{quote(f'__key{i}')}"
-            for i, ((left, _), sign) in enumerate(zip(self.pairs, compared, strict=True), 1)
-        ]
-        return (
-            f"{self.kind} (select {read} from {{{{ ref('{self.model}') }}}}) "
-            f"AS {self.alias} on {' and '.join(conditions)}"
-        )
-
-
-class _Joins:
-    """The joins one table's `from` columns ask for, in the order they are first needed."""
-
-    def __init__(self, table: Table, source: Table, resolver: Resolver) -> None:
-        self.table, self.source, self.resolver = table, source, resolver
-        self.asof = table.custom("asofJoin") or {}
-        self.made: dict[tuple[str, str | None], _Join] = {}
-
-    def take(self, reference: str, via: str | None) -> str:
-        model, column = reference.split(".", 1)
-        target = self.resolver.model(model)
-        target.column(column)
-        if (model, via) not in self.made:
-            self.made[model, via] = self._join(model, target, via)
-        return self.made[model, via].take(column)
-
-    def _join(self, model: str, target: Table, via: str | None) -> _Join:
-        alias = f"j{len(self.made) + 1}"
-        empty = frozenset(c.name for c in target.key if c.may_be_empty)
-        if model != self.asof.get("model"):
-            pairs = self.resolver.join_columns(self.source, target, via)
-            return _Join(alias, target.model_name, "left join", pairs, empty)
-        kind, sign = _asof_kind(self.asof)
-        pairs = _asof_pairs(self.table, self.source, target)
-        return _Join(alias, target.model_name, kind, pairs, empty, sign)
-
-    def sql(self) -> list[str]:
-        if self.asof and self.asof["model"] not in {model for model, _ in self.made}:
-            raise ContractError(f"{self.table.id}: no column is taken from the asofJoin's model")
-        return [join.sql() for join in self.made.values()]
-
-
-def _value(column: Column, source: Table, joins: _Joins) -> str:
+def _value(column: Column, source: Table, joins: Joins, beside: Beside) -> str:
     if taken := column.custom("from"):
         return joins.take(str(taken), column.custom("via"))
     if given := column.custom("matching"):
-        return words.matches(given, source, joins.resolver.model, 0)
+        if column.name in beside.read:
+            return joins.matches(given)
+        return words.matches(given, joins.row, joins.resolver.model, 0)
     expression = words.value(column, source) or column.custom("expression")
+    if expression and may_stop(column) and column.name in beside.read:
+        return beside.take(column, expression)
     if expression:
         derived = joins.table.custom("derivedOutput")
         if derived and column.name not in joins.table.custom("grain") and (of := pooled(column)):
             least = int(derived["minimumRows"])
             return f"CASE WHEN count({of}) >= {least} THEN {expression} END"
-        return expression if column.custom("expression") is None else f"({expression})"
+        if column.custom("expression") is None:
+            return expression
+        return f"({joins.table.project.rules.asked_of_dbt(expression)})"
     return f"src.{quote(source.column(column.source_field).name)}"
 
 
@@ -372,56 +231,58 @@ def model_sql(table: Table, resolver: Resolver) -> str:
         return "\n".join([HEADER.format(path=table.relative_path), *lines, ""])
     if table.stacked is not None:
         return "\n".join([HEADER.format(path=table.relative_path), *_stacked(table, resolver), ""])
+    query = _query(table, resolver)
+    return "\n".join([HEADER.format(path=table.relative_path), query.sql(query.selects), ""])
+
+
+def _check_readable(table: Table, resolver: Resolver) -> None:
+    """Refuse a model that DuckDB would refuse in a build. In one of several sources, or a history,
+    no column reads another."""
+    if table.stacked is None and not table.custom("history"):
+        query = _query(table, resolver)
+        unkept = _query(table, resolver, kept=False) if table.custom("keep") else query
+        readable.check(table, resolver.tables, query, unkept)
+
+
+def _query(table: Table, resolver: Resolver, kept: bool = True) -> Query:
+    one = incremental_of(table, resolver.tables)
     source = resolver.model(str(table.source))
-    joins = _Joins(table, source, resolver)
     spread, spread_columns = words.elements(table, source)
+    row = words.Row(source, table, spread_columns)
+    joins, beside = Joins(row, table, resolver), Beside(readable.read_again(table, source))
     selects = {}
     for column in table.columns:
         if column.name == table.fingerprint:
             selects[column.name] = f"given.{quote(column.name)}"
             continue
-        made = spread_columns.get(column.name) or _value(column, source, joins)
+        made = spread_columns.get(column.name) or _value(column, source, joins, beside)
         selects[column.name] = words.with_default(column, made, source, joins.take)
     lines = [
-        HEADER.format(path=table.relative_path),
-        "select",
-        _selected(selects),
         f"from {{{{ ref('{source.model_name}') }}}} AS src",
-        *joins.sql(),
-        *spread,
+        *beside.sql(),
+        *joins.sql(spread),
     ]
     if one is not None:
         same = " and ".join(f"src.{quote(theirs)} = given.{quote(own)}" for theirs, own in one.key)
         lines.append(
             f"inner join {{{{ ref('{one.name}{incremental.PENDING}') }}}} as given on {same}"
         )
-    if conditions := _conditions(table, source, resolver):
+    asked = keep.conditions(table, source, selects if kept else None)
+    filtered = table.project.rules.asked_of_dbt(str(table.custom("filter") or ""))
+    matching = table.custom("matching")
+    if conditions := words.conditions(filtered, matching, row, resolver.model, more=asked["where"]):
         lines.append(f"where {' and '.join(conditions)}")
-    return "\n".join([*lines, *_rows(table, source, selects), ""])
-
-
-def _selected(columns: dict[str, str]) -> str:
-    """Each column under its name, unless it has that name where it stands."""
-    return ",\n".join(
-        f"  {made}" if made == f"given.{quote(name)}" else f"  {made} AS {quote(name)}"
-        for name, made in columns.items()
-    )
+    return Query(selects, [*lines, *_rows(table, source, selects, asked)])
 
 
 def _stacked(table: Table, resolver: Resolver) -> list[str]:
     """The rows of several models, one below the other."""
     parts = [
-        f"select\n{_selected(columns)}\nfrom {{{{ ref('{source.model_name}') }}}} AS src"
-        for source, columns in words.stacked(table, resolver.model)
+        f"select\n{selected(part.columns)}\nfrom {{{{ ref('{part.source.model_name}') }}}} AS src"
+        + (f"\nwhere {' and '.join(part.conditions)}" if part.conditions else "")
+        for part in stacked.parts(table, resolver.model)
     ]
     return ["\nunion all by name\n".join(parts)]
-
-
-def _conditions(table: Table, source: Table, resolver: Resolver) -> list[str]:
-    kept, matching = table.custom("filter"), words.kept(table, source, resolver.model)
-    if not kept:
-        return matching
-    return [f"({kept})", *matching] if matching else [str(kept)]
 
 
 def _grouped_by(column: Column, source: Table, made: str) -> str:
@@ -432,16 +293,22 @@ def _grouped_by(column: Column, source: Table, made: str) -> str:
     return made
 
 
-def _rows(table: Table, source: Table, selects: dict[str, str]) -> list[str]:
-    """What decides how many rows there are: a grain, or the latest row per key."""
+def _rows(
+    table: Table, source: Table, selects: dict[str, str], kept: dict[str, list[str]]
+) -> list[str]:
+    """What decides how many rows there are: a grain, or the latest row per key, and what `keep`
+    asks of the rows as they are worked out."""
     lines = []
     if grain := table.custom("grain"):
         own = [c for c in table.columns if c.name in grain]
         by = [_grouped_by(column, source, selects[column.name]) for column in own]
         lines += ["group by", ",\n".join(f"  {one}" for one in by)]
+    having = kept["having"]
     if derived := table.custom("derivedOutput"):
         # A group of fewer rows is left out; _value does the same for a figure of fewer values.
-        lines.append(f"having count(*) >= {int(derived['minimumRows'])}")
+        having = [f"count(*) >= {int(derived['minimumRows'])}", *having]
+    lines += [f"having {' and '.join(having)}"] if having else []
+    lines += [f"qualify {' and '.join(kept['qualify'])}"] if kept["qualify"] else []
     if latest := table.custom("latest"):
         if empty := [name for name in latest["key"] if not source.column(name).never_empty]:
             raise ContractError(
@@ -662,6 +529,7 @@ def _table_files(table: Table, tables: Tables, resolver: Resolver) -> dict[str, 
     if table.is_raw:
         files[f"{base}.sql"] = raw_sql(table)
     elif not table.hand_written:
+        _check_readable(table, resolver)
         settings = table.project.config.settings
         files[f"{base}.sql"] = asked_of_dbt(model_sql(table, resolver), settings)
     if one := incremental_of(table, tables):
@@ -678,6 +546,7 @@ def generate(project: Project, tables: Tables) -> dict[str, str]:
     layered = project.config.layering == "enforce"
     if layered and (problems := Medallion(project, tables).problems()):
         raise ContractError("\n".join(problems))
+    rules.check(project.rules)
     resolver = Resolver(tables)
     files: dict[str, str] = {}
     faults: list[ValueError] = []
@@ -689,6 +558,7 @@ def generate(project: Project, tables: Tables) -> dict[str, str]:
             faults.append(kind(f"{table.relative_path}, {table.id}: {exc}"))
     if faults:
         raise type(faults[0])("\n".join(map(str, faults)))
+    rules.check_called(project.rules, tables)
     steps = incremental.every(tables)
     if read := [t for t in tables.values() if t.reads_text]:
         listed = raw_sources_yaml(

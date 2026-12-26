@@ -206,7 +206,8 @@ def _check_one_row_each(table: Table) -> None:
 
     asked = [(c.name, c.custom("expression")) for c in table.columns]
     for name, text in [*asked, ("filter", table.custom("filter"))]:
-        if text and (over := several_rows(str(text))):
+        # With the text of each rule of covenant.yaml, which may be a figure of a group.
+        if text and (over := several_rows(table.project.rules.expanded(str(text)))):
             raise ContractError(
                 f"incremental: {name} has {over}, which looks at several rows, and a build that "
                 "keeps rows reads only those of the keys it works out again. Work it out in the "

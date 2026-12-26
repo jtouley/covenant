@@ -173,6 +173,22 @@ def test_a_mapped_value_that_becomes_empty_is_said(cups) -> None:
     assert found == [(1, 1), (2, None), (3, None), (4, None)]
 
 
+def test_a_value_that_is_listed_may_become_empty_and_another_stops_the_build(cups) -> None:
+    pairs = {"good": 1, "bad": None, "best": 2}
+    rank = {"sourceField": "grade", "mapped": {"map": pairs}}
+    fields = {"cup": "INTEGER!", "rank": ("INTEGER", rank)}
+    assert made(cups, fields) == [(1, 1), (2, None), (3, None), (4, 2)]
+    assert "then null" in built(cups, "int_made")
+    del pairs["best"]
+    with pytest.raises(Exception, match="rank: a value of grade is not in mapped"):
+        made(cups, fields)
+    pairs["best"] = 2
+    refused(cups, "rank: mapped makes a value null, and the column is required", {
+        "cup": "INTEGER!", "rank": ("INTEGER*", rank)})  # fmt: skip
+    kept = ("INTEGER*", rank | {"default": 0})
+    assert made(cups, {"cup": "INTEGER!", "rank": kept}) == [(1, 1), (2, 0), (3, 0), (4, 2)]
+
+
 @pytest.mark.parametrize(
     ("column", "said"),
     [

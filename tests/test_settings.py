@@ -2,8 +2,8 @@
 
 import pytest
 from builds import ask, land
-from conftest import Shop, custom
-from incremental_shop import ANY, HISTORY, KEY, MARK, contract
+from conftest import Shop
+from incremental_shop import ANY, HISTORY, beside_a_plain_one, contract
 from models import ROWS, built, run, table
 
 from covenant import roads
@@ -129,17 +129,7 @@ def test_an_expression_with_a_setting_is_still_only_a_default(kept) -> None:
 
 
 def test_another_value_works_out_again_the_models_that_name_it_and_no_other(shop, capfd) -> None:
-    fields = [KEY, "amount DECIMAL(18, 2)", MARK]
-    newest = {"key": ["order_id"], "order": ["updated_at desc"]}
-    given = [("source", "stg_orders"), ("latest", newest),
-             ("incremental", {"fingerprint": "input_hash"})]  # fmt: skip
-    for name, more in {"int_plain": [], "int_dear": ["is_dear BOOLEAN"]}.items():
-        text = contract(name, [*fields[:2], *more, MARK], *given)
-        shop.write(f"contracts/models/{name}.odcs.yaml", text)
-    shop.edit(
-        "contracts/models/int_dear.odcs.yaml",
-        lambda d: custom(d["schema"][0]["properties"][2], "expression", "amount >= $dear_from"),
-    )
+    beside_a_plain_one(shop, "int_dear", "is_dear BOOLEAN", "amount >= $dear_from")
     shop.edit("covenant.yaml", lambda d: d.update(settings=KINDS))
 
     def built_with(**limits) -> dict[str, str | None]:

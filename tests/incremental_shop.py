@@ -96,6 +96,20 @@ def keep_latest(d) -> None:
     )  # fmt: skip
 
 
+def beside_a_plain_one(shop: Shop, name: str, field: str, expression: str) -> None:
+    """Two tables that keep their rows: int_plain, and this one with a column that is worked out."""
+    newest = {"key": ["order_id"], "order": ["updated_at desc"]}
+    given = [("source", "stg_orders"), ("latest", newest),
+             ("incremental", {"fingerprint": "input_hash"})]  # fmt: skip
+    for made, more in {"int_plain": [], name: [field]}.items():
+        text = contract(made, [KEY, "status VARCHAR", *more, MARK], *given)
+        shop.write(f"contracts/models/{made}.odcs.yaml", text)
+    shop.edit(
+        f"contracts/models/{name}.odcs.yaml",
+        lambda d: custom(d["schema"][0]["properties"][2], "expression", expression),
+    )
+
+
 def furnish(shop: Shop) -> Shop:
     """Give a scaffolded shop its answers and its incremental tables."""
     catalog = yaml.safe_load((shop.root / "catalog/shop-orders.yaml").read_text())

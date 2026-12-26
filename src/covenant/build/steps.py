@@ -10,12 +10,17 @@ of those steps and run last. How they ended is written down and never decides an
 
 `build.unit_tests: false` leaves dbt's unit tests out of every step.
 
+The first step reads the whole project anew. Each later one starts from what that one read: dbt
+hashes every file again, and reads again what changed since. So one run never takes over what an
+earlier one read.
+
 From coffee-data-tracker's cli.dbt_build.
 """
 
 import contextlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -25,6 +30,7 @@ from typing import IO, Any
 
 import duckdb
 
+from covenant.build.manifest import DBT_PARSED
 from covenant.project import Project
 
 # dbt's target folders inside a build's own: that of its tests, or of all it ran; that of its
@@ -76,15 +82,25 @@ def targets(project: Project, directory: Path) -> list[Path]:
 
 
 @contextlib.contextmanager
-def _said(project: Project, directory: Path, target: str) -> Iterator[IO[str] | None]:
-    """Where dbt's own words go: to the screen, or for a private build to a file beside it."""
-    if not project.config.build.private:
+def _said(hidden: bool, directory: Path, target: str) -> Iterator[IO[str] | None]:
+    """Where dbt's own words go: to the screen, or to a file where no value may be shown."""
+    if not hidden:
         yield None
         return
     path = directory / "logs" / f"{target}.txt"
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("w", encoding="utf-8") as file:
         yield file
+
+
+def _reading(first: Path, own: Path) -> list[str]:
+    """How a step reads the project: anew, or from its own copy of what the first one left."""
+    if own == first or not first.is_file():
+        return ["--no-partial-parse"]
+    own.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(first, own)
+    # The file is named, as a variable of the environment could name another.
+    return ["--partial-parse", "--partial-parse-file-path", str(own)]
 
 
 def run(
@@ -96,17 +112,19 @@ def run(
     given: Sequence[str] = (),
     leave_out: Sequence[str] = (),
     select: Sequence[str] = (),
+    hidden: bool,
 ) -> int:
     """Run the steps of one build in `directory`: 0, or the status of the first that failed.
     `given` is what dbt is told beside its project. `select` names the nodes of a run that is only
-    a part (part.py), which holds no lock."""
+    a part (part.py), which holds no lock. `hidden` keeps dbt's words off the screen."""
     limit = project.config.build.time_limit_s
     until = None if limit is None else time.monotonic() + limit
+    first = targets(project, directory)[0] / DBT_PARSED
 
     def dbt(target: str, *command: str) -> int:
         folders = ("--target-path", str(directory / target), "--log-path", str(directory / "logs"))
         left = None if until is None else max(until - time.monotonic(), 0.001)
-        with _said(project, directory, target) as to:
+        with _said(hidden, directory, target) as to:
             # dbt runs in its own process, so DuckDB has closed and checkpointed the warehouse
             # before it is hashed. It holds the lock too: where this process is stopped dbt goes
             # on, and until it ends another build is refused.
@@ -114,7 +132,8 @@ def run(
                 [
                     *dbt_command(project, "--quiet", *command),
                     *folders,
-                    *("--no-partial-parse", "--no-use-colors", *given),
+                    *_reading(first, directory / target / DBT_PARSED),
+                    *("--no-use-colors", *given),
                     *_without_unit_tests(project),
                 ],
                 env=dict(env),
