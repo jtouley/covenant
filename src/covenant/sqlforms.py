@@ -8,7 +8,7 @@ nowhere else, by a change that brings the measurement (docs/sql.md says how).
 
 from collections import Counter
 from collections.abc import Callable, Iterator, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import partial
 
 from covenant.sqlread import REF
@@ -196,33 +196,88 @@ def _modifiers(query: Node, kind: str) -> list[Node]:
 # ------------------------------------------------------------------ one row per key
 
 
-def _adds_no_row(join: Node, known: Keys) -> bool:
-    """A join on a whole key of its right side finds one row there at most."""
-    right, on = join["right"], join.get("condition") or {}
-    if join["join_type"] not in ("INNER", "LEFT") or right.get("type") != "BASE_TABLE":
-        return False
-    names = {str(right.get(name, "")).lower() for name in ("alias", "table_name")} - {""}
-    found = set()
+Path = tuple[str, ...]  # a column as it is written: its relation, if that is named, and its name
+
+
+def _names(relation: Node) -> frozenset[str]:
+    """What a query may call a relation."""
+    held = [str(relation.get(name) or "").lower() for name in ("alias", "table_name")]
+    return frozenset(name.removeprefix(REF) for name in held if name)
+
+
+def _path(node: Node) -> Path:
+    return tuple(map(str.lower, node.get("column_names") or []))
+
+
+def _equated(join: Node) -> dict[Path, Path]:
+    """Each column of the right side that has to equal one of the left, both under a relation's
+    name."""
+    on, right = join.get("condition") or {}, _names(join["right"])
+    found: dict[Path, Path] = {}
     for part in on.get("children", []) if on.get("type") == "CONJUNCTION_AND" else [on]:
         if part.get("type") != "COMPARE_EQUAL":
             continue
-        sides = [part[side].get("column_names", []) for side in ("left", "right")]
-        theirs = [side[-1].lower() for side in sides if len(side) > 1 and side[0].lower() in names]
-        found.update(theirs if len(theirs) == 1 and all(sides) else [])
-    return any(key <= found for key in known.get(right["table_name"].removeprefix(REF).lower(), []))
+        sides = [_path(part["left"]), _path(part["right"])]
+        theirs, ours = sides if sides[0][:1] and sides[0][0] in right else sides[::-1]
+        if len(theirs) == len(ours) == 2 and theirs[0] in right and ours[0] not in right:
+            found[theirs] = ours
+    return found
 
 
-def _source(query: Node, ctes_: Mapping[str, Node], known: Keys) -> Node | None:
-    """The one relation whose rows a query reads, whatever it looks up beside them."""
-    held = query.get("from_table", {})
-    while held.get("type") == "JOIN" and _adds_no_row(held, known):
-        held = held["left"]
+@dataclass(frozen=True)
+class _Rows:
+    """The one relation whose rows a query reads, whatever it looks up beside them. Behind a join a
+    column is that relation's only if it is written so, or equal to one that is."""
+
+    relation: Node | None
+    names: frozenset[str] = frozenset()
+    joined: bool = False
+    same: Mapping[Path, Path] = field(default_factory=dict)
+
+    def own(self, nodes: list[Node]) -> frozenset[str]:
+        if not self.joined:
+            return _plain(nodes)
+        paths = [self.same.get(path, path) for path in map(_path, nodes)]
+        return frozenset(path[1] for path in paths if len(path) == 2 and path[0] in self.names)
+
+    def keeps(self, chosen: list[Node], key: frozenset[str]) -> bool:
+        """Whether a query that selects these gives the key on, under its names."""
+        plain = [part for part in chosen if not part.get("alias")]
+        if not self.joined:
+            return any(part["type"] == "STAR" for part in chosen) or key <= _plain(plain)
+        # Of two columns with one name, the first is the one that is read.
+        first = chosen[0]
+        if first["type"] == "STAR" and not any(first.get(f"{how}_list") for how in _LESS):
+            return str(first.get("relation_name") or "").lower() in {"", *self.names}
+        others = [part for part in chosen if part.get("alias") or not self.own([part])]
+        named = {str(part.get("alias") or "").lower() for part in others} | _plain(others)
+        starred = any(part["type"] == "STAR" for part in others)
+        return key <= self.own(plain) and not starred and not key & named
+
+
+_LESS = ("exclude", "replace", "rename")
+
+
+def _rows(query: Node, ctes_: Mapping[str, Node], known: Keys) -> _Rows:
+    held, joined = query.get("from_table", {}), False
+    same: dict[Path, Path] = {}
+    while held.get("type") == "JOIN":
+        right, pairs = held["right"], _equated(held)
+        given = known.get(str(right.get("table_name", "")).removeprefix(REF).lower(), [])
+        # A join on a whole key of its right side finds one row there at most.
+        if held["join_type"] not in ("INNER", "LEFT") or not any(
+            key <= {name for _, name in pairs} for key in given
+        ):
+            return _Rows(None)
+        # A left join leaves the right side empty where it finds none, so there nothing is equal.
+        same |= pairs if held["join_type"] == "INNER" else {}
+        held, joined = held["left"], True
+    names = _names(held)
     if held.get("type") == "SUBQUERY":
-        found: Node = held["subquery"]["node"]
-        return found
+        return _Rows(held["subquery"]["node"], names, joined, same)
     if held.get("type") == "BASE_TABLE":
-        return ctes_.get(held["table_name"].lower(), held)
-    return None
+        return _Rows(ctes_.get(held["table_name"].lower(), held), names, joined, same)
+    return _Rows(None)
 
 
 def _plain(nodes: list[Node]) -> frozenset[str]:
@@ -238,20 +293,21 @@ def _keys(query: Node | None, ctes_: Mapping[str, Node], known: Keys) -> list[fr
     if grouped := query.get("group_expressions"):
         named = _plain(grouped)
         return [named] if len(named) == len(grouped) else []
-    chosen = query.get("select_list", [])
-    starred = any(part["type"] == "STAR" for part in chosen)
-    given = _plain([part for part in chosen if not part.get("alias")])
-    below = _keys(_source(query, ctes_, known), ctes_, known)
-    return [key for key in below if starred or key <= given]
+    rows = _rows(query, ctes_, known)
+    below = _keys(rows.relation, ctes_, known)
+    return [key for key in below if rows.keeps(query["select_list"], key)]
 
 
 def _leaves_ties(window: Node, query: Node, ctes_: Mapping[str, Node], known: Keys) -> str | None:
     orders = [order["expression"] for order in window.get("orders") or []]
-    decided = _plain([*(window.get("partitions") or []), *orders])
-    keys = _keys(_source(query, ctes_, known), ctes_, known)
-    if any(key <= decided for key in keys):
+    decided = [*(window.get("partitions") or []), *orders]
+    rows = _rows(query, ctes_, known)
+    keys = _keys(rows.relation, ctes_, known)
+    if any(key <= rows.own(decided) for key in keys):
         return None
-    if keys:
+    bare = {path[0] for path in map(_path, decided) if len(path) == 1} if rows.joined else set()
+    # A bare name behind a join may be either side's, so it proves nothing and refutes nothing.
+    if keys and not any(key <= rows.own(decided) | bare for key in keys):
         needs = " or ".join(sorted(", ".join(sorted(key)) for key in keys))
         return f"its order leaves ties: end it with what no two rows share ({needs})"
     if len(orders) > 1:
