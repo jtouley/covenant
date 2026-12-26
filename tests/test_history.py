@@ -178,6 +178,143 @@ def test_a_pull_that_was_killed_is_mended_by_the_next(
     assert covenant(built, "rollback", "previous", "--reason", "x") == 0
 
 
+def broken_line(monkeypatch, there, ending: str):
+    """The store's downloads, which stop at the first file of this ending."""
+    real = there.api.hf_hub_download
+
+    def drops(repo, name, **kw):
+        if name.endswith(ending):
+            raise httpx2.ConnectError("the line dropped")
+        return real(repo, name, **kw)
+
+    monkeypatch.setattr(there.api, "hf_hub_download", drops)
+    return lambda: monkeypatch.setattr(there.api, "hf_hub_download", real)
+
+
+def a_third(shop: Shop) -> bytes:
+    lines = shop.sample.splitlines(keepends=True)
+    return b"".join(lines[: len(lines) // 3])
+
+
+@pytest.mark.parametrize("ending", ["LATEST", "serving_log.jsonl", "/manifest.json", ".parquet"])
+def test_after_a_pull_that_failed_no_build_is_served_uncompared(
+    built, kept_store, tmp_path, monkeypatch, capsys, ending
+) -> None:
+    (first,) = weeks(built, 1)
+    lake = tmp_path / "job"
+    monkeypatch.setenv("COVENANT_LAKE", str(lake))
+    mended = broken_line(monkeypatch, kept_store, ending)
+    assert covenant(built, "pull") == 1
+    # The log comes with the build that it speaks of, or not at all.
+    assert not (lake / "builds/serving_log.jsonl").exists() and served(built) is None
+    land(built, a_third(built))
+    with pytest.raises(BuildFailed, match="did not finish, so a new build .* Pull again"):
+        build(built.project)
+    mended()
+    assert covenant(built, "pull") == 0 and served(built) == first
+    with pytest.raises(BuildHeld, match="lost 11 of 18 rows"):
+        build(built.project)
+
+
+def test_a_push_sends_no_build_that_was_never_compared(
+    built, kept_store, tmp_path, monkeypatch, capsys
+) -> None:
+    """As an older covenant left it, whose pull brought the log before the build."""
+    first, second = weeks(built, 2)
+    there = dict(kept_store.api.repos[KEPT])
+    lake = tmp_path / "job"
+    monkeypatch.setenv("COVENANT_LAKE", str(lake))
+    assert covenant(built, "pull") == 0
+    (lake / "builds/LATEST").unlink()
+    shutil.rmtree(lake / "builds" / second)
+    land(built, a_third(built))
+    # It is refused for as long as nothing is here to compare with, and a draft is served by hand.
+    with pytest.raises(BuildFailed, match=f"covenant pull --build {second} and then covenant roll"):
+        build(built.project)
+    drafted = build(built.project, draft="no copy is left").build_id
+    with pytest.raises(BuildFailed, match=f"it named {second}"):  # nor does the draft hide it
+        build(built.project)
+    release.serve(lake / "builds", drafted, reason="passed its tests; no earlier build is here")
+    capsys.readouterr()
+    assert covenant(built, "push") == 1
+    said = f"{drafted} was served here without being compared with {second}"
+    assert said in capsys.readouterr().err and kept_store.api.repos[KEPT] == there
+    # What the owner serves by name goes.
+    assert covenant(built, "pull", "--build", second) == 0
+    assert covenant(built, "rollback", second, "--reason", "it is right") == 0
+    assert covenant(built, "rollback", drafted, "--reason", "looked at") == 0
+    assert covenant(built, "push") == 0
+
+
+def test_a_lost_latest_comes_back_from_the_dataset(
+    built, kept_store, tmp_path, monkeypatch
+) -> None:
+    (first,) = weeks(built, 1)
+    monkeypatch.setenv("COVENANT_LAKE", str(tmp_path / "job"))
+    assert covenant(built, "pull") == 0
+    builds = tmp_path / "job/builds"
+    (builds / "LATEST").unlink()  # as where the process was killed right before it
+    land(built, a_third(built))
+    with pytest.raises(BuildFailed, match=f"Put it back first: covenant rollback {first}"):
+        build(built.project)
+    assert covenant(built, "pull") == 0 and served(built) == first
+    (builds / "LATEST").unlink()
+    assert covenant(built, "rollback", first, "--reason", "LATEST was lost") == 0
+    with pytest.raises(BuildHeld, match="lost 11 of 18 rows"):
+        build(built.project)
+
+
+def test_a_draft_that_waits_comes_with_the_log_where_nothing_is_served(
+    shop, tmp_path, monkeypatch
+) -> None:
+    there = HuggingFace(Api())
+    monkeypatch.setattr(remote, "open_store", lambda config: there)
+    config = {"store": "huggingface", "datasets": {"shop-lake-served": {"served": True}}}
+    shop.edit("covenant.yaml", lambda d: d.update(remote=config))
+    land(shop, shop.sample)
+    drafted = build(shop.project, draft="to look at").build_id
+    assert covenant(shop, "push") == 0
+    monkeypatch.setenv("COVENANT_LAKE", str(tmp_path / "another"))
+    assert covenant(shop, "pull") == 0
+    assert release.is_draft(tmp_path / "another/builds", drafted)
+
+
+def test_a_build_that_was_logged_and_not_yet_named_is_served_by_the_next(
+    built, kept_store, monkeypatch
+) -> None:
+    (first,) = weeks(built, 1)
+    builds, write = built.project.lake() / "builds", release.atomic_write
+
+    def killed(path, text) -> None:
+        if path.name == "LATEST":
+            raise KeyboardInterrupt
+        write(path, text)
+
+    land(built, HEADER + row("W1", day="2026-03-01"), "2026-03")
+    monkeypatch.setattr(release, "atomic_write", killed)
+    with pytest.raises(KeyboardInterrupt):
+        build(built.project)
+    monkeypatch.setattr(release, "atomic_write", write)
+    assert served(built) == first and covenant(built, "push") == 1
+    second = build(built.project).build_id
+    assert [(e["from"], e["to"]) for e in log(built)[-2:]] == [(first, second)] * 2
+    assert release.in_use(log(built)) == served(built) == second and covenant(built, "push") == 0
+    assert release.earlier(builds) == [first]
+
+
+def test_a_release_that_was_taken_in_by_half_is_taken_in_again(shop, tmp_path, monkeypatch) -> None:
+    given = {"built_at": datetime(2026, 1, 5, tzinfo=UTC), "reason": "ours", "in_use": True}
+    name, tables = "20260105T060000-75ac64", {TABLE: old_release(tmp_path, 60)}
+    for step in ("adopt", "serve"):
+        with monkeypatch.context() as stopped:
+            stopped.setattr(release, step, lambda *a, **kw: 1 / 0)
+            with pytest.raises(ZeroDivisionError):
+                adopt(shop.project, name, tables=tables, **given)
+        assert served(shop) is None
+    adopt(shop.project, name, tables=tables, **given)
+    assert served(shop) == name and [e["action"] for e in log(shop)] == ["adopt", "serve"]
+
+
 def test_a_pull_never_takes_the_folder_of_a_build_that_is_running(
     built, kept_store, tmp_path, monkeypatch, capsys
 ) -> None:
@@ -210,11 +347,13 @@ def test_what_an_older_covenant_pulled_is_pushed_as_this_one_keeps_it(
     held[f"builds/{first}/served.duckdb"] = b"all of its tables"
     monkeypatch.setenv("COVENANT_LAKE", str(tmp_path / "another"))
     assert covenant(built, "pull") == 1
-    said = capsys.readouterr().err
-    assert "Pull it with 0.4.0, and then covenant push that lake" in said and "Delete" not in said
+    assert f"the copy of {first} can't be read" in capsys.readouterr().err
+    # A whole one is read as it is (test_upgrade.py has one that v0.4.0 made).
+    held[f"builds/{first}/served.duckdb"] = (lake / f"builds/{first}/served.duckdb").read_bytes()
+    assert covenant(built, "pull") == 0 and served(built) == first
     monkeypatch.setenv("COVENANT_LAKE", str(lake))
     assert covenant(built, "push") == 0 and held.keys() >= now.keys()
-    monkeypatch.setenv("COVENANT_LAKE", str(tmp_path / "another"))
+    monkeypatch.setenv("COVENANT_LAKE", str(tmp_path / "a third"))
     assert covenant(built, "pull") == 0 and served(built) == first
 
 
@@ -255,23 +394,31 @@ def test_a_build_served_without_its_tests_stays_on_this_machine(built, kept_stor
     assert kept_store.api.repos[KEPT] == before
 
 
+def is_held_when_rows_go(built) -> None:
+    land(built, b"".join(built.sample.splitlines(keepends=True)[:55]))
+    with pytest.raises(BuildHeld, match=f"{TABLE} lost"):
+        build(built.project)
+
+
+def keep_no_copy(shop) -> None:
+    shop.edit(MART, lambda d: custom(d["schema"][0], "keepNoCopy", "a person may ask for it"))
+
+
 def test_a_table_that_is_never_copied_is_still_guarded_by_its_rows(
     built, kept_store, tmp_path, monkeypatch
 ) -> None:
-    built.edit(MART, lambda d: custom(d["schema"][0], "keepNoCopy", "a person may ask for it"))
+    keep_no_copy(built)
     built.sync()
     build(built.project)
     assert covenant(built, "push") == 0
     assert not [n for n in kept_store.api.repos[KEPT] if n.endswith(".parquet")]
     monkeypatch.setenv("COVENANT_LAKE", str(tmp_path / "empty"))
     assert covenant(built, "pull") == 0
-    land(built, b"".join(built.sample.splitlines(keepends=True)[:55]))
-    with pytest.raises(BuildHeld, match=f"{TABLE} lost"):
-        build(built.project)
+    is_held_when_rows_go(built)
 
 
 def test_no_export_takes_a_table_that_is_never_copied(built, kept_store, capsys) -> None:
-    built.edit(MART, lambda d: custom(d["schema"][0], "keepNoCopy", "a person may ask for it"))
+    keep_no_copy(built)
     built.sync()
     build(built.project)
     land(built, HEADER + row("B1", amount="-5.00"), "2026-02")
@@ -287,8 +434,39 @@ def test_no_export_takes_a_table_that_is_never_copied(built, kept_store, capsys)
     assert f"{TABLE} is never copied" in capsys.readouterr().err
 
 
+def test_a_table_that_is_never_copied_from_now_on_is_left_out_of_every_copy(
+    built, kept_store, tmp_path, monkeypatch, capsys
+) -> None:
+    """Its contract says so only after the builds were made, and one of them was pushed."""
+    first, second = weeks(built, 2)
+    there = kept_store.api.repos[KEPT]
+    land(built, HEADER + row("W9", day="2026-03-09"), "2026-09")
+    third = build(built.project).build_id
+    keep_no_copy(built)
+    capsys.readouterr()
+    assert covenant(built, "push") == 0
+    # What was sent before stays until its owner deletes it, and the push says so.
+    copies = [f"builds/{build_id}/served/{TABLE}.parquet" for build_id in sorted((first, second))]
+    assert sorted(n for n in there if n.endswith(".parquet")) == copies
+    said = capsys.readouterr().err
+    assert f"has 2 file(s) from before that hold or may hold {TABLE}, such as {copies[0]}" in said
+    assert "delete them there, and from its history" in said
+    for name in copies:
+        del there[name]
+    assert covenant(built, "push") == 0 and not [n for n in there if n.endswith(".parquet")]
+    assert "from before" not in capsys.readouterr().err
+    # Another machine takes the builds without it, and guards it by its number of rows.
+    monkeypatch.setenv("COVENANT_LAKE", str(tmp_path / "empty"))
+    assert covenant(built, "pull") == 0 and served(built) == third
+    assert kept.not_kept(tmp_path / "empty/builds" / third) == {TABLE}
+    assert covenant(built, "pull", "--build", "previous") == 0
+    is_held_when_rows_go(built)
+    assert covenant(built, "rollback", "previous", "--reason", "a bad week") == 0
+    assert covenant(built, "push") == 0 and not [n for n in there if n.endswith(".parquet")]
+
+
 def test_an_adopted_release_keeps_the_same_tables_here(shop, tmp_path) -> None:
-    shop.edit(MART, lambda d: custom(d["schema"][0], "keepNoCopy", "a person may ask for it"))
+    keep_no_copy(shop)
     old = {TABLE: old_release(tmp_path, 60)}
     at = datetime(2026, 1, 5, tzinfo=UTC)
     adopt(shop.project, "20260105T060000-75ac64", built_at=at, tables=old, reason="x", in_use=True)

@@ -100,21 +100,30 @@ to know:
 
 - A pull takes them only into a lake without a build of its own, and only if every table that the build served is there with
   the digest its manifest gives. A damaged copy is refused: delete that build's folder in the dataset and push again from a
-  machine that has it. A pull that was killed leaves nothing in the way; run it again. While a build runs here, a pull brings none.
+  machine that has it. While a build runs here, a pull brings none.
+- The tables come first, and the serving log and `LATEST` last, once the build is whole here. After a pull that failed, or where
+  the log names a build in use and `LATEST` is gone, `covenant build` refuses: it would compare with nothing. Pull again. Where no
+  copy of that build is left, `covenant build --draft WHY` and `covenant serve BUILD --reason WHY` go on without one.
 - Any machine can go back: `covenant pull --build previous`, then `covenant rollback previous --reason WHY`, then `covenant
   push`. An id works in place of `previous`, which is the build that was in use last before this one, without those that you took
   back, that read a file you set aside since, or that lack a test they need. A pull also passes over one that was never pushed and
   names the one it brought; go back to that by its id. The copy is checked against its manifest first.
 - A served table with `{property: keepNoCopy, value: "a person may ask for their rows to be deleted"}` is never copied, nor
-  [exported](#files-for-your-own-readers). There only its number of rows is compared.
+  [exported](#files-for-your-own-readers). There only its number of rows is compared. If the contract says so only after a build
+  was made, the next push and every pull leave the table out of that build as well, and `not_kept.json` in its folder names it.
+- **What was sent before stays in the dataset**, in the files of earlier builds, in earlier exports and in the store's history:
+  covenant deletes nothing there. The push names such files. Delete them at the store, and also from its history: on Hugging
+  Face a deleted file can still be read in earlier commits until you squash them or delete the dataset.
 - The same files built again there must give the same tables. The last digit of a `DOUBLE` sum may differ, and so may a
   column that is `expectedToChange`; the dataset then keeps the copy it has.
 - A served view is run anew for the copy. If its sum of a `DOUBLE` then ends in another digit, the push of this dataset is
   refused, after the others went: serve it as a table.
 - Staging and intermediate tables are not kept, so they are not compared there.
 - A push is refused if another machine served or took back a build that this lake's log lacks. Pull into a new lake, and
-  build there. It is also refused if this lake's log says that another build than `LATEST` was served last: name the right one
-  with `covenant rollback`, which also takes the build in use then.
+  build there. The same goes for a build that was served here without being compared with the one in use there, by itself or by
+  way of another, unless you served it by name.
+- A push is also refused if this lake's log says that another build than `LATEST` was served last: name the right one with
+  `covenant rollback`, which also takes the build in use then.
 - A machine that keeps its lake pulls no serving log from there. Let one machine build for a dataset.
 - Every served build adds its copy to the dataset's history.
 - `builds/runs.jsonl` goes there too: a line for each run of dbt, passed, refused or stopped by `time_limit_s`, with names and

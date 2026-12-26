@@ -1052,11 +1052,25 @@ def test_what_to_do_about_a_lost_latest_works(shop: Shop) -> None:
     (builds / "LATEST").unlink()
     assert f"covenant rollback {OLD}" in str(release.lost(builds))
     (builds / OLD / "warehouse.duckdb").unlink()
-    assert f"Move {builds / OLD} elsewhere and build again" in str(release.lost(builds))
+    assert f"covenant pull --build {OLD}" in str(release.lost(builds))
     with pytest.raises(ValueError, match=f"or is gone. Move {builds / OLD} elsewhere"):
         rollback(lake, OLD, "LATEST was lost")
     (builds / OLD).rename(lake / "aside")
-    assert release.lost(builds) is None
+    assert "covenant build --draft WHY" in str(release.lost(builds))
+    # What is served by nobody unasked may be built, and so may what a project keeps no copy of.
+    assert release.lost(builds, alone=True) is None
+    release.hold(builds, NEW, "a build that was held meanwhile")
+    assert f"it named {OLD}" in str(release.lost(builds))
+
+
+def test_the_builds_that_were_compared_with_one() -> None:
+    def move(action: str, old: str | None, new: str) -> dict[str, str | None]:
+        return {"action": action, "from": old, "to": new}
+
+    assert release.compared([move("serve", None, "b")], "a") == {"a"}
+    assert release.compared([move("serve", "a", "b"), move("serve", "b", "c")], "a") == {*"abc"}
+    assert release.compared([move("accept_shrink", "x", "b")], "a") == {"a"}
+    assert release.compared([move("rollback", "x", "b"), move("hold", "b", "b")], "a") == {*"ab"}
 
 
 @pytest.mark.parametrize(

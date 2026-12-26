@@ -11,9 +11,12 @@ What coffee-data-tracker needed to give up its own copies of builds, releases an
 **To take it**
 
 - A build of the same files gets a new id once, so the first build after this one is made anew and compared as usual.
-- `served: true` now keeps one Parquet file for each table and each build, in place of one `served.duckdb`. This version can't pull
-  a dataset that v0.4.0 filled. So pull once with v0.4.0 and push that lake with this version, or push from the machine that has
-  the build.
+- `served: true` now keeps one Parquet file for each table and each build, in place of one `served.duckdb`. There is nothing to do:
+  `covenant pull` reads what v0.4.0 kept, the first build is compared with it, and the next push writes the new files. The same
+  holds for a lake that v0.4.0 built. A dataset that v0.3.0 or older filled needs one build and one push with v0.4.0 first.
+- `covenant build` refuses where the serving log names a build in use and `builds/LATEST` is gone, if a dataset has `served: true`,
+  and after a pull that failed. Before, it was compared with nothing and served. The refusal says how to go on.
+- `covenant push` refuses a build that was served here without being compared with the one in use in the dataset.
 - Where machines share a lake or a dataset, update them together. An older covenant can't read the new lines in the serving log.
 - dbt no longer gets `HF_TOKEN`, unless a file of the dbt project asks for it.
 - A model written by hand (`.sql` or `.py`) in the folder of the raw models or the views is refused, with `handwritten: allow`
@@ -57,7 +60,8 @@ What coffee-data-tracker needed to give up its own copies of builds, releases an
 - **`tests: after`**, **`report_only`**, **`servable_if`**, **`commit_from`**, **`packages`** and **`private`** are new under `build:`.
 - **`reportOnly`** in a contract lets a table have one and still hold no build back. **`unit_tests: false`** under `build:` leaves
   dbt's unit tests to your CI, and the manifest says so.
-- **`mayLose`** and **`mayChange`** give one table its own limit, with the reason. **`keepNoCopy`** keeps one out of every copy.
+- **`mayLose`** and **`mayChange`** give one table its own limit, with the reason. **`keepNoCopy`** keeps one out of every copy,
+  also of the builds from before the contract said so. A push names the files that a dataset still has of it.
 - **`Staged(attached=...)`** keeps the documents that decided a build in its manifest, and `build(notes=...)` what you want
   remembered of it.
 - **`covenant.lake.fixed.fetch`** brings a dataset's files as they were at one moment.

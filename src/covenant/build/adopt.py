@@ -10,6 +10,7 @@ The release that is in use now stays so, whatever its tests said: covenant serve
 it in. A push refuses only a build that was served here without a test, so it is sent too.
 """
 
+import json
 import shutil
 import tempfile
 from collections.abc import Mapping
@@ -32,6 +33,23 @@ from covenant.lake.store import atomic_write
 from covenant.project import Project
 
 
+def _cut_short(directory: Path) -> bool:
+    """Whether a folder is what an earlier call made. One that was stopped before it had logged
+    the release, or had it served, is done again."""
+    path = directory / "manifest.json"
+    if not path.is_file():
+        return False
+    return "adopted" in (json.loads(path.read_text(encoding="utf-8")).get("notes") or {})
+
+
+def _refuse_a_second(builds: Path) -> None:
+    """One build is in use at a time, also where LATEST is lost and only the log names it."""
+    if current := release.latest_id(builds):
+        raise ValueError(f"{current} is in use here already")
+    if lost := release.lost(builds):
+        raise ValueError(lost)
+
+
 def adopt(
     project: Project,
     build_id: str,
@@ -52,11 +70,14 @@ def adopt(
     if unknown := sorted(tables.keys() - served_tables(contracts).keys()):
         raise ValueError(f"no contract serves {', '.join(unknown)}")
     with one_at_a_time(lake):
-        directory = builds / build_id
+        directory, log = builds / build_id, release.serving_log(builds)
+        known = any(e["action"] == "adopt" and e["build_id"] == build_id for e in log)
+        if in_use:
+            _refuse_a_second(builds)
         if directory.exists():
-            raise ValueError(f"{directory} is there already")
-        if in_use and (current := release.latest_id(builds)):
-            raise ValueError(f"{current} is in use here already")
+            if not _cut_short(directory) or (known and not in_use):
+                raise ValueError(f"{directory} is there already")
+            shutil.rmtree(directory)
         with tempfile.TemporaryDirectory(dir=builds, prefix=".adopt-") as folder:
             made = Path(folder) / build_id
             (made / kept.TABLES).mkdir(parents=True)
@@ -86,7 +107,8 @@ def adopt(
             text = manifest.model_dump_json(indent=2, exclude_defaults=True)
             atomic_write(made / "manifest.json", text)
             made.rename(directory)
-        release.adopt(builds, build_id, reason)
+        if not known:
+            release.adopt(builds, build_id, reason)
         if in_use:
             release.serve(builds, build_id, reason=f"in use before covenant: {reason}")
     return manifest

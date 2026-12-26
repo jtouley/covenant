@@ -15,10 +15,15 @@ import hashlib
 import os
 import shutil
 from collections.abc import Iterator, Mapping
+from contextlib import suppress
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from covenant.build.release import LATEST
 from covenant.lake.remote import Unsteady
+
+# In a dataset's folder: the files of a commit, once all of them are written.
+WRITTEN = ".written"
 
 
 class Folder:
@@ -43,6 +48,7 @@ class Folder:
                     yield (Path(folder) / name).relative_to(home).as_posix(), Path(folder) / name
 
     def state(self, dataset: str) -> tuple[bool, str]:
+        self._finish(self.home(dataset))
         found = hashlib.sha256()
         for name, path in self._held(dataset):
             at = path.stat()
@@ -59,17 +65,35 @@ class Folder:
         }
 
     def commit(self, dataset: str, files: Mapping[str, Path], message: str, after: str) -> str:
-        """Each file whole, and what names a build in use last: a reader who is there meanwhile
-        finds the old one until all of the new one is there."""
+        """All files are written beside the others first, and then moved to their places, what names
+        a build in use last. One that is stopped before all are written changed nothing, and one
+        that is stopped later is finished by whoever asks for the state next."""
+        home = self.home(dataset)
         if self.state(dataset)[1] != after:
-            raise Unsteady(f"{self.home(dataset)} changed meanwhile")
-        for name in sorted(files, key=lambda name: (Path(name).name == LATEST, name)):
-            target = self.home(dataset) / name
-            target.parent.mkdir(parents=True, exist_ok=True)
-            part = target.with_name(f".{target.name}.part")
-            shutil.copyfile(files[name], part)
-            os.replace(part, target)
+            raise Unsteady(f"{home} changed meanwhile")
+        with TemporaryDirectory(dir=home, prefix=".part-") as folder:
+            whole = Path(folder) / "whole"
+            for name, path in files.items():
+                (whole / name).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(path, whole / name)
+            try:
+                whole.rename(home / WRITTEN)
+            except OSError:
+                raise Unsteady(f"{home} changed meanwhile") from None
         return self.state(dataset)[1]
+
+    def _finish(self, home: Path) -> None:
+        """Move what a commit wrote to its places. Another process may be doing the same."""
+        written = home / WRITTEN
+        names = [path.relative_to(written) for path in written.rglob("*") if path.is_file()]
+        for name in sorted(names, key=lambda name: (name.name == LATEST, name)):
+            (home / name).parent.mkdir(parents=True, exist_ok=True)
+            with suppress(FileNotFoundError):
+                os.replace(written / name, home / name)
+        # Empty folders only: by now this may be the next commit.
+        for left, _, _ in [*os.walk(written, topdown=False)]:
+            with suppress(OSError):
+                os.rmdir(left)
 
     def fetch(self, dataset: str, name: str, state: str, folder: Path) -> Path:
         target = folder / name

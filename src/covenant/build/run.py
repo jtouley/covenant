@@ -42,6 +42,7 @@ import duckdb
 import yaml
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError
 
+from covenant import incremental
 from covenant.build import carry, kept, lineage, moved, release, rows, steps
 from covenant.build import manifest as build_manifest
 from covenant.build.manifest import BuildManifestError, DbtProject
@@ -176,8 +177,20 @@ def never_copied(tables: Tables, names: Collection[str]) -> dict[str, list[str]]
     without = sorted(
         {n for n in names if served[n].custom("keepNoCopy") is not None}
         | {*carry.never_copied(tables)}
+        # What stands beside such a table holds its rows as well.
+        | {
+            name
+            for one in incremental.every(tables)
+            if one.table.custom("keepNoCopy") is not None
+            for name in (*one.hidden, one.beside(incremental.CHANGES))
+        }
     )
     return {"no_copy": without} if without else {}
+
+
+def never_copied_now(tables: Tables) -> set[str]:
+    """The tables that these contracts keep out of every copy, whatever they said at a build."""
+    return {*never_copied(tables, served_tables(tables)).get("no_copy", ())}
 
 
 def _allowed(tables: Tables) -> release.Allowed:
@@ -774,7 +787,7 @@ def _since(
 ) -> dict[str, Any] | None:
     """What changed from the build in use, kept in diff.json; None if it is not here."""
     builds = lake / "builds"
-    if current is None or not (builds / current / "manifest.json").is_file():
+    if current is None or not kept.is_here(builds / current):
         return None
     changes = build_diff(project, tables, lake, current, build_id)
     _write_json(builds / build_id / "diff.json", changes)
@@ -816,7 +829,8 @@ def _promote(
         gone = f"LATEST names {current}, which is gone, so nothing could be compared"
         held = (
             gone,
-            f"{build_id} passed its tests, but {gone}. "
+            f"{build_id} passed its tests, but {gone}. Where a dataset keeps that one: covenant "
+            f"pull --build {current}, and build again. "
             f"To serve it as it is: covenant rollback {build_id} --reason WHY",
         )
     # A draft that lost rows stays one, to be served once that is accepted. For all else the owner
@@ -924,6 +938,12 @@ def one_at_a_time(lake: Path) -> Iterator[int]:
         yield lock.fileno()
 
 
+def _keeps_builds(project: Project) -> bool:
+    """Whether a dataset keeps the served tables, so that a lake without a build has one to pull."""
+    remote = project.config.remote
+    return remote is not None and any(held.served for held in remote.datasets.values())
+
+
 def _check_asked(accept_shrink: str | None, accept_id: str | None, draft: str | None) -> None:
     if (accept_shrink, accept_id) != (None, None) and not (
         accept_id and (accept_shrink or "").strip()
@@ -974,7 +994,7 @@ def build(
     lake, tables = lake or project.lake(), _checked(project, staged)
     builds = lake / "builds"
     with one_at_a_time(lake) as lock:
-        if lost := release.lost(builds):
+        if lost := release.lost(builds, alone=draft is not None or not _keeps_builds(project)):
             raise BuildFailed(lost)
         try:
             given = _pinned(project, tables, lake, now, lock, staged)
@@ -1014,6 +1034,8 @@ def serve(
     builds = lake / "builds"
     manifest = read_manifest(lake, build_id)
     with one_at_a_time(lake):
+        if lost := release.lost(builds, alone=True):
+            raise ValueError(lost)
         current = release.latest_id(builds)
         if current == build_id:
             return manifest
@@ -1169,7 +1191,7 @@ def rollback(
     manifest = read_manifest(lake, build_id)
     log = release.serving_log(builds)
     # Where the log went on without LATEST, this says which of the two is right.
-    settled = release.latest_id(builds) == build_id and (not log or log[-1]["to"] == build_id)
+    settled = release.latest_id(builds) == build_id == (release.in_use(log) or build_id)
     if settled and not release.differed(builds, build_id):
         raise ValueError(f"{build_id} is already the build LATEST names")
     if release.is_draft(builds, build_id) and not without:
@@ -1366,13 +1388,15 @@ def keep_served(project: Project, lake: Path) -> None:
     for a dataset to keep (kept.py)."""
     builds = lake / "builds"
     found = latest_build(lake)
-    limit = project.config.build.memory_limit
+    limit, never = project.config.build.memory_limit, never_copied_now(load_tables(project))
     if found is not None:
+        kept.leave_out(builds / found[0].build_id, never)
         kept.write(builds / found[0].build_id, limit)
         kept.write_incremental(builds / found[0].build_id, limit)
     for directory in (builds / build_id for build_id in release.waiting(builds)):
         if not kept.is_here(directory):
             continue
+        kept.leave_out(directory, never)
         try:
             kept.write(directory, limit)
         except ValueError as exc:  # no reason to send nothing at all

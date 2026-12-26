@@ -12,15 +12,17 @@ from pathlib import Path
 import duckdb
 import pytest
 from builds import HEADER, KEPT, SERVED, ask, land, pushed, row, served
-from conftest import Shop, custom
+from conftest import Api, Shop, custom
 from incremental_shop import ANSWERS, IN_PYTHON, IN_SQL, answers, furnish
 
 from covenant.build import run
 from covenant.build.carry import describe
 from covenant.build.run import BuildFailed
 from covenant.lake import ingest, remote, store
+from covenant.lake.huggingface import HuggingFace
 from covenant.lake.landing import landings
 from covenant.lake.sources import context, load_catalog
+from covenant.project import Dataset, Export
 
 MACROS, MODELS = "transform/macros", "transform/models/intermediate"
 SCORED, GRADED = f"{MODELS}/int_scored.sql", f"{MODELS}/int_graded.py"
@@ -370,3 +372,26 @@ def test_a_table_that_never_leaves_its_machine_is_not_carried(silver) -> None:
     pushed(silver)
     kept = silver.project.lake() / "builds" / str(served(silver)) / "incremental"
     assert "intermediate.int_scored.parquet" not in {p.name for p in kept.iterdir()}
+
+
+@pytest.mark.parametrize("since", ["the build", "the push"])
+def test_nothing_beside_a_table_that_never_leaves_its_machine_does(silver, since) -> None:
+    """The rows it works out and those it changed stand in tables of their own."""
+    lake = silver.project.lake()
+    if since == "the push":
+        pushed(silver)  # which writes the copies beside the build
+    silver.edit(
+        "contracts/models/int_scored.odcs.yaml",
+        lambda d: custom(d, "keepNoCopy", "names of people"),
+    )
+    if since == "the build":
+        run.build(silver.project)
+    export = {"path": "own/{table}.parquet", "tables": ["intermediate.*"], "with": "run"}
+    held = Dataset(served=True, exports=[Export.model_validate(export)])
+    never = run.never_copied_now(silver.tables)
+    there = HuggingFace(Api())
+    run.keep_served(silver.project, lake)
+    remote.push(there, lake, KEPT, held, never=never)
+    sent = {name for name in there.api.repos[KEPT] if name.endswith(".parquet")}
+    assert "own/int_order_history.parquet" in sent
+    assert not [name for name in sent if "int_scored" in name]

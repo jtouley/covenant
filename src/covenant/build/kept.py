@@ -10,6 +10,7 @@ takes, and no more:
     builds/runs.jsonl                      every run, whether it passed or not
     builds/<id>/manifest.json              what it read, and the digest of every table
     builds/<id>/dbt/manifest.json          how each table was made, for what explains other values
+    builds/<id>/not_kept.json              the tables it lacks here, since a contract said so later
     builds/<id>/served/<schema.table>.parquet   each served table
     builds/<id>/incremental/<schema.table>.parquet   of the build in use, each other table that a
                                            build there goes on from (carry.py)
@@ -23,6 +24,11 @@ earlier build beside it, to go back to.
 
 A table whose contract says `keepNoCopy` never leaves the machine that built it, so what a person
 asks to be deleted is not kept in the copy of every week. Its digest and its number of rows are.
+Where the contract says so only after the build, the next push leaves the table out from then on,
+and so does a pull. What the dataset holds of it by then stays there until its owner deletes it.
+
+Covenant 0.4.0 kept one served.duckdb for each build. A pull reads that too, and the next push
+writes what is in use then as one file for each table.
 
 One Parquet file for each table is how coffee-data-tracker keeps its releases and how
 health-data-registry publishes its own, so the files serve their readers too. Comparing with them
@@ -39,6 +45,7 @@ from typing import Any
 
 from covenant.build import manifest as build_manifest
 from covenant.build import release
+from covenant.lake.store import atomic_write
 from covenant.sqltext import literal, quote
 
 WAREHOUSE = "warehouse.duckdb"
@@ -51,9 +58,11 @@ LATEST = f"builds/{release.LATEST}"
 LOG = f"builds/{release.SERVING_LOG}"
 RUNS = f"builds/{release.RUNS}"
 PARTS = ("manifest.json", "dbt/manifest.json")
+NOT_KEPT = "not_kept.json"
 _NAME = re.compile(
     rf"builds/(?:{release.LATEST}|[\w-]+/"
-    rf"(?:{'|'.join(map(re.escape, PARTS))}|(?:{TABLES}|{INCREMENTAL})/[^/]+[.]parquet))"
+    rf"(?:{'|'.join(map(re.escape, (*PARTS, NOT_KEPT)))}"
+    rf"|(?:{TABLES}|{INCREMENTAL})/[^/]+[.]parquet))"
 )
 
 
@@ -83,6 +92,39 @@ def _file(table: str) -> str:
     return f"{TABLES}/{table}.parquet"
 
 
+def not_kept(directory: Path) -> set[str]:
+    """The tables that a contract said `keepNoCopy` of once the build was made."""
+    path = directory / NOT_KEPT
+    return {*json.loads(path.read_text(encoding="utf-8"))} if path.is_file() else set()
+
+
+def leave_out(directory: Path, never: Collection[str]) -> None:
+    """Keep no copy of these tables of a build any more, and write down that it lacks them: its
+    manifest, which is never changed, says that it served them."""
+    path = directory / "manifest.json"
+    if not never or not path.is_file():
+        return
+    outputs = json.loads(path.read_text(encoding="utf-8")).get("outputs") or {}
+    copied = {*outputs.get("served", ()), *outputs.get("incremental", ())}
+    before = not_kept(directory)
+    if more := (copied & {*never}) - {*outputs.get("no_copy", ())} - before:
+        atomic_write(directory / NOT_KEPT, json.dumps(sorted(before | more)))
+    for table in before | more:
+        for part in (TABLES, INCREMENTAL):
+            (directory / part / f"{table}.parquet").unlink(missing_ok=True)
+
+
+def holding(there: Iterable[str], never: Collection[str]) -> list[str]:
+    """The files of a dataset that hold one of these tables, or may, as the one file that covenant
+    0.4.0 kept of all of them."""
+    named = {f"{table}.parquet" for table in never}
+    return sorted(
+        file
+        for file in of_builds(there)
+        if never and (Path(file).name in named or file.endswith(f"/{SERVED}"))
+    )
+
+
 def names(directory: Path) -> list[str]:
     """The files that are kept of a build, beside LATEST and the logs, once its manifest is here."""
     parts = [*PARTS, *map(_file, sorted(served(directory)))]
@@ -92,7 +134,7 @@ def names(directory: Path) -> list[str]:
 def _incremental(directory: Path) -> dict[str, Any]:
     """The digest of each incremental table of a build that is not kept as a served one."""
     outputs = json.loads((directory / "manifest.json").read_text(encoding="utf-8"))["outputs"]
-    apart = {*outputs.get("served", ()), *outputs.get("no_copy", ())}
+    apart = {*outputs.get("served", ()), *outputs.get("no_copy", ()), *not_kept(directory)}
     return {n: outputs["tables"][n] for n in outputs.get("incremental", ()) if n not in apart}
 
 
@@ -185,16 +227,18 @@ def served(directory: Path) -> dict[str, Any]:
             f"{directory.name} was made by an older covenant, which did not write down the tables "
             "it served, so no copy of it can be kept. Build again first"
         )
-    without = outputs.get("no_copy", ())
+    without = {*outputs.get("no_copy", ()), *not_kept(directory)}
     return {name: outputs["tables"][name] for name in outputs["served"] if name not in without}
 
 
 def never_copied(directory: Path) -> set[str]:
-    """The tables of a build, one that failed too, that its contracts say `keepNoCopy` of."""
+    """The tables of a build, one that failed too, that its contracts say `keepNoCopy` of, or did
+    by the time it was copied."""
     for name, part in (("manifest.json", "outputs"), ("failure.json", "")):
         if (path := directory / name).is_file():
             said = json.loads(path.read_text(encoding="utf-8"))
-            return {*((said.get(part) if part else said) or {}).get("no_copy", ())}
+            then = ((said.get(part) if part else said) or {}).get("no_copy", ())
+            return {*then, *not_kept(directory)}
     return set()
 
 
@@ -208,18 +252,24 @@ def _differing(recorded: Mapping[str, Any], file: Path, limit: str) -> list[str]
     )
 
 
-def put_together(directory: Path, tables: Collection[str], target: Path, limit: str) -> None:
-    """Make one DuckDB file of the Parquet files of a build."""
+def put_together(
+    directory: Path, tables: Collection[str], target: Path, limit: str, older: Path | None = None
+) -> None:
+    """Make one DuckDB file of the Parquet files of a build, or of the tables in the one file that
+    an `older` covenant kept of it."""
     import duckdb
 
     with duckdb.connect(str(target)) as con:
         con.execute("SET TimeZone = 'UTC'")
         con.execute(f"SET memory_limit = '{limit}'")
+        if older:
+            con.execute(f"ATTACH {literal(str(older))} AS older (READ_ONLY)")
         for table in sorted(tables):
             schema, name = map(quote, table.split(".", 1))
             con.execute(f"CREATE SCHEMA IF NOT EXISTS {schema}")
             path = literal(str(directory / _file(table)))
-            con.execute(f"CREATE TABLE {schema}.{name} AS FROM read_parquet({path})")
+            rows = f"older.{schema}.{name}" if older else f"read_parquet({path})"
+            con.execute(f"CREATE TABLE {schema}.{name} AS FROM {rows}")
 
 
 def write(directory: Path, memory_limit: str) -> None:
@@ -271,15 +321,17 @@ def _write(directory: Path, tables: Mapping[str, Any], memory_limit: str) -> Non
 
 def take(directory: Path, memory_limit: str) -> None:
     """Make the file that later builds are compared with from what a pull brought, and refuse it
-    where a table is not the one that the build's manifest digested."""
+    where a table is not the one that the build's manifest digested. What covenant 0.4.0 kept is
+    such a file already, but may hold a table that is not copied any more."""
     import duckdb
 
     made = directory / f".{SERVED}"
+    older = directory / SERVED if (directory / SERVED).is_file() else None
     other, why = ["?"], ""
     try:
         json.loads((directory / "dbt/manifest.json").read_text(encoding="utf-8"))["nodes"]
         recorded = served(directory)
-        put_together(directory, recorded, made, memory_limit)
+        put_together(directory, recorded, made, memory_limit, older)
         other = _differing(recorded, made, memory_limit)
         why = f"holds other rows of {', '.join(other)} than its manifest says"
     except (duckdb.Error, build_manifest.BuildManifestError, KeyError, TypeError) as exc:
