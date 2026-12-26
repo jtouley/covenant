@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from covenant.contracts import ContractError, Table, Tables
-from covenant.generate import Resolver
+from covenant.joins import Resolver
 from covenant.layers import reads
 from covenant.project import Project, read_yaml
 from covenant.standards import conform, product_kind

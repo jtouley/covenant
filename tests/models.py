@@ -6,7 +6,8 @@ import re
 import duckdb
 import yaml
 
-from covenant.generate import Resolver, model_sql
+from covenant.generate import model_sql
+from covenant.joins import Resolver
 
 LOGICAL = {"DATE": "date", "BOOLEAN": "boolean", "VARCHAR": "string", "DOUBLE": "number"}
 LOGICAL |= {"INTEGER": "integer", "BIGINT": "integer", "TIMESTAMP": "timestamp"}

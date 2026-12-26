@@ -92,9 +92,10 @@ Each word is the only way to say its thing. **What a row is**, on the table:
 | Word | Use it when |
 | --- | --- |
 | `source: <model>` | the table is made from the rows of one model |
-| `source: [{model, columns: {<own>: <its column>}, values: {<own>: <value>}}, ...]` | it holds the rows of several models, one below the other. `columns` names what is called otherwise there. `values` gives what the model does not hold, a fixed value or `null`; without it a missing column is refused |
+| `source: [{model, columns: {<own>: <its column>}, values: {<own>: <value>}}, ...]` | it holds the rows of several models, one below the other. `columns` names what is called otherwise there. `values` gives what the model does not hold: a fixed value, `null` or `{expression: <SQL over its columns>}`; without it a missing column is refused. A part may have a `filter` and a `matching` of its own, and one model may stand in several |
 | `filter: <SQL>` | rows stay by what they hold themselves |
 | `matching: [{model, on: {<own>: <its column>}, rows: keep}]` | rows stay because another model has a row with the same values, or with `rows: drop` because it has none |
+| `keep: [is_sound, not is_partial]` | rows stay by true or false columns that this table works out. Each has to hold, and an empty one holds for neither. The rows are worked out first, so one that goes still counts in a `measure` and as a neighbour; with `latest`, only those that stay compete |
 | `elements: {of, element, position}` | each element of the list `of` is a row. `element` and `position` (from 1, optional) name the columns that hold it. An empty list gives none |
 | `grain: [columns]` | several rows are rolled up to one. The columns are the source's own, taken whole |
 | `latest: {key, order}` | one row of each key wins, whole. A part of `order` is `<column> desc`, or `{column, ranking: [approved, draft]}`: the values from best to worst, any other last |
@@ -106,7 +107,8 @@ Each word is the only way to say its thing. **What a row is**, on the table:
 | Word | Use it when |
 | --- | --- |
 | `sourceField` | it has another name in the source |
-| `from: <model.column>`, with `via` | a declared foreign key, or the `asofJoin`, reaches the row that has it |
+| `from: <model.column>`, with `via` | a declared foreign key, or the `asofJoin`, reaches the row that has it. `via` says which of several, or the element whose key it is |
+| `from: <join.column>`, with `joins` on the table | [a join that the table names](#a-join-by-a-key-that-no-contract-declares) reaches it |
 | `default` | something stands where there is no value: a fixed value, `{column: <the source's>}`, `{from: <model.column>}`, or a list of these, of which the first that is there counts. A fixed one stands last |
 | `mapped: {map: {<value>: <value>}, otherwise}` | each value becomes another. A value that is not listed stops the build, unless `otherwise` says what it becomes, `null` too. An empty one stays empty |
 | `matching: {model, on}` | it says, true or false, whether another model has a row with the same values |
@@ -118,6 +120,7 @@ Each word is the only way to say its thing. **What a row is**, on the table:
 
 | Word | Use it when |
 | --- | --- |
+| `rule(column)` | in SQL only: the project names that [rule](#rules) once, for whoever needs it |
 | `$name` | the value is a [setting](#settings) of the project: a tolerance, a threshold, the day of the build |
 
 The figures of a `measure` are `{count: rows}`; `count`, `count_distinct`, `sum`, `min`, `max`, `average` and `median` of a column, as
@@ -158,6 +161,65 @@ settings:
 - **A quality rule names none, and neither does the `filter` of a `history`.** Both are refused. For a rule, compare with the setting
   in the `expression` of a true or false column, and have the rule judge that column. For a history, put the condition in the
   `filter` of a model that reads it.
+
+#### Rules
+
+What a project works out in more than one table, such as the form in which names are compared, is a macro of its dbt project.
+`covenant.yaml` names it, and contracts call it like a function: in an `expression`, in a `filter`, in the `values` of a source,
+and inside other functions.
+
+```yaml
+rules:
+  normalise:
+    arguments: [VARCHAR]
+    returns: VARCHAR
+    macro: normalise
+    variables: [name_steps]        # the dbt variables that the macro asks for, if it does
+    description: A name in the form names are matched in
+```
+
+```yaml
+- {property: expression, value: normalise(producer)}
+```
+
+The generated model holds `{{ normalise("producer") }}`, so the text stays in the macro and nothing else has to be built first.
+
+- **A rule only computes from its arguments.** Its text is judged like an `expression`: no table, query, window, clock, file or
+  environment variable, and no name that is not an argument. More functions go under `sql_functions:`.
+- **A variable is a text.** One that the macro asks for is listed under `variables`, and stands in the SQL in quotes, with each
+  quote in it doubled. A number or a date is an argument, which a contract gives as a `$setting`.
+- **Types are checked**: what a contract gives it, and what it `returns`. Where the type can't be told, as in a `lambda`, write
+  `normalise(cast(x as varchar))`.
+- **Another text is a change of the tables that call it.** An [`incremental`](#rows-that-stay-while-their-input-does) one is worked out
+  again, also when a variable or a macro that the rule uses changes. The others keep their rows.
+- **The same text by hand is refused**: by `covenant check` as the `expression` of a column, which `covenant lint --fix contracts`
+  replaces, and by `covenant lint sql` anywhere else, as a [repeated rule](sql.md).
+- A rule that no contract calls is refused, and so is one with the name of a DuckDB function. A quality rule calls none, and neither
+  does the `filter` of a `history`.
+
+#### A join by a key that no contract declares
+
+A foreign key says once, in the contract that holds it, which row a value stands for. Where none does, as the key is known only
+together with a fixed part, the table names the join:
+
+```yaml
+- property: joins
+  value:
+    of_bean: {model: int_styles, on: {scope: {value: bean}, scope_id: bean_id, roast: roast}}
+```
+
+```yaml
+- {property: from, value: of_bean.body}
+```
+
+- **`on` gives the whole primary key of that model**, each part as a column of the source or as `{value: <fixed value or $setting>}`,
+  so a row finds one row or none. A part that is missing is refused, with its name.
+- **An empty value finds nothing**, unless that part of the key [may be empty](#what-a-contract-says-with-a-reason); then empty finds empty.
+- **One model may be joined twice**, by two keys under two names, and a source may be joined to itself. A key that a contract
+  declares is refused here, and so is a join that no column uses. It doesn't go with a `grain`: join before it, or after.
+- **An element is a key too.** `on` may name the column that `elements` fills with an element or its place, and so may the `on` of
+  a `matching`. Where that column declares a foreign key, `via` names it: `{property: via, value: note}`. If the source has a column
+  of that name as well, it is refused.
 
 #### SQL that a word says
 
@@ -387,7 +449,7 @@ pattern so narrow that it fits one key, a column joined from another table, and 
 
 It is parsed before it runs. An expression or a filter reads only declared columns, and calls only functions on a
 [list](../src/covenant/guard.py) of those that compute and nothing more: no files, no settings, neither the clock nor
-`random()`. Add one that is missing under `sql_functions:`. A quality rule may also read the project's other tables and
+`random()`. Add one that is missing under `sql_functions:`, and a macro of your own under [`rules:`](#rules). A quality rule may also read the project's other tables and
 today's date.
 
 ## Rounding

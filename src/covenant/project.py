@@ -12,7 +12,7 @@ from functools import cached_property
 from importlib import import_module, metadata
 from importlib.resources import files
 from pathlib import Path
-from typing import Annotated, Any, Literal, get_args
+from typing import TYPE_CHECKING, Annotated, Any, Literal, get_args
 from urllib.parse import unquote, urlsplit
 
 import yaml
@@ -27,6 +27,9 @@ from pydantic import (
 )
 
 CONFIG_FILE = "covenant.yaml"
+if TYPE_CHECKING:
+    from covenant.rules import Rules
+
 NAME = r"^[a-z][a-z0-9_]*$"
 Materialized = Literal["view", "table"]
 Share = Annotated[float, Field(gt=0, lt=1)]
@@ -372,6 +375,29 @@ class Setting(Strict):
         return kind
 
 
+class NamedRule(Strict):
+    """A macro of the dbt project that contracts call as a function of that name (rules.py)."""
+
+    arguments: list[str] = Field(min_length=1)
+    returns: str
+    macro: str = Field(pattern=r"^[A-Za-z_]\w*$")
+    # The dbt variables that it asks for, each a text or a list of texts. Any other is refused.
+    variables: list[str] = []
+    description: str = Field(min_length=10)
+
+    @field_validator("returns")
+    @classmethod
+    def is_a_type(cls, given: str) -> str:
+        from covenant.column_types import canonical
+
+        return canonical(given)
+
+    @field_validator("arguments")
+    @classmethod
+    def are_types(cls, given: list[str]) -> list[str]:
+        return [cls.is_a_type(one) for one in given]
+
+
 class ArrowSchemas(Strict):
     """A mapping of each table's name to its pyarrow.Schema, in the project's code."""
 
@@ -448,6 +474,7 @@ class Config(Strict):
     # What the `sql` gate of `covenant lint` lets through, and why.
     sql: SqlRules = SqlRules()
     settings: dict[Annotated[str, Field(pattern=r"^[A-Za-z_]\w*$")], Setting] = {}
+    rules: dict[Annotated[str, Field(pattern=NAME)], NamedRule] = {}
 
     @model_validator(mode="after")
     def layers_named(self) -> "Config":
@@ -479,6 +506,13 @@ class Project:
     def __init__(self, root: Path, config: Config) -> None:
         self.root = root.resolve()
         self.config = config
+
+    @cached_property
+    def rules(self) -> "Rules":
+        """The rules that contracts call, with the text of their macros."""
+        from covenant.rules import Rules
+
+        return Rules(self)
 
     @classmethod
     def load(cls, root: Path | str = ".", config: Path | None = None) -> "Project":

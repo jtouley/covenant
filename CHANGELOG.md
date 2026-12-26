@@ -92,6 +92,17 @@ What coffee-data-tracker needed to give up its own copies of builds, releases an
 
 - **More of a model is said without SQL** ([every word](docs/contracts.md#the-words-of-a-model)): `measure`, `previous`, `next`, `mapped`, `default` and
   `matching` for a column; `matching`, `elements`, a `source` of several models and a `ranking` in `latest` for a table.
+- **`keep: [name, not name]`** has rows stay by true or false columns that the table itself works out: joined, measured, or
+  one of the first of a group.
+- **Each model of a `source` of several** may have a `filter`, a `matching` and values worked out by an `{expression: ...}` of
+  its own, and may stand in several parts.
+- **`joins:`** names a row of another model by its whole key, where no contract declares the key: a column for each part, or a
+  fixed value. `from: of_bean.body` takes a column of it. One model may be joined twice, and a source to itself.
+- **`rules:`** in `covenant.yaml` names a macro of the project that contracts call, as in `normalise(producer)`. It may only
+  compute from its arguments, whose types are checked. The same text by hand is refused, and another text works out again only
+  the incremental tables that call it.
+- **An `expression` may use the element that `elements` gives, or its place**, as in `shares[place]`; it was refused before.
+- **An element that `elements` gives, or its place, is a key**: `via`, `joins` and `matching` may name it.
 - **`settings:`** in `covenant.yaml` declares a value that the project keeps as a dbt variable, and `$name` stands for it in a contract
   ([docs](docs/contracts.md#settings)).
 - **`keyMayBeEmpty`**: a part of the key that may be empty, with the reason

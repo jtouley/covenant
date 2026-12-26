@@ -26,7 +26,10 @@ from covenant.sqltext import APART
 
 Settings = Mapping[str, Setting]
 _NAMED = re.compile(r"\$([A-Za-z_]\w*)")
-_EITHER = re.compile(f"(?:{APART.pattern})|{_NAMED.pattern}", re.DOTALL)
+# What dbt writes into holds no setting any more.
+_EITHER = re.compile(rf"(?:\{{\{{.*?\}}\}}|{APART.pattern})|{_NAMED.pattern}", re.DOTALL)
+
+_CLOSES = re.compile(r"(?<=\})(?=\})")
 
 
 def named(value: Any) -> str | None:
@@ -65,12 +68,33 @@ def typed(sql: str, settings: Settings) -> str:
     return _put(sql, settings, lambda _, setting: f"CAST(NULL AS {setting.type})")
 
 
+def _call(name: str, setting: Setting) -> str:
+    first, *rest = (setting.var or name).split(".")
+    variable = f'var("{first}")' + "".join(f'["{part}"]' for part in rest)
+    return f'covenant_setting({variable}, "{name}", {json.dumps(setting.type)})'
+
+
 def asked_of_dbt(sql: str, settings: Settings) -> str:
     """The SQL as dbt gets it."""
+    return _put(sql, settings, lambda name, setting: f"{{{{ {_call(name, setting)} }}}}")
 
-    def call(name: str, setting: Setting) -> str:
-        first, *rest = (setting.var or name).split(".")
-        variable = f'var("{first}")' + "".join(f'["{part}"]' for part in rest)
-        return f'{{{{ covenant_setting({variable}, "{name}", {json.dumps(setting.type)}) }}}}'
 
-    return _put(sql, settings, call)
+def in_jinja(sql: str, settings: Settings) -> list[str]:
+    """The SQL as Jinja's own texts, and the settings between them: what a macro is given."""
+    parts, at = [], 0
+    for found in _EITHER.finditer(sql):
+        if name := found[1]:
+            parts += [_text(sql[at : found.start()]), _call(name, _declared(name, settings))]
+            at = found.end()
+    return [part for part in [*parts, _text(sql[at:])] if part]
+
+
+def _text(sql: str) -> str:
+    """A text in Jinja, in whichever quotes it needs no escape for. Nothing in it reads as the end
+    of what dbt writes into."""
+    if not sql:
+        return ""
+    held = json.dumps(sql, ensure_ascii=False)
+    if '"' in sql and "'" not in sql:
+        held = "'" + held[1:-1].replace('\\"', '"') + "'"
+    return _CLOSES.sub(f"{held[0]} ~ {held[0]}", held)

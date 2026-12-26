@@ -456,20 +456,21 @@ class Reader:
             self.half.append(name)
         return list(found.values())
 
-    def macro(self, name: str) -> list[Rendered]:
-        """A macro's own SQL, each argument named as the macro names it. What writes a piece of
-        SQL is read where it is called, and what gives a list or asks the database is none."""
+    def macro(self, name: str, given: int | None = None) -> list[Rendered]:
+        """A macro's own SQL, each argument named as the macro names it, or as many as are `given`.
+        What writes a piece of SQL is read where it is called, and what gives a list or asks the
+        database is none."""
         body = self.bodies[name]
-        args = (Word(each, self.state) for each in body.arguments[: _asked(body)])
-        given = self._body(name, tuple(args), {})
-        if given is None:
+        args = (Word(each, self.state) for each in body.arguments[: given or _asked(body)])
+        text = self._body(name, tuple(args), {})
+        if text is None:
             self.unknown.append(name)
-        if not isinstance(given, str) or not given:
+        if not isinstance(text, str) or not text:
             return []
-        kind = self.kinds.setdefault(name, _written(given))
+        kind = self.kinds.setdefault(name, _written(text))
         if kind == "pieces":
             return []
-        got = self._tree(f"macro {name}", given if kind == "query" else f"select {given}")
+        got = self._tree(f"macro {name}", text if kind == "query" else f"select {text}")
         if isinstance(got, Rendered):
             return [got]
         self.unknown.append(name)

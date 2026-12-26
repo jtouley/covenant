@@ -16,12 +16,15 @@ raw tables (no `layer`, or `layer: raw`)
 model tables (`layer` names a layer of covenant.yaml)
     source                  the model it is built from; its SQL is then generated. Without a
                             source the SQL is hand-written, and the contract is enforced on it.
-                            [{model, columns: {own: its column}, values: {own: value or null}}]:
-                            the rows of several, one below the other
+                            [{model, columns: {own: its column}, values: {own: value, null or
+                            {expression: SQL}}, filter, matching}]: the rows of several, one below
+                            the other (stacked.py)
     filter                  which source rows are kept
     matching                [{model, on: {own: its column}, rows: keep | drop}]: and which by
                             whether that model has such a row
     elements                {of: a list, element: column, position: column}: a row for each element
+    keep                    [column, not column]: which rows stay, by true or false columns of this
+                            table (keep.py). An empty value holds for neither
     grain                   the source's columns that rows are rolled up to
     latest                  {key: [columns], order: ["column desc", ...]}: one row per key. A part
                             of the order may be {column, ranking: [values, the best first]}
@@ -36,6 +39,9 @@ model tables (`layer` names a layer of covenant.yaml)
                             on it or after. With `after`, a source row that has none is kept and
                             those columns are empty; with `on_or_after` it is left out until the
                             model holds a later row. equal and key are that model's whole key
+    joins                   {name: {model, on: {its key column: own column or {value: ...}}}}: a
+                            row of another model that no declared foreign key reaches, by its whole
+                            key. `from` names it as name.column (joins.py)
     incremental             rows whose input is as it was are taken over from the build in use
                             (incremental.py). For SQL or Python you write: {from: the model that
                             holds everything a row is made from, key: [columns] (default: the
@@ -60,7 +66,8 @@ Columns:
     sourceField             the publisher's field, or the source model's column (default: the
                             column's own name)
     dateFormat, booleanValues, missingCodes, mayBeAbsent, tolerateUnreadable   how text is read
-    from                    model.column, reached by a declared foreign key or the asofJoin
+    from                    model.column, reached by a declared foreign key or the asofJoin, or
+                            name.column of a join under `joins`
     via                     with from: the foreign key column to take, where several reach the model
     measure                 one figure of a group: {count: rows}, {sum: column} and so on, with
                             where: [columns that are true, not those that are false]
@@ -127,7 +134,17 @@ RAW_ONLY = ("catalogSource", "member", "latestBy")
 # What a table may lose, or hold with other values, from one build to the next.
 MOVES = ("mayLose", "mayChange")
 # What only a generated model can say.
-DERIVES = ("filter", "matching", "elements", "grain", "latest", "history", "asofJoin")
+DERIVES = (
+    "filter",
+    "matching",
+    "keep",
+    "elements",
+    "grain",
+    "latest",
+    "history",
+    "asofJoin",
+    "joins",
+)
 # What decides how many rows there are: one of them for a table.
 _ROWS = ("elements", "latest", "grain")
 # What says which value a column holds, where it does not take the source's: one of them (words.py).
@@ -136,11 +153,13 @@ MODEL_ONLY = (
     "source",
     "filter",
     "matching",
+    "keep",
     "elements",
     "grain",
     "latest",
     "history",
     "asofJoin",
+    "joins",
     "derivedOutput",
     "incremental",
     *MOVES,
@@ -726,7 +745,7 @@ class Table:
 
     @property
     def stacked(self) -> list[Any] | None:
-        """The models whose rows it holds one below the other (words.stacked)."""
+        """The models whose rows it holds one below the other (stacked.py)."""
         source = self.custom("source")
         return source if isinstance(source, list) else None
 
@@ -1133,6 +1152,9 @@ class Table:
         self._check_words(grain)
 
     def _check_stacked(self) -> None:
+        from covenant import stacked  # which reads this module
+
+        stacked.check(self)
         if idle := self._derivations() + [c.name for c in self.columns if c.says]:
             raise ContractError(
                 f"{', '.join(dict.fromkeys(idle))}: a table of several sources only puts their "
@@ -1147,6 +1169,10 @@ class Table:
 
     def _check_words(self, grain: list[str]) -> None:
         """One model does one step, so what asks for two is two models."""
+        from covenant import joins, keep  # which read this module
+
+        keep.check(self)
+        joins.check(self)
         rows = [name for name in _ROWS if self.custom(name)]
         if len(rows) > 1:
             raise ContractError(f"{' and '.join(rows)} both decide the rows; use two models")

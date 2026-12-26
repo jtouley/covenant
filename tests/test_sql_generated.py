@@ -188,6 +188,12 @@ def test_what_every_word_writes_passes_the_sql_gate(cups, capsys) -> None:
         {**one, "place": "INTEGER!", "note": "VARCHAR"},
         elements={"of": "notes", "element": "note", "position": "place"},
     )
+    note = ("VARCHAR", {"to": "int_words.note"})
+    rows = ("BIGINT", {"from": "int_words.rows", "via": "note"})
+    made("words", {"note": "VARCHAR!", "rows": ("BIGINT", {"measure": {"count": "rows"}})},
+         source="int_notes", grain=["note"])  # fmt: skip
+    listed = {"of": "notes", "element": "note", "position": "place"}
+    made("read", {**one, "place": "INTEGER!", "note": note, "rows": rows}, elements=listed)
     order = [
         {"column": "grade", "ranking": ["best", "good"]},
         "day desc",
@@ -196,6 +202,12 @@ def test_what_every_word_writes_passes_the_sql_gate(cups, capsys) -> None:
     ]
     made("first", {"shop": "VARCHAR!", "cup": "INTEGER"}, latest={"key": ["shop"], "order": order})
     made("opened", {"shop": "VARCHAR!"}, grain=["shop"])
+    dear = ("BOOLEAN", {"expression": "price > 4"})
+    first = "row_number() over (partition by shop order by price desc, cup asc) <= 2"
+    made("dear", {**one, "is_dear": dear, "is_hot": "BOOLEAN"}, keep=["is_dear", "not is_hot"])
+    made("two", {**one, "is_first": ("BOOLEAN", {"expression": first})}, keep=["is_first"])
+    any_hot = ("BOOLEAN", {"measure": {"any": "is_hot"}})
+    made("hot", {"shop": "VARCHAR!", "is_hot": any_hot}, grain=["shop"], keep=["is_hot"])
     on = {"model": "int_opened", "on": {"shop": "shop"}}
     made(
         "kept",
@@ -210,14 +222,40 @@ def test_what_every_word_writes_passes_the_sql_gate(cups, capsys) -> None:
         source=[
             {"model": "int_cups", "values": {"mark": "own"}},
             {"model": "int_along", "columns": {"price": "before"}, "values": {"mark": None}},
+            {
+                "model": "int_cups",
+                "values": {"mark": {"expression": "grade || '!'"}},
+                "filter": "price > 3 or is_big",
+                "matching": [on | {"rows": "drop"}],
+            },
         ],
     )
+    styles = {"scope": "VARCHAR!", "shop": "VARCHAR!", "body": "BIGINT"}
+    made("styles", styles, source=[
+        {"model": "int_figures", "columns": {"body": "rows"}, "values": {"scope": "shop"}},
+        {"model": "int_figures", "columns": {"body": "paid"}, "values": {"scope": "all"}},
+    ])  # fmt: skip
+    of_shop = {"model": "int_styles", "on": {"scope": {"value": "shop"}, "shop": "shop"}}
+    of_grade = {"model": "int_styles", "on": {"scope": {"value": "all"}, "shop": "grade"}}
+    body = ("BIGINT", {"from": "of_shop.body", "default": [{"from": "of_grade.body"}, 0]})
+    made("styled", {**one, "body": body}, joins={"of_shop": of_shop, "of_grade": of_grade})
     made("set", {**one, "grade": ("VARCHAR", {"default": "$usual"})}, filter="day <= $as_of")
+    word = {"expression": "tidy_name(grade || shop) || $usual"}
+    words = {"expression": "tidy_name(concat(tidy_name(grade), $usual))"}
+    ruled = {**one, "word": ("VARCHAR", word), "words": ("VARCHAR", words)}
+    made("ruled", ruled, filter="tidy_name(shop) = 'a'")
+    text = "trim(lower({{ text }}), {{ in_quotes(var('trimmed')) }})"
+    macro = f"{{% macro tidy(text) %}}{text}{{% endmacro %}}"
+    quotes = """{% macro in_quotes(text) %}'{{ text | replace("'", "''") }}'{% endmacro %}"""
+    cups.write("transform/macros/tidy.sql", f"{macro}\n\n{quotes}\n")
+    tidy = {"arguments": ["VARCHAR"], "returns": "VARCHAR", "macro": "tidy"}
+    tidy |= {"variables": ["trimmed"], "description": "A name as names are compared"}
     given = {"kind": "by_hand", "model": "int_cups", "what": "parsing", "reason": REASON}
     cups.edit(
         "covenant.yaml",
         lambda d: d.update(
             sql={"levels": STRICT["levels"], "exceptions": [given]},
+            rules={"tidy_name": tidy},
             settings={"as_of": {"type": "DATE"}, "usual": {"type": "VARCHAR", "var": "x.usual"}},
         ),
     )
