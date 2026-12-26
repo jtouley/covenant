@@ -227,8 +227,23 @@ def test_the_contracts_facts_are_written_as_json_and_kept_up_to_date(shop) -> No
     assert (table["layer"], table["model"]) == ("raw", "stg_orders")
     amount = table["columns"][-1]
     assert (amount["name"], amount["type"], amount["required"]) == ("amount", "DECIMAL(18,2)", True)
-    shop.edit("contracts/orders.odcs.yaml", lambda d: d.update(version="1.0.1"))
+    assert (amount["custom"], by_id["older"]["tags"]) == ({}, [])
+
+    def told(contract):
+        contract.update(version="1.0.1", tags=["sales"])
+        contract["description"] = {"purpose": "Orders.", "limitations": "One shop."}
+        said = [{"property": "unit", "value": "EUR"}]
+        contract["schema"][0]["properties"][-1].setdefault("customProperties", []).extend(said)
+
+    shop.edit("covenant.yaml", lambda d: d.update(custom_properties=["unit"]))
+    shop.edit("contracts/orders.odcs.yaml", told)
     assert any("web/facts.json" in line for line in stale())
+    shop.sync()
+    facts = json.loads((shop.root / "web/facts.json").read_text())
+    orders = next(c for c in facts["contracts"] if c["id"] == "orders")
+    assert orders["description"] == {"purpose": "Orders.", "limitations": "One shop."}
+    assert orders["tags"] == ["sales"]
+    assert orders["tables"][0]["columns"][-1]["custom"] == {"unit": "EUR"}
     (shop.root / "web/facts.json").write_text("{}")  # someone else's now
     with pytest.raises(ContractError, match="facts.json"):
         shop.sync()

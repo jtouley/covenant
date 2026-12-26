@@ -2,7 +2,8 @@
 covenant.yaml): a small image, a page's build, a diagram.
 
 `covenant generate` writes it and `--check` compares it, so it is never behind the contracts. It
-lists every table of every contract, those that exclude_tables names and exports too. `version` is
+lists every table of every contract, those that exclude_tables names and exports too, each with the
+customProperties that are the project's own (`custom_properties:`), such as a unit. `version` is
 the file's own shape: it goes up when a field is taken out or means something else, and not when
 one is added.
 """
@@ -16,7 +17,12 @@ from covenant.project import Project
 VERSION = 1
 
 
-def _column(column: Column) -> dict[str, Any]:
+def _custom(held: Column | Table, project: Project) -> dict[str, Any]:
+    own = project.config.custom_properties
+    return {name: value for name, value in held.customs.items() if name in own}
+
+
+def _column(column: Column, project: Project) -> dict[str, Any]:
     return {
         "name": column.name,
         "type": column.kind,
@@ -24,6 +30,7 @@ def _column(column: Column) -> dict[str, Any]:
         "required": column.required,
         "unique": column.unique,
         "references": list(column.parents),
+        "custom": _custom(column, project),
     }
 
 
@@ -40,7 +47,21 @@ def _table(table: Table) -> dict[str, Any]:
             {"columns": [own for own, _ in pairs], "to": [to for _, to in pairs]}
             for pairs in table.foreign_keys
         ],
-        "columns": [_column(column) for column in table.columns],
+        "custom": _custom(table, table.project),
+        "columns": [_column(column, table.project) for column in table.columns],
+    }
+
+
+def _contract(table: Table) -> dict[str, Any]:
+    said = table.contract.get("description") or {}
+    return {
+        "id": table.contract_id,
+        "version": table.version,
+        "path": table.relative_path,
+        "name": table.contract.get("name"),
+        "description": {k: said[k] for k in ("purpose", "usage", "limitations") if said.get(k)},
+        "tags": list(table.contract.get("tags") or []),
+        "tables": [],
     }
 
 
@@ -50,8 +71,7 @@ def files(project: Project) -> dict[str, bytes]:
         return {}
     contracts: dict[str, dict[str, Any]] = {}
     for table in every_table(project):
-        listed = {"id": table.contract_id, "version": table.version, "path": table.relative_path}
-        held = contracts.setdefault(table.contract_id, {**listed, "tables": []})
+        held = contracts.setdefault(table.contract_id, _contract(table))
         try:
             held["tables"].append(_table(table))
         except ContractError as exc:  # a table that is excluded is judged nowhere else

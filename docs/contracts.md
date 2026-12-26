@@ -181,7 +181,7 @@ metadata_properties: [askedBy]                             # some of custom_prop
 - `constraints` makes each required column a `not_null` constraint, so DuckDB stops the model that would break it.
 - `arrow` names your code's mapping of table name to `pyarrow.Schema`. `covenant check` names each column, type, at any depth, and
   empty value it allows that the contract does not, and the reverse.
-- `facts` is a JSON file of every contract's id, version, tables, columns, keys and references, for code that runs without covenant.
+- `facts` is a JSON file of every contract's id, version, name, description and tags, and its tables' columns, keys, references and own properties, for code that runs without covenant.
   `covenant generate` writes it, and `--check` compares it.
 - A change to one of the `metadata_properties` needs a patch version only.
 
