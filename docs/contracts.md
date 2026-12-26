@@ -93,10 +93,10 @@ Each word is the only way to say its thing. **What a row is**, on the table:
 | --- | --- |
 | `source: <model>` | the table is made from the rows of one model |
 | `source: [{model, columns: {<own>: <its column>}, values: {<own>: <value>}}, ...]` | it holds the rows of several models, one below the other. `columns` names what is called otherwise there. `values` gives what the model does not hold: a fixed value, `null` or `{expression: <SQL over its columns>}`; without it a missing column is refused. A part may have a `filter` and a `matching` of its own, and one model may stand in several |
-| `filter: <SQL>` | rows stay by what they hold themselves |
+| `filter: <SQL>` | rows stay by what they hold themselves, or by a column of a [join](#a-join-by-a-key-that-no-contract-declares), before they are grouped |
 | `matching: [{model, on: {<own>: <its column>}, rows: keep}]` | rows stay because another model has a row with the same values, or with `rows: drop` because it has none. With `where: [is_coffee, not is_old]`, only its rows for which those true or false columns hold count, or don't |
 | `keep: [is_sound, not is_partial]` | rows stay by true or false columns that this table works out. Each has to hold, and an empty one holds for neither. The rows are worked out first, so one that goes still counts in a `measure` and as a neighbour; with `latest`, only those that stay compete |
-| `elements: {of, element, position}` | each element of the list `of` is a row. `element` and `position` (from 1, optional) name the columns that hold it. An empty list gives none |
+| `elements: {of, element, position}` | each element of the list `of` is a row. `element` and `position` (from 1) name the columns that hold it, both or one of them: `position` alone is enough to read `variants[place].price`. An empty list gives none |
 | `grain: [columns]` | several rows are rolled up to one. The columns are the source's own, taken whole |
 | `latest: {key, order}` | one row of each key wins, whole. A part of `order` is `<column> desc`, or `{column, ranking: [approved, draft]}`: the values from best to worst, any other last |
 | `asofJoin` | each row takes the first row of another model after a date (`after`), or on it or after (`on_or_after`). The second leaves a row out until there is one to take, so the newest days are missing until the next file comes |
@@ -243,8 +243,8 @@ together with a fixed part, the table names the join:
   declares is refused here unless SQL reads the join, and so is a join that no column uses.
 - **SQL reads it by its name**, and the table does not have to hold the column: `case of_decision.action when 'include' then true else
   is_coffee end` in an `expression`, or in what it gives a rule. A model's name is none in SQL, also where a foreign key is declared:
-  name the join, and then use that name in `from` too. A column as it stands is `from`. The `filter` is asked of the source's own
-  rows, so say it in a true or false column and `keep` by that.
+  name the join, and then use that name in `from` too. A column as it stands is `from`. A `filter` may read it as well:
+  `first_seen > of_release.run_date`. A row that finds none has nothing there, so such a condition leaves it out.
 - **In a table with a `grain`** a row is joined before rows are grouped. An `expression` reads the join inside its aggregates, and a
   `measure` by its `where`: `{count: rows, where: [of_rule.is_coffee]}`. A column by `from` belongs in a model before, or after.
 - **An element is a key too.** `on` may name the column that `elements` fills with an element or its place, and so may the `on` of

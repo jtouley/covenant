@@ -427,11 +427,6 @@ def check(table: Table) -> None:
             "join is read by an expression or by the where of a measure. Take the column in a "
             "model before, or join the groups in one after"
         )
-    if asked := joined.refs(table, table.custom("filter")):
-        raise ContractError(
-            f"filter is asked of the source's own rows, and {asked[0].join} is a join. Say it in a "
-            "true or false column of this table, and put its name in keep"
-        )
     for column in table.columns:
         text = str(column.custom("expression") or "")
         if text and not joined.put(table, text, lambda _: "").strip():

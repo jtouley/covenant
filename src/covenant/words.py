@@ -26,7 +26,7 @@ from typing import Any
 import duckdb
 
 from covenant.contracts import ORDER, Column, ContractError, Table, one_row_per_key
-from covenant.joined import read_by
+from covenant.joined import every as read_of_joins
 from covenant.settings import Settings, as_type, named
 from covenant.sqltext import directed, literal, quote
 
@@ -479,27 +479,35 @@ def elements(table: Table, source: Table) -> tuple[list[str], dict[str, str]]:
     given = table.custom("elements")
     if given is None:
         return [], {}
-    if not _shape(given, {"of", "element"}, {"position"}):
+    if not _shape(given, {"of"}, {"element", "position"}) or len(given) == 1:
         raise ContractError(
-            "elements is {of: <a list column of the source>, element: <a column of this table>}, "
-            "with position: <a column of this table> for the place in the list, from 1"
+            "elements is {of: <a list column of the source>}, with element: <a column of this "
+            "table>, position: <a column of this table> for the place in the list, from 1, or both"
         )
-    of, element = source.column(str(given["of"])), table.column(str(given["element"]))
-    if of.kind != f"{element.kind}[]":
-        raise ContractError(
-            f"elements: {element.name} is {element.kind}, and an element of {source.id}.{of.name}, "
-            f"which is {of.kind}, is not"
-        )
-    made = {element.name: f"item.{ELEMENT}"}
+    of, made = source.column(str(given["of"])), {}
+    if "element" in given:
+        element = table.column(str(given["element"]))
+        _check_element(of, element, source)
+        made[element.name] = f"item.{ELEMENT}"
+    elif not of.kind.endswith("[]"):
+        raise ContractError(f"elements: {source.id}.{of.name} is {of.kind}, which is no list")
     if "position" in given:
         position = table.column(str(given["position"]))
-        if not _is_number(position.kind) or position.name == element.name:
+        if not _is_number(position.kind) or position.name in made:
             raise ContractError("elements: position is a column of its own, of whole numbers")
         made[position.name] = f"item.{PLACE}"
     if said := [name for name in made if table.column(name).says]:
         raise ContractError(f"elements fills {said[0]}, so no other property says what it holds")
     listed = f"unnest({src(of.name)}) with ordinality AS item ({ELEMENT}, {PLACE})"
     return [f"cross join {listed}"], made
+
+
+def _check_element(of: Column, element: Column, source: Table) -> None:
+    if of.kind != f"{element.kind}[]":
+        raise ContractError(
+            f"elements: {element.name} is {element.kind}, and an element of {source.id}.{of.name}, "
+            f"which is {of.kind}, is not"
+        )
 
 
 def order_names(latest: Mapping[str, Any]) -> list[str]:
@@ -562,8 +570,8 @@ def models(table: Table) -> Iterable[str]:
     for one in listed if isinstance(listed, list) else []:
         if isinstance(one, dict) and "model" in one:
             yield str(one["model"])
+    yield from (joined(table, name) for name in read_of_joins(table))
     for column in table.columns:
         yield from (joined(table, name) for name in reads_elsewhere(column))
-        yield from (joined(table, name) for name in read_by(table, column))
         if taken := column.custom("from"):
             yield joined(table, str(taken))

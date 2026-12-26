@@ -263,6 +263,9 @@ def _query(table: Table, resolver: Resolver, kept: bool = True) -> Query:
             continue
         made = spread_columns.get(column.name) or _value(column, source, joins, beside)
         selects[column.name] = words.with_default(column, made, source, joins.take)
+    filtered = joined.put(
+        table, str(table.custom("filter") or ""), lambda name: joins.take(name, None)
+    )
     lines = [
         f"from {{{{ ref('{source.model_name}') }}}} AS src",
         *beside.sql(),
@@ -274,7 +277,7 @@ def _query(table: Table, resolver: Resolver, kept: bool = True) -> Query:
             f"inner join {{{{ ref('{one.name}{incremental.PENDING}') }}}} as given on {same}"
         )
     asked = keep.conditions(table, source, selects if kept else None)
-    filtered = table.project.rules.asked_of_dbt(str(table.custom("filter") or ""))
+    filtered = table.project.rules.asked_of_dbt(filtered)
     matching = table.custom("matching")
     if conditions := words.conditions(filtered, matching, row, resolver.model, more=asked["where"]):
         lines.append(f"where {' and '.join(conditions)}")

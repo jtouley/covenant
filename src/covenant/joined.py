@@ -73,6 +73,8 @@ def read_by(table: Table, column: Column) -> list[str]:
 
 
 def every(table: Table) -> Iterator[str]:
+    """Each `join.column` that SQL of the table reads, in its `filter` too."""
+    yield from (f"{ref.join}.{ref.column}" for ref in refs(table, table.custom("filter")))
     for column in table.columns:
         yield from read_by(table, column)
 

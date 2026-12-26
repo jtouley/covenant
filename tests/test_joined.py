@@ -3,6 +3,7 @@
 import pytest
 from models import ROWS, built, run, table
 
+from covenant import words
 from covenant.layers import Medallion
 
 SAID = (
@@ -65,6 +66,20 @@ def test_wherever_a_column_holds_sql(said) -> None:
     )  # fmt: skip
 
 
+def test_a_filter_reads_it_and_the_table_does_not_hold_it(said) -> None:
+    assert made(said, ONE, filter="of_said.shelf > cup and of_said.act = 'in'") == [(1,)]
+    assert made(said, ONE, filter="of_said.act is null or price > 2") == [(2,), (3,), (4,)]
+    sql = built(said, "int_made")
+    assert sql.index("left join") < sql.index("where")
+    # Before the rows are grouped, and before one of them is the latest.
+    count = {"shop": "VARCHAR!", "n": ("BIGINT", {"measure": {"count": "rows"}})}
+    assert made(said, count, filter="of_said.is_sure", grain=["shop"]) == [("a", 1), ("b", 1)]
+    latest = {"key": ["shop"], "order": ["cup desc"]}
+    fields = {"shop": "VARCHAR!", "cup": "INTEGER"}
+    assert made(said, fields, filter="of_said.shelf = 7", latest=latest) == [("a", 2)]
+    assert "int_said" in words.models(said.tables["int_made"])
+
+
 def test_a_group_counts_by_the_rows_of_the_join(said) -> None:
     fields = {
         "shop": "VARCHAR!",
@@ -101,8 +116,8 @@ def test_a_key_that_a_contract_declares_has_one_name_in_a_table(cups) -> None:
     ("fields", "customs", "why"),
     [
         ({"act": ("VARCHAR", {"expression": "of_said.act"})}, {}, "put from: of_said.act"),
-        ({"goes": ("BOOLEAN", GOES)}, {"filter": "of_said.act = 'in'"},
-         "filter is asked of the source's own rows, and of_said is a join.*put its name in keep"),
+        ({}, {"filter": "of_said.acts = 'in'"}, "int_said has no column acts"),
+        ({}, {"filter": "max(of_said.shelf) > 1"}, "max|aggregate"),
         ({"n": ("INTEGER", {"expression": "of_said.shelves + 1"})}, {}, "int_said has no column"),
         ({"n": ("INTEGER", {"expression": "of_other.shelf + 1"})}, {}, "of_other"),
         ({"n": ("DOUBLE", {"expression": "round(of_said.shelf / 3, 1)"})}, {}, "rounds a DOUBLE"),
