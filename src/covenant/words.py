@@ -301,12 +301,15 @@ def _mapped(column: Column, source: Table) -> str:
     if of.enum:
         _check_values(where, of, pairs, closed="otherwise" not in given)
     if "otherwise" in given:
-        rest = "null" if given["otherwise"] is None else _target(column, given["otherwise"], known)
+        # A `case` without `else` gives null.
+        empty = given["otherwise"] is None
+        rest = "" if empty else f" else {_target(column, given['otherwise'], known)}"
     else:
-        rest = f"error({literal(f'{column.name}: a value of {of.name} is not in mapped')})"
+        unknown = literal(f"{column.name}: a value of {of.name} is not in mapped")
+        rest = f" else error({unknown})"
     of_sql = src(of.name)
     cases = " ".join(f"when {of_sql} = {theirs} then {own}" for theirs, own in asked)
-    return f"case when {of_sql} is null then null {cases} else {rest} end"
+    return f"case when {of_sql} is null then null {cases}{rest} end"
 
 
 def _target(column: Column, given: Any, known: Settings) -> str:

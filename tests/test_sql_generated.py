@@ -138,6 +138,7 @@ def test_what_every_word_writes_passes_the_sql_gate(cups, capsys) -> None:
     def made(name, fields, **customs):
         table(cups, f"int_{name}", fields, **({"source": "int_cups"} | customs))
 
+    cups.edit("covenant.yaml", lambda d: d.update(sql_functions=["map"]))
     figures = {
         "rows": ("BIGINT", {"measure": {"count": "rows"}}),
         "paid": ("BIGINT", {"measure": {"count": "price"}}),
@@ -174,6 +175,11 @@ def test_what_every_word_writes_passes_the_sql_gate(cups, capsys) -> None:
                 "VARCHAR",
                 {"sourceField": "grade", "mapped": {"map": marks, "otherwise": "x"}},
             ),
+            "empty": (
+                "VARCHAR",
+                {"sourceField": "grade", "mapped": {"map": marks, "otherwise": None}},
+            ),
+            "pairs": ("MAP(VARCHAR, DOUBLE)", {"expression": "map([grade], [price])"}),
             "usual": ("VARCHAR", {"sourceField": "grade", "default": [{"column": "shop"}, "none"]}),
         },
     )
