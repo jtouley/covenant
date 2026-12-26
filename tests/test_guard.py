@@ -204,6 +204,20 @@ def test_a_list_needs_an_order_too_and_so_does_a_place_in_it(cups, name) -> None
     with_expression(cups, "INTEGER", f"({name}(cup order by day, cup))[1]", **GROUP)
 
 
+def test_a_list_of_which_no_order_changes_the_answer_needs_none(cups) -> None:
+    functions = ["list", "flatten", "list_reverse_sort"]
+    cups.edit("covenant.yaml", lambda c: c.update(sql_functions=functions))
+    for kind, text in (
+        ("INTEGER[]", "list_sort(list(cup))"),
+        ("VARCHAR[]", "list_reverse_sort(list_distinct(flatten(list(notes order by day))))"),
+        ("BIGINT", "len(list_distinct(list(grade)))"),
+    ):
+        with_expression(cups, kind, text, **GROUP)
+    for text in ("list_distinct(list(cup))", "list_sort(list(cup)) || list(cup)"):
+        with pytest.raises(ContractSqlRefused, match="list: "):
+            with_expression(cups, "INTEGER[]", text, **GROUP)
+
+
 def test_a_source_that_promises_no_key_has_no_order_to_believe(cups) -> None:
     soft = {"primaryKey": {"severity": "warning", "reason": "a shop sends some twice"}}
     window = "row_number() over (partition by shop order by day, cup)"

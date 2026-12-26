@@ -258,7 +258,8 @@ asked of whatever takes a row, or a number, by its place:
   in `rows`;
 - `limit`, and a `limit` without an order;
 - `arg_max(x, y)`, `last(x order by y)` and their like;
-- `list`, `array_agg` and `string_agg` with an `order by`, and `string_agg(…)` and `list(…)[1]` without one;
+- `list`, `array_agg` and `string_agg` with an `order by`, and `string_agg(…)` and `list(…)[1]` without one.
+  A list that is only sorted, counted or searched, as in `list_sort(list(x))`, needs none;
 - `asof join`, which takes one of the rows that are equally near.
 
 An order leaves no ties if it holds, together with what the rows are partitioned or grouped by, a key of the rows it reads.

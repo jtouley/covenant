@@ -46,6 +46,12 @@ _OF_A_ROW = frozenset({"WINDOW_FIRST_VALUE", "WINDOW_LAST_VALUE", "WINDOW_NTH_VA
 _TEXTS = frozenset({"string_agg", "group_concat", "listagg"})
 _LISTS = frozenset({"list", "array_agg"})
 _TAKES_ONE = frozenset({"ARRAY_EXTRACT", "ARRAY_SLICE"})
+# What gives one answer of a list, whichever order it is in, and what may stand between the two.
+_ANY_ORDER = frozenset(
+    "list_sort array_sort list_reverse_sort array_reverse_sort len array_length list_count "
+    "list_unique list_min list_max list_contains list_has_all list_has_any".split()
+)
+_HANDS_ON = frozenset({"list_distinct", "array_distinct", "flatten"})
 _LESS = ("exclude", "replace", "rename")
 
 
@@ -72,6 +78,18 @@ def _terms(part: Node) -> list[Node]:
         return _orders(part["order_bys"])
     by = arguments(part)[1]
     return arguments(by) if function(by) in ("row", "struct_pack") else [by]
+
+
+def _in_any_order(parts: Iterable[Node]) -> set[int]:
+    """The lists of which only that is asked which no order changes, as in list_sort(list(x))."""
+    found = set()
+    for part in parts:
+        if function(part) in _ANY_ORDER:
+            inner = arguments(part)[0]
+            while function(inner) in _HANDS_ON:
+                inner = arguments(inner)[0]
+            found.add(id(inner))
+    return found
 
 
 def _limit(query: Node) -> Node | None:
@@ -414,9 +432,10 @@ class Ties:
     def _aggregates(self, query: Node) -> Iterator[Finding]:
         own = _own(query)
         taken = {id(p["children"][0]) for p in own if p.get("type") in _TAKES_ONE}
+        settled = _in_any_order(own)
         for part in own:
             name = function(part)
-            if _is_by_order(part):
+            if _is_by_order(part) or id(part) in settled:
                 continue
             if name in _WHATEVER and part.get("class") in ("FUNCTION", "WINDOW"):
                 yield part, f"`{name}` gives what came first; min() of one value is it"
