@@ -218,6 +218,15 @@ def test_what_every_word_writes_passes_the_sql_gate(cups, capsys) -> None:
             },
         ],
     )
+    styles = {"scope": "VARCHAR!", "shop": "VARCHAR!", "body": "BIGINT"}
+    made("styles", styles, source=[
+        {"model": "int_figures", "columns": {"body": "rows"}, "values": {"scope": "shop"}},
+        {"model": "int_figures", "columns": {"body": "paid"}, "values": {"scope": "all"}},
+    ])  # fmt: skip
+    of_shop = {"model": "int_styles", "on": {"scope": {"value": "shop"}, "shop": "shop"}}
+    of_grade = {"model": "int_styles", "on": {"scope": {"value": "all"}, "shop": "grade"}}
+    body = ("BIGINT", {"from": "of_shop.body", "default": [{"from": "of_grade.body"}, 0]})
+    made("styled", {**one, "body": body}, joins={"of_shop": of_shop, "of_grade": of_grade})
     made("set", {**one, "grade": ("VARCHAR", {"default": "$usual"})}, filter="day <= $as_of")
     given = {"kind": "by_hand", "model": "int_cups", "what": "parsing", "reason": REASON}
     cups.edit(

@@ -477,8 +477,15 @@ def _ranked(item: Any, source: Table) -> str:
     return f"case {cases} else {len(ranks) + 1} end asc"
 
 
+def joined(table: Table, reference: str) -> str:
+    """The model that a `from` names, by itself or by a join of the table (joins.py)."""
+    name = reference.partition(".")[0]
+    one = (table.custom("joins") or {}).get(name)
+    return str(one["model"]) if one else name
+
+
 def reads_elsewhere(column: Column) -> list[str]:
-    """The models beside the source that a column reads, by the words that name one."""
+    """What a column reads beside the source, by the words that name a model or a join."""
     given = column.custom("default")
     parts = [column.custom("matching"), *(given if isinstance(given, list) else [given])]
     said = [part for part in parts if isinstance(part, dict)]
@@ -493,4 +500,6 @@ def models(table: Table) -> Iterable[str]:
         if isinstance(one, dict) and "model" in one:
             yield str(one["model"])
     for column in table.columns:
-        yield from reads_elsewhere(column)
+        yield from (joined(table, name) for name in reads_elsewhere(column))
+        if taken := column.custom("from"):
+            yield joined(table, str(taken))

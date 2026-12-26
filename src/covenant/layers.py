@@ -44,7 +44,6 @@ def reads(table: Table) -> list[str]:
         return [str(given["from"])] if isinstance(given, dict) and "from" in given else []
     names = [table.source] if table.source else []
     names += [*stacked.models(table), *models(table)]
-    names += [str(c.custom("from")).split(".", 1)[0] for c in table.columns if c.custom("from")]
     return list(dict.fromkeys(names))
 
 

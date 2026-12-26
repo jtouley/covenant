@@ -17,7 +17,6 @@ latest-row base models and coffee-data-tracker's models over typed Parquet.
 """
 
 import re
-from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -29,8 +28,6 @@ from covenant.contracts import (
     ContractError,
     Table,
     Tables,
-    model_named,
-    one_row_per_key,
     pooled,
 )
 from covenant.files import mirror
@@ -38,6 +35,7 @@ from covenant.guard import ContractSqlRefused, guard
 from covenant.history import NEW_LOADS, every_load, history_of
 from covenant.history_steps import history_sql
 from covenant.incremental import Incremental, incremental_of
+from covenant.joins import Joins, Resolver
 from covenant.layers import Medallion
 from covenant.project import Project
 from covenant.settings import asked_of_dbt
@@ -193,164 +191,7 @@ def raw_sources_yaml(tables: list[Table], every: set[str], steps: list[Increment
 # ---------------------------------------------------------------- model tables
 
 
-class Resolver:
-    """Find the join for a `from: model.column` reference."""
-
-    def __init__(self, tables: Tables) -> None:
-        self.tables = tables
-
-    def model(self, name: str) -> Table:
-        """The table of a dbt model, named by the model or by its contract."""
-        return model_named(self.tables, name)
-
-    def join_columns(
-        self, source: Table, target: Table, via: str | None = None
-    ) -> list[tuple[str, str]]:
-        """(source column, target key column) pairs for a many-to-one join.
-
-        A one-column target key is reached by a source column that names it as its foreign key,
-        or names the same parent key the target's key names (two children of one parent, joined
-        one to one). Where several do, `via` says which. A key of several columns is reached when
-        the source has every key column by name with the same type, as daily events join daily
-        bars on (symbol, day).
-        """
-        if not target.key:
-            raise ContractError(f"{target.id} has no key to be joined to")
-        one_row_per_key(target)
-        if len(target.key) == 1:
-            return [(_foreign_key(source, target, via), target.key[0].name)]
-        if via is not None:
-            raise ContractError(f"{target.id} is joined by its whole key, so via says nothing")
-        columns = {c.name: c for c in source.columns}
-        for key in target.key:
-            own = columns.get(key.name)
-            if own is None or own.kind != key.kind:
-                raise ContractError(f"{source.id} lacks key column {key.name} of {target.id}")
-        return [(key.name, key.name) for key in target.key]
-
-
-def _foreign_key(source: Table, target: Table, via: str | None) -> str:
-    """The source's column that reaches the target's key of one column."""
-    key = target.key[0]
-    # The column itself may be the parent the target's key names.
-    wanted = {f"{target.id}.{key.name}", *key.parents}
-    reaching = [c.name for c in source.columns if wanted & {f"{source.id}.{c.name}", *c.parents}]
-    if not reaching:
-        raise ContractError(f"{source.id} declares no foreign key that reaches {target.id}")
-    if via is not None and via not in reaching:
-        raise ContractError(f"via {via} is no foreign key of {source.id} to {target.id}")
-    if via is None and len(reaching) > 1:
-        raise ContractError(
-            f"{', '.join(reaching)} of {source.id} all reach {target.id}: say which with a "
-            "custom property via"
-        )
-    return via or reaching[0]
-
-
-def _asof_pairs(table: Table, source: Table, target: Table) -> list[tuple[str, str]]:
-    """Equal-column pairs, plus (date, key) last, for the declared ASOF join."""
-    asof = table.custom("asofJoin")
-    date = asof.get("after") or asof["on_or_after"]
-    pairs = [*((c, c) for c in asof["equal"]), (date, asof["key"])]
-    for own, to in pairs:
-        if source.column(own).kind != target.column(to).kind:
-            raise ContractError(
-                f"asofJoin compares {source.id}.{own}, a {source.column(own).kind}, with "
-                f"{target.id}.{to}, a {target.column(to).kind}; give both one type"
-            )
-    key, used = {c.name for c in target.key}, {to for _, to in pairs}
-    if not key or not key <= used:
-        missing = ", ".join(sorted(key - used)) or "it declares none"
-        raise ContractError(
-            f"asofJoin takes one row of {target.id} by its whole primary key, in equal and key "
-            f"(missing: {missing})"
-        )
-    one_row_per_key(target)
-    return pairs
-
-
-def _asof_kind(asof: dict[str, Any]) -> tuple[str, str]:
-    """The join, and how the source's date compares with the target's key.
-
-    after: the first later row, or nulls. on_or_after: the first row that day or later; a source
-    row with none is left out until there is one, since it counts on that day.
-    """
-    return ("asof left join", " < ") if "after" in asof else ("asof join", " <= ")
-
-
-@dataclass
-class _Join:
-    """One model a table takes columns from: how it is reached, and what is read of it."""
-
-    alias: str
-    model: str
-    kind: str
-    pairs: list[tuple[str, str]]
-    empty: frozenset[str]  # the parts of the model's key that may be empty, which is a value too
-    last: str | None = None  # how the last pair of an ASOF join compares, its date
-    columns: list[str] = field(default_factory=list)
-
-    def hidden(self, column: str) -> str:
-        """The column's name inside the join, where it can clash with nothing."""
-        return f"__{self.alias}_{column}"
-
-    def take(self, column: str) -> str:
-        if column not in self.columns:
-            self.columns.append(column)
-        return f"{self.alias}.{quote(self.hidden(column))}"
-
-    def sql(self) -> str:
-        keys = [
-            f"{quote(right)} AS {quote(f'__key{i}')}" for i, (_, right) in enumerate(self.pairs, 1)
-        ]
-        read = ", ".join(keys + [f"{quote(c)} AS {quote(self.hidden(c))}" for c in self.columns])
-        compared = [
-            " is not distinct from " if right in self.empty else " = " for _, right in self.pairs
-        ]
-        compared[-1] = self.last or compared[-1]
-        conditions = [
-            f"src.{quote(left)}{sign}{self.alias}.{quote(f'__key{i}')}"
-            for i, ((left, _), sign) in enumerate(zip(self.pairs, compared, strict=True), 1)
-        ]
-        return (
-            f"{self.kind} (select {read} from {{{{ ref('{self.model}') }}}}) "
-            f"AS {self.alias} on {' and '.join(conditions)}"
-        )
-
-
-class _Joins:
-    """The joins one table's `from` columns ask for, in the order they are first needed."""
-
-    def __init__(self, table: Table, source: Table, resolver: Resolver) -> None:
-        self.table, self.source, self.resolver = table, source, resolver
-        self.asof = table.custom("asofJoin") or {}
-        self.made: dict[tuple[str, str | None], _Join] = {}
-
-    def take(self, reference: str, via: str | None) -> str:
-        model, column = reference.split(".", 1)
-        target = self.resolver.model(model)
-        target.column(column)
-        if (model, via) not in self.made:
-            self.made[model, via] = self._join(model, target, via)
-        return self.made[model, via].take(column)
-
-    def _join(self, model: str, target: Table, via: str | None) -> _Join:
-        alias = f"j{len(self.made) + 1}"
-        empty = frozenset(c.name for c in target.key if c.may_be_empty)
-        if model != self.asof.get("model"):
-            pairs = self.resolver.join_columns(self.source, target, via)
-            return _Join(alias, target.model_name, "left join", pairs, empty)
-        kind, sign = _asof_kind(self.asof)
-        pairs = _asof_pairs(self.table, self.source, target)
-        return _Join(alias, target.model_name, kind, pairs, empty, sign)
-
-    def sql(self) -> list[str]:
-        if self.asof and self.asof["model"] not in {model for model, _ in self.made}:
-            raise ContractError(f"{self.table.id}: no column is taken from the asofJoin's model")
-        return [join.sql() for join in self.made.values()]
-
-
-def _value(column: Column, source: Table, joins: _Joins) -> str:
+def _value(column: Column, source: Table, joins: Joins) -> str:
     if taken := column.custom("from"):
         return joins.take(str(taken), column.custom("via"))
     if given := column.custom("matching"):
@@ -373,7 +214,7 @@ def model_sql(table: Table, resolver: Resolver) -> str:
     if table.stacked is not None:
         return "\n".join([HEADER.format(path=table.relative_path), *_stacked(table, resolver), ""])
     source = resolver.model(str(table.source))
-    joins = _Joins(table, source, resolver)
+    joins = Joins(table, source, resolver)
     spread, spread_columns = words.elements(table, source)
     selects = {}
     for column in table.columns:

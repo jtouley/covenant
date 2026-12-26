@@ -12,7 +12,8 @@ from conftest import columns, custom, keyed
 
 from covenant.build import run
 from covenant.contracts import ContractError
-from covenant.generate import Resolver, model_sql
+from covenant.generate import model_sql
+from covenant.joins import Resolver
 from covenant.lake import store
 from covenant.quality import checks
 from covenant.status import build_problems

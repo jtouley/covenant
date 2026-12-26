@@ -108,6 +108,7 @@ Each word is the only way to say its thing. **What a row is**, on the table:
 | --- | --- |
 | `sourceField` | it has another name in the source |
 | `from: <model.column>`, with `via` | a declared foreign key, or the `asofJoin`, reaches the row that has it |
+| `from: <join.column>`, with `joins` on the table | [a join that the table names](#a-join-by-a-key-that-no-contract-declares) reaches it |
 | `default` | something stands where there is no value: a fixed value, `{column: <the source's>}`, `{from: <model.column>}`, or a list of these, of which the first that is there counts. A fixed one stands last |
 | `mapped: {map: {<value>: <value>}, otherwise}` | each value becomes another. A value that is not listed stops the build, unless `otherwise` says what it becomes, `null` too. An empty one stays empty |
 | `matching: {model, on}` | it says, true or false, whether another model has a row with the same values |
@@ -159,6 +160,27 @@ settings:
 - **A quality rule names none, and neither does the `filter` of a `history`.** Both are refused. For a rule, compare with the setting
   in the `expression` of a true or false column, and have the rule judge that column. For a history, put the condition in the
   `filter` of a model that reads it.
+
+#### A join by a key that no contract declares
+
+A foreign key says once, in the contract that holds it, which row a value stands for. Where none does, as the key is known only
+together with a fixed part, the table names the join:
+
+```yaml
+- property: joins
+  value:
+    of_bean: {model: int_styles, on: {scope: {value: bean}, scope_id: bean_id, roast: roast}}
+```
+
+```yaml
+- {property: from, value: of_bean.body}
+```
+
+- **`on` gives the whole primary key of that model**, each part as a column of the source or as `{value: <fixed value or $setting>}`,
+  so a row finds one row or none. A part that is missing is refused, with its name.
+- **An empty value finds nothing**, unless that part of the key [may be empty](#what-a-contract-says-with-a-reason); then empty finds empty.
+- **One model may be joined twice**, by two keys under two names, and a source may be joined to itself. A key that a contract
+  declares is refused here, and so is a join that no column uses. It doesn't go with a `grain`: join before it, or after.
 
 #### SQL that a word says
 
