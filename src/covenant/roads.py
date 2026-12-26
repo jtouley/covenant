@@ -6,8 +6,12 @@ warning up to a day that covenant.yaml gives:
 
     sql: {levels: {expression: {warn_until: 2027-03-31}}}
 
-An expression is read as DuckDB reads it, and is left alone if a word would not give the same. So
+An expression is read as DuckDB reads it, and is left alone if a word would say another thing. So
 is one whose word would be refused, such as a figure `where` a condition that no column holds.
+
+`covenant lint --fix contracts` writes the words only where no figure can change. A word that is
+worked out another way, such as an average that is made a decimal before it is rounded, is told and
+left for a person to put.
 """
 
 import datetime as dt
@@ -15,6 +19,7 @@ import json
 import re
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
+from decimal import Decimal
 from functools import cache
 from pathlib import Path
 from typing import Any
@@ -26,7 +31,8 @@ from covenant import words
 from covenant.column_types import holds_every
 from covenant.contracts import Column, ContractError, Table, Tables, load_tables, model_named
 from covenant.project import Project
-from covenant.settings import named
+from covenant.settings import named, typed
+from covenant.sqltext import quote
 
 Node = Mapping[str, Any]
 Said = dict[str, Any]  # custom properties, by name
@@ -50,12 +56,14 @@ class Road:
     column: Column
     why: str
     instead: Said | None = field(default=None)  # what to put for `expression`
+    changes: str = ""  # what may be another value then, so that no program puts it
 
     def __str__(self) -> str:
         where = f"{self.table.relative_path}, {self.table.id}.{self.column.name}"
         if self.instead is None:
             return f"{where}: {self.why}"
-        return f"{where}: {self.why}. Instead of expression, put: {_written(self.instead)}"
+        said = f"{where}: {self.why}. Instead of expression, put: {_written(self.instead)}"
+        return f"{said}. {self.changes}, so --fix leaves it to you" if self.changes else said
 
 
 def is_taken_whole(column: Column, source: Table) -> bool:
@@ -87,8 +95,9 @@ def _of(table: Table, source: Table) -> Iterator[Road]:
         if column.name in grain:
             if not is_taken_whole(column, source):
                 yield _in_a_grain(table, column, source)
-        elif text and (said := _Reader(table, source).of(column)) is not None:
-            yield Road(table, column, f"{text!r} is what a word says", said)
+        elif text and (said := (reader := _Reader(table, source)).of(column)) is not None:
+            why = f"{text!r} is what a word says"
+            yield Road(table, column, why, said, reader.changes(said, column))
 
 
 def _in_a_grain(table: Table, column: Column, source: Table) -> Road:
@@ -192,6 +201,56 @@ class _Reader:
             return text is not None and _alike(_tree(text), whole)
         return True
 
+    def changes(self, said: Said, column: Column) -> str:
+        """What the words may give another value of than the expression, or nothing."""
+        measure = said.get("measure") or {}
+        figure = next((word for word in words.MADE_EXACT if word in measure), None)
+        if figure and column.kind.startswith("DECIMAL"):
+            of = self.source.column(measure[figure])
+            # Between two decimals DuckDB takes a decimal, and an average is always a DOUBLE.
+            if figure == "average" or not of.kind.startswith("DECIMAL"):
+                exact = "mean" if figure == "average" else figure
+                return (
+                    f"{figure} rounds from the exact {exact}, and the expression from the nearest "
+                    f"DOUBLE, so the last digit of {column.name} can change"
+                )
+        if "default" in said and not self._keeps_types(column):
+            return (
+                "The expression gives all its parts one type first, which may round them, and "
+                f"default does not, so {column.name} can change"
+            )
+        return ""
+
+    def _keeps_types(self, column: Column) -> bool:
+        """Whether no part of a coalesce is another value once DuckDB gave them all one type."""
+        text = str(column.custom("expression"))
+        parts = (_tree(text) or {"children": [None]})["children"]
+        written = [part and _part(text, part) for part in parts]
+        if None in written:
+            return False
+        shared = self._type(text)
+
+        def keeps(part: Node, sql: str) -> bool:
+            if shared in (self._type(sql), column.kind):
+                return True
+            if column.kind == "VARCHAR" or shared in (None, "FLOAT"):
+                return False
+            return shared != "DOUBLE" or bool(_kind(part))  # a DOUBLE holds 15 digits of a decimal
+
+        return all(map(keeps, parts, map(str, written)))
+
+    def _type(self, text: str) -> str | None:
+        """The type of a part, over the source's columns without a row."""
+        columns = [f"CAST(NULL AS {c.type}) AS {quote(c.name)}" for c in self.source.columns]
+        by = ", ".join(f"src.{quote(c.name)}" for c in self.source.columns)
+        sql = f"SELECT {typed(text, self.table.project.config.settings)} FROM "
+        sql += f"(SELECT {', '.join(columns)}) AS src"
+        try:
+            asked = duckdb.execute(f"{sql} GROUP BY {by}" if self.grouped else sql)
+        except duckdb.Error:
+            return None
+        return str(asked.description[0][1])
+
     def _said(self, tree: Node, column: Column) -> Said | None:
         if name := self._column(tree):
             return self._taken(name, column)
@@ -289,7 +348,8 @@ class _Reader:
             if when["type"] != "COMPARE_EQUAL":
                 return None
             of.add(self._column(when["left"]))
-            pairs[_value(when["right"])] = _value(check["then_expr"])
+            # Of two that are alike SQL takes the first.
+            pairs.setdefault(_value(when["right"]), _value(check["then_expr"]))
         rest = tree["else_expr"]
         otherwise = None if _is_null(rest) else _value(rest)
         if len(of) != 1 or None in (*of, *pairs, *pairs.values()):
@@ -314,10 +374,16 @@ def _is_null(node: Node) -> bool:
     return _kind(node) == "NULL_LITERAL"
 
 
+def _number(text: str) -> float | None:
+    """A number as YAML holds it, if none of its digits is lost there."""
+    held = float(text)
+    return held if Decimal(repr(held)) == Decimal(text) else None
+
+
 _READ: dict[str, Callable[[str], Any]] = {
     "STRING": str,
     "INTEGER": int,
-    "NUMERIC": float,
+    "NUMERIC": _number,
     "BOOLEAN": "true".__eq__,
 }
 
@@ -351,7 +417,9 @@ def fix(root: Path) -> None:
     project = Project.load(root)
     by_file: dict[Path, list[Road]] = {}
     for road in found(load_tables(project)):
-        if road.instead is not None:
+        if road.changes:
+            print(f"left as it is: {road}")
+        elif road.instead is not None:
             by_file.setdefault(root / road.table.relative_path, []).append(road)
     for path, listed in by_file.items():
         text = path.read_text(encoding="utf-8")

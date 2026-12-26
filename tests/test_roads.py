@@ -1,6 +1,7 @@
 """An expression that only says what a word says, the lines to put for it, and what is let stand."""
 
 from datetime import date, timedelta
+from decimal import Decimal
 
 import pytest
 import yaml
@@ -239,3 +240,75 @@ def test_a_projects_own_word_stays_its_own_on_raw_and_is_refused_in_a_model(shop
               lambda d: custom(d["schema"][0]["properties"][3], "default", 0))  # fmt: skip
     with pytest.raises(Exception, match="amount: default is covenant's word in a model"):
         shop.generate()
+
+
+# Two prices whose mean is 1.005: a half cent, which the nearest DOUBLE is just below.
+HALVES = {
+    "int_cups": "(1, 'a', 1.00, 1.00::double), (2, 'a', 1.01, 1.01::double)) t(cup, shop, price, d)"
+}
+
+
+@pytest.mark.parametrize(
+    ("expression", "said"),
+    [
+        ("avg(price)", "average rounds from the exact mean"),
+        ("coalesce(avg(price), 0)", "average rounds from the exact mean"),
+        ("median(d)", "median rounds from the exact median"),
+        ("quantile_cont(d, 0.5)", "quantile rounds from the exact quantile"),
+    ],
+)
+def test_lint_fix_leaves_a_figure_that_a_word_rounds_another_way(
+    shop, capsys, expression, said
+) -> None:
+    cups = {"cup": "INTEGER!", "shop": "VARCHAR*", "price": "DECIMAL(9, 2)", "d": "DOUBLE"}
+    table(shop, "int_cups", cups)
+    fields = {"shop": "VARCHAR!", "x": ("DECIMAL(9, 2)", {"expression": expression})}
+    table(shop, "int_made", fields, source="int_cups", grain=["shop"])
+    before = (shop.root / MADE).read_text()
+    (road,) = roads.found(shop.tables)
+    assert f"{said}, and the expression from the nearest DOUBLE, so the last digit of x" in str(
+        road
+    )
+    assert run(built(shop, "int_made"), HALVES) == [("a", Decimal("1.00"))]
+    roads.fix(shop.root)
+    assert (shop.root / MADE).read_text() == before
+    assert f"left as it is: {MADE}, int_made.x: {expression!r}" in capsys.readouterr().out
+    fields["x"] = ("DECIMAL(9, 2)", road.instead)
+    table(shop, "int_made", fields, source="int_cups", grain=["shop"])
+    assert run(built(shop, "int_made"), HALVES) == [("a", Decimal("1.01"))]
+
+
+@pytest.mark.parametrize(
+    ("kind", "expression", "customs", "changes"),
+    [
+        ("DOUBLE", "avg(price)", GROUP, False),
+        ("DECIMAL(9, 2)", "median(price)", GROUP, False),
+        ("DECIMAL(9, 1)", "coalesce(price, 0)", {}, False),
+        ("VARCHAR", "coalesce(shop, 'none')", {}, False),
+        ("DOUBLE", "coalesce(cup * 2, 0.5)", {}, False),
+        # One type for both: the decimal goes through a DOUBLE, or the text through a date.
+        ("DECIMAL(9, 1)", "coalesce(cup / 3, price * 1, 0)", {}, None),
+        ("VARCHAR", "coalesce(day, '2026-1-1')", {}, True),
+    ],
+)
+def test_what_goes_through_another_type_is_told(cups, kind, expression, customs, changes) -> None:
+    key = {"shop": "VARCHAR!"} if "grain" in customs else {"cup": "INTEGER!"}
+    table(cups, "int_made", {**key, "x": (kind, {"expression": expression})}, source="int_cups",
+          **customs)  # fmt: skip
+    assert [bool(road.changes) for road in roads.found(cups.tables)] == (
+        [] if changes is None else [changes]
+    )
+
+
+def test_of_two_cases_that_are_alike_the_first_counts(cups) -> None:
+    twice = "case grade when 'good' then 1 when 'bad' then 2 when 'good' then 3 end"
+    said = instead(cups, "INTEGER", twice)
+    assert said == {
+        "sourceField": "grade",
+        "mapped": {"map": {"good": 1, "bad": 2}, "otherwise": None},
+    }
+
+
+def test_a_number_that_yaml_would_shorten_stands(cups) -> None:
+    long = "case grade when 'good' then 0.12345678901234567890 end"
+    assert instead(cups, "DECIMAL(38, 20)", long) is None

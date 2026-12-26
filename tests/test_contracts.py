@@ -10,6 +10,7 @@ from conftest import columns, custom
 from covenant.cli import main
 from covenant.column_types import canonical, duckdb_type
 from covenant.contracts import ContractError
+from covenant.project import parse_yaml
 
 
 def raw(change):
@@ -274,6 +275,13 @@ def test_a_file_that_is_no_yaml_is_named_with_its_line(shop) -> None:
     shop.write("covenant.yaml", "version: 1\nname: [shop\nlayers:\n")
     with pytest.raises(ValueError, match=r"covenant\.yaml is not valid YAML, line 3"):
         shop.project  # noqa: B018
+
+
+@pytest.mark.parametrize("keys", [("1", "1.0"), ("a", '"a"'), ("0x10", "16"), ("true", "1")])
+def test_two_keys_that_python_holds_as_one_are_refused(keys) -> None:
+    with pytest.raises(ValueError, match="line 3: .* is given twice"):
+        parse_yaml(f"map:\n  {keys[0]}: one\n  {keys[1]}: two\n", "a.yaml")
+    assert parse_yaml('map: {1: one, "1": two}', "a.yaml") == {"map": {1: "one", "1": "two"}}
 
 
 def test_config_typos_are_refused(shop) -> None:

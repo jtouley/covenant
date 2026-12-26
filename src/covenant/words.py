@@ -31,6 +31,7 @@ from covenant.sqltext import directed, literal, quote
 PLAIN = ("count_distinct", "sum", "min", "max", "average", "median", "any", "every")
 FIGURES = ("count", *PLAIN, "quantile", "last", "first")
 _CALLS = {"count_distinct": "count", "average": "avg", "any": "bool_or", "every": "bool_and"}
+MADE_EXACT = ("average", "median", "quantile")  # which DuckDB may work out as a DOUBLE
 ROWS = "rows"  # in {count: rows}
 Model = Callable[[str], Table]
 
@@ -208,7 +209,7 @@ def value(column: Column, source: Table) -> str | None:
 def _to_the_decimal(column: Column, given: Mapping[str, Any], made: str) -> str:
     """An average is a DOUBLE, which can't hold most halves: which way one goes would depend on
     its last bit (macros/round.sql)."""
-    if column.kind.startswith("DECIMAL") and {*given} & {"average", "median", "quantile"}:
+    if column.kind.startswith("DECIMAL") and {*given} & {*MADE_EXACT}:
         places = max(8, int(column.kind.rstrip(")").rpartition(",")[2]))
         return f"CAST({made} AS DECIMAL(38, {places}))"
     return made

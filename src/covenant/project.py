@@ -49,14 +49,15 @@ class _Loader(getattr(yaml, "CSafeLoader", yaml.SafeLoader)):  # type: ignore[mi
     only true and false are flags, as in YAML 1.2, so `off`, `no` and a code `NO` are words."""
 
     def construct_mapping(self, node: yaml.MappingNode, deep: bool = False) -> dict[Any, Any]:
-        seen: set[tuple[str, str]] = set()
+        seen: set[Any] = set()
         for key, _ in node.value:
             if isinstance(key, yaml.ScalarNode) and key.tag != "tag:yaml.org,2002:merge":
-                if (key.tag, key.value) in seen:
+                # As Python holds it: 1 and 1.0 are one key there.
+                if (held := self.construct_object(key)) in seen:
                     raise yaml.MarkedYAMLError(
                         problem=f"{key.value} is given twice", problem_mark=key.start_mark
                     )
-                seen.add((key.tag, key.value))
+                seen.add(held)
         made: dict[Any, Any] = super().construct_mapping(node, deep)
         return made
 

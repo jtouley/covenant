@@ -164,7 +164,13 @@ settings:
 `covenant check` reads each `expression`, and refuses one that is only what a word says: `sum(price)`, `coalesce(x, 0)`, or another
 column's name. It also refuses a column of a `grain` that is worked out on the way. The message has the lines to put, and
 `covenant lint --fix contracts` puts them, all but those that need a model of their own. The contracts it changes need a new
-version. For warnings first, write down until when:
+version.
+
+It never changes a figure. Where a word may give another one, the message says so and leaves the line to you: `avg(price)` in a
+`DECIMAL` column rounds the nearest `DOUBLE`, and `average` [the exact mean](#rounding), so the last digit can differ. Put it by hand,
+build, and look at what `covenant diff` says moved.
+
+For warnings first, write down until when:
 
 ```yaml
 sql: {levels: {expression: {warn_until: 2027-03-31}}}

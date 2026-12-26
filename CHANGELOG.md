@@ -26,7 +26,9 @@ What coffee-data-tracker needed to give up its own copies of builds, releases an
 - Where you took `incremental` from a commit of `main`, the first build with this version works each such table out in full once, as
   it does after any change of covenant itself. The next build keeps the rows again.
 - `covenant check` refuses an `expression` that only says what a word says, such as `sum(price)`, and a column of a `grain` that is
-  worked out on the way. `covenant lint --fix contracts` writes most of them. For warnings until a day, write
+  worked out on the way. `covenant lint --fix contracts` writes most of them, and none that changes a figure. It leaves `avg(x)`
+  in a `DECIMAL` column, and a median or a quantile of a `DOUBLE` there, and names the column: the word rounds from the exact mean, so
+  the last digit can change. Put it by hand when you can say so to your readers. For warnings until a day, write
   `sql: {levels: {expression: {warn_until: <date>}}}` in `covenant.yaml`.
 - The order of `latest` has to hold the source's whole primary key, or the contract is refused with the column to add. The test
   `latest_is_one_row` is gone from those tables, since no two rows can tie.
