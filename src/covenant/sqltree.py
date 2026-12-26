@@ -8,6 +8,7 @@ in `a = b`. A CTE stands for its own query, whatever it is called.
 import hashlib
 import json
 from collections.abc import Iterator
+from decimal import Decimal
 from functools import cached_property
 from typing import Any
 
@@ -77,6 +78,12 @@ def columns(tree: Any) -> list[Node]:
     return [part for part in of_type(tree, "COLUMN_REF") if not is_variable(part)]
 
 
+def called(chosen: Node) -> str:
+    """What a query calls a column that it gives, or nothing where that is not said."""
+    plain = chosen["column_names"][-1] if chosen["type"] == "COLUMN_REF" else ""
+    return str(chosen.get("alias") or plain).lower()
+
+
 def constant(node: Node) -> str | None:
     """What a constant is, as text."""
     if node.get("type") != "VALUE_CONSTANT" or node["literal"]["kind"] == "NULL_LITERAL":
@@ -128,10 +135,7 @@ class Model:
             if key not in _ASIDE and key != "cte_map"
         }
         shape = self._own(tree, given, bound)
-        kind = str(tree.get("type"))
-        if kind in QUERIES or (len(shape) > _LONG and not kind.startswith("CONJUNCTION")):
-            digest = hashlib.sha256(shape.encode()).hexdigest()[:20]
-            shape = f"{kind}:{digest}"
+        shape = _short(str(tree.get("type")), shape)
         self._shapes[id(tree)] = shape
         return shape
 
@@ -142,6 +146,11 @@ class Model:
         if kind == "BASE_TABLE":
             name = node["table_name"].lower()
             return self._ctes.get(name, f"table {name}")
+        if kind == "VALUE_CONSTANT" and node["literal"]["kind"] in ("INTEGER", "NUMERIC"):
+            # 10, 10.0 and 1e1 are one limit.
+            return f"number {Decimal(node['literal']['text']).normalize()}"
+        if kind == "COMPARE_BETWEEN":
+            return f"CONJUNCTION_AND({' & '.join(sorted(set(self.halves(node))))})"
         if kind.startswith("CONJUNCTION"):
             return f"{kind}({' & '.join(sorted(set(self.joined(node))))})"
         if kind in _EITHER_WAY:
@@ -152,6 +161,9 @@ class Model:
         elif kind == "SELECT_NODE":
             chosen = (self._shapes[id(part)] for part in node.get("select_list", []))
             given["select_list"] = "[" + ",".join(sorted(chosen)) + "]"
+            grouped = [self._shapes[id(part)] for part in node.get("group_expressions") or []]
+            if len(node.get("group_sets") or []) == 1:
+                given |= {"group_sets": "all", "group_expressions": json.dumps(sorted(grouped))}
         elif kind == "TYPE" or "function_name" in given:
             named = {key: given[key].lower() for key in given if key.endswith("_name")}
             given |= named
@@ -170,9 +182,33 @@ class Model:
         """The shapes of what one `and` or `or` joins, with those of the ones inside it."""
         found: list[str] = []
         for part in node["children"]:
-            same = part.get("type") == node["type"]
-            found += self.joined(part) if same else [self._shapes[id(part)]]
+            if part.get("type") == node["type"]:
+                found += self.joined(part)
+            elif part.get("type") == "COMPARE_BETWEEN" and node["type"] == "CONJUNCTION_AND":
+                found += self.halves(part)
+            else:
+                found.append(self._shapes[id(part)])
         return found
+
+    def halves(self, node: Node) -> list[str]:
+        """The shapes of `x >= a` and `x <= b`, which `x between a and b` says."""
+        sides = [(node["lower"], node["input"]), (node["input"], node["upper"])]
+        return [self._no_more(*(self._shapes[id(side)] for side in pair)) for pair in sides]
+
+    @staticmethod
+    def _no_more(left: str, right: str) -> str:
+        given = {"class": '"COMPARISON"', "left": left, "right": right}
+        kind = "COMPARE_LESSTHANOREQUALTO"
+        return _short(kind, json.dumps(given | {"type": json.dumps(kind)}, sort_keys=True))
+
+
+def _short(kind: str, shape: str) -> str:
+    joins = kind.startswith("CONJUNCTION") or kind == "COMPARE_BETWEEN"
+    if kind not in QUERIES and (len(shape) <= _LONG or joins):
+        return shape
+    # A comparison is named as what it is turned to, whichever way it is written.
+    digest = hashlib.sha256(shape.encode()).hexdigest()[:20]
+    return f"{_TURNED.get(kind, kind)}:{digest}"
 
 
 def _parameters(node: Node, seen: int) -> dict[str, str]:
