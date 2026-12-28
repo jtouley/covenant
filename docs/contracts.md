@@ -450,6 +450,7 @@ layers:
   marts: {dir: marts, schema: marts, materialized: table, constraints: true}  # `raw:` takes it too
 arrow: {schemas: "shop.lake:SCHEMAS", nullable: compare}   # or ignore
 facts: web/contracts.json
+required: {contract: [description.usage], table: [dataGranularityDescription]}
 metadata_properties: [askedBy]                             # some of custom_properties
 ```
 
@@ -460,6 +461,8 @@ metadata_properties: [askedBy]                             # some of custom_prop
 - `facts` is a JSON file of every contract's id, version, name, description and tags, and its tables' columns, keys, references and own properties, for code that runs without covenant.
   `only_warns` lists the promises of a table or a column that a served build may break: `required` there means empty values can come.
   `covenant generate` writes it, and `--check` compares it.
+- `required` names what each `contract`, `table`, `rule` or `raw_column` has to fill in beyond the standard, so no repository needs a script or
+  hook of its own for that.
 - A change to one of the `metadata_properties` needs a patch version only.
 
 ## What is checked without a rule of yours

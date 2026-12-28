@@ -1120,20 +1120,26 @@ class Table:
             words = {*WAYS, "via", "default"} - set(self.project.config.custom_properties)
             if set(column.customs) & words:
                 raise ContractError(f"{column.name}: raw columns are not derived")
-        latest = self.custom("latestBy")
-        if latest is not None:
-            self.column(latest)
-            if not self.key:
-                raise ContractError("latestBy keeps one row per primary key; declare the key")
-            if empty := [c.name for c in self.key if not c.never_empty]:
-                raise ContractError(
-                    f"latestBy would take all rows without {' or '.join(empty)} for one, and keep "
-                    "one: a key column is required"
-                )
+        self._check_latest_by()
         if self.project.config.raw.read == "typed":
             self._check_typed()
         if self.reads_text and not (self.custom("catalogSource") and self.custom("member")):
             raise ContractError("a raw contract names its catalogSource and member")
+
+    def _check_latest_by(self) -> None:
+        latest = self.custom("latestBy")
+        if latest is None:
+            return
+        if not isinstance(latest, str):
+            raise ContractError(f"latestBy names one column, not {latest!r}")
+        self.column(latest)
+        if not self.key:
+            raise ContractError("latestBy keeps one row per primary key; declare the key")
+        if empty := [c.name for c in self.key if not c.never_empty]:
+            raise ContractError(
+                f"latestBy would take all rows without {' or '.join(empty)} for one, and keep "
+                "one: a key column is required"
+            )
 
     def _check_typed(self) -> None:
         for column in self.columns:

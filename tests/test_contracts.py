@@ -40,6 +40,7 @@ BROKEN_RAW = [
     (lambda d: custom(columns(d)["status"], "dateFormat", "%Y"), "dateFormat applies to DATE"),
     (lambda d: custom(columns(d)["status"], "mayBeAbsent", True), "column that is not required"),
     (lambda d: custom(d, "latestBy", "nope"), "no column nope"),
+    (lambda d: custom(d, "latestBy", ["updated_at"]), "latestBy names one column, not"),
     (lambda d: custom(d, "grain", ["status"]), "grain belongs to a model contract"),
     (lambda d: columns(d)["amount"].update(enum=[{"value": "1"}]), "not of the column's type"),
     (
