@@ -354,6 +354,11 @@ class Rule:
         return dict(self.doc.get("arguments") or {})
 
     @property
+    def lists_broken(self) -> bool:
+        """Whether the query selects the key of each row that breaks the rule."""
+        return "listsBroken" in _customs(self.doc)
+
+    @property
     def severity(self) -> Severity:
         return SEVERITY[self.doc.get("severity") or "error"]
 
@@ -380,6 +385,13 @@ class Rule:
             raise ContractError(f"{self.name}: a unit is rows or percent")
         if self.kind == "sql" and "{object}" not in str(self.doc.get("query") or ""):
             raise ContractError(f"{self.name}: the query reads {{object}}")
+        if self.lists_broken and (
+            self.kind != "sql" or _customs(self.doc)["listsBroken"] is not True
+        ):
+            raise ContractError(
+                f"{self.name}: listsBroken is true, on a rule of type sql whose query selects the "
+                "key of each row that breaks it. covenant's own checks list theirs anyway"
+            )
         if self.kind == "library":
             self._check_metric()
         if len(self.threshold) == 2 and self.threshold[0] >= self.threshold[1]:
@@ -968,6 +980,8 @@ class Table:
             unknown |= set(column.customs) - COLUMN_PROPERTIES - declared
             # covenant reads none of its own inside a column.
             unknown |= {name for part in column.parts for name in part.customs} - declared
+        for _, rule in self.rules():
+            unknown |= set(_customs(rule.doc)) - {"listsBroken"} - declared
         if unknown:
             raise ContractError(
                 f"unknown customProperties {', '.join(sorted(unknown))}; list the ones your own "

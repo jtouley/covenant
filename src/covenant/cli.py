@@ -230,6 +230,7 @@ def _fetch(given: "Context", args: argparse.Namespace) -> None:
 
 
 def _build(args: argparse.Namespace) -> int:
+    from covenant import broken_rows
     from covenant.build import release
     from covenant.build.carry import describe
     from covenant.build.run import BuildFailed, BuildHeld, build
@@ -272,6 +273,8 @@ def _build(args: argparse.Namespace) -> int:
     warned = [r for r in judged if r.status == "warn"]
     print(f"{len(judged)} quality rules, {len(warned)} warned")
     print("\n".join(f"  {r.contract}.{r.rule}: {r.value} ({r.condition})" for r in warned))
+    if (listed := project.lake() / "builds" / manifest.build_id / broken_rows.FILE).is_file():
+        print(f"  The keys of the first rows that break them: {listed}")
     unread = Counter(r.contract for r in judged if r.status == "no_data")
     _say(
         [f"{name}: no file in the lake, so {n} rules judged nothing" for name, n in unread.items()]

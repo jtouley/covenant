@@ -580,6 +580,23 @@ def _rule(sandbox: _Sandbox, text: str, table: Table, tables: Tables) -> None:
         raise ContractSqlRefused(why)
 
 
+def _listing(sandbox: _Sandbox, text: str, table: Table) -> None:
+    """A query that selects the rows that break a rule: of each its key, and of no rows none."""
+    sandbox.check(text)
+    key = [column.name for column in table.key]
+    if sandbox.run(text) is not None:
+        raise ContractSqlRefused(
+            "with listsBroken the query selects the rows that break the rule, and this gives one "
+            "for a table with no rows. Select their keys, and not count(*)"
+        )
+    given = [column[0] for column in sandbox.connection.description or ()]
+    if not key or sorted(given) != sorted(key):
+        raise ContractSqlRefused(
+            f"with listsBroken the query selects the primary key of {table.id}, "
+            f"{', '.join(key) or 'which has none'}, and this selects {', '.join(given)}"
+        )
+
+
 def _with_tables(query: str, reads: Mapping[str, str]) -> str:
     query = query.replace(TABLE, ROWS)
     for placeholder, model in reads.items():
@@ -607,15 +624,17 @@ def guard(table: Table, tables: Tables, source: Table | None) -> None:
     for check in own_checks(table, tables):
         read = {ROWS: _columns(table)} | {m: others[m] for m in check.reads.values()}
         text = _with_tables(check.query, check.reads)
-        parts.append((read, (), [(check.name, text, partial(_rule, table=table, tables=tables))]))
+        judged: Found = [(check.name, text, partial(_rule, table=table, tables=tables))]
+        if check.rows is not None:
+            rows = _with_tables(check.rows, check.reads)
+            judged.append((check.name, rows, partial(_listing, table=table)))
+        parts.append((read, (), judged))
     said = _of_parts(table, tables) if table.stacked is not None else iter(())
     if source is not None:
         said = _expressions(table, source, joined.types(table, tables))
     rules = table.project.rules
     for columns, grouped, found in said:
-        judged: Found = [
-            (name, text, partial(_written_out, rules, check)) for name, text, check in found
-        ]
+        judged = [(name, text, partial(_written_out, rules, check)) for name, text, check in found]
         parts.append(({ROWS: columns}, grouped, judged))
     for read, grouped, found in parts:
         for name, text, check_text in found:

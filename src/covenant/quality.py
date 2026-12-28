@@ -36,7 +36,7 @@ import json
 import math
 import operator
 import re
-from collections.abc import Callable, Collection, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Literal, get_args
@@ -101,6 +101,8 @@ class Check:
     judges_values: bool = False
     # The rows that break the check, for a dbt test that lists them.
     listing: str | None = None
+    # The key of each row that breaks it (broken_rows.py).
+    rows: str | None = None
     # Placeholder in the query -> the dbt model it stands for, beside {object}.
     reads: Mapping[str, str] = field(default_factory=dict)
 
@@ -146,10 +148,16 @@ class Check:
 
     def sql(self, relations: Mapping[str, str]) -> str:
         """The measured value as one row; `relations` gives each model's relation."""
-        query = self.query.replace(TABLE, relations[TABLE])
+        return f"select ({self._with(self.query, relations)}) as value"
+
+    def rows_sql(self, relations: Mapping[str, str]) -> str:
+        return self._with(str(self.rows), relations)
+
+    def _with(self, query: str, relations: Mapping[str, str]) -> str:
+        query = query.replace(TABLE, relations[TABLE])
         for placeholder, model in self.reads.items():
             query = query.replace(placeholder, relations[model])
-        return f"select ({query}) as value"
+        return query
 
 
 def relation(table: Table) -> str:
@@ -168,18 +176,28 @@ def relations(tables: Tables) -> dict[str, str]:
 # ------------------------------------------------------------- a rule as a query
 
 
-def _invalid(args: dict[str, Any], col: str, values: tuple[Any, ...]) -> str:
+def _is_invalid(args: dict[str, Any], col: str, values: tuple[Any, ...]) -> str:
+    """The condition of a value that is none of those that are allowed."""
     bad = []
     if "pattern" in args:
         bad.append(f"NOT regexp_full_match(CAST({col} AS VARCHAR), {literal(args['pattern'])})")
     if "validValues" in args or not args:
         valid = ", ".join(map(literal, args.get("validValues") or values))
         bad.append(f"{col} NOT IN ({valid})")
-    broken = bad[0] if len(bad) == 1 else f"({' OR '.join(bad)})"
-    count = f"count(*) FILTER (WHERE {col} IS NOT NULL AND {broken})"
+    return f"{col} IS NOT NULL AND {bad[0] if len(bad) == 1 else f'({" OR ".join(bad)})'}"
+
+
+def _invalid(args: dict[str, Any], col: str, values: tuple[Any, ...]) -> str:
+    count = f"count(*) FILTER (WHERE {_is_invalid(args, col, values)})"
     if not args:  # the enum's own list: an empty column is not its question
         return count
     return f"CASE WHEN count(*) = 0 OR count({col}) > 0 THEN {count} END"
+
+
+def _is_missing(args: dict[str, Any], col: str) -> str:
+    values = [v for v in args.get("missingValues") or () if v is not None]
+    listed = f" OR {col} IN ({', '.join(map(literal, values))})" if values else ""
+    return f"{col} IS NULL{listed}"
 
 
 def _count(rule: Rule, column: Column | None) -> str:
@@ -194,12 +212,8 @@ def _count(rule: Rule, column: Column | None) -> str:
         cols = ", ".join(quote(c) for c in args["properties"])
         distinct = f"select DISTINCT {cols} from {TABLE}"
         return f"count(*) - (select count(*) from ({distinct}))"
-    if rule.metric == "nullValues":
-        return f"count(*) FILTER (WHERE {col} IS NULL)"
-    if rule.metric == "missingValues":
-        values = [v for v in args["missingValues"] if v is not None]
-        listed = f" OR {col} IN ({', '.join(map(literal, values))})" if values else ""
-        return f"count(*) FILTER (WHERE {col} IS NULL{listed})"
+    if rule.metric in ("nullValues", "missingValues"):
+        return f"count(*) FILTER (WHERE {_is_missing(args, str(col))})"
     return _invalid(args, str(col), tuple(e.value for e in column.enum) if column else ())
 
 
@@ -210,13 +224,41 @@ def rule_query(rule: Rule, column: Column | None) -> str:
             if column is None:
                 raise ContractError(f"{rule.name}: {{property}} in a table rule")
             text = text.replace("{property}", quote(column.name))
-        return text
+        return f"select count(*) from ({text})" if rule.lists_broken else text
     count = _count(rule, column)
     if rule.doc.get("unit") == "percent":
         # A missing count stays missing: no share is made of it.
         share = f"CASE WHEN count(*) = 0 THEN 0 ELSE 100.0 * ({count}) / count(*) END"
         return f"select {share} from {TABLE}"
     return f"select {count} from {TABLE}"
+
+
+def _keys(table: Table, broken: str) -> str | None:
+    """The key of each row for which that is true, where the rows of a table have one."""
+    key = ", ".join(quote(column.name) for column in table.key)
+    return f"select {key} from {TABLE} where {broken}" if key else None
+
+
+def _twice(table: Table, columns: Iterable[str]) -> str | None:
+    """The key of each row that has all its values of those columns, and shares them."""
+    listed = [quote(name) for name in columns]
+    given = _keys(table, " and ".join(f"{name} is not null" for name in listed))
+    return given and f"{given} qualify count(*) over (partition by {', '.join(listed)}) > 1"
+
+
+def _rows_of(rule: Rule, column: Column | None, table: Table) -> str | None:
+    """The key of each row that breaks a rule, where covenant can tell."""
+    args = rule.arguments
+    if rule.kind == "sql" and rule.lists_broken:
+        return str(rule.doc["query"]).strip().rstrip(";")
+    if rule.metric == "duplicateValues":
+        return _twice(table, args.get("properties") or ([column.name] if column else []))
+    if column is None or rule.metric not in ("nullValues", "missingValues", "invalidValues"):
+        return None
+    if rule.metric == "invalidValues":
+        listed = tuple(e.value for e in column.enum)
+        return _keys(table, _is_invalid(args, quote(column.name), listed))
+    return _keys(table, _is_missing(args, quote(column.name)))
 
 
 def _other_tables(query: str, table: Table, tables: Tables) -> tuple[str, dict[str, str]]:
@@ -243,8 +285,10 @@ def own_checks(table: Table, tables: Tables) -> list[Check]:
         if not rule.runs_here:
             continue
         query, reads = rule_query(rule, column), dict[str, str]()
+        rows = _rows_of(rule, column, table)
         if rule.kind == "sql":
             query, reads = _other_tables(query, table, tables)
+            rows = rows and _other_tables(rows, table, tables)[0]
         found.append(
             Check(
                 table=table.id,
@@ -258,6 +302,7 @@ def own_checks(table: Table, tables: Tables) -> list[Check]:
                 description=str(rule.doc.get("description") or rule.name),
                 judges_values=rule.metric == "invalidValues",
                 reads=reads,
+                rows=rows,
             )
         )
     return found
@@ -276,6 +321,7 @@ def _none(
     column: str | None = None,
     severity: Severity = "error",
     listing: str | None = None,
+    rows: str | None = None,
 ) -> Check:
     """A generated check that counts what breaks it, and passes at zero."""
     return Check(
@@ -289,6 +335,7 @@ def _none(
         column=column,
         severity=severity,
         listing=listing,
+        rows=rows,
     )
 
 
@@ -371,41 +418,45 @@ def _read_checks(table: Table, name: str, said: str, listings: list[str | None])
     ]
 
 
-def _count_where(broken: str) -> str:
-    return f"select count(*) FILTER (WHERE {broken}) from {TABLE}"
+def _none_where(
+    table: Table, name: str, broken: str, said: str, column: Column, severity: Severity = "error"
+) -> Check:
+    """The check that no row holds what breaks a promise of a column."""
+    query = f"select count(*) FILTER (WHERE {broken}) from {TABLE}"
+    return replace(
+        _none(table, name, query, "conformity", said, column=column.name, severity=severity),
+        rows=_keys(table, broken),
+    )
 
 
 def _column_checks(table: Table, column: Column) -> list[Check]:
     """The checks a column's own declarations ask for."""
     found = []
 
-    def ask(name: str, query: str, said: str, severity: Severity = "error") -> None:
-        kept = _none(table, name, query, "conformity", said, column=column.name, severity=severity)
-        found.append(kept)
+    def ask(name: str, broken: str, said: str, severity: Severity = "error") -> None:
+        found.append(_none_where(table, name, broken, said, column, severity))
 
     severity = table.project.config.enum_severity
     said = "one the contract lists; another is new, to review."
     own = [r for r in column.rules if r.metric == "invalidValues"]
     if column.enum and all("pattern" in r.arguments for r in own):
-        count = _invalid({}, quote(column.name), tuple(e.value for e in column.enum))
-        query = f"select {count} from {TABLE}"
-        ask(f"enum_{column.name}", query, f"Every {column.name} is {said}", severity)
+        other = _is_invalid({}, quote(column.name), tuple(e.value for e in column.enum))
+        ask(f"enum_{column.name}", other, f"Every {column.name} is {said}", severity)
     for limit in column.limits:
         if limit.option in _asked_as_bounds(column):
             continue
         name = f"{re.sub('([A-Z])', r'_\1', limit.option).lower()}_{column.name}"
-        ask(name, _count_where(limit.broken), f"Every {column.name} {limit.said}.")
+        ask(name, limit.broken, f"Every {column.name} {limit.said}.")
     inside: Severity = "warning" if column.custom("tolerateUnreadable") else "error"
     for part in column.parts:
         name = "__".join(re.findall(r"\w+", part.path))
         if part.listed:
-            query = _count_where(part.broken(part.listed))
             at = "warning" if inside == "warning" else severity
-            ask(f"enum_{name}", query, f"Every {part.path} is {said}", at)
+            ask(f"enum_{name}", part.broken(part.listed), f"Every {part.path} is {said}", at)
         if part.limits:
-            query = _count_where(part.broken(" OR ".join(f"({x.broken})" for x in part.limits)))
+            broken = part.broken(" OR ".join(f"({x.broken})" for x in part.limits))
             promised = " and ".join(limit.said for limit in part.limits)
-            ask(f"inside_{name}", query, f"Every {part.path} {promised}.", inside)
+            ask(f"inside_{name}", broken, f"Every {part.path} {promised}.", inside)
     return found
 
 
@@ -425,33 +476,33 @@ def _key_check(table: Table, tables: Tables) -> Check:
         said += " More of one key are rows that tie in the order of latest, and differ."
     query = f"select count(*) from (select 1 from {TABLE} group by {key} having {broken})"
     severity = table.severity("primaryKey")
-    return _none(table, "unique_key", query, "conformity", said, severity=severity)
+    rows = f"select {key} from {TABLE} group by {key} having {broken}"
+    return _none(table, "unique_key", query, "conformity", said, severity=severity, rows=rows)
 
 
 def _promises(table: Table, tables: Tables) -> list[Check]:
     """The key, and each column's nulls, bounds and references: what dbt's generic tests ask."""
     found = []
-
-    def ask(name: str, query: str, said: str, column: str, severity: Severity = "error") -> None:
-        kept = _none(table, name, query, "conformity", said, column=column, severity=severity)
-        found.append(kept)
-
     if table.key:
         found.append(_key_check(table, tables))
     for column in table.columns:
         name, col = column.name, quote(column.name)
         if column.required:
-            query = f"select count(*) from {TABLE} where {col} is null"
-            said = f"Every row has a {name}."
-            ask(f"not_null_{name}", query, said, name, column.severity("required"))
+            said, severity = f"Every row has a {name}.", column.severity("required")
+            broken = f"{col} is null"
+            found.append(_none_where(table, f"not_null_{name}", broken, said, column, severity))
         if column.unique and list(table.key) != [column]:
             query = f"select count({col}) - count(distinct {col}) from {TABLE}"
-            said = f"No two rows share a {name}."
-            ask(f"unique_{name}", query, said, name, column.severity("unique"))
+            said, severity = f"No two rows share a {name}.", column.severity("unique")
+            shared = _none(
+                table, f"unique_{name}", query, "conformity", said, column=name, severity=severity
+            )
+            found.append(replace(shared, rows=_twice(table, [name])))
         if bounds := [x for x in column.limits if x.option in _asked_as_bounds(column)]:
-            query = f"select count(*) from {TABLE} where {' or '.join(x.broken for x in bounds)}"
+            broken = " or ".join(x.broken for x in bounds)
             said = " and ".join(limit.said for limit in bounds).replace("and is", "and")
-            ask(f"between_{name}", query, f"Every {name} {said}.", name)
+            said = f"Every {name} {said}."
+            found.append(_none_where(table, f"between_{name}", broken, said, column))
         for to in column.parents:
             found += _reference(table, ((name, to),), tables, column.severity("relationships"))
     return found
@@ -471,19 +522,21 @@ def _reference(
         tables[parent].column(column)
     given = " and ".join(f"child.{quote(own)} is not null" for own, _ in named)
     same = " and ".join(f"parent.{quote(to)} = child.{quote(own)}" for own, to in named)
-    query = (
-        f"select count(*) from {TABLE} as child where {given} "
+    orphans = (
+        f"from {TABLE} as child where {given} "
         f"and not exists (select 1 from {{{parent}}} as parent where {same})"
     )
+    key = ", ".join(f"child.{quote(column.name)}" for column in table.key)
     own, to = (", ".join(side) for side in zip(*named, strict=True))
     check = _none(
         table,
         f"{'_'.join(name for name, _ in named)}_in_{parent}",
-        query,
+        f"select count(*) {orphans}",
         "consistency",
         f"Every {own} is a {to} of {parent}.",
         column=own if len(named) == 1 else None,
         severity=severity,
+        rows=f"select {key} {orphans}" if key else None,
     )
     return [replace(check, reads={f"{{{parent}}}": tables[parent].model_name})]
 
@@ -774,18 +827,27 @@ def _shape(warehouse: Path, table: Table) -> str:
     return "; ".join(differences(asked, {row[0]: row[1] for row in held}, "the model"))
 
 
-def _broken_promises(tables: Tables, warehouse: Path) -> list[str]:
+def broken_promises(tables: Tables, warehouse: Path) -> list[tuple[Table, Check, float]]:
     """The columns' promises a refused build breaks. dbt's own generic tests ask them, and name
     them in dbt's words; these are the contract's."""
     values = measure(warehouse, tables, promises=True)
-    lines = []
+    found = []
     for table in (t for t in built(tables) if not t.reports_only):
         told = {check.name for check in checks(table, tables)}
         for check in checks(table, tables, promises=True):
             value = values.get(check.test_name)
             if check.name not in told and value:
-                lines.append(f"{table.id}.{check.name}: {_broken(check, value)}")
-    return lines
+                found.append((table, check, value))
+    return found
+
+
+def broken_checks(quality: list[QualityResult], tables: Tables) -> list[tuple[Table, Check]]:
+    """The checks that did not hold, those that only warn too."""
+    asked = {
+        (table.id, c.name): (table, c) for table in built(tables) for c in checks(table, tables)
+    }
+    broken = [r for r in quality if r.status in ("fail", "warn") and not r.reported]
+    return [asked[r.contract, r.rule] for r in broken]
 
 
 def _broken(check: Check, value: float) -> str:
@@ -810,11 +872,16 @@ def _why(r: QualityResult, check: Check, tables: Tables, warehouse: Path, hidden
     return check.description if r.value is None else _broken(check, r.value)
 
 
-def failures(quality: list[QualityResult], tables: Tables, warehouse: Path) -> list[str]:
+def failures(
+    quality: list[QualityResult],
+    tables: Tables,
+    warehouse: Path,
+    promises: Iterable[tuple[Table, Check, float]],
+) -> list[str]:
     """The rules that held a build, one line each. release.judge names every node. No line repeats
     a value where those are not to be shown (hides_values)."""
     hidden = hides_values(tables)
-    lines = _broken_promises(tables, warehouse)
+    lines = [f"{table.id}.{c.name}: {_broken(c, value)}" for table, c, value in promises]
     asked = {(table.id, c.name): c for table in built(tables) for c in checks(table, tables)}
     for r in quality:
         if r.reported or r.status not in HELD:

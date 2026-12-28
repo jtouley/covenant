@@ -412,6 +412,8 @@ def test_bad_data_is_never_served(built, bad, said) -> None:
     assert (built.project.lake() / f"manifests/shop-orders/{version}.json").is_file()
     (record,) = (built.project.lake() / "builds").glob("*/failure.json")
     assert said in json.dumps(json.loads(record.read_text())["verdict"])
+    keys = record.with_name("broken_rows.json")
+    assert (str(keys) in str(failed.value)) is keys.is_file() is (said != "not kept")
 
 
 @pytest.mark.parametrize("severity", ["warning", "error"])
@@ -428,6 +430,10 @@ def test_a_value_the_enum_does_not_list_warns_or_holds_as_the_project_says(built
     manifest = run.build(built.project)
     assert served(built) == manifest.build_id != before
     assert [(r.status, r.value) for r in manifest.quality_for({"orders"})] == [("warn", 1)]
+    listed = (built.project.lake() / "builds" / manifest.build_id / "broken_rows.json").read_text()
+    held = json.loads(listed)["orders.enum_status"]
+    assert held["rows"] == 1 and [row["order_id"] for row in held["first"]] == ["B1"]
+    assert "B1" not in manifest.model_dump_json()
 
 
 @pytest.mark.parametrize("tests_per", ["rule", "table"])

@@ -522,6 +522,25 @@ Each of these holds the build. A value outside a column's `enum` only warns, bec
 makes it hold too. Rules of your own go under `quality:`. Those of type `text` and `custom` are counted by `covenant generate` and
 never run. A rule that measures nothing (no row, NULL or NaN) is an error, never a pass.
 
+**Which rows broke a rule.** The checks above on keys, `required`, allowed values, limits and relationships name the first 20 rows
+that break them, by their keys. A rule of yours does so if its query selects the whole primary key of each such row and says so:
+
+```yaml
+quality:
+- name: price_above_zero
+  type: sql
+  description: Every coffee that is for sale has a price above zero.
+  dimension: accuracy
+  query: select coffee_id from {object} where price_per_100g <= 0
+  mustBe: 0
+  customProperties:
+  - {property: listsBroken, value: true}
+```
+
+`covenant check` runs the query on empty tables, and refuses it if a row comes back, as from a `count(*)`. The keys are only in
+`broken_rows.json`, in the folder of the build on the machine that built it: never in a log or the manifest, and never pushed. A project
+that is private, reads a private source or has a table with `keepNoCopy` lists none, and neither does a table with `derivedOutput`.
+
 Two gaps. With `read: typed` your own macro reads the files, so ties in `latestBy` are decided alike in every build but not
 reported. And `unique`, a foreign key or a rule on a field inside an object is refused, since nothing would check it.
 

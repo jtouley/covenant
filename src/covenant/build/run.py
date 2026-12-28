@@ -42,7 +42,7 @@ import duckdb
 import yaml
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError
 
-from covenant import incremental
+from covenant import broken_rows, incremental
 from covenant.build import carry, kept, lineage, moved, release, rows, steps
 from covenant.build import manifest as build_manifest
 from covenant.build.manifest import BuildManifestError, DbtProject
@@ -66,6 +66,8 @@ from covenant.project import Project
 from covenant.quality import (
     HELD,
     QualityResult,
+    broken_checks,
+    broken_promises,
     built,
     expected_tests,
     failures,
@@ -521,14 +523,15 @@ def _run(directory: Path, given: _Inputs) -> BuildManifest:
         ("dbt passed rules that the warehouse breaks", HELD),
         ("contract rules never ran", ("not_run", "skipped")),
     ):
-        if verdict.passed and (broken := [r for r in judged if r.status in statuses_held]):
-            named = ", ".join(f"{r.contract}.{r.rule}" for r in broken)
+        if verdict.passed and (unmet := [r for r in judged if r.status in statuses_held]):
+            named = ", ".join(f"{r.contract}.{r.rule}" for r in unmet)
             verdict.incomplete.append(f"{said}: {named}")
     report = steps.report(directory) if given.project.config.build.report_only else None
     _write_json(directory / "quality.json", [r.model_dump(mode="json") for r in quality])
+    broken = _broken(directory, tables, quality, verdict)
     if not verdict.passed:
         why = [
-            *failures(quality, tables, warehouse),
+            *broken,
             f"dbt: {verdict.reason()}",
             *(_unsaid(directory, verdict) if hides_values(tables) else []),
         ]
@@ -635,6 +638,21 @@ def _kept(lake: Path, build_id: str) -> BuildManifest | None:
             f"nothing was served. Move {directory} elsewhere and build again"
         )
     return manifest
+
+
+def _broken(
+    directory: Path, tables: Tables, quality: list[QualityResult], verdict: release.Verdict
+) -> list[str]:
+    """Each rule and promise that broke, in the contract's words, and the file that says in which
+    rows."""
+    if verdict.passed and not verdict.warnings:
+        return []
+    warehouse = directory / "warehouse.duckdb"
+    promises = broken_promises(tables, warehouse)
+    broken = [*broken_checks(quality, tables), *((table, check) for table, check, _ in promises)]
+    listed = broken_rows.write(directory, tables, broken, warehouse)
+    said = failures(quality, tables, warehouse, promises)
+    return [*said, f"The keys of the first rows that break them: {listed}"] if listed else said
 
 
 def _broken_again(scratch: Path) -> list[str]:

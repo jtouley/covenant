@@ -60,16 +60,6 @@ What coffee-data-tracker needed to give up its own copies of builds, releases an
   any more is an error, and there is no baseline. A model by hand is a warning so far.
 - **[The forms](docs/sql.md#the-forms)** stand in one table, each with why, and what would change it.
 
-**Contracts** ([docs](docs/contracts.md))
-
-- **[A column that is handed on](docs/contracts.md#a-column-that-is-handed-on)** needs only its name. `covenant versions` compares
-  the full contracts, so a type that changes below still asks for a new version of each table that hands it on.
-- **`latest` takes any source**, also one without a key. Rows that [tie](docs/contracts.md#rows-that-tie-for-the-latest) and differ
-  stop the build. Its order may name a joined or worked-out column.
-- **`grain: []`** is one row for the whole table, also when there is nothing in it. A join with `on: {}` reaches it.
-- **`asofJoin` looks back too**, with `before` and `on_or_before`, and `unmatched` says what becomes of a row that finds none.
-- The file of `facts:` has each column's `enum` and `classification`.
-
 **Builds** ([docs](docs/builds.md))
 
 - **Go back from any machine**: `covenant pull --build previous`, then `covenant rollback previous --reason WHY`.
@@ -124,6 +114,16 @@ What coffee-data-tracker needed to give up its own copies of builds, releases an
 
 **Contracts** ([docs](docs/contracts.md))
 
+- **[A column that is handed on](docs/contracts.md#a-column-that-is-handed-on)** needs only its name. `covenant versions` compares
+  the full contracts, so a type that changes below still asks for a new version of each table that hands it on.
+- **`latest` takes any source**, also one without a key. Rows that [tie](docs/contracts.md#rows-that-tie-for-the-latest) and differ
+  stop the build. Its order may name a joined or worked-out column.
+- **`grain: []`** is one row for the whole table, also when there is nothing in it. A join with `on: {}` reaches it.
+- **`asofJoin` looks back too**, with `before` and `on_or_before`, and `unmatched` says what becomes of a row that finds none.
+- The file of `facts:` has each column's `enum` and `classification`.
+- **[Which rows broke a rule](docs/contracts.md#what-is-checked-without-a-rule-of-yours)**: `broken_rows.json` in a build's folder holds the
+  keys of the first 20 rows for each of covenant's own checks, and for an SQL rule with `listsBroken`. It is never logged or
+  pushed, and a private project has none. A property of a rule that covenant doesn't know is refused.
 - **More of a model is said without SQL** ([every word](docs/contracts.md#the-words-of-a-model)): `measure`, `previous`, `next`, `mapped`, `default` and
   `matching` for a column; `matching`, `elements`, a `source` of several models and a `ranking` in `latest` for a table.
   `{last: price, by: [day]}` gives what the last row holds, empty or not, where `arg_max` passes over an empty one. For the last

@@ -49,6 +49,7 @@ from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
 from typing import Any, Protocol
 
+from covenant import broken_rows
 from covenant.build import kept as kept_build
 from covenant.build import release
 from covenant.contracts import Tables, load_tables, named_sources
@@ -157,7 +158,7 @@ def _under(lake: Path, patterns: Iterable[str]) -> set[str]:
         path.relative_to(lake).as_posix()
         for pattern in patterns
         for path in lake.glob(pattern)
-        if path.is_file()
+        if path.is_file() and path.name != broken_rows.FILE  # keys of rows stay on this machine
     }
 
 

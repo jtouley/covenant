@@ -20,7 +20,7 @@ print(duckdb.connect(f'lake/builds/{served}/warehouse.duckdb', read_only=True).s
   stays out until `--rebuild` finds it the same, or until you name it: `covenant rollback BUILD --reason WHY`. That goes by
   the id, so after a commit or a new file only another `--rebuild` tells.
 - **A broken rule keeps a build out.** If an `error` rule fails, or could not run, the build is refused and the one in use
-  stays. `failure.json` in its folder says why. A rule of severity `warning` is only reported, and a value outside a
+  stays. `failure.json` in its folder says why, and `broken_rows.json` [which rows](contracts.md#what-is-checked-without-a-rule-of-yours). A rule of severity `warning` is only reported, and a value outside a
   column's `enum` [warns by default](contracts.md). A table whose source has no file yet is built empty, and the build says
   that its rules judged nothing: `no_data` in `quality.json`, not `pass`.
 - **No silent loss.** A build is held when over 1% of a served table's earlier rows are gone, or hold other values that no
