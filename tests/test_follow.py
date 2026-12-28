@@ -3,9 +3,12 @@ Hugging Face, with builds that dbt made once."""
 
 import json
 import os
+import resource
 import shutil
+import signal
 import threading
 import time
+from contextlib import contextmanager
 
 import duckdb
 import httpx2
@@ -13,7 +16,7 @@ import pytest
 from builds import KEPT, copy_there, land, pushed, served
 from conftest import Api, Shop, columns
 
-from covenant.build import run
+from covenant.build import kept, run
 from covenant.cli import main
 from covenant.files import append_record
 from covenant.lake import follow, remote
@@ -407,3 +410,40 @@ def test_pull_newer_looks_once(server, publisher, following, ids, capsys) -> Non
     assert "Nothing newer was taken: owner/shop-lake-served is not" in capsys.readouterr().err
     assert main([*pull, "--newer", "shop-lake-served"]) == 1
     assert "so it takes no name" in capsys.readouterr().err
+
+
+@contextmanager
+def files_up_to(size: int):
+    """No file may grow past `size`, as on a disk that is nearly full."""
+    before = resource.getrlimit(resource.RLIMIT_FSIZE)
+    ignored = signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+    resource.setrlimit(resource.RLIMIT_FSIZE, (size, before[1]))
+    try:
+        yield
+    finally:
+        resource.setrlimit(resource.RLIMIT_FSIZE, before)
+        signal.signal(signal.SIGXFSZ, ignored)
+
+
+def no_room(monkeypatch, size: int) -> None:
+    """There is room for what is fetched, and not for the DuckDB file that is made of it."""
+    take = kept.take
+
+    def tight(*args):
+        with files_up_to(size):
+            take(*args)
+
+    monkeypatch.setattr(kept, "take", tight)
+
+
+@pytest.mark.parametrize("size", [8_192, 100_000, 400_000])
+def test_a_disk_that_fills_up_never_leaves_an_empty_build(
+    publisher, following, ids, monkeypatch, size
+) -> None:
+    publisher.pushes(1)
+    with monkeypatch.context() as patched:
+        no_room(patched, size)
+        state = following.look()
+    assert state.build_id == ids[0] and state.problem
+    assert not (following._lake / "builds" / ids[1]).exists()
+    assert count(following) == 18

@@ -283,6 +283,9 @@ def put_together(
             path = literal(str(directory / _file(table)))
             rows = f"older.{schema}.{name}" if older else f"read_parquet({path})"
             con.execute(f"CREATE TABLE {schema}.{name} AS FROM {rows}")
+        # Closing would do it as well, but says nothing where it fails: the rows are then in a file
+        # beside this one, which stays behind when this one is moved.
+        con.execute("CHECKPOINT")
 
 
 def write(directory: Path, memory_limit: str) -> None:
@@ -345,6 +348,8 @@ def take(directory: Path, memory_limit: str) -> None:
         json.loads((directory / "dbt/manifest.json").read_text(encoding="utf-8"))["nodes"]
         recorded = served(directory)
         put_together(directory, recorded, made, memory_limit, older)
+        # Read under the name that it keeps, so that nothing beside it helps.
+        made = made.replace(directory / SERVED)
         other = _differing(recorded, made, memory_limit)
         why = f"holds other rows of {', '.join(other)} than its manifest says"
     except (duckdb.Error, build_manifest.BuildManifestError, KeyError, TypeError) as exc:
@@ -355,7 +360,6 @@ def take(directory: Path, memory_limit: str) -> None:
         made.unlink(missing_ok=True)
         raise ValueError(f"the copy of {directory.name} {why}, so it is damaged and was not taken")
     made.chmod(0o444)
-    made.replace(directory / SERVED)
 
 
 def check(directory: Path, memory_limit: str) -> None:
