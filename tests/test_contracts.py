@@ -232,11 +232,13 @@ def test_two_contracts_share_no_id_and_no_table(shop) -> None:
 
 
 def test_every_fault_is_named_at_once(shop) -> None:
-    shop.edit("contracts/orders.odcs.yaml", BROKEN_RAW[2][0])
+    shop.edit("contracts/orders.odcs.yaml", lambda d: d["schema"][0].update(name="Orders"))
     shop.edit("contracts/models/fct_daily_sales.odcs.yaml", BROKEN_MODEL[1][0])
     with pytest.raises(ContractError) as refused:
         _ = shop.tables
-    assert len(str(refused.value).splitlines()) == 2
+    said = str(refused.value)
+    assert len(said.splitlines()) == 3
+    assert "int_orders: No contract defines model stg_orders" in said
 
 
 def test_a_projects_own_properties_are_declared(shop) -> None:

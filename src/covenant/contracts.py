@@ -1482,9 +1482,11 @@ def _declared(project: Project, paths: Iterable[Path], faults: list[str]) -> Ite
             faults.append(str(exc))
     held = _filled(project, {name: document for name, (_, document) in read.items()})
     faults += [f"{name}, {why}" for name, listed in held.faults.items() for why in listed]
-    for name, document in held.documents.items():
+    for name in (
+        name for name in read if name not in held.faults
+    ):  # those would lack what they took over
         try:
-            yield from tables_in(document, read[name][0], project)
+            yield from tables_in(held.documents[name], read[name][0], project)
         except ValueError as exc:
             faults.append(str(exc))
 

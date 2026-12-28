@@ -35,6 +35,7 @@ def int_model(shop, name: str, customs: list, fields: list[str]) -> None:
 
 
 ORDERS = "contracts/orders.odcs.yaml"
+INT_ORDERS = "contracts/models/int_orders.odcs.yaml"
 INT = [("layer", "intermediate"), ("source", "int_orders")]
 
 
@@ -84,6 +85,8 @@ def test_an_asof_join_takes_the_first_row_after_or_on_the_day(shop, word, found)
 )
 def test_an_asof_join_that_could_take_the_wrong_row_is_refused(shop, change, said) -> None:
     shop.edit(ORDERS, change)
+    day = {"physicalType": "DATE", "logicalType": "date"}
+    shop.edit(INT_ORDERS, lambda d: columns(d)["ordered_on"].update(day))
     asof = {"model": "stg_orders", "equal": ["status"], "after": "ordered_on", "key": "ordered_on"}
     fields = ["order_id VARCHAR", "next INTEGER from=stg_orders.amount"]
     int_model(shop, "int_next", [*INT, ("asofJoin", asof)], fields)
@@ -388,6 +391,8 @@ def typed_orders(shop, kind: str, logical: str) -> str:
         custom(d, "latestBy", "amount")
         keyed("order_id")(d)
 
+    for model in (shop.root / "contracts/models").iterdir():
+        model.unlink()  # they take over columns that this file has not
     shop.edit("covenant.yaml", config).edit(ORDERS, contract)
     return raw_sql(shop.tables["orders"])
 

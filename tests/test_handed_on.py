@@ -98,7 +98,9 @@ def test_what_is_said_again_is_refused_and_taken_out(shop, capsys):
     path = shop.root / MART
     short, before = path.read_text(), shop.tables["fct_daily_sales"]
     full = dict(before.column("ordered_on").doc)
-    shop.edit(MART, lambda d: columns(d)["ordered_on"].update(full))
+    document = yaml.safe_load(short)
+    columns(document)["ordered_on"].update(full)
+    path.write_text(yaml.safe_dump(document, sort_keys=False))
     capsys.readouterr()
     assert main(["--root", str(shop.root), "check"]) == 1
     assert "fct_daily_sales: these columns are taken from" in capsys.readouterr().err

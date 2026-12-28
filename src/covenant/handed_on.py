@@ -130,9 +130,11 @@ class _Reader:
 
     def _taken(self, table: _Table, name: str, own: Doc, lacks: Sequence[str]) -> dict[str, Any]:
         found: dict[str, Any] = {}
-        if not lacks or not (below := list(self._below(table, name, own))):
-            return found
-        for group in lacks:
+        below, absent = self.below(table, name, own) if lacks else ([], [])
+        if {"type", "description"} & {*lacks}:
+            listed = self.faults.setdefault(table.path, []) if absent else []
+            listed += [why for one in absent if (why := f"{table.id}: {one}") not in listed]
+        for group in lacks if below else ():
             held = [_part(column, group) for column in below]
             if any(not _alike(group, held[0], other) for other in held[1:]):
                 why = f"the parts of the source do not agree on its {group}, so say it"
@@ -141,27 +143,35 @@ class _Reader:
                 found |= held[0]
         return found
 
-    def _below(self, table: _Table, name: str, own: Doc) -> Iterator[dict[str, Any]]:
-        """The columns that it is taken from as it is: one, or one of each part of the source."""
-        said, source = _customs(own), table.said.get("source")
-        if source is None or name in table.given or {*said} & {*_MAKES}:
-            return
-        if isinstance(source, list):
-            for part in _mappings(source):
-                if name not in _named(part.get("values")):
-                    column = _named(part.get("columns")).get(name, name)
-                    yield from self._of(part.get("model"), column)
-        elif taken := said.get("from"):
-            model, _, column = str(taken).partition(".")
-            join = _named(_named(table.said.get("joins")).get(model))
-            yield from self._of(join.get("model") or model, column)
-        else:
-            yield from self._of(source, said.get("sourceField") or name)
+    def below(self, table: _Table, name: str, own: Doc) -> tuple[list[dict[str, Any]], list[str]]:
+        """The columns that it is taken from as it is: one, or one of each part of the source. And
+        what the contracts do not hold of them."""
+        found, absent = [], []
+        for model, column in _targets(table, name, own):
+            if (held := self.by_name.get(model)) is None:
+                absent.append(f"No contract defines model {model}")
+            elif column not in held.columns:
+                absent.append(f"{model} has no column {column}, which {name} is taken from")
+            else:
+                found.append(self.column(held, column))
+        return found, absent
 
-    def _of(self, model: Any, column: Any) -> Iterator[dict[str, Any]]:
-        table = self.by_name.get(str(model))
-        if table is not None and str(column) in table.columns:
-            yield self.column(table, str(column))
+
+def _targets(table: _Table, name: str, own: Doc) -> Iterator[tuple[str, str]]:
+    """The model and the column that a column is taken from, where it is taken as it is."""
+    said, source = _customs(own), table.said.get("source")
+    if source is None or name in table.given or {*said} & {*_MAKES}:
+        return
+    if isinstance(source, list):
+        for part in _mappings(source):
+            if name not in _named(part.get("values")):
+                yield str(part.get("model")), str(_named(part.get("columns")).get(name, name))
+    elif taken := said.get("from"):
+        model, _, column = str(taken).partition(".")
+        join = _named(_named(table.said.get("joins")).get(model))
+        yield str(join.get("model") or model), column
+    else:
+        yield str(source), str(said.get("sourceField") or name)
 
 
 def _part(column: Doc, group: str) -> dict[str, Any]:
@@ -215,7 +225,7 @@ def repeated(documents: Mapping[str, Doc], raw_prefix: str) -> dict[Place, list[
     """The properties of a column that say word for word what it would take over."""
     reader = _Reader(documents, raw_prefix)
     found = {
-        (table.path, table.id, name): _again(own, list(reader._below(table, name, own)))
+        (table.path, table.id, name): _again(own, reader.below(table, name, own)[0])
         for table in reader.tables
         for name, own in table.columns.items()
     }
