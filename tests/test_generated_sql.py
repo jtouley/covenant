@@ -376,6 +376,26 @@ def test_the_latest_row_of_a_source_that_may_lack_its_key_is_refused(shop) -> No
         built(shop, "int_orders")
 
 
+@pytest.mark.parametrize(
+    ("kept", "leaves_out"),
+    [
+        ("order_id is not null", True),
+        ("status <> 'lost' and (src.order_id is not null and amount > 0)", True),
+        ("order_id is not null or amount > 0", False),
+        ("not (order_id is not null)", False),
+        ("status is not null", False),
+    ],
+)
+def test_a_filter_may_leave_out_the_rows_without_their_key(shop, kept, leaves_out) -> None:
+    shop.edit(ORDERS, lambda d: columns(d)["order_id"].pop("required"))
+    shop.edit(INT_ORDERS, lambda d: custom(d["schema"][0], "filter", kept))
+    if leaves_out:
+        assert "order_id" in built(shop, "int_orders").partition("where")[2]
+        return
+    with pytest.raises(ContractError, match="leave them out with filter: order_id is not null"):
+        built(shop, "int_orders")
+
+
 def typed_orders(shop, kind: str, logical: str) -> str:
     """The raw model of a file that carries types, whose amount the contract gives this one."""
 

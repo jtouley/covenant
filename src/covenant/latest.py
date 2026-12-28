@@ -19,6 +19,7 @@ from typing import Any
 from covenant import words
 from covenant.contracts import ORDER, Column, ContractError, Table, is_sure_of_its_key
 from covenant.keep import is_window
+from covenant.sqlread import parsed
 from covenant.sqltext import directed, quote
 
 SHAPE = (
@@ -96,14 +97,31 @@ def _own(table: Table, name: str) -> Iterator[Column]:
             yield column
 
 
+def _filled(table: Table) -> set[str]:
+    """The source's columns that each row the filter keeps has: `<column> is not null`, by itself or
+    beside others with `and`."""
+    tree = parsed(f"select 1 where {table.custom('filter') or 'true'}")
+    left, found = [tree.get("where_clause")], set()
+    while left:
+        part = left.pop() or {}
+        if part.get("type") == "CONJUNCTION_AND":
+            left += part["children"]
+        elif part.get("type") == "OPERATOR_IS_NOT_NULL":
+            names = part["children"][0].get("column_names") or []
+            if len(names) == 1 or names[:-1] == ["src"]:
+                found.add(names[-1].lower())
+    return found
+
+
 def _check_empty(table: Table, source: Table) -> None:
+    filled = _filled(table)
     for name in table.custom("latest")["key"]:
         said = any(column.may_be_empty for column in _own(table, name))
-        if not source.column(name).never_empty and not said:
+        if not (source.column(name).never_empty or said or name.lower() in filled):
             raise ContractError(
                 f"latest would take all rows of {source.id} without {name} for one, and keep one. "
-                f"Make {name} required there, or say keyMayBeEmpty, and why, on the column of this "
-                "table that holds it"
+                f"Make {name} required there, leave them out with filter: {name} is not null, or "
+                "say keyMayBeEmpty, and why, on the column of this table that holds it"
             )
 
 

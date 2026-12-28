@@ -297,7 +297,8 @@ record of decisions, may hold two rows that are equally late:
 - Two that hold the same in this table are one.
 - Two that differ stop the build, with their number. Add a column to `order` that decides. covenant doesn't pick one.
 - The primary key of the table is the `key` of `latest`, since that check is what finds them. A part of it that may be empty says
-  [`keyMayBeEmpty`](#what-a-contract-says-with-a-reason), and all rows without it are one group.
+  [`keyMayBeEmpty`](#what-a-contract-says-with-a-reason), and all rows without it are one group. A `filter` with `<column> is not null` leaves
+  them out instead.
 
 `order` may name a column that this table joins or works out, though not by a window. Such a table can't be `incremental`. A `filter`
 acts before the choice: to drop what was deleted last, choose first and filter in a model after.
