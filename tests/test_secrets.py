@@ -13,6 +13,7 @@ import duckdb
 import pytest
 from builds import KEPT, SERVED, land, pushed, served, with_a_note
 from conftest import Api
+from pydantic import ValidationError
 
 from covenant.build import run
 from covenant.cli import main
@@ -244,3 +245,74 @@ def test_a_served_table_goes_with_an_excuse(built) -> None:
     ]
     remote.push(there, lake, KEPT, SERVED, not_secret=excused)
     assert there.api.commits
+
+
+OWN_KIND = "a till's key"
+OWN = {"kind": OWN_KIND, "shape": r"\btill-[0-9a-f]{8}\b"}
+OF_THE_TILL = "till-" + "0a1b2c3d"
+
+
+def config(**more) -> Remote:
+    return Remote(store="huggingface", datasets={"x": Dataset(files=["*"])}, **more)
+
+
+def test_a_projects_own_shape_is_looked_for_beside_the_others(tmp_path) -> None:
+    table = parquet(
+        tmp_path / "marts.notes.parquet", f"select 'see {OF_THE_TILL}' AS body, '{TOKEN}' AS key"
+    )
+    (tmp_path / "log.txt").write_text(f"sent {OF_THE_TILL}\n")
+    files = {"notes.parquet": table, "log.txt": tmp_path / "log.txt"}
+    own = config(secret_shapes=[OWN]).secret_shapes
+    with pytest.raises(SecretFound) as found:
+        refuse(files, shapes=own)
+    said = str(found.value)
+    assert f"marts.notes.body holds what looks like {OWN_KIND} in 1 row" in said
+    assert f"log.txt holds what looks like {OWN_KIND}" in said
+    assert "marts.notes.key holds what looks like a Hugging Face token" in said
+    assert OF_THE_TILL not in said
+
+
+def test_an_own_kind_is_excused_as_any_other(tmp_path) -> None:
+    given = {"place": "log.txt", "kind": OWN_KIND, "reason": "the example in the manual"}
+    held = config(secret_shapes=[OWN], not_secret=[given])
+    (tmp_path / "log.txt").write_text(OF_THE_TILL)
+    refuse({"log.txt": tmp_path / "log.txt"}, held.not_secret, held.secret_shapes)
+    with pytest.raises(ValidationError, match="is no kind of secret"):
+        config(not_secret=[given])
+
+
+@pytest.mark.parametrize(
+    ("wrong", "said"),
+    [
+        ({"shape": "till-(?=[0-9])"}, "is no regular expression that DuckDB reads"),
+        ({"shape": "till-("}, "is no regular expression that DuckDB reads"),
+        ({"shape": "(till-)?[0-9]*"}, "fits a text without a letter"),
+        ({"shape": ""}, "fits a text without a letter"),
+        ({"shape": "clé-[0-9]{8}"}, "plain letters"),
+        ({"kind": "a Slack token"}, "is a kind that covenant looks for already"),
+        ({"kind": ""}, "kind"),
+        ({"kind": "a: b"}, "kind"),
+        ({"word": "till"}, "word"),
+    ],
+)
+def test_a_shape_that_would_find_nothing_or_everything_is_refused(wrong, said) -> None:
+    with pytest.raises(ValidationError, match=said):
+        config(secret_shapes=[OWN | wrong])
+
+
+def test_two_shapes_of_one_kind_are_refused() -> None:
+    with pytest.raises(ValidationError, match="given twice"):
+        config(secret_shapes=[OWN, OWN])
+
+
+def test_a_push_takes_the_shapes_from_the_project(built, monkeypatch, capsys) -> None:
+    there = pushed(built)
+    monkeypatch.setattr(remote, "open_store", lambda config: there)
+    held = {"store": "huggingface", "owner": "owner", "secret_shapes": [OWN]}
+    held["datasets"] = {"shop-lake-served": {"served": True}}
+    built.edit("covenant.yaml", lambda d: d.update(remote=held))
+    with_a_note(built, f"max(CASE WHEN status = 'placed' THEN '{OF_THE_TILL}' END)")
+    run.build(built.project)
+    assert main(["--root", str(built.root), "push"]) == 1
+    said = capsys.readouterr().err
+    assert f"marts.fct_daily_sales.note holds what looks like {OWN_KIND}" in said

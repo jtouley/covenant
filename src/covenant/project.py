@@ -287,13 +287,42 @@ class NotSecret(Strict):
     kind: str
     reason: str = Field(min_length=10)
 
+
+class SecretShape(Strict):
+    """What a key looks like that only this project knows (lake/secrets.py)."""
+
+    # As the refusal is to call it, such as `a till's key`.
+    kind: str = Field(pattern=r"^\w[\w' -]+$")
+    # A regular expression as DuckDB reads them (RE2).
+    shape: str
+
     @field_validator("kind")
     @classmethod
-    def is_one(cls, given: str) -> str:
+    def is_new(cls, given: str) -> str:
         from covenant.lake.secrets import KINDS
 
-        if given not in KINDS:
-            raise ValueError(f"{given!r} is no kind of secret: {', '.join(KINDS)}")
+        if given in KINDS:
+            raise ValueError(f"{given!r} is a kind that covenant looks for already")
+        return given
+
+    @field_validator("shape")
+    @classmethod
+    def tells_something(cls, given: str) -> str:
+        import duckdb
+
+        # A file is read a byte to a letter, so another letter would be found in tables alone.
+        if not given.isascii():
+            raise ValueError(f"{given!r}: a shape is written in plain letters (ASCII)")
+        try:
+            with duckdb.connect() as con:
+                (fits,) = con.execute("SELECT regexp_matches('', ?)", [given]).fetchall()[0]
+        except duckdb.Error as exc:
+            raise ValueError(
+                f"{given!r} is no regular expression that DuckDB reads (RE2, so without (?=...)): "
+                f"{exc}"
+            ) from None
+        if fits:
+            raise ValueError(f"{given!r} fits a text without a letter, so it would find all")
         return given
 
 
@@ -307,6 +336,22 @@ class Remote(Strict):
     datasets: dict[Annotated[str, Field(pattern=r"^[\w.-]+$")], Dataset] = Field(min_length=1)
     # What a push may send although it looks like a secret.
     not_secret: list[NotSecret] = []
+    # What it may not, beside the kinds that covenant knows.
+    secret_shapes: list[SecretShape] = []
+
+    @model_validator(mode="after")
+    def kinds_are_known(self) -> "Remote":
+        from covenant.lake.secrets import KINDS
+
+        own = [one.kind for one in self.secret_shapes]
+        if len(set(own)) != len(own):
+            raise ValueError("secret_shapes: a kind is given twice; join its shapes with |")
+        for excuse in self.not_secret:
+            if excuse.kind not in (*KINDS, *own):
+                raise ValueError(
+                    f"{excuse.kind!r} is no kind of secret: {', '.join((*KINDS, *own))}"
+                )
+        return self
 
     @model_validator(mode="after")
     def each_source_once(self) -> "Remote":

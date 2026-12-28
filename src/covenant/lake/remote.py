@@ -62,7 +62,7 @@ from covenant.files import append_record, read_records
 from covenant.lake import exports, secrets
 from covenant.lake.sources import load_catalog, refuse_barred
 from covenant.lake.store import atomic_write, raw_problem
-from covenant.project import Dataset, Export, NotSecret, Project, Remote, load_named
+from covenant.project import Dataset, Export, NotSecret, Project, Remote, SecretShape, load_named
 
 PER_COMMIT = 500
 # The folders a source's files are in. They go to the dataset that lists the source.
@@ -379,10 +379,14 @@ def _exported(
 
 
 def _refuse_secrets(
-    lake: Path, name: str, sending: Mapping[str, Path], excused: Iterable[NotSecret], limit: str
+    lake: Path,
+    name: str,
+    sending: Mapping[str, Path],
+    asked: tuple[Iterable[NotSecret], Iterable[SecretShape]],
+    limit: str,
 ) -> None:
     try:
-        secrets.refuse(sending, excused, memory_limit=limit)
+        secrets.refuse(sending, *asked, memory_limit=limit)
     except secrets.SecretFound as exc:
         for build_id in {file.split("/")[1] for file in exc.files if kept_build.is_name(file)}:
             kept_build.take_back(lake / "builds" / build_id)
@@ -398,11 +402,12 @@ def push(
     memory_limit: str = "6GB",
     never: Collection[str] = (),
     not_secret: Iterable[NotSecret] = (),
+    secret_shapes: Iterable[SecretShape] = (),
 ) -> int:
     """Send what the dataset lacks; how many files were sent. A missing dataset is made even when
     this lake has nothing for it yet, so that a pull finds one. `never` names the tables that are
     not copied, nor written by an export, beside those that each build says so of. `not_secret` are
-    the places that may hold what looks like a key."""
+    the places that may hold what looks like a key, and `secret_shapes` what else looks like one."""
     if dataset.served:
         for tables in (lake / "builds").glob(f"*/{kept_build.TABLES}"):
             kept_build.leave_out(tables.parent, never)
@@ -428,7 +433,7 @@ def push(
         for file in sorted(growing & there):
             if path := _changed(lake, file, there, fetch):
                 sending[file] = path
-        _refuse_secrets(lake, name, sending, not_secret, memory_limit)
+        _refuse_secrets(lake, name, sending, (not_secret, secret_shapes), memory_limit)
         sent = 0
         # A push that breaks off never leaves a part of a ledger's day, or of a build.
         whole = dataset.fixed or dataset.served
@@ -839,7 +844,14 @@ def _moved(project: Project, lake: Path, store: Store, action: str, name: str, t
         _refuse_unproven(lake)
         keep_served(project, lake)
     return push(
-        store, lake, there, held, memory_limit=limit, never=never, not_secret=config.not_secret
+        store,
+        lake,
+        there,
+        held,
+        memory_limit=limit,
+        never=never,
+        not_secret=config.not_secret,
+        secret_shapes=config.secret_shapes,
     )
 
 

@@ -5,14 +5,16 @@ code of its own asks the same:
 
     from covenant.lake import secrets
 
-    secrets.refuse({"marts/orders.parquet": path}, project.config.remote.not_secret)
+    remote = project.config.remote
+    secrets.refuse({"marts/orders.parquet": path}, remote.not_secret, remote.secret_shapes)
 
 Parquet is read column by column: text, and each list, struct, map or JSON as text. Any other file
 is read as text, inside gzip, bzip2, xz and zip too. DuckDB does the looking, all kinds in one pass,
 and only what has a hit is asked which. A refusal names the place and the kind. The value is in no
 message, since a refusal often ends in a log that others read.
 
-Keys are found by their shape, so a password that stands by itself is not. No guess is made from how
+Keys are found by their shape, so a password that stands by itself is not. A project adds the shapes
+that only it knows, under remote: secret_shapes in covenant.yaml. No guess is made from how
 random a text looks: a lake is full of hashes and ids that look the same.
 
 From the scan of a repository's own release code, which looked at each value in Python.
@@ -32,10 +34,10 @@ from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import Any, BinaryIO
 
-from covenant.project import NotSecret
+from covenant.project import NotSecret, SecretShape
 from covenant.sqltext import literal, quote
 
-# What a kind is called, and its shape. Both DuckDB's regular expressions and Python's read these.
+# What a kind is called, and its shape as DuckDB's regular expressions have it.
 KINDS: Mapping[str, str] = {
     "a private key": r"-----BEGIN [A-Z ]{0,30}PRIVATE KEY",
     "an AWS key": r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b",
@@ -60,7 +62,6 @@ KINDS: Mapping[str, str] = {
         r"(?:[^\s\"'\\]{0,200}[0-9][^\s\"'\\]{5}|[^\s\"'\\]{5,200}[0-9]))"
     ),
 }
-ANY = "|".join(f"(?:{shape})" for shape in KINDS.values())
 # A type with one of these in it holds text, or may.
 TEXT = re.compile("VARCHAR|JSON|BLOB|ENUM|VARIANT|UNION")
 TABLE = re.compile(r"\w+\.\w+")
@@ -93,22 +94,32 @@ class SecretFound(ValueError):
 
 @dataclass
 class _Found:
-    """What a look came to: which places were read, what was found where, and what was not read."""
+    """What a look came to: which places were read for which kinds, what was found where, and what
+    was not read."""
 
+    kinds: Mapping[str, str]
     places: set[str] = field(default_factory=set)
     # The file, the place in it, the kind, and in how many rows; None where a file has no rows.
     hits: list[tuple[str, str, str, int | None]] = field(default_factory=list)
     closed: set[str] = field(default_factory=set)
 
+    @property
+    def any(self) -> str:
+        return "|".join(f"(?:{shape})" for shape in self.kinds.values())
+
 
 def refuse(
-    files: Mapping[str, Path], excused: Iterable[NotSecret] = (), *, memory_limit: str = "6GB"
+    files: Mapping[str, Path],
+    excused: Iterable[NotSecret] = (),
+    shapes: Iterable[SecretShape] = (),
+    *,
+    memory_limit: str = "6GB",
 ) -> None:
     """Refuse to send these files, by their names there, where one holds what looks like a secret
-    and is not `excused`."""
+    and is not `excused`. `shapes` are the project's own, looked for beside KINDS."""
     import duckdb
 
-    found, excused = _Found(), [*excused]
+    found, excused = _Found({**KINDS, **{own.kind: own.shape for own in shapes}}), [*excused]
     tables = {name: path for name, path in files.items() if _begins(path, PARQUET)}
     with duckdb.connect() as con:
         con.execute(f"SET memory_limit = '{memory_limit}'")
@@ -176,10 +187,12 @@ def _look_in_table(con: Any, name: str, path: Path, found: _Found) -> None:
         held = con.execute(f"DESCRIBE FROM {rows}").fetchall()
         columns = [column for column, kind, *_ in held if TEXT.search(kind)]
         found.places |= {f"{_place(name, path)}.{column}" for column in columns}
-        for column in _with_a_hit(con, rows, columns):
+        for column in _with_a_hit(con, rows, columns, found.any):
             place = f"{_place(name, path)}.{column}"
-            counts = _count(con, rows, [(column, shape) for shape in KINDS.values()])
-            found.hits += [(name, place, k, n) for k, n in zip(KINDS, counts, strict=True) if n]
+            counts = _count(con, rows, [(column, shape) for shape in found.kinds.values()])
+            found.hits += [
+                (name, place, k, n) for k, n in zip(found.kinds, counts, strict=True) if n
+            ]
     except duckdb.Error as exc:
         # Not in DuckDB's words, which may hold a value.
         raise ValueError(
@@ -188,8 +201,8 @@ def _look_in_table(con: Any, name: str, path: Path, found: _Found) -> None:
         ) from None
 
 
-def _with_a_hit(con: Any, rows: str, columns: list[str]) -> list[str]:
-    counts = _count(con, rows, [(column, ANY) for column in columns])
+def _with_a_hit(con: Any, rows: str, columns: list[str], shape: str) -> list[str]:
+    counts = _count(con, rows, [(column, shape) for column in columns])
     return [column for column, n in zip(columns, counts, strict=True) if n]
 
 
@@ -214,14 +227,16 @@ def _look_in_texts(con: Any, files: Mapping[str, Path], found: _Found) -> None:
     shape = pa.schema([("place", pa.string()), ("text", pa.string())])
     reader = pa.RecordBatchReader.from_batches(shape, _batches(files, found.closed, shape))
     con.register("pieces", reader)
-    held = ", ".join(f"bool_or(regexp_matches(text, {literal(s)}))" for s in KINDS.values())
+    held = ", ".join(f"bool_or(regexp_matches(text, {literal(s)}))" for s in found.kinds.values())
     rows = con.execute(
-        f"SELECT place, {held} FROM pieces WHERE regexp_matches(text, {literal(ANY)}) "
+        f"SELECT place, {held} FROM pieces WHERE regexp_matches(text, {literal(found.any)}) "
         "GROUP BY place ORDER BY place"
     ).fetchall()
     con.unregister("pieces")
     for place, *has in rows:
-        found.hits += [(place, place, k, None) for k, yes in zip(KINDS, has, strict=True) if yes]
+        found.hits += [
+            (place, place, k, None) for k, yes in zip(found.kinds, has, strict=True) if yes
+        ]
 
 
 def _batches(files: Mapping[str, Path], closed: set[str], shape: Any) -> Iterator[Any]:

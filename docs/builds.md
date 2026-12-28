@@ -519,7 +519,7 @@ covenant push: owner/shop-lake: nothing was sent, since marts.fct_reviews.body h
 
 It names the table, the column and the kind, and never the value. Withdraw a real key first, then take it out where it comes from:
 mend the contract or the SQL, build and push. The build with the key stays on this machine. What only looks like a key is
-excused by its place, with the reason:
+excused by one line under `not_secret`, with its place, its kind and the reason:
 
 ```yaml
 remote:
@@ -527,6 +527,8 @@ remote:
     - place: marts.fct_reviews.body         # or a file: builds/*/dbt/manifest.json
       kind: a password by its name          # as the refusal calls it
       reason: "the shop's word for its sauce"
+  secret_shapes:                            # what a key looks like that only you know
+    - {kind: a till's key, shape: '\btill-[0-9a-f]{8}\b'}
 ```
 
 An excuse covers all of that kind in its place, so a real one there would go too: keep the place narrow. A push that looks there and
@@ -535,11 +537,14 @@ finds nothing of the kind says that the line can go.
 - It knows keys by their shape: private keys, AWS, GitHub, GitLab, Google, Hugging Face, npm, PyPI, Slack and Stripe, `sk-` keys
   of model providers, signed web tokens, an address with a password in it, and a password or token with a digit after its
   name. A password that stands by itself has no shape, and is not found.
+- A shape of your own is a regular expression as DuckDB reads them (RE2). One that fits an empty text is refused. Begin and end it with
+  `\b`, not with `^` and `$`: a file is read in pieces.
 - A Parquet file that can't be read refuses the push. A PDF, a DuckDB file or a damaged archive can't be looked into: it goes, and the
   push names it.
 - 5 million rows with 1.4 GB of text take 12 seconds on four busy cores, where writing them as Parquet takes 19. What a dataset has
   already is not looked at again.
-- If your own code sends files, have it call `covenant.lake.secrets.refuse(files)` first, with the names there and the paths here.
+- If your own code sends files, have it call `covenant.lake.secrets.refuse(files, remote.not_secret, remote.secret_shapes)` first, with
+  the names there and the paths here. `remote` is `project.config.remote`.
 
 Another store is a class of your own with eight short methods ([`remote.py`](../src/covenant/lake/remote.py)), named as
 `store: package.module:Class`.
