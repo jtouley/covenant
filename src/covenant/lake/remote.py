@@ -573,9 +573,9 @@ def take_newer(
         raise ValueError(f"{name} names no build in use yet. covenant push sends the one that is")
     with one_at_a_time(lake), TemporaryDirectory(dir=lake, prefix=FOLLOWING) as staging:
         fetch = partial(_fetched, store, name, state, Path(staging))
-        latest = fetch(kept_build.LATEST)
+        build_id = fetch(kept_build.LATEST).read_text(encoding="utf-8").strip()
         log = fetch(kept_build.LOG).read_bytes() if kept_build.LOG in listed else b""
-        build_id, before = latest.read_text(encoding="utf-8").strip(), release.latest_id(builds)
+        before = release.latest_id(builds)
         _refuse_own_moves(lake, name, log, build_id)
         if build_id != before:
             if kept_build.is_here(builds / build_id):
@@ -592,7 +592,7 @@ def take_newer(
         _grow(lake / kept_build.LOG, log)
         if build_id != before:
             _note(lake, "use", build_id, before=before)
-            os.replace(latest, lake / kept_build.LATEST)
+            atomic_write(lake / kept_build.LATEST, build_id + "\n")
 
 
 def _refuse_own_moves(lake: Path, name: str, log: bytes, build_id: str) -> None:
@@ -733,13 +733,12 @@ def _take_served(
                 file=sys.stderr,
             )
             return 0
-        latest = fetch(kept_build.LATEST)
-        build_id = latest.read_text(encoding="utf-8").strip()
+        build_id = fetch(kept_build.LATEST).read_text(encoding="utf-8").strip()
         log = fetch(kept_build.LOG).read_bytes() if kept_build.LOG in listed else b""
         parts = _take_build(lake, there, fetch, staging, build_id, limit, never)
         # Before LATEST: what was taken back stays out only where the log says so.
         grown = _grow(lake / kept_build.LOG, log)
-        os.replace(latest, lake / kept_build.LATEST)
+        atomic_write(lake / kept_build.LATEST, build_id + "\n")
         return parts + 1 + grown
 
 

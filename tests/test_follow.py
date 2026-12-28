@@ -645,3 +645,12 @@ def test_a_build_gone_back_to_here_is_told_by_the_server_that_runs(
     state = following.look()
     assert state.build_id == ids[0] and "served a build of its own" in state.problem
     assert state.problem == Following(server.project).look().problem
+
+
+def test_latest_is_on_the_disk_before_it_moves(publisher, following, monkeypatch) -> None:
+    """As where a build moves it: else a power cut may leave an empty one."""
+    synced, sync = set(), os.fsync
+    monkeypatch.setattr(os, "fsync", lambda file: synced.add(os.fstat(file).st_ino) or sync(file))
+    publisher.pushes(1)
+    following.look()
+    assert (following._lake / "builds/LATEST").stat().st_ino in synced
