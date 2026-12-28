@@ -28,7 +28,7 @@ A new or changed property has to reach every place that reads properties. Walk t
 3. `change_classes.yaml`: in the class of what it does. A word that changes what is computed or refused is `rules`;
    `metadata` tells repositories that nothing has to be built again.
 4. What makes a build's id and what explains a changed table, if it can change rows.
-5. `docs/contracts.md` and the changelog's part for the version, saying what a repository must do.
+5. `docs/contracts.md` or `docs/models.md`, and the changelog's part for the version, saying what a repository must do.
 
 ## Rows
 

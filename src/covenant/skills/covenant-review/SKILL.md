@@ -33,7 +33,7 @@ Read the reference for each kind you have, and for any of them
 [references/pattern.md](references/pattern.md). For contracts, models by hand and catalog entries read
 [references/dbt-and-duckdb.md](references/dbt-and-duckdb.md) too: it has what a dbt, a DuckDB and a data contract review would look
 for, as far as it applies here. In a repository that uses covenant, find the words of a contract in the
-`docs/contracts.md` of the covenant version it pins.
+`docs/contracts.md` and `docs/models.md` of the covenant version it pins.
 
 ## 2. Leave to the gates what the gates do
 

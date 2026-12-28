@@ -64,7 +64,7 @@ and the same for the kinds that `covenant lint sql` prints.
 **What changes by itself**
 
 - `covenant push` looks through every row and file for keys and tokens first, and refuses where it finds what looks like one
-  ([docs](docs/builds.md#no-key-goes-along)). A false hit is excused under `remote: not_secret:`, and `secret_shapes:` adds
+  ([docs](docs/copies.md#no-key-goes-along)). A false hit is excused under `remote: not_secret:`, and `secret_shapes:` adds
   what a key of your own looks like. If your own code uploads, have it call `covenant.lake.secrets.refuse`.
 - A build in which a column of a served table lost every value it had is held. Say `mayEmpty` on the column where that is right.
 - A build of the same files gets a new id once, so the first build after this one is made anew and compared as usual.
@@ -125,7 +125,7 @@ and the same for the kinds that `covenant lint sql` prints.
 - **[`covenant.build.unchanged`](docs/builds.md#a-dbt-run-while-somebody-waits)** says what a program that runs dbt itself, into
   one warehouse that stays, may leave out.
 - A manifest that a newer covenant wrote is named as that, and not as damaged.
-- **A server follows the newest served build** ([docs](docs/builds.md#a-server-that-follows)): `covenant.lake.follow.Following` takes
+- **A server follows the newest served build** ([docs](docs/copies.md#a-server-that-follows)): `covenant.lake.follow.Following` takes
   it up in the background while the server runs, once it is the one its manifest describes and holds what the server's contracts ask.
   `covenant pull --newer` looks once.
 - **A column that empties** ([docs](docs/builds.md#a-column-that-empties)). One that isn't required is compared with the build in use: a
@@ -136,7 +136,7 @@ and the same for the kinds that `covenant lint sql` prints.
 - `latest_build` gives the file that the tables are read from. For a build that a pull brought, it named a warehouse that is not there.
 - A layer with `schema: null` builds into dbt's own target schema. Where a project kept dbt's `generate_schema_name`, it was `main_main`.
 
-**What changed in a source** ([docs](docs/contracts.md#what-changed-from-one-load-to-the-next))
+**What changed in a source** ([docs](docs/models.md#what-changed-from-one-load-to-the-next))
 
 - **`history: {from: snapshots}`** gives a table with every version a row has had: from which load to which, whether it was added,
   changed, removed or came back, and in which columns ([#4](https://github.com/jtouley/covenant/issues/4)). Worked out from
@@ -148,7 +148,7 @@ and the same for the kinds that `covenant lint sql` prints.
   table with `latest`, or one with `history`. What changed decides which rows are worked out, and never a date. The build's id and
   tables are the same as in full, and `covenant build --rebuild` proves it. A window, an aggregate or a `limit` over rows of
   several keys is refused there, since only the rows to be worked out are at hand. So is all that a model in SQL or Python, or a
-  macro it names, reads beside its input, as far as [a text or dbt's record](docs/contracts.md#rows-that-stay-while-their-input-does)
+  macro it names, reads beside its input, as far as [a text or dbt's record](docs/models.md#rows-that-stay-while-their-input-does)
   shows it.
 - **`<table>__changes`** has the rows that a build added, changed or removed, as a change feed. Each model beside such a table
   has the test of its key.
@@ -162,15 +162,15 @@ and the same for the kinds that `covenant lint sql` prints.
 
 **Contracts** ([docs](docs/contracts.md))
 
-- **[A column that is handed on](docs/contracts.md#a-column-that-is-handed-on)** needs only its name. `covenant versions` compares
+- **[A column that is handed on](docs/models.md#a-column-that-is-handed-on)** needs only its name. `covenant versions` compares
   the full contracts, so a type that changes below still asks for a new version of each table that hands it on.
-- **`latest` takes any source**, also one without a key. Rows that [tie](docs/contracts.md#rows-that-tie-for-the-latest) and differ
+- **`latest` takes any source**, also one without a key. Rows that [tie](docs/models.md#rows-that-tie-for-the-latest) and differ
   stop the build. Its order may name a joined or worked-out column.
 - **`grain: []`** is one row for the whole table, also when there is nothing in it. A join with `on: {}` reaches it.
 - **`asofJoin` looks back too**, with `before` and `on_or_before`, and `unmatched` says what becomes of a row that finds none.
-- **[`source: {served: <table>}`](docs/contracts.md#a-table-as-people-read-it-now)** reads a table as the build in use has it, for a model
+- **[`source: {served: <table>}`](docs/models.md#a-table-as-people-read-it-now)** reads a table as the build in use has it, for a model
   that says what is new or changed. A copy that is gone stops the build and never passes for a first one.
-- **[`pairs`](docs/contracts.md#every-match-of-two-models)** makes a row for each match of two models, where `joins` finds one or none. Its
+- **[`pairs`](docs/models.md#every-match-of-two-models)** makes a row for each match of two models, where `joins` finds one or none. Its
   key has to tell each pair, and one that would pair every row with every row is refused.
 - **[`seed`](docs/contracts.md#a-small-list-of-your-own)**: a small list that you keep in Git as a CSV is a table with a contract, typed
   as a publisher's file is, where dbt's own seeds guess. A mistake in it is refused with its row. To move one of dbt's, take the
@@ -179,7 +179,7 @@ and the same for the kinds that `covenant lint sql` prints.
 - **[Which rows broke a rule](docs/contracts.md#what-is-checked-without-a-rule-of-yours)**: `broken_rows.json` in a build's folder holds the
   keys of the first 20 rows for each of covenant's own checks, and for an SQL rule with `listsBroken`. It is never logged or
   pushed, and a private project has none.
-- **More of a model is said without SQL** ([every word](docs/contracts.md#the-words-of-a-model)): `measure`, `previous`, `next`, `mapped`, `default` and
+- **More of a model is said without SQL** ([every word](docs/models.md#the-words-of-a-model)): `measure`, `previous`, `next`, `mapped`, `default` and
   `matching` for a column; `matching`, `elements`, a `source` of several models and a `ranking` in `latest` for a table.
   `{last: price, by: [day]}` gives what the last row holds, empty or not, where `arg_max` passes over an empty one. For the last
   that is there, add `where: [has price]`, as `covenant lint --fix contracts` does for an `arg_max`.
@@ -194,7 +194,7 @@ and the same for the kinds that `covenant lint sql` prints.
   the incremental tables that call it.
 - **`elements` may give the `position` alone**, without a column for the element.
 - **An `expression` and a `filter` may read a column of a join**, `of_decision.action`, which the table need not hold, and `joins` goes with a
-  `grain`: `{count: rows, where: [of_rule.is_coffee]}` ([docs](docs/contracts.md#a-join-by-a-key-that-no-contract-declares)).
+  `grain`: `{count: rows, where: [of_rule.is_coffee]}` ([docs](docs/models.md#a-join-by-a-key-that-no-contract-declares)).
 - **`on` reads the same in `joins` and in `matching`**: the other model's column on the left, this table's on the right. One that
   is turned round is refused, with the line to write.
 - **A foreign key counts on this table too**, for a column that it takes from the source as it is.
@@ -207,7 +207,7 @@ and the same for the kinds that `covenant lint sql` prints.
 - **An `expression` may use the element that `elements` gives, or its place**, as in `shares[place]`; it was refused before.
 - **An element that `elements` gives, or its place, is a key**: `via`, `joins` and `matching` may name it.
 - **`settings:`** in `covenant.yaml` declares a value that the project keeps as a dbt variable, and `$name` stands for it in a contract
-  ([docs](docs/contracts.md#settings)). It is one value or a list, `VARCHAR[]`,
+  ([docs](docs/models.md#settings)). It is one value or a list, `VARCHAR[]`,
   and with `may_be_empty: true` a null where a build is given none.
 - **`$build_id`** in the `expression` of a column says which build made its row, as it does in the `values` of a part
   of a source. No comparison of two builds counts the column.
@@ -287,7 +287,7 @@ next build has a new id, as after any new version.
   gives them the same id, gate, serving log and rollback as files it brought in.
   [How](docs/builds.md#a-project-that-loads-its-own-data)
 - **A job on an empty machine holds a build that lost rows** ([#25](https://github.com/jtouley/covenant/issues/25)), with
-  `served: true` on a dataset under `remote:`. [How](docs/builds.md#on-a-machine-without-earlier-builds)
+  `served: true` on a dataset under `remote:`. [How](docs/copies.md#on-a-machine-without-earlier-builds)
 - **`expectedToChange` on a column** that moves with every build, such as a count of weeks
   ([#26](https://github.com/jtouley/covenant/issues/26), its first question).
   [What it leaves out](docs/builds.md#when-other-values-are-let-through)
