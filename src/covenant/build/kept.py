@@ -37,6 +37,7 @@ is from coffee-data-tracker's quality.stage_previous_release.
 
 import json
 import re
+import shutil
 import sys
 import tempfile
 from collections.abc import Collection, Iterable, Mapping
@@ -112,6 +113,14 @@ def leave_out(directory: Path, never: Collection[str]) -> None:
     for table in before | more:
         for part in (TABLES, INCREMENTAL):
             (directory / part / f"{table}.parquet").unlink(missing_ok=True)
+
+
+def take_back(directory: Path) -> None:
+    """Do away with what was written out of a build's warehouse to be sent. Else every later push
+    would send it too, beside the build that was made in its place."""
+    if (directory / WAREHOUSE).is_file():
+        for part in (TABLES, INCREMENTAL):
+            shutil.rmtree(directory / part, ignore_errors=True)
 
 
 def holding(there: Iterable[str], never: Collection[str]) -> list[str]:

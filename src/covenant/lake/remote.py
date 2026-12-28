@@ -10,6 +10,8 @@ dataset there holds what: some sources, or some files.
 - Raw bytes go first, then the logs of files set aside, then the manifests that name either. So
   whatever stops a push or a pull, no manifest is there without its bytes, or without the decision
   that sets it aside. Raw files and manifests never change, so only missing ones are sent.
+- What is to be sent is looked through for keys and tokens first, and one that looks like it
+  refuses the push before its first commit (secrets.py).
 - A raw file is hashed before it is sent and after it is fetched: a damaged one never becomes the
   copy, nor comes back from it.
 - Every commit names the state it was worked out from, so a push from another machine in between
@@ -57,10 +59,10 @@ from covenant.build import kept as kept_build
 from covenant.build import release
 from covenant.contracts import Tables, load_tables, named_sources
 from covenant.files import append_record, read_records
-from covenant.lake import exports
+from covenant.lake import exports, secrets
 from covenant.lake.sources import load_catalog, refuse_barred
 from covenant.lake.store import atomic_write, raw_problem
-from covenant.project import Dataset, Export, Project, Remote, load_named
+from covenant.project import Dataset, Export, NotSecret, Project, Remote, load_named
 
 PER_COMMIT = 500
 # The folders a source's files are in. They go to the dataset that lists the source.
@@ -376,6 +378,17 @@ def _exported(
     )
 
 
+def _refuse_secrets(
+    lake: Path, name: str, sending: Mapping[str, Path], excused: Iterable[NotSecret], limit: str
+) -> None:
+    try:
+        secrets.refuse(sending, excused, memory_limit=limit)
+    except secrets.SecretFound as exc:
+        for build_id in {file.split("/")[1] for file in exc.files if kept_build.is_name(file)}:
+            kept_build.take_back(lake / "builds" / build_id)
+        raise secrets.SecretFound(f"{name}: {exc}", exc.files) from None
+
+
 def push(
     store: Store,
     lake: Path,
@@ -384,10 +397,12 @@ def push(
     *,
     memory_limit: str = "6GB",
     never: Collection[str] = (),
+    not_secret: Iterable[NotSecret] = (),
 ) -> int:
     """Send what the dataset lacks; how many files were sent. A missing dataset is made even when
     this lake has nothing for it yet, so that a pull finds one. `never` names the tables that are
-    not copied, nor written by an export, beside those that each build says so of."""
+    not copied, nor written by an export, beside those that each build says so of. `not_secret` are
+    the places that may hold what looks like a key."""
     if dataset.served:
         for tables in (lake / "builds").glob(f"*/{kept_build.TABLES}"):
             kept_build.leave_out(tables.parent, never)
@@ -413,6 +428,7 @@ def push(
         for file in sorted(growing & there):
             if path := _changed(lake, file, there, fetch):
                 sending[file] = path
+        _refuse_secrets(lake, name, sending, not_secret, memory_limit)
         sent = 0
         # A push that breaks off never leaves a part of a ledger's day, or of a build.
         whole = dataset.fixed or dataset.served
@@ -813,8 +829,8 @@ def _moved(project: Project, lake: Path, store: Store, action: str, name: str, t
     # Which read the lake through this package.
     from covenant.build.run import keep_served, never_copied_now
 
-    held = configured(project).datasets[name]
-    limit = project.config.build.memory_limit
+    config, limit = configured(project), project.config.build.memory_limit
+    held = config.datasets[name]
     never = never_copied_now(load_tables(project)) if held.served else set()
     if action == "pull":
         return pull(store, lake, there, held, memory_limit=limit, never=never)
@@ -822,7 +838,9 @@ def _moved(project: Project, lake: Path, store: Store, action: str, name: str, t
         _refuse_barred_build(project, lake)
         _refuse_unproven(lake)
         keep_served(project, lake)
-    return push(store, lake, there, held, memory_limit=limit, never=never)
+    return push(
+        store, lake, there, held, memory_limit=limit, never=never, not_secret=config.not_secret
+    )
 
 
 def _refuse_unproven(lake: Path) -> None:

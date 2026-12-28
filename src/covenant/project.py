@@ -261,6 +261,26 @@ class Dataset(Strict):
         return self
 
 
+class NotSecret(Strict):
+    """A place whose text looks like a key and is none (lake/secrets.py)."""
+
+    # `schema.table.column`, or the path of a file there; a `*` stands for any text, as in
+    # `builds/*/manifest.json`.
+    place: str = Field(pattern=r"^[^*?\[]{3}")
+    # As the refusal calls it, such as `a password by its name`.
+    kind: str
+    reason: str = Field(min_length=10)
+
+    @field_validator("kind")
+    @classmethod
+    def is_one(cls, given: str) -> str:
+        from covenant.lake.secrets import KINDS
+
+        if given not in KINDS:
+            raise ValueError(f"{given!r} is no kind of secret: {', '.join(KINDS)}")
+        return given
+
+
 class Remote(Strict):
     """Where the lake is kept off this machine (lake/remote.py). Always private."""
 
@@ -269,6 +289,8 @@ class Remote(Strict):
     # The account that holds the datasets; unset, the one the key belongs to.
     owner: str | None = Field(default=None, pattern=r"^[\w.-]+$")
     datasets: dict[Annotated[str, Field(pattern=r"^[\w.-]+$")], Dataset] = Field(min_length=1)
+    # What a push may send although it looks like a secret.
+    not_secret: list[NotSecret] = []
 
     @model_validator(mode="after")
     def each_source_once(self) -> "Remote":

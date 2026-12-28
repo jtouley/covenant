@@ -63,6 +63,7 @@ PUBLIC = {
     "covenant.lake.ingest",
     "covenant.lake.landing",
     "covenant.lake.remote",
+    "covenant.lake.secrets",
     "covenant.lake.sources",
     "covenant.lake.store",
     "covenant.lake.typed",
