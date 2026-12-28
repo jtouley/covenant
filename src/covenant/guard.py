@@ -363,8 +363,8 @@ def _grouped(table: Table, source: Collection[str], columns: Collection[str]) ->
     """What an expression may use beside an aggregate, of a table with a grain, for its rows come in
     groups: the columns of the grain, taken as they stand, and the figures above it. A name that is
     the source's column too is that one."""
-    grain = table.custom("grain") or []
-    if not grain:
+    grain = table.custom("grain")
+    if grain is None:
         return []
     of_a_group = [c.name for c in table.columns if c.name in grain and not c.custom("expression")]
     of_a_group += [c.name for c in table.columns if c.name not in grain and c.name not in source]

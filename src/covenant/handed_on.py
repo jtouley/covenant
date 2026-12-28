@@ -1,0 +1,259 @@
+"""What a column takes over from the contract of the table below: a column that is handed on needs
+only its name.
+
+    properties:
+    - {name: roaster_id, primaryKey: true, primaryKeyPosition: 1, required: true}
+    - {name: country}
+
+Its type, with its scale and inner fields, its description, its allowed values and its
+classification are said once, where the column is first made. That goes for a column that the table
+takes as it is, by its name, `sourceField` or a plain `from`. One that is worked out, mapped or
+given a default says its own, and what is said here is never written over. Of a `source` of several
+models, all parts have to agree.
+
+`required` is not taken over, since a join can leave a column empty. Neither are keys,
+relationships, quality rules and limits such as a minimum: each is a check of the table it is on.
+
+Everything else in covenant reads the full contracts that this makes. They work on the documents
+as they were read, so that `covenant versions` can fill those of an earlier commit too.
+"""
+
+from collections.abc import Iterator, Mapping, Sequence
+from dataclasses import dataclass, field
+from typing import Any
+
+from covenant.column_types import duckdb_type
+
+Doc = Mapping[str, Any]
+TYPE = ("physicalType", "logicalType", "items", "properties")
+GROUPS = {
+    "type": TYPE,
+    "description": ("description",),
+    "enum": ("enum",),
+    "classification": ("classification",),
+}
+# What an inner field says of itself. Its own promises are checks of the table it stands in.
+_INNER = (*TYPE, "name", "description", "enum", "classification")
+_MAKES = ("expression", "measure", "previous", "next", "mapped", "matching", "default")
+
+
+def _mappings(listed: Any) -> list[Doc]:
+    """The mappings of a list. A contract that is malformed is refused where it is checked."""
+    return [one for one in listed if isinstance(one, Mapping)] if isinstance(listed, list) else []
+
+
+def _customs(holder: Doc) -> dict[str, Any]:
+    listed = _mappings(holder.get("customProperties"))
+    return {str(one["property"]): one.get("value") for one in listed if "property" in one}
+
+
+def _named(value: Any) -> Doc:
+    return value if isinstance(value, Mapping) else {}
+
+
+@dataclass(eq=False)
+class _Table:
+    path: str
+    contract: Doc
+    doc: Doc
+    said: dict[str, Any] = field(init=False)
+    columns: dict[str, Doc] = field(init=False)
+
+    def __post_init__(self) -> None:
+        self.said = _customs(self.contract) | _customs(self.doc)
+        self.columns = {str(one.get("name")): one for one in _mappings(self.doc.get("properties"))}
+
+    @property
+    def id(self) -> str:
+        return str(self.doc.get("name"))
+
+    @property
+    def given(self) -> set[str]:
+        """The columns that a word of the table fills."""
+        filled, carried = _named(self.said.get("elements")), _named(self.said.get("incremental"))
+        return {str(v) for k, v in filled.items() if k != "of"} | {str(carried.get("fingerprint"))}
+
+
+@dataclass
+class Full:
+    """Every contract with what its columns take over, and why one could not."""
+
+    documents: dict[str, dict[str, Any]]
+    faults: dict[str, list[str]]  # by path
+
+
+class _Reader:
+    def __init__(self, documents: Mapping[str, Doc], raw_prefix: str) -> None:
+        self.tables = [
+            _Table(path, contract, doc)
+            for path, contract in documents.items()
+            for doc in _mappings(contract.get("schema"))
+        ]
+        self.by_name: dict[str, _Table] = {}
+        for table in self.tables:
+            if table.said.get("exportOf") is None:
+                self.by_name.setdefault(table.id, table)
+        for table in self.tables:  # a model's name comes before a contract's
+            if table.said.get("exportOf") is None:
+                raw = str(table.said.get("layer") or "raw") == "raw"
+                model = table.said.get("dbtModel") or f"{raw_prefix if raw else ''}{table.id}"
+                self.by_name[str(model)] = table
+        self.made: dict[tuple[int, str], dict[str, Any]] = {}
+        self.faults: dict[str, list[str]] = {}
+
+    def column(self, table: _Table, name: str) -> dict[str, Any]:
+        """The column with what it takes over."""
+        at = (id(table), name)
+        if at in self.made:
+            return self.made[at]
+        own = dict(table.columns[name])
+        self.made[at] = own  # what goes in a circle is refused elsewhere, by its name
+        taken = self._taken(
+            table, name, own, [g for g, words in GROUPS.items() if not {*words} & {*own}]
+        )
+        self.made[at] = {**own, **taken}
+        if "enum" in taken:
+            self._fits(table, name, taken["enum"])
+        return self.made[at]
+
+    def _fits(self, table: _Table, name: str, enum: Any) -> None:
+        """A value that a part of the source writes itself is one of those that are allowed."""
+        allowed = [one.get("value") for one in _mappings(enum)]
+        for part in _mappings(table.said.get("source")):
+            fixed = _named(part.get("values")).get(name)
+            if fixed is not None and fixed not in allowed:
+                self._fault(table, name, f"{fixed!r} is not among the values below, so list them")
+
+    def _fault(self, table: _Table, name: str, why: str) -> None:
+        said = f"{table.id}.{name}: {why} here"
+        self.faults.setdefault(table.path, []).append(said)
+
+    def _taken(self, table: _Table, name: str, own: Doc, lacks: Sequence[str]) -> dict[str, Any]:
+        found: dict[str, Any] = {}
+        if not lacks or not (below := list(self._below(table, name, own))):
+            return found
+        for group in lacks:
+            held = [_part(column, group) for column in below]
+            if any(not _alike(group, held[0], other) for other in held[1:]):
+                why = f"the parts of the source do not agree on its {group}, so say it"
+                self._fault(table, name, why)
+            else:
+                found |= held[0]
+        return found
+
+    def _below(self, table: _Table, name: str, own: Doc) -> Iterator[dict[str, Any]]:
+        """The columns that it is taken from as it is: one, or one of each part of the source."""
+        said, source = _customs(own), table.said.get("source")
+        if source is None or name in table.given or {*said} & {*_MAKES}:
+            return
+        if isinstance(source, list):
+            for part in _mappings(source):
+                if name not in _named(part.get("values")):
+                    column = _named(part.get("columns")).get(name, name)
+                    yield from self._of(part.get("model"), column)
+        elif taken := said.get("from"):
+            model, _, column = str(taken).partition(".")
+            join = _named(_named(table.said.get("joins")).get(model))
+            yield from self._of(join.get("model") or model, column)
+        else:
+            yield from self._of(source, said.get("sourceField") or name)
+
+    def _of(self, model: Any, column: Any) -> Iterator[dict[str, Any]]:
+        table = self.by_name.get(str(model))
+        if table is not None and str(column) in table.columns:
+            yield self.column(table, str(column))
+
+
+def _part(column: Doc, group: str) -> dict[str, Any]:
+    found = {word: column[word] for word in GROUPS[group] if word in column}
+    return {word: _inner(value) for word, value in found.items()} if group == "type" else found
+
+
+def _inner(value: Any) -> Any:
+    if isinstance(value, list):
+        return [_inner(one) for one in value]
+    if isinstance(value, Mapping):
+        return {word: _inner(one) for word, one in value.items() if word in _INNER}
+    return value
+
+
+def _alike(group: str, one: Doc, other: Doc) -> bool:
+    """Whether two columns say the same. A type may be spelled in two ways."""
+    if group != "type":
+        return dict(one) == dict(other)
+    try:
+        return one.get("logicalType") == other.get("logicalType") and duckdb_type(
+            one
+        ) == duckdb_type(other)
+    except (ValueError, KeyError):
+        return dict(one) == dict(other)
+
+
+def full(documents: Mapping[str, Doc], raw_prefix: str) -> Full:
+    """The contracts by their paths, each column with what it takes over."""
+    reader = _Reader(documents, raw_prefix)
+    made: dict[str, dict[str, Any]] = {}
+    filled = {id(table.doc): _filled(reader, table) for table in reader.tables}
+    for path, contract in documents.items():
+        made[path] = dict(contract)
+        if isinstance(schema := contract.get("schema"), list):
+            made[path]["schema"] = [filled.get(id(doc), doc) for doc in schema]
+    return Full(made, reader.faults)
+
+
+def _filled(reader: _Reader, table: _Table) -> Doc:
+    listed = table.doc.get("properties")
+    if not isinstance(listed, list) or len(table.columns) != len(listed):
+        return table.doc  # two of one name, or no mappings
+    return {**table.doc, "properties": [reader.column(table, name) for name in table.columns]}
+
+
+Place = tuple[str, str, str]  # the path of a contract, a table and a column
+
+
+def repeated(documents: Mapping[str, Doc], raw_prefix: str) -> dict[Place, list[str]]:
+    """The properties of a column that say word for word what it would take over."""
+    reader = _Reader(documents, raw_prefix)
+    found = {
+        (table.path, table.id, name): _again(own, list(reader._below(table, name, own)))
+        for table in reader.tables
+        for name, own in table.columns.items()
+    }
+    return {place: again for place, again in found.items() if again}
+
+
+def _again(own: Doc, below: Sequence[Doc]) -> list[str]:
+    again: list[str] = []
+    for group, words in GROUPS.items() if below else ():
+        said = {word: own[word] for word in words if word in own}
+        if said and all(said == _part(one, group) for one in below):
+            again += said
+    return again
+
+
+def without_description(document: Doc) -> set[tuple[str, str]]:
+    """The columns, by table, that leave their description to the table below."""
+    return {
+        (str(doc.get("name")), str(column.get("name")))
+        for doc in _mappings(document.get("schema"))
+        for column in _mappings(doc.get("properties"))
+        if "description" not in column
+    }
+
+
+def leave_out_description(document: Doc, silent: set[tuple[str, str]]) -> dict[str, Any]:
+    """The contract without what those columns took over. A description that is corrected below is
+    the change of that table alone."""
+    if not isinstance(document.get("schema"), list):
+        return dict(document)
+    schema = []
+    for doc in document["schema"]:
+        columns = _mappings(_named(doc).get("properties"))
+        kept = [
+            {k: v for k, v in one.items() if k != "description"}
+            if (str(doc.get("name")), str(one.get("name"))) in silent
+            else one
+            for one in columns
+        ]
+        schema.append({**doc, "properties": kept} if columns else doc)
+    return {**document, "schema": schema}

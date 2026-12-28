@@ -3,14 +3,9 @@
 from datetime import date
 
 import pytest
-from models import CUPS, ROWS, built, run, table
+from models import CUPS, ROWS, built, made, run, table
 
 from covenant.contracts import ContractError
-
-
-def made(shop, fields: dict, rows: dict[str, str] | None = None, **customs) -> list[tuple]:
-    table(shop, "int_made", fields, **({"source": "int_cups"} | customs))
-    return sorted(run(built(shop, "int_made"), ROWS | (rows or {})), key=str)
 
 
 def refused(shop, said: str, fields: dict, **customs) -> None:

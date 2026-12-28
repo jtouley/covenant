@@ -19,7 +19,7 @@ def _column(name: str, given: str | tuple) -> dict:
     whole = "array" if plain.endswith("[]") else "object" if plain.startswith("MAP") else "number"
     logical = LOGICAL.get(plain, whole)
     made = {"name": name, "physicalType": plain, "logicalType": logical, "description": "d"}
-    if kind != plain:
+    if kind != plain and "keyMayBeEmpty" not in words:
         made["required"] = True
     if logical == "array":
         made["items"] = {"logicalType": LOGICAL[plain[:-2]], "physicalType": plain[:-2]}
@@ -89,3 +89,11 @@ def run(sql: str, rows: dict[str, str]) -> list[tuple]:
 def built(shop, name: str) -> str:
     tables = shop.tables
     return model_sql(tables[name], Resolver(tables))
+
+
+def made(shop, fields: dict, rows: dict[str, str] | None = None, **customs) -> list[tuple]:
+    """The rows of int_made, over int_cups if it names no other source, in the order of their text.
+    Its SQL is judged first."""
+    table(shop, "int_made", fields, **({"source": "int_cups"} | customs))
+    shop.generate()
+    return sorted(run(built(shop, "int_made"), ROWS | (rows or {})), key=str)

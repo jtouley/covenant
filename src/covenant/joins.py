@@ -10,6 +10,8 @@
 
     expression: case of_bean.body when 'full' then 3 end      SQL may read it too (joined.py)
 
+A table with `grain: []` is one row, and `on: {}` reaches it.
+
 `on` gives each part of that model's primary key: a column of the source, or a fixed value. So a
 row finds one row there or none, and stays as it is. One model may be reached by two keys, under two
 names, and the source itself by another key than its own.
@@ -20,7 +22,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
-from covenant import joined, words
+from covenant import asof, joined, words
 from covenant.contracts import (
     Column,
     ContractError,
@@ -69,6 +71,11 @@ class Resolver:
                 f"from {target.id}: each row of it would be joined to itself. To take another row, "
                 f"say which with joins: {{<name>: {{model: {target.id}, on: {{<its key column>: "
                 "<the column that holds the other row's key>}}}"
+            )
+        if target.custom("grain") == []:
+            raise ContractError(
+                f"{target.id} is one row, which each row reaches: name it, with joins: {{<name>: "
+                f"{{model: {target.id}, on: {{}}}}}}, and take <name>.<column>"
             )
         if not target.key:
             raise ContractError(f"{target.id} has no key to be joined to")
@@ -123,37 +130,6 @@ def _foreign_key(source: Table, target: Table, via: str | None, table: Table | N
     return via or reaching[0]
 
 
-def _asof_pairs(table: Table, source: Table, target: Table) -> list[tuple[str, str]]:
-    """Equal-column pairs, plus (date, key) last, for the declared ASOF join."""
-    asof = table.custom("asofJoin")
-    date = asof.get("after") or asof["on_or_after"]
-    pairs = [*((c, c) for c in asof["equal"]), (date, asof["key"])]
-    for own, to in pairs:
-        if source.column(own).kind != target.column(to).kind:
-            raise ContractError(
-                f"asofJoin compares {source.id}.{own}, a {source.column(own).kind}, with "
-                f"{target.id}.{to}, a {target.column(to).kind}; give both one type"
-            )
-    key, used = {c.name for c in target.key}, {to for _, to in pairs}
-    if not key or not key <= used:
-        missing = ", ".join(sorted(key - used)) or "it declares none"
-        raise ContractError(
-            f"asofJoin takes one row of {target.id} by its whole primary key, in equal and key "
-            f"(missing: {missing})"
-        )
-    one_row_per_key(target)
-    return pairs
-
-
-def _asof_kind(asof: dict[str, Any]) -> tuple[str, str]:
-    """The join, and how the source's date compares with the target's key.
-
-    after: the first later row, or nulls. on_or_after: the first row that day or later; a source
-    row with none is left out until there is one, since it counts on that day.
-    """
-    return ("asof left join", " < ") if "after" in asof else ("asof join", " <= ")
-
-
 @dataclass
 class _Join:
     """One model a table takes columns from: how it is reached, and what is read of it."""
@@ -187,7 +163,7 @@ class _Join:
         compared = [
             " is not distinct from " if right in self.empty else " = " for _, right in self.pairs
         ]
-        compared[-1] = self.last or compared[-1]
+        compared[-1:] = [self.last or compared[-1]] if compared else []
         conditions = [
             _compared(left, sign, f"{self.alias}.{quote(f'__key{i}')}")
             for i, ((left, _), sign) in enumerate(zip(self.pairs, compared, strict=True), 1)
@@ -195,7 +171,7 @@ class _Join:
         asked = f" where {' and '.join(self.where)}" if self.where else ""
         return (
             f"{self.kind} (select {read} from {{{{ ref('{self.model}') }}}}{asked}) "
-            f"AS {self.alias} on {' and '.join(conditions)}"
+            f"AS {self.alias} on {' and '.join(conditions) or 'true'}"
         )
 
     @property
@@ -273,8 +249,9 @@ class Joins:
         if model != self.asof.get("model"):
             pairs = [(self.row.value(own)[1], key) for own, key in self._declared(target, via)]
             return _Join(alias, target.model_name, "left join", pairs, empty)
-        kind, sign = _asof_kind(self.asof)
-        pairs = [(words.src(own), key) for own, key in _asof_pairs(self.table, self.source, target)]
+        kind, sign = asof.kind(self.asof)
+        nearest = asof.pairs(self.table, self.source, target)
+        pairs = [(words.src(own), key) for own, key in nearest]
         return _Join(alias, target.model_name, kind, pairs, empty, sign)
 
     def _declared(self, target: Table, via: str | None) -> list[tuple[str, str]]:
@@ -324,6 +301,13 @@ class Joins:
         where, on = f"joins: {name}", one["on"]
         target = self.resolver.model(one["model"])
         key = {c.name for c in target.key}
+        if (one_row := target.custom("grain") == []) or not on:
+            if on or not one_row:
+                raise ContractError(
+                    f"{where}: on is {{}} for a table that is one row, with grain: [], and "
+                    f"{target.id} is {'one' if one_row else 'none'}"
+                )
+            return _Named(target, [])
         if not key:
             raise ContractError(f"{where}: {target.id} has no primary key to be joined by")
         if missing := [c.name for c in target.key if c.name not in on]:
@@ -440,7 +424,7 @@ def _is_join(one: Any) -> bool:
     if not isinstance(one, dict) or set(one) != {"model", "on"}:
         return False
     on = one["on"]
-    if not isinstance(one["model"], str) or not isinstance(on, dict) or not on:
+    if not isinstance(one["model"], str) or not isinstance(on, dict):
         return False
     return all(isinstance(asked, str) or _is_value(asked) for asked in on.values())
 
@@ -456,7 +440,7 @@ def check(table: Table) -> None:
         return
     if table.custom("derivedOutput"):
         raise ContractError("joins: a derived output takes nothing from another table")
-    if grain and (taken := [c.name for c in table.columns if c.custom("from")]):
+    if grain is not None and (taken := [c.name for c in table.columns if c.custom("from")]):
         raise ContractError(
             f"{taken[0]}: a row is joined before rows are grouped, so in a table with a grain a "
             "join is read by an expression or by the where of a measure. Take the column in a "

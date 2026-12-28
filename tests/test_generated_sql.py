@@ -47,7 +47,13 @@ INT = [("layer", "intermediate"), ("source", "int_orders")]
 )
 def test_an_asof_join_takes_the_first_row_after_or_on_the_day(shop, word, found) -> None:
     shop.edit(ORDERS, keyed("status", "ordered_on"))
-    asof = {"model": "stg_orders", "equal": ["status"], word: "ordered_on", "key": "ordered_on"}
+    asof = {
+        "model": "stg_orders",
+        "equal": ["status"],
+        word: "ordered_on",
+        "key": "ordered_on",
+        "unmatched": "drop" if word == "on_or_after" else "keep",
+    }
     int_model(
         shop,
         "int_next",
@@ -119,7 +125,7 @@ def test_a_key_part_that_may_be_empty_is_joined_as_a_value(shop, asof) -> None:
             lambda d: d["schema"][0].update(relationships=[pair]),
         )
     how = {"model": "stg_orders", "equal": ["status"], "on_or_after": "ordered_on",
-           "key": "ordered_on"}  # fmt: skip
+           "key": "ordered_on", "unmatched": "drop"}  # fmt: skip
     fields = ["order_id VARCHAR", "theirs INTEGER from=stg_orders.amount"]
     int_model(shop, "int_next", [*INT, *([("asofJoin", how)] if asof else [])], fields)
     day = "date '2026-01-01'"

@@ -51,7 +51,8 @@ SAID: dict[str, tuple[dict, dict]] = {
                     {"key": ["shop"], "order": ["day desc", "cup desc"]}}),
     "history": ({}, {"history": {"from": "snapshots", "seen": "day"}}),
     "asofJoin": ({"then": (TEXT, {"from": "int_days.mark"})}, {"asofJoin":
-                 {"model": "int_days", "equal": ["shop"], "on_or_after": "day", "key": "day"}}),
+                 {"model": "int_days", "equal": ["shop"], "on_or_after": "day", "key": "day",
+                  "unmatched": "drop"}}),
     "elements": ({"note": (TEXT, {"to": "int_tastes.word"}), "place": "INTEGER!"},
                  {"elements": SPREAD}),
     "matching": ({}, {"matching": [{"model": "int_days", "on": {"shop": "shop"}, "rows": "keep"}]}),
@@ -271,7 +272,13 @@ FLAGS = {
     "t(shop, day, is_on)",
 }
 OPENED = {"joins": {"opened": {"model": "int_open", "on": {"shop": "shop"}}}}
-NEXT_FLAG = {"model": "int_flags", "equal": ["shop"], "on_or_after": "day", "key": "day"}
+NEXT_FLAG = {
+    "model": "int_flags",
+    "equal": ["shop"],
+    "on_or_after": "day",
+    "key": "day",
+    "unmatched": "drop",
+}
 IN_A_LIST = {"note": (TEXT, {"to": "int_tastes.word"})}
 BY_CUP = {"column": "is_hot", "by": ["cup"]}
 # A true or false column of each word: what it says, the properties and columns that go with it.

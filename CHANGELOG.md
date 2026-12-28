@@ -37,6 +37,11 @@ What coffee-data-tracker needed to give up its own copies of builds, releases an
   `sql: {levels: {expression: {warn_until: <date>}}}` in `covenant.yaml`.
 - The order of `latest` has to hold the source's whole primary key, or the contract is refused with the column to add. The test
   `latest_is_one_row` is gone from those tables, since no two rows can tie.
+- `asofJoin` with `on_or_after` has to say `unmatched`. It left rows out without saying so. `covenant lint --fix contracts` writes
+  `unmatched: drop`, which is what it did.
+- A column that is taken as it is from the table below, and says its type, description, `enum` or `classification` again, is refused.
+  `covenant lint --fix contracts` takes that out, and the generated SQL stays the same. A column that said no `enum` where the one
+  below has one now gets its check too.
 - An `expression` that depends on how the rows of its source lie is refused: a window or a `string_agg` whose order leaves ties, or a
   list without an order. End the order with the source's key, as the message says. So is a quality rule that does so, or that
   takes `any_value` or a `limit` without an order. Two builds of the same files could differ by it
@@ -54,6 +59,16 @@ What coffee-data-tracker needed to give up its own copies of builds, releases an
 - **One switch for each kind** under `sql:` in covenant.yaml, and exceptions by model with a reason. One that excuses nothing
   any more is an error, and there is no baseline. A model by hand is a warning so far.
 - **[The forms](docs/sql.md#the-forms)** stand in one table, each with why, and what would change it.
+
+**Contracts** ([docs](docs/contracts.md))
+
+- **[A column that is handed on](docs/contracts.md#a-column-that-is-handed-on)** needs only its name. `covenant versions` compares
+  the full contracts, so a type that changes below still asks for a new version of each table that hands it on.
+- **`latest` takes any source**, also one without a key. Rows that [tie](docs/contracts.md#rows-that-tie-for-the-latest) and differ
+  stop the build. Its order may name a joined or worked-out column.
+- **`grain: []`** is one row for the whole table, also when there is nothing in it. A join with `on: {}` reaches it.
+- **`asofJoin` looks back too**, with `before` and `on_or_before`, and `unmatched` says what becomes of a row that finds none.
+- The file of `facts:` has each column's `enum` and `classification`.
 
 **Builds** ([docs](docs/builds.md))
 

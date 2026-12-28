@@ -16,7 +16,6 @@ left for a person to put.
 
 import datetime as dt
 import json
-import re
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
 from decimal import Decimal
@@ -31,7 +30,10 @@ from covenant import rules, words
 from covenant.column_types import holds_every
 from covenant.contracts import Column, ContractError, Table, Tables, load_tables, model_named
 from covenant.guard import takes_rules
-from covenant.project import Project
+from covenant.handed_on import repeated
+from covenant.project import Project, read_yaml
+from covenant.respell import end
+from covenant.respell import fix as respelled
 from covenant.settings import named, typed
 from covenant.sqltext import quote
 
@@ -89,8 +91,21 @@ def found(tables: Tables) -> list[Road]:
 
 def told(project: Project, tables: Tables) -> tuple[list[str], list[str]]:
     """What is refused, and what is only a warning so far."""
-    listed = [str(road) for road in found(tables)]
+    listed = [str(road) for road in found(tables)] + _said_again(project)
     return ([], listed) if project.config.sql.warns("expression", dt.date.today()) else (listed, [])
+
+
+def _said_again(project: Project) -> list[str]:
+    """Each table with columns that say what they would take from the table below."""
+    documents = {project.relative(path): read_yaml(path) for path in project.contract_paths()}
+    again: dict[tuple[str, str], list[str]] = {}
+    for (path, table, column), same in repeated(documents, project.config.raw.prefix).items():
+        again.setdefault((path, table), []).append(f"{column} ({', '.join(same)})")
+    return [
+        f"{path}, {table}: these columns are taken from the table below as they are, and say again "
+        f"what it says: {'; '.join(columns)}. Leave that out; `covenant lint --fix contracts` does"
+        for (path, table), columns in again.items()
+    ]
 
 
 def _of(table: Table, source: Table) -> Iterator[Road]:
@@ -215,7 +230,7 @@ class _Reader:
 
     def __init__(self, table: Table, source: Table) -> None:
         self.table, self.source = table, source
-        self.grouped = bool(table.custom("grain"))
+        self.grouped = table.custom("grain") is not None
         self.columns = {c.name.lower(): c for c in source.columns}
 
     def of(self, column: Column) -> Said | None:
@@ -509,6 +524,7 @@ def _line(one: Said) -> str:
 def fix(root: Path) -> None:
     """Put the words where the expressions stand, and leave the rest of each file as it is."""
     project = Project.load(root)
+    older = respelled(project)
     by_file: dict[Path, list[Road]] = {}
     for road in found(load_tables(project)):
         if road.changes:
@@ -518,12 +534,12 @@ def fix(root: Path) -> None:
     for path, listed in by_file.items():
         text = path.read_text(encoding="utf-8")
         spans = [_span(text, road) for road in listed]
-        for start, end, put in sorted(spans, reverse=True):
-            text = text[:start] + put + text[end:]
+        for start, stop, put in sorted(spans, reverse=True):
+            text = text[:start] + put + text[stop:]
         path.write_text(text, encoding="utf-8")
         print(f"{project.relative(path)}: {len(listed)} expressions are words now")
-    if by_file:
-        print("Give each contract its new version, and run covenant generate")
+    if by_file or older:
+        print("`covenant versions` says which need a new version. Then run covenant generate")
 
 
 def _span(text: str, road: Road) -> tuple[int, int, str]:
@@ -540,7 +556,7 @@ def _span(text: str, road: Road) -> tuple[int, int, str]:
     if not lines:
         return _without(text, column, listed, at)
     between = ", " if listed.flow_style else "\n" + " " * (old.start_mark.column - 2) + "- "
-    return old.start_mark.index, _end(text, old), between.join(lines)
+    return old.start_mark.index, end(text, old), between.join(lines)
 
 
 def _without(text: str, column: Any, listed: Any, at: int) -> tuple[int, int, str]:
@@ -548,20 +564,14 @@ def _without(text: str, column: Any, listed: Any, at: int) -> tuple[int, int, st
     if len(listed.value) == 1:
         # An empty list says the same, whatever the file's layout is.
         name = next(key for key, value in column.value if value is listed)
-        return name.end_mark.index, _end(text, listed), ": []"
+        return name.end_mark.index, end(text, listed), ": []"
     old = listed.value[at]
     if listed.flow_style:
         if at:
-            return _end(text, listed.value[at - 1]), _end(text, old), ""
+            return end(text, listed.value[at - 1]), end(text, old), ""
         return old.start_mark.index, listed.value[1].start_mark.index, ""
     start = text.rindex("\n", 0, old.start_mark.index)
-    return start, _end(text, old), ""
-
-
-def _end(text: str, node: Any) -> int:
-    """A block ends for YAML where the next thing begins; here, with its last word."""
-    end = int(node.end_mark.index)
-    return end - len(text[:end]) + len(re.sub(r"(\s|#[^\n]*\n)*\Z", "", text[:end]))
+    return start, end(text, old), ""
 
 
 def _entry(node: Any, name: str) -> Any:

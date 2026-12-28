@@ -6,7 +6,7 @@ says in two steps is two models, so nothing written here selects from a query of
     source: [{model, columns, values}, ...]   rows of several models (stacked.py)
     matching: [{model, on, rows}]             rows kept or dropped by whether a row matches
     elements: {of, element, position}         one row for each element of a list
-    latest: {key, order}                      one row for each key (`order` may rank values)
+    latest: {key, order}                      one row for each key (latest.py)
     measure                                   one figure of a group
     previous, next                            the value of the row before or after
     mapped                                    a value for each value
@@ -26,10 +26,10 @@ from typing import Any
 
 import duckdb
 
-from covenant.contracts import ORDER, Column, ContractError, Table, one_row_per_key
+from covenant.contracts import Column, ContractError, Table, one_row_per_key
 from covenant.joined import every as read_of_joins
 from covenant.settings import Settings, as_type, named
-from covenant.sqltext import directed, literal, quote
+from covenant.sqltext import literal, quote
 
 PLAIN = ("count_distinct", "sum", "min", "max", "average", "median", "any", "every")
 FIGURES = ("count", *PLAIN, "quantile", "last", "first")
@@ -286,10 +286,10 @@ def _check_neighbour(column: Column, word: str, source: Table) -> None:
         source.column(name)
     if len(set(named)) != len(named):
         raise ContractError(f"{where}: per and by name a column twice")
-    _decides(where, "by", named, source)
+    decides(where, "by", named, source)
 
 
-def _decides(where: str, into: str, named: Collection[str], source: Table) -> None:
+def decides(where: str, into: str, named: Collection[str], source: Table) -> None:
     """Refuse an order in which two rows can tie."""
     if not source.key:
         raise ContractError(
@@ -337,7 +337,7 @@ def _mapped(column: Column, source: Table, table: Table | None) -> str:
     (of, of_sql), known = mapped_of(column, source, table), source.project.config.settings
     asked = [(fixed(k, of.kind, where, known), _target(column, v, known)) for k, v in pairs.items()]
     if of.enum:
-        _check_values(where, of, pairs, closed="otherwise" not in given)
+        check_values(where, of, pairs, closed="otherwise" not in given)
     if "otherwise" in given:
         # A `case` without `else` gives null.
         empty = given["otherwise"] is None
@@ -362,7 +362,7 @@ def _target(column: Column, given: Any, known: Settings) -> str:
     return fixed(given, column.kind, f"{column.name}: mapped", known)
 
 
-def _check_values(where: str, of: Column, pairs: Mapping[Any, Any], closed: bool) -> None:
+def check_values(where: str, of: Column, pairs: Mapping[Any, Any], closed: bool) -> None:
     listed = [e.value for e in of.enum]
     if never := [k for k in pairs if k not in listed]:
         raise ContractError(f"{where}: {never[0]!r} is no value of {of.name}, by its enum")
@@ -549,44 +549,6 @@ def _check_element(of: Column, element: Column, source: Table) -> None:
             f"elements: {element.name} is {element.kind}, and an element of {source.id}.{of.name}, "
             f"which is {of.kind}, is not"
         )
-
-
-def order_names(latest: Mapping[str, Any]) -> list[str]:
-    """The columns that the order of `latest` names."""
-    return [
-        str(item["column"]) if isinstance(item, dict) else str(item).partition(" ")[0]
-        for item in latest["order"]
-    ]
-
-
-def is_order(item: Any) -> bool:
-    if isinstance(item, dict):
-        ranks = item.get("ranking")
-        return _shape(item, {"column", "ranking"}) and isinstance(ranks, list) and bool(ranks)
-    return ORDER.fullmatch(str(item)) is not None
-
-
-def ordered(latest: Mapping[str, Any], source: Table) -> list[str]:
-    """The order of `latest`, which leaves no two rows of one key alike."""
-    named = [str(i).partition(" ")[0] for i in latest["order"] if not isinstance(i, dict)]
-    _decides("latest", "order", [*latest["key"], *named], source)
-    return [_ranked(item, source) for item in latest["order"]]
-
-
-def _ranked(item: Any, source: Table) -> str:
-    if not isinstance(item, dict):
-        name, _, how = str(item).partition(" ")
-        return f"{src(source.column(name).name)} {directed(how)}"
-    column = source.column(str(item["column"]))
-    where = f"latest: ranking of {column.name}"
-    known = source.project.config.settings
-    ranks = [fixed(value, column.kind, where, known) for value in item["ranking"]]
-    if len(set(ranks)) != len(ranks):
-        raise ContractError(f"{where} names a value twice")
-    if column.enum:
-        _check_values(where, column, dict.fromkeys(item["ranking"]), closed=False)
-    cases = " ".join(f"when {src(column.name)} = {v} then {n}" for n, v in enumerate(ranks, 1))
-    return f"case {cases} else {len(ranks) + 1} end asc"
 
 
 def joined(table: Table, reference: str) -> str:

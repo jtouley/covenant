@@ -141,7 +141,10 @@ def test_a_contract_is_held_to_the_schema_once_and_again_when_it_changes(shop, m
 BROKEN_MODEL = [
     (lambda d: d["customProperties"].pop(1), "only a contract with a source is generated"),
     (lambda d: d["customProperties"][0].update(value="gold"), "covenant.yaml has no layer gold"),
-    (lambda d: d["customProperties"][3].update(value=["nope"]), "grain names unknown columns"),
+    (
+        lambda d: d["customProperties"][3].update(value=["nope"]),
+        "grain lists columns of this table",
+    ),
     (lambda d: custom(d, "latest", {"key": ["a"]}), "latest gives a key and an order"),
     (
         lambda d: custom(d, "latest", {"key": "ordered_on", "order": ["ordered_on"]}),

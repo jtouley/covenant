@@ -7,6 +7,7 @@ import sys
 
 import pytest
 from conftest import columns, custom, git
+from models import CUPS, table
 
 from covenant import changes, contracts, skills_sync
 from covenant.changes import ChangeConfigError, classify, load_config
@@ -57,6 +58,28 @@ def test_each_change_needs_its_own_bump(tracked, change, enough, too_small) -> N
     tracked.edit(MART, bump(enough))
     tracked.edit(port, lambda d: d["outputPorts"][0].update(version=enough))
     assert check(tracked.project, "main") == []
+
+
+def test_a_type_that_changes_below_is_a_change_of_each_table_that_hands_it_on(shop) -> None:
+    table(shop, "int_cups", CUPS)
+    table(shop, "int_next", {"cup": "INTEGER!", "price": "DECIMAL(9, 2)"}, source="int_cups")
+    path = "contracts/models/int_next.odcs.yaml"
+
+    def leave_out(document):
+        column = columns(document)["price"]
+        for word in ("physicalType", "logicalType", "description"):
+            del column[word]
+
+    _on_main(shop)
+    shop.edit(path, leave_out)
+    assert not [line for line in check(shop.project, "main") if "int_next" in line]
+    git(shop.root, "commit", "-am", "shorter")
+    below = "contracts/models/int_cups.odcs.yaml"
+    shop.edit(below, lambda d: columns(d)["price"].update(description="Other words."))
+    assert not [line for line in check(shop.project, "main") if "int_next" in line]
+    shop.edit(below, lambda d: columns(d)["price"].update(physicalType="DECIMAL(9, 3)"))
+    (said,) = [line for line in check(shop.project, "main") if line.startswith("int_next")]
+    assert "2.0.0" in said
 
 
 def test_a_product_that_names_an_old_version_is_found(tracked) -> None:

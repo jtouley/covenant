@@ -37,9 +37,11 @@ from covenant.build import moved
 from covenant.build.rows import LOOSE
 from covenant.contracts import WAYS, Column, ContractError, Table, Tables, model_named
 from covenant.history import FROM, NEW_LOADS, TO, History, fetched_at, history_of
+from covenant.latest import may_tie, own_names
+from covenant.latest import names as order_names
 from covenant.sqltext import quote
 from covenant.staging import META
-from covenant.words import order_names, reads_elsewhere
+from covenant.words import reads_elsewhere
 
 PENDING, CHANGES, LOADS = "__pending", "__changes", "__loads"
 # What only the build that carries rows holds: the rows it took out, and the loads read before.
@@ -174,6 +176,16 @@ def _of_latest(table: Table, tables: Tables, given: object) -> Incremental:
         )
     _check_one_row_each(table)
     source = model_named(tables, table.source)
+    if may_tie(table, source):
+        raise ContractError(
+            f"incremental: {source.id} has no primary key that a build enforces, so nothing says "
+            "that a new row wins. Give it one, or take incremental out"
+        )
+    if made := own_names(table, source):
+        raise ContractError(
+            f"incremental: latest goes by {made[0]}, which this table joins or works out, so a row "
+            "could win while its source stays. Order by columns of the source"
+        )
     pairs = []
     for theirs in table.custom("latest")["key"]:
         same = [c.name for c in table.columns if c.source_field == theirs and _as_is(c)]

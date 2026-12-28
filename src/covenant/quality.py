@@ -58,6 +58,7 @@ from covenant.contracts import (
 from covenant.history import history_of
 from covenant.history_steps import ended_at_once
 from covenant.incremental import incremental_of
+from covenant.latest import may_tie
 from covenant.sqltext import literal, quote
 from covenant.staging import problem_select, raw_relation, typed
 
@@ -413,13 +414,15 @@ def _asked_as_bounds(column: Column) -> tuple[str, ...]:
     return ("minimum", "maximum") if column.logical in ("integer", "number") else ()
 
 
-def _key_check(table: Table) -> Check:
+def _key_check(table: Table, tables: Tables) -> Check:
     """One row per key. Where a part of it may be empty, no other part may."""
     key = ", ".join(quote(c.name) for c in table.key)
     broken, said = "count(*) > 1", f"One row per {key}."
     if empty := [c.name for c in table.key if c.may_be_empty]:
         broken += "".join(f" or {quote(c.name)} is null" for c in table.key if not c.may_be_empty)
         said += f" Only {' and '.join(empty)} may be empty, which counts as a value."
+    if table.custom("latest") and may_tie(table, model_named(tables, table.source)):
+        said += " More of one key are rows that tie in the order of latest, and differ."
     query = f"select count(*) from (select 1 from {TABLE} group by {key} having {broken})"
     severity = table.severity("primaryKey")
     return _none(table, "unique_key", query, "conformity", said, severity=severity)
@@ -434,7 +437,7 @@ def _promises(table: Table, tables: Tables) -> list[Check]:
         found.append(kept)
 
     if table.key:
-        found.append(_key_check(table))
+        found.append(_key_check(table, tables))
     for column in table.columns:
         name, col = column.name, quote(column.name)
         if column.required:

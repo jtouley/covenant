@@ -91,7 +91,7 @@ def conditions(
     of each column, or is None for the rows before."""
     found: dict[str, list[str]] = {"where": [], "having": [], "qualify": []}
     if table.custom("keep") is not None and selects is not None:
-        usual = "having" if table.custom("grain") else "where"
+        usual = "having" if table.custom("grain") is not None else "where"
         found["qualify" if _looks_along(table) else usual] = [
             ("" if holds else "not ") + _condition(column, source, selects[column.name])
             for holds, column in _asked(table)

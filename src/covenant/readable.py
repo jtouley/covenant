@@ -20,7 +20,7 @@ from typing import Any
 
 import duckdb
 
-from covenant import words
+from covenant import latest, words
 from covenant.contracts import Column, ContractError, Table, Tables, model_named
 from covenant.incremental import PENDING, incremental_of
 from covenant.settings import asked_of_dbt
@@ -35,14 +35,16 @@ _PLACE = re.compile(r"^LINE \d+:.*", re.DOTALL | re.MULTILINE)
 
 @dataclass(frozen=True)
 class Query:
-    """A model in its parts: the SQL of each column, and what stands behind them."""
+    """A model in its parts: the SQL of each column, and what stands behind them. With `distinct`,
+    rows that are the same are one."""
 
     selects: Mapping[str, str]
     behind: list[str]
+    distinct: bool = False
 
     def sql(self, columns: Iterable[str]) -> str:
         made = selected({name: self.selects[name] for name in columns})
-        return "\n".join(["select", made, *self.behind])
+        return "\n".join(["select distinct" if self.distinct else "select", made, *self.behind])
 
 
 def selected(columns: Mapping[str, str]) -> str:
@@ -76,6 +78,20 @@ def _bare(tree: Any, inside: bool, hidden: frozenset[str]) -> Iterator[str]:
         yield first.lower()
     for part in tree.values():
         yield from _bare(part, inside, hidden)
+
+
+def check_one_row(table: Table) -> None:
+    """Refuse `grain: []` where no column is a figure: DuckDB would then give a row for each row."""
+    if table.custom("grain") != []:
+        return
+    said = (words.text(column) for column in table.columns)
+    texts = [table.project.rules.expanded(text) for text in said if text]
+    figures = (part for text in texts for part in walk(parsed(f"select {text}")))
+    if not any(p.get("class") == "FUNCTION" and function(p) in _aggregates() for p in figures):
+        raise ContractError(
+            "grain: [] is one row for the whole table, so at least one column is a figure over all "
+            "rows, by a measure or an aggregate, and the others are figures or fixed values"
+        )
 
 
 def check_names(table: Table, source: Table) -> None:
@@ -128,6 +144,7 @@ def read_by(column: Column, table: Table, source: Table) -> list[str]:
 def read_again(table: Table, source: Table) -> set[str]:
     """The columns that something in their own table reads."""
     kept = {name for _, name in words.rules({"where": table.custom("keep") or []})}
+    kept |= {*latest.own_names(table, source)}
     return kept.union(*(read_by(column, table, source) for column in table.columns))
 
 

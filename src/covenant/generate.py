@@ -29,6 +29,7 @@ from covenant import (
     incremental_files,
     joined,
     keep,
+    latest,
     quality,
     readable,
     roads,
@@ -93,12 +94,12 @@ def dump(body: dict[str, Any], path: str) -> str:
 
 def raw_sql(table: Table) -> str:
     raw = table.project.config.raw
-    latest = table.custom("latestBy")
+    newest = table.custom("latestBy")
     lines = [HEADER.format(path=table.relative_path)]
     if table.reads_text:
-        kept = "no row is dropped or deduplicated" if latest is None else "the latest row per key"
+        kept = "no row is dropped or deduplicated" if newest is None else "the latest row per key"
         lines.append(f"-- Types each field the contract reads; {kept}.")
-    elif latest is None:
+    elif newest is None:
         lines.append("-- Every column the contract lists. No filter, no dedupe.")
     else:
         lines.append("-- The files are append-only: of the lines that share a key, the latest.")
@@ -111,16 +112,16 @@ def raw_sql(table: Table) -> str:
         relation = f"{raw.macro}('{table.id}')"
     listed = [f"  {each}," for each in taken[:-1]] + [f"  {taken[-1]}"]
     query = ["select", *listed, f"from {{{{ {relation} }}}}"]
-    if latest is None:
+    if newest is None:
         lines += query
     else:
         # Outside the brackets, so that rows are ordered by what was read and not by its text.
         names = [c.name for c in table.columns]
         names += [name for name, _ in META_COLUMNS] if table.reads_text else []
         key = [c.name for c in table.key]
-        rest = [quote(name) for name in names if name not in (*key, latest)]
+        rest = [quote(name) for name in names if name not in (*key, newest)]
         lines += ["select *", "from (", *(f"  {line}" for line in query), ")"]
-        lines += [latest_row(map(quote, key), [f"{quote(latest)} desc"], rest)]
+        lines += [latest_row(map(quote, key), [f"{quote(newest)} desc"], rest)]
     return "\n".join([*lines, ""])
 
 
@@ -255,6 +256,7 @@ def _check_readable(table: Table, resolver: Resolver) -> None:
     """Refuse a model that DuckDB would refuse in a build. In one of several sources, or a history,
     no column reads another."""
     if table.stacked is None and not table.custom("history"):
+        readable.check_one_row(table)
         readable.check_names(table, resolver.model(str(table.source)))
         query = _query(table, resolver)
         unkept = _query(table, resolver, kept=False) if table.custom("keep") else query
@@ -292,7 +294,8 @@ def _query(table: Table, resolver: Resolver, kept: bool = True) -> Query:
     matching = table.custom("matching")
     if conditions := words.conditions(filtered, matching, row, resolver.model, more=asked["where"]):
         lines.append(f"where {' and '.join(conditions)}")
-    return Query(selects, [*lines, *_rows(table, source, selects, asked)])
+    together = latest.may_tie(table, source)
+    return Query(selects, [*lines, *_rows(table, source, selects, asked)], together)
 
 
 def _stacked(table: Table, resolver: Resolver) -> list[str]:
@@ -329,14 +332,8 @@ def _rows(
         having = [f"count(*) >= {int(derived['minimumRows'])}", *having]
     lines += [f"having {' and '.join(having)}"] if having else []
     lines += [f"qualify {' and '.join(kept['qualify'])}"] if kept["qualify"] else []
-    if latest := table.custom("latest"):
-        if empty := [name for name in latest["key"] if not source.column(name).never_empty]:
-            raise ContractError(
-                f"latest would take all rows of {source.id} without {' or '.join(empty)} for one, "
-                "and keep one: its key columns are required there"
-            )
-        key = [f"src.{quote(name)}" for name in latest["key"]]
-        lines.append(latest_row(key, words.ordered(latest, source), ()))
+    if table.custom("latest"):
+        lines.append(latest.sql(table, source))
     return lines
 
 
@@ -465,7 +462,7 @@ def _model_config(table: Table) -> dict[str, Any]:
         if table.named_schema:
             config["schema"] = table.named_schema
         config["materialized"] = table.materialized
-    grouped = table.custom("grain") or table.custom("history")
+    grouped = table.custom("grain") is not None or table.custom("history")
     if (grouped and not table.is_served) or (table.is_python and table.materialized):
         # A view would group its rows again for every test and every reader, and dbt makes no view
         # of a model in Python.

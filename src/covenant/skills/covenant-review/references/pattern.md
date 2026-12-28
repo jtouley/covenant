@@ -8,6 +8,8 @@ does it its own way starts that again. No failing test shows it, so say it in th
 | What | Its one home |
 | --- | --- |
 | a column, its type, its key, its figure, its limits | the contract of its model |
+| a promise about rows, also one that stands in a dbt test by hand | a quality rule in the contract, or a key, a limit or a relationship there |
+| what each contract has to fill in, such as its usage | `required:` in `covenant.yaml` |
 | a condition or number that two models need | a named column below both, or a `$setting` or `rule` in `covenant.yaml` |
 | a file from outside, its terms and its format | a catalog entry |
 | the order of layers, an exception and its reason | `covenant.yaml` |

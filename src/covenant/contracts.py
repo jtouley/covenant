@@ -25,7 +25,7 @@ model tables (`layer` names a layer of covenant.yaml)
     elements                {of: a list, element: column, position: column}: a row for each element
     keep                    [column, not column]: which rows stay, by true or false columns of this
                             table (keep.py). An empty value holds for neither
-    grain                   the source's columns that rows are rolled up to
+    grain                   the source's columns that rows are rolled up to. []: one row for all
     latest                  {key: [columns], order: ["column desc", ...]}: one row per key. A part
                             of the order may be {column, ranking: [values, the best first]}
     history                 {from: snapshots, seen, per, tracks, mayEnd}: one row per key and
@@ -34,11 +34,10 @@ model tables (`layer` names a layer of covenant.yaml)
                             it is, `tracks` the columns that make a new version (default: all but
                             the key and the date of the load), and `mayEnd: {limit, reason}` how
                             many of the rows a load may end (default: half)
-    asofJoin                {model, equal: [columns], after | on_or_after: column, key}: `from`
-                            columns of that model come from its first row after a source date, or
-                            on it or after. With `after`, a source row that has none is kept and
-                            those columns are empty; with `on_or_after` it is left out until the
-                            model holds a later row. equal and key are that model's whole key
+    asofJoin                {model, equal: [columns], after | on_or_after | before | on_or_before:
+                            column, key, unmatched: keep | drop}: `from` columns of that model come
+                            from its nearest row after or before a source date (asof.py). equal and
+                            key are that model's whole key
     joins                   {name: {model, on: {its key column: own column or {value: ...}}}}: a
                             row of another model that no declared foreign key reaches, by its whole
                             key. `from` names it as name.column (joins.py)
@@ -63,6 +62,8 @@ model tables (`layer` names a layer of covenant.yaml)
                             looked at that
 
 Columns:
+    A column that the table takes as it is needs only its name: its type, description, allowed
+    values and classification are those of the column below (handed_on.py)
     sourceField             the publisher's field, or the source model's column (default: the
                             column's own name)
     dateFormat, booleanValues, missingCodes, mayBeAbsent, tolerateUnreadable   how text is read
@@ -98,7 +99,7 @@ from functools import cached_property
 from pathlib import Path
 from typing import Any, Literal
 
-from covenant import promises
+from covenant import handed_on, promises
 from covenant.changes import flatten
 from covenant.column_types import dbt_spelling, differences, duckdb_type, is_nested
 from covenant.project import NAME, Project, read_yaml
@@ -890,7 +891,10 @@ class Table:
         for _, rule in self.rules():
             _check_fields(rule.name, rule.doc, required.rule)
         if silent := [c.name for c in self.columns if not c.description]:
-            raise ContractError(f"no description: {', '.join(silent)}")
+            raise ContractError(
+                f"no description: {', '.join(silent)}. Only a column that is taken as it is from "
+                "the table below has that one's"
+            )
         for column in self.columns if self.is_raw else ():
             for name in required.raw_column:
                 if column.custom(name) is None and not column.doc.get(name):
@@ -1153,13 +1157,7 @@ class Table:
                     )
 
     def _check_model(self, names: list[str]) -> None:
-        for name in RAW_ONLY:
-            if self.custom(name) is not None:
-                raise ContractError(f"{name} belongs to a raw contract")
-        for column in self.columns:
-            for name in READING:
-                if column.custom(name) is not None:
-                    raise ContractError(f"{column.name}: {name} reads raw text, not a model")
+        self._check_reads_no_text()
         if self.hand_written:
             if derivations := self._derivations():
                 raise ContractError(
@@ -1169,13 +1167,23 @@ class Table:
         if self.stacked is not None:
             self._check_stacked()
             return
-        grain = self.custom("grain") or []
-        if not set(grain) <= set(names):
-            raise ContractError("grain names unknown columns")
-        self._check_latest()
-        self._check_asof()
+        grain = self.custom("grain")
+        if grain is not None and not (isinstance(grain, list) and {*map(str, grain)} <= {*names}):
+            raise ContractError(
+                "grain lists columns of this table that rows are rolled up to, or none, as [], "
+                "for one row of the whole source"
+            )
         self._check_derived(grain)
         self._check_words(grain)
+
+    def _check_reads_no_text(self) -> None:
+        for name in RAW_ONLY:
+            if self.custom(name) is not None:
+                raise ContractError(f"{name} belongs to a raw contract")
+        for column in self.columns:
+            for name in READING:
+                if column.custom(name) is not None:
+                    raise ContractError(f"{column.name}: {name} reads raw text, not a model")
 
     def _check_stacked(self) -> None:
         from covenant import buildid, stacked  # which read this module
@@ -1192,71 +1200,22 @@ class Table:
         derived = [
             c.name for c in self.columns if not c.is_handed_on or c.custom("default") is not None
         ]
-        return [n for n in DERIVES if self.custom(n)] + derived
+        return [n for n in DERIVES if self.custom(n) is not None] + derived
 
-    def _check_words(self, grain: list[str]) -> None:
+    def _check_words(self, grain: list[str] | None) -> None:
         """One model does one step, so what asks for two is two models."""
-        from covenant import buildid, joins, keep  # which read this module
+        from covenant import asof, buildid, joins, keep, latest  # which read this module
 
-        buildid.check(self)
-        keep.check(self)
-        joins.check(self)
-        rows = [name for name in _ROWS if self.custom(name)]
+        for one in (latest, buildid, keep, joins, asof):
+            one.check(self)
+        rows = [name for name in _ROWS if self.custom(name) is not None]
         if len(rows) > 1:
             raise ContractError(f"{' and '.join(rows)} both decide the rows; use two models")
+        rows += ["asofJoin"] if self.custom("asofJoin") is not None else []
         for column in self.columns:
-            beside = [n for n in ("previous", "next") if column.custom(n) is not None]
-            if beside and (steps := [*rows, *(["asofJoin"] if self.custom("asofJoin") else [])]):
-                raise ContractError(
-                    f"{column.name}: {beside[0]} looks among the rows of the source, which "
-                    f"{steps[0]} changes; use two models"
-                )
-            if column.custom("measure") is not None and (not grain or column.name in grain):
-                raise ContractError(
-                    f"{column.name}: measure is one figure of a group, on a table with a grain "
-                    "and outside it"
-                )
-            before = [n for n in ("mapped", "matching", "default") if column.custom(n) is not None]
-            if before and grain and (column.name in grain or before != ["default"]):
-                raise ContractError(
-                    f"{column.name}: {before[0]} is worked out before rows are grouped, so it "
-                    "belongs in the model before"
-                )
+            _check_step(column, rows, grain)
 
-    def _check_latest(self) -> None:
-        from covenant.words import is_order  # which reads this module
-
-        latest = self.custom("latest")
-        if latest is None:
-            return
-        if (
-            not isinstance(latest, dict)
-            or set(latest) != {"key", "order"}
-            or not all(isinstance(named, list) and named for named in latest.values())
-            or not all(map(is_order, latest["order"]))
-        ):
-            raise ContractError(
-                "latest gives a key and an order, each a list of columns: "
-                '"<column> [asc|desc] [nulls first|last]", or {column: <column>, ranking: '
-                "[values, the best first]}"
-            )
-
-    def _check_asof(self) -> None:
-        asof = self.custom("asofJoin")
-        if asof is None:
-            return
-        if (
-            not isinstance(asof, dict)
-            or set(asof) - {"after", "on_or_after"} != {"model", "equal", "key"}
-            or len(set(asof) & {"after", "on_or_after"}) != 1
-            or not isinstance(asof["equal"], list)
-            or not asof["equal"]
-        ):
-            raise ContractError(
-                "asofJoin names model, equal (columns), key, and one of after and on_or_after"
-            )
-
-    def _check_derived(self, grain: list[str]) -> None:
+    def _check_derived(self, grain: list[str] | None) -> None:
         derived = self.custom("derivedOutput")
         if derived is None:
             return
@@ -1272,7 +1231,7 @@ class Table:
                 "derivedOutput gives a reason, a reviewed date (YYYY-MM-DD) and minimumRows of "
                 "at least 10"
             )
-        if not self.is_served or not grain:
+        if not self.is_served or grain is None:
             raise ContractError("derived output is a served table with a grain")
         for column in self.columns:
             _check_figure(column, column.name in grain)
@@ -1293,7 +1252,7 @@ def _check_figure(column: Column, in_grain: bool) -> None:
 def one_row_per_key(target: Table) -> None:
     """Refuse a table in which a key may be there twice: its build only warns of that, and nothing
     in the way it is made rules it out."""
-    if target.severity("primaryKey") != "error" and not _made_unique(target):
+    if target.key and not is_sure_of_its_key(target):
         raise ContractError(
             f"{target.id} promises its primary key as a warning, so a key may be there twice: a "
             "join to it would give a row twice, and two rows would tie in an order by it. Take the "
@@ -1301,10 +1260,15 @@ def one_row_per_key(target: Table) -> None:
         )
 
 
+def is_sure_of_its_key(table: Table) -> bool:
+    """Whether a table has a primary key, and no build is served in which one is there twice."""
+    return bool(table.key) and (table.severity("primaryKey") == "error" or _made_unique(table))
+
+
 def _made_unique(table: Table) -> bool:
     """Whether a `grain` or a `latest` gives one row for each value of the key, or of a part."""
     key = {c.name for c in table.key}
-    if grain := table.custom("grain"):
+    if (grain := table.custom("grain")) is not None:
         return {*grain} <= key
     latest = table.custom("latest")
     if not isinstance(latest, dict):
@@ -1330,6 +1294,28 @@ def pooled(column: Column) -> str | None:
             "sum(x * x), or the max of a day or a time"
         )
     return found[1]
+
+
+def _check_step(column: Column, rows: list[str], grain: list[str] | None) -> None:
+    """That a column is worked out in the same step as its table's rows. `rows` are the words that
+    decide or change those."""
+    beside = [n for n in ("previous", "next") if column.custom(n) is not None]
+    if beside and rows:
+        raise ContractError(
+            f"{column.name}: {beside[0]} looks among the rows of the source, which {rows[0]} "
+            "changes; use two models"
+        )
+    if column.custom("measure") is not None and (grain is None or column.name in grain):
+        raise ContractError(
+            f"{column.name}: measure is one figure of a group, on a table with a grain and outside "
+            "it"
+        )
+    before = [n for n in ("mapped", "matching", "default") if column.custom(n) is not None]
+    if before and grain is not None and (column.name in grain or before != ["default"]):
+        raise ContractError(
+            f"{column.name}: {before[0]} is worked out before rows are grouped, so it belongs in "
+            "the model before"
+        )
 
 
 Tables = dict[str, Table]
@@ -1463,27 +1449,42 @@ def _not_copies(copies: Tables, tables: Tables) -> list[str]:
     return found
 
 
+def _filled(project: Project, documents: dict[str, dict[str, Any]]) -> handed_on.Full:
+    return handed_on.full(documents, project.config.raw.prefix)
+
+
 def every_table(project: Project) -> list[Table]:
     """Every table of every contract, those that exclude_tables names and exports too. load_tables
     has said by now what is wrong with a file."""
+    paths = {project.relative(path): path for path in project.contract_paths()}
+    held = _filled(project, {name: read_yaml(path) for name, path in paths.items()})
     return [
         table
-        for path in project.contract_paths()
-        for table in tables_in(read_yaml(path), path, project)
+        for name, document in held.documents.items()
+        for table in tables_in(document, paths[name], project)
     ]
 
 
 def _declared(project: Project, paths: Iterable[Path], faults: list[str]) -> Iterator[Table]:
-    """Each table of each contract. A contract that cannot be read is added to `faults`, and so
-    is one with another's id, which is how a product and a person name it."""
+    """Each table of each contract, its columns with what they take over from the table below. A
+    contract that cannot be read is added to `faults`, and so is one with another's id, which is how
+    a product and a person name it."""
     ids: dict[str, str] = {}
+    read: dict[str, tuple[Path, dict[str, Any]]] = {}
     for path in paths:
         try:
             document = read_contract(path)
             other = ids.setdefault(str(document["id"]), project.relative(path))
             if other != project.relative(path):
                 faults.append(f"{project.relative(path)}: {other} has the id {document['id']} too")
-            yield from tables_in(document, path, project)
+            read[project.relative(path)] = path, document
+        except ValueError as exc:
+            faults.append(str(exc))
+    held = _filled(project, {name: document for name, (_, document) in read.items()})
+    faults += [f"{name}, {why}" for name, listed in held.faults.items() for why in listed]
+    for name, document in held.documents.items():
+        try:
+            yield from tables_in(document, read[name][0], project)
         except ValueError as exc:
             faults.append(str(exc))
 

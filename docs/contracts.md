@@ -97,12 +97,13 @@ Each word is the only way to say its thing. **What a row is**, on the table:
 | `matching: [{model, on: {<its column>: <own>}, rows: keep}]` | rows stay because another model has a row with the same values, or with `rows: drop` because it has none. With `where: [is_coffee, not is_old]`, only its rows for which those true or false columns hold count, or don't |
 | `keep: [is_sound, not is_partial]` | rows stay by true or false columns that this table works out. Each has to hold, and an empty one holds for neither. The rows are worked out first, so one that goes still counts in a `measure` and as a neighbour; with `latest`, only those that stay compete |
 | `elements: {of, element, position}` | each element of the list `of` is a row. `element` and `position` (from 1) name the columns that hold it, both or one of them: `position` alone is enough to read `variants[place].price`. An empty list gives none |
-| `grain: [columns]` | several rows are rolled up to one. The columns are the source's own, taken whole |
-| `latest: {key, order}` | one row of each key wins, whole. A part of `order` is `<column> desc`, or `{column, ranking: [approved, draft]}`: the values from best to worst, any other last |
-| `asofJoin` | each row takes the first row of another model after a date (`after`), or on it or after (`on_or_after`). The second leaves a row out until there is one to take, so the newest days are missing until the next file comes |
+| `grain: [columns]` | several rows are rolled up to one. The columns are the source's own, taken whole. `grain: []` rolls up all of them, and is one row when there is none, so each other column is a figure over all rows or a fixed value |
+| `latest: {key, order}` | one row of each key wins, whole. A part of `order` is `<column> desc`, or `{column, ranking: [approved, draft]}`: the values from best to worst, any other last. [Rows that tie](#rows-that-tie-for-the-latest) are never settled for you |
+| `asofJoin: {model, equal: [columns], before: <own date>, key: <its date>}` | each row takes the nearest row of another model: the first `after` a date or `on_or_after` it, or the last `before` it or `on_or_before` it. A row that finds none stays, and `unmatched: drop` leaves it out. `on_or_after` has to say `unmatched: keep` or `drop`. With `equal: []` the other model has one row for each date |
 | `history` | [each version of a row](#what-changed-from-one-load-to-the-next) is a row |
 
-**What a column holds**, if not the source's column of its name:
+**What a column holds**, if not the source's column of its name. One that is taken as it is, by its name, `sourceField` or a plain
+`from`, needs [only its name](#a-column-that-is-handed-on):
 
 | Word | Use it when |
 | --- | --- |
@@ -227,6 +228,43 @@ The generated model holds `{{ normalise("producer") }}`, so the text stays in th
 - A rule that no contract calls is refused, and so is one with the name of a DuckDB function. A quality rule calls none, and neither
   does the `filter` of a `history`.
 
+#### A column that is handed on
+
+A column that a table takes from the one below, by its name, `sourceField` or a plain `from`, says only what is its own here:
+
+```yaml
+properties:
+- {name: order_id, primaryKey: true, primaryKeyPosition: 1, required: true}
+- {name: status}
+```
+
+| Taken from the column below | Always written here |
+| --- | --- |
+| the type, with its scale and inner fields | the key, `unique` and `required` |
+| `description`, `enum`, `classification` | relationships, quality rules, and limits such as a minimum |
+
+- **What the column says itself stands.** If that is word for word what it would take over, `covenant check` refuses it, and
+  `covenant lint --fix contracts` takes it out. `sql: {levels: {expression: warn}}` makes that a warning.
+- **A column that is worked out, mapped or given a `default`** says its own type and description. Of a `source` of several models
+  all parts have to agree, or the column says it here.
+- **`required` is not taken over**, since a join can leave a column empty.
+- **`covenant versions` compares the full contracts.** A type or a value of an `enum` that changes below needs a new version of
+  each table that hands it on. A description that is corrected there doesn't, and neither does a contract that says the same in fewer words.
+- **The full contracts stand in the file that [`facts:`](#layers) names**, for code that reads them without covenant.
+
+#### Rows that tie for the latest
+
+`latest` over a source with a primary key has an order that completes the key, so nothing can tie. A source without one, such as a
+record of decisions, may hold two rows that are equally late:
+
+- Two that hold the same in this table are one.
+- Two that differ stop the build, with their number. Add a column to `order` that decides. covenant doesn't pick one.
+- The primary key of the table is the `key` of `latest`, since that check is what finds them. A part of it that may be empty says
+  [`keyMayBeEmpty`](#what-a-contract-says-with-a-reason), and all rows without it are one group.
+
+`order` may name a column that this table joins or works out, though not by a window. Such a table can't be `incremental`. A `filter`
+acts before the choice: to drop what was deleted last, choose first and filter in a model after.
+
 #### A join by a key that no contract declares
 
 A foreign key says once, in the contract that holds it, which row a value stands for. Where none does, as the key is known only
@@ -242,6 +280,7 @@ together with a fixed part, the table names the join:
 - {property: from, value: of_bean.body}
 ```
 
+- **`on: {}` reaches the one row** of a model with `grain: []`, and is refused for any other.
 - **`on` gives the whole primary key of that model**, each part as a column of the source or as `{value: <fixed value or $setting>}`,
   so a row finds one row or none. A part that is missing is refused, with its name.
 - **A key that only warns** is refused, since a row could find two, unless the `grain` or the `latest` of that model gives one row
@@ -458,7 +497,7 @@ metadata_properties: [askedBy]                             # some of custom_prop
 - `arrow` names your code's mapping of table name to `pyarrow.Schema`. `covenant check` names each column, type, at any depth, and
   empty value it allows that the contract does not, and the reverse. `VARCHAR[]` does not say whether an item may be empty, so that
   is compared only if the contract's `items` gives `required`.
-- `facts` is a JSON file of every contract's id, version, name, description and tags, and its tables' columns, keys, references and own properties, for code that runs without covenant.
+- `facts` is a JSON file of every contract's id, version, name, description and tags, and its tables' columns (each in full), keys, references and own properties, for code that runs without covenant.
   `only_warns` lists the promises of a table or a column that a served build may break: `required` there means empty values can come.
   `covenant generate` writes it, and `--check` compares it.
 - `required` names what each `contract`, `table`, `rule` or `raw_column` has to fill in beyond the standard, so no repository needs a script or
@@ -474,7 +513,8 @@ metadata_properties: [askedBy]                             # some of custom_prop
 | `relationships`, on a column or on the table | each row's parent is there |
 | `logicalTypeOptions` | lengths, bounds, patterns, sizes, `multipleOf`, `uniqueItems` |
 | the same, or an `enum`, on a field inside a list or an object | each of its values, at any depth |
-| `latestBy` | no two rows are equally late and differ. The order of `latest` is refused if it can tie |
+| `latestBy` | no two rows are equally late and differ |
+| `latest` | the same, by the primary key, where the source has no key. Where it has one, an order that can tie is refused |
 | `history` | no load ends more of the rows held than `mayEnd` allows, and over files, `loads_are_read`: each value of the older ones was read |
 
 Each of these holds the build. A value outside a column's `enum` only warns, because publishers add codes; `enum_severity: error`

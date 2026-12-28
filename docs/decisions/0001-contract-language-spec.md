@@ -133,7 +133,7 @@ properties:
 | Allowed values | Relationships |
 | Classification | Quality rules, and limits such as a minimum |
 
-- This holds for a column that is handed on as it is, or by a plain `from`. A column that is worked out, mapped, grouped or given a default says its own type and description. In a stacked source, all parts have to agree.
+- This holds for a column that is handed on as it is, or by a plain `from`. A column that is worked out, mapped, a figure of a group or given a default says its own type and description. What a column says again word for word is refused, and `covenant lint --fix contracts` takes it out. In a stacked source, all parts have to agree.
 - `required` is never taken over, because a join can leave a column empty.
 - **Versions** are compared on the full contracts, before and after, for every table. A type or an allowed value that changes below needs a new version in each table that carries it. A corrected description doesn't. Neither does writing the same contract shorter.
 - The full contracts go into the facts file that repositories already read, not into more files in Git.
@@ -158,6 +158,7 @@ quality:
 - The keys stay in a file on the machine that built. They never go into a log, the build's manifest or anything that is pushed.
 - Nothing is listed where the project already hides values: a private project, a private source, or any table marked `keepNoCopy`. The same goes for a `derivedOutput` table.
 - `covenant check` runs the query on empty tables and refuses it if a row comes back. That catches a `count(*)` written by mistake. A misspelled property of a rule is refused too.
+- **covenant's own checks list theirs without being asked:** keys, `required`, allowed values, limits and relationships. The same 20 rows, the same file and the same privacy apply. Only a rule that someone writes needs the word, because covenant can't know whether its query selects keys. (Added on 28 December 2026.)
 - **For:** 25 of coffee's tests.
 
 ## An app can run generated SQL

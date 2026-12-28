@@ -28,8 +28,6 @@ schema:
     mustBe: 0
   properties:
   - name: ordered_on
-    physicalType: DATE
-    logicalType: date
     required: true
     primaryKey: true
     primaryKeyPosition: 1

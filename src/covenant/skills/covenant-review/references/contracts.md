@@ -9,7 +9,7 @@ What passes every gate and is still wrong. Go through the parts that the change 
 - **A rule that repeats the filter proves nothing.** If a quality rule compares a table with its source under the same
   condition, both sides drop the same rows and it passes.
 - **`matching … rows: keep`, `latest`, `keep`, `asofJoin` and `grain` drop rows by design.** Is the row that goes the one
-  the description says? `asofJoin` with `on_or_after` leaves the newest rows out until there is one to take.
+  the description says? `unmatched: drop` leaves the newest rows out until there is one to take.
 - **`grain` gives a row only for a group that exists.** A group with nothing in it has no row.
 
 ## A number that is there and wrong
@@ -42,6 +42,9 @@ the need:
 | `tolerateUnreadable`, `mayBeAbsent`, `missingCodes` | a bad or absent value becomes an empty one |
 | `keyMayBeEmpty` | rows without that part are one row, or repeat |
 | `layer_exceptions`, `workarounds`, `sql: exceptions` or `levels` | that rule, for that file |
+
+The other way round, a limit can hold a good build. Work out how many rows an ordinary load changes: late refunds, a
+correction to last month, a shop that closes. If that is near the limit, someone will raise it in a hurry.
 
 "The data is like that" is no reason. "The station resends its last 48 hours" is, and it asks for a limit, not for silence.
 
