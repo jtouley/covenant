@@ -320,14 +320,22 @@ class Judge:
                 )
 
     def _forms(self) -> Iterator[Finding]:
-        typed = self._typed_first()
+        typed, told = self._typed_first(), self._told_by_key()
         for model in self._every():
             for form, check in CHECKS.items():
                 if form == "type" and model.name in typed:
                     continue
                 for part, said in check(model, self.keys):
+                    if id(model) in told and part.get("left", {}).get("type") == "WINDOW_RANK":
+                        continue
                     text = f"{_where(model, part)}: {said} ({form})"
                     yield Finding("form", model.name, text, form)
+
+    def _told_by_key(self) -> set[int]:
+        """The models where covenant keeps the rows that tie for `latest` on purpose: the primary
+        key of the table, which `latest` asks for, stops the build at them."""
+        picks = {t.model_name for t in self.tables.values() if t.custom("latest")}
+        return {id(model) for model in self.sources.generated if model.name in picks}
 
     def _typed_first(self) -> set[str]:
         """The models that give what was read its types, where a cast may fail and is counted."""
