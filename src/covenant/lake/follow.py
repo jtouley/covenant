@@ -107,8 +107,9 @@ class Following:
         self._problem: str | None = None
         self._unfit: Exception | None = None
         self._refused: str | None = None
-        # The state of the dataset that there is no more to get from, and what was wrong with it.
-        self._settled: tuple[str, str | None] | None = None
+        # The state of the dataset that there is no more to get from while this lake is as it was
+        # then, and what was wrong with it.
+        self._settled: tuple[str, tuple[str | None, bytes], str | None] | None = None
 
     def build(self) -> tuple[BuildManifest, Path]:
         """The build in use and the DuckDB file with its served tables."""
@@ -215,8 +216,8 @@ class Following:
         store = open_store(self._remote)
         there = f"{self._remote.owner or steadily(store.owner)}/{self._dataset}"
         state = steadily(lambda: private_state(store, there))
-        if self._settled and self._settled[0] == state:
-            return self._settled[1]
+        if self._settled and self._settled[:2] == (state, self._served_here()):
+            return self._settled[2]
         limit = self._project.config.build.memory_limit
         problem = None
         try:
@@ -233,8 +234,14 @@ class Following:
             )
         except Damaged as exc:
             problem = str(exc)
-        self._settled = (state, problem)
+        self._settled = (state, self._served_here(), problem)
         return problem
+
+    def _served_here(self) -> tuple[str | None, bytes]:
+        """The build in use in this lake and its serving log, which a person may move as well."""
+        builds = self._lake / "builds"
+        log = builds / release.SERVING_LOG
+        return release.latest_id(builds), log.read_bytes() if log.is_file() else b""
 
 
 def _lacking(

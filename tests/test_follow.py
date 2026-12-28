@@ -634,3 +634,14 @@ def test_a_refusal_under_the_contracts_is_told_through_an_outage(
     assert (taken.build_id, taken.problem, taken.refusal) == (ids[1], None, None)
     out_of_reach(publisher)
     assert following.look().refusal is None
+
+
+def test_a_build_gone_back_to_here_is_told_by_the_server_that_runs(
+    server, publisher, following, ids
+) -> None:
+    publisher.pushes(1)
+    assert following.look().problem is None
+    run.rollback(server.project.lake(), ids[0], "looked wrong here", server.tables)
+    state = following.look()
+    assert state.build_id == ids[0] and "served a build of its own" in state.problem
+    assert state.problem == Following(server.project).look().problem
