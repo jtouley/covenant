@@ -42,7 +42,7 @@ import duckdb
 import yaml
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError
 
-from covenant import broken_rows, incremental, seeds
+from covenant import broken_rows, incremental, pairs, seeds
 from covenant.build import carry, kept, lineage, moved, release, rows, steps
 from covenant.build import manifest as build_manifest
 from covenant.build.manifest import BuildManifestError, DbtProject
@@ -158,6 +158,8 @@ class BuildManifest(BaseModel):
     carried: dict[str, dict[str, Any]] = {}
     # What decided the rows of each of these tables beside its input, with a hash (decided.py).
     decided_by: dict[str, dict[str, str | None]] = {}
+    # Each table of `pairs`: the rows of its source, the pairs, and the most for one row (pairs.py).
+    pairs: dict[str, dict[str, int]] = {}
 
     @property
     def read(self) -> Mapping[str, Sequence[Load | StagedFile]]:
@@ -560,6 +562,7 @@ def _run(directory: Path, given: _Inputs) -> BuildManifest:
         settings=_settings(given.project),
         carried={name: carried.record() for name, carried in found.items()},
         decided_by={name: carried.decided_by for name, carried in found.items()},
+        pairs=pairs.counted(tables, warehouse),
     )
     warehouse.chmod(0o444)
     _log_run(directory, given, verdict)

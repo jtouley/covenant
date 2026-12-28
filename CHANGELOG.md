@@ -120,6 +120,8 @@ What coffee-data-tracker needed to give up its own copies of builds, releases an
   stop the build. Its order may name a joined or worked-out column.
 - **`grain: []`** is one row for the whole table, also when there is nothing in it. A join with `on: {}` reaches it.
 - **`asofJoin` looks back too**, with `before` and `on_or_before`, and `unmatched` says what becomes of a row that finds none.
+- **[`pairs`](docs/contracts.md#every-match-of-two-models)** makes a row for each match of two models, where `joins` finds one or none. Its
+  key has to tell each pair, and one that would pair every row with every row is refused.
 - **[`seed`](docs/contracts.md#a-small-list-of-your-own)**: a small list that you keep in Git as a CSV is a table with a contract, typed
   as a publisher's file is, where dbt's own seeds guess. A mistake in it is refused with its row. To move one of dbt's, take the
   file out of dbt's folder for them and write its contract.

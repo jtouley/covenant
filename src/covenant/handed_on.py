@@ -96,7 +96,7 @@ class _Reader:
                 self.by_name.setdefault(table.id, table)
         for table in self.tables:  # a model's name comes before a contract's
             if table.said.get("exportOf") is None:
-                raw = str(table.said.get("layer") or "raw") == "raw"
+                raw = str(table.said.get("layer") or "raw") == "raw" and "seed" not in table.said
                 model = table.said.get("dbtModel") or f"{raw_prefix if raw else ''}{table.id}"
                 self.by_name[str(model)] = table
         self.made: dict[tuple[int, str], dict[str, Any]] = {}
@@ -172,7 +172,8 @@ def _targets(table: _Table, name: str, own: Doc) -> Iterator[tuple[str, str]]:
                 yield str(part.get("model")), str(_named(part.get("columns")).get(name, name))
     elif taken := said.get("from"):
         model, _, column = str(taken).partition(".")
-        join = _named(_named(table.said.get("joins")).get(model))
+        named = {**_named(table.said.get("joins")), **_named(table.said.get("pairs"))}
+        join = _named(named.get(model))
         yield str(join.get("model") or model), column
     else:
         yield str(source), str(said.get("sourceField") or name)

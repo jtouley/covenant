@@ -446,7 +446,8 @@ def matches(given: Any, row: Row, model: Model, at: int, more: Collection[str] =
         )
     other, alias = model(str(given["model"])), f"m{at}"
     asked = []
-    _check_way_round(given["on"], row, other)
+    ours = {c.name for c in row.source.columns} | {*row.elements}
+    check_way_round("matching", given["on"], ours, other)
     for theirs, own in given["on"].items():
         (kind, value, where), right = row.value(str(own)), other.column(str(theirs))
         if kind != right.kind:
@@ -461,13 +462,12 @@ def matches(given: Any, row: Row, model: Model, at: int, more: Collection[str] =
     return f"exists (select 1 from {named} where {' and '.join(asked)})"
 
 
-def _check_way_round(on: Mapping[str, Any], row: Row, other: Table) -> None:
+def check_way_round(word: str, on: Mapping[str, Any], ours: set[str], other: Table) -> None:
     """`on` has the other table's column on the left, as in `joins`."""
-    ours = {c.name for c in row.source.columns} | {*row.elements}
     theirs = {c.name for c in other.columns}
     if turned := [n for n, own in on.items() if n not in theirs and own in theirs and n in ours]:
         raise ContractError(
-            f"matching: on has the column of {other.id} on the left: write "
+            f"{word}: on has the column of {other.id} on the left: write "
             f"{on[turned[0]]}: {turned[0]}"
         )
 
@@ -554,7 +554,7 @@ def _check_element(of: Column, element: Column, source: Table) -> None:
 def joined(table: Table, reference: str) -> str:
     """The model that a `from` names, by itself or by a join of the table (joins.py)."""
     name = reference.partition(".")[0]
-    one = (table.custom("joins") or {}).get(name)
+    one = table.reached.get(name)
     return str(one["model"]) if one else name
 
 
@@ -567,12 +567,17 @@ def reads_elsewhere(column: Column) -> list[str]:
     return [str(name) for name in named if name]
 
 
+def _named(given: Any) -> dict[str, Any]:
+    return given if isinstance(given, dict) else {}
+
+
 def models(table: Table) -> Iterable[str]:
     """The models that these words name, beside the source."""
     listed = table.custom("matching")
     for one in listed if isinstance(listed, list) else []:
         if isinstance(one, dict) and "model" in one:
             yield str(one["model"])
+    yield from (str(one["model"]) for one in _named(table.custom("pairs")).values())
     yield from (joined(table, name) for name in read_of_joins(table))
     for column in table.columns:
         yield from (joined(table, name) for name in reads_elsewhere(column))

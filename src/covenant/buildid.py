@@ -39,7 +39,7 @@ def check(table: Table) -> None:
 
 def _values(table: Table) -> Iterator[tuple[str, Any]]:
     """What the words of a model are given, but not a reason or a text of the project's own."""
-    for word in ("filter", "latest", "matching", "joins"):
+    for word in ("filter", "latest", "matching", "joins", "pairs"):
         yield word, table.custom(word)
     yield from _in_parts(table)
     for column in table.columns:

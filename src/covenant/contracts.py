@@ -146,9 +146,10 @@ DERIVES = (
     "history",
     "asofJoin",
     "joins",
+    "pairs",
 )
 # What decides how many rows there are: one of them for a table.
-_ROWS = ("elements", "latest", "grain")
+_ROWS = ("elements", "pairs", "latest", "grain")
 # What says which value a column holds, where it does not take the source's: one of them (words.py).
 WAYS = ("from", "expression", "measure", "previous", "next", "mapped", "matching")
 MODEL_ONLY = (
@@ -162,6 +163,7 @@ MODEL_ONLY = (
     "history",
     "asofJoin",
     "joins",
+    "pairs",
     "derivedOutput",
     "incremental",
     *MOVES,
@@ -783,6 +785,12 @@ class Table:
         return None if source is None or isinstance(source, list) else str(source)
 
     @property
+    def reached(self) -> dict[str, Any]:
+        """What the contract names a model by: its `joins`, and the other table of its `pairs`."""
+        given = (self.custom("joins"), self.custom("pairs"))
+        return {k: v for one in given if isinstance(one, dict) for k, v in one.items()}
+
+    @property
     def stacked(self) -> list[Any] | None:
         """The models whose rows it holds one below the other (stacked.py)."""
         source = self.custom("source")
@@ -1248,9 +1256,9 @@ class Table:
 
     def _check_words(self, grain: list[str] | None) -> None:
         """One model does one step, so what asks for two is two models."""
-        from covenant import asof, buildid, joins, keep, latest  # which read this module
+        from covenant import asof, buildid, joins, keep, latest, pairs  # which read this module
 
-        for one in (latest, buildid, keep, joins, asof):
+        for one in (latest, buildid, keep, pairs, joins, asof):
             one.check(self)
         rows = [name for name in _ROWS if self.custom(name) is not None]
         if len(rows) > 1:

@@ -22,7 +22,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
-from covenant import asof, joined, words
+from covenant import asof, joined, pairs, words
 from covenant.contracts import (
     Column,
     ContractError,
@@ -192,6 +192,7 @@ class Joins:
         self.row, self.table, self.source, self.resolver = row, table, row.source, resolver
         self.asof = table.custom("asofJoin") or {}
         self.named = {name: self._named(name, one) for name, one in given(table).items()}
+        self.named |= {name: self._paired(name, one) for name, one in pairs.given(table).items()}
         self.made: dict[tuple[str, str | None], _Join] = {}
         self.matched: list[_Join] = []
         self._check_names()
@@ -245,6 +246,8 @@ class Joins:
         alias = self._alias()
         empty = frozenset(c.name for c in target.key if c.may_be_empty)
         if named := self.named.get(model):
+            if named.every_match:  # and an empty value matches nothing
+                return _Join(alias, target.model_name, "inner join", named.pairs, frozenset())
             return _Join(alias, target.model_name, "left join", named.pairs, empty)
         if model != self.asof.get("model"):
             pairs = [(self.row.value(own)[1], key) for own, key in self._declared(target, via)]
@@ -330,6 +333,12 @@ class Joins:
         self._check_not_declared(name, target, on)
         return _Named(target, pairs)
 
+    def _paired(self, name: str, one: Mapping[str, Any]) -> "_Named":
+        target = self.resolver.model(one["model"])
+        compared = pairs.on(self.table, self.source, name, target)
+        by = [(words.src(own), theirs) for own, theirs in compared]
+        return _Named(target, by, every_match=True)
+
     def _own(self, where: str, asked: Any, key: Column) -> str:
         """The value of a row that a part of the key is compared with, as SQL."""
         if isinstance(asked, dict):
@@ -406,6 +415,7 @@ def _check_one_type(where: str, own: tuple[str, str, str], key: Column) -> None:
 class _Named:
     target: Table
     pairs: list[tuple[str, str]]
+    every_match: bool = False  # as for `pairs`
 
 
 def given(table: Table) -> dict[str, dict[str, Any]]:
@@ -436,7 +446,7 @@ def _is_value(asked: Any) -> bool:
 def check(table: Table) -> None:
     """What the contract alone tells."""
     named, grain = given(table), table.custom("grain")
-    if not named:
+    if not named and not pairs.given(table):
         return
     if table.custom("derivedOutput"):
         raise ContractError("joins: a derived output takes nothing from another table")

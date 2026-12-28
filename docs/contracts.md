@@ -130,6 +130,7 @@ Each word is the only way to say its thing. **What a row is**, on the table:
 | `matching: [{model, on: {<its column>: <own>}, rows: keep}]` | rows stay because another model has a row with the same values, or with `rows: drop` because it has none. With `where: [is_coffee, not is_old]`, only its rows for which those true or false columns hold count, or don't |
 | `keep: [is_sound, not is_partial]` | rows stay by true or false columns that this table works out. Each has to hold, and an empty one holds for neither. The rows are worked out first, so one that goes still counts in a `measure` and as a neighbour; with `latest`, only those that stay compete |
 | `elements: {of, element, position}` | each element of the list `of` is a row. `element` and `position` (from 1) name the columns that hold it, both or one of them: `position` alone is enough to read `variants[place].price`. An empty list gives none |
+| `pairs: {<name>: {model, on: {<its column>: <own>}}}` | each [match with another model](#every-match-of-two-models) is a row |
 | `grain: [columns]` | several rows are rolled up to one. The columns are the source's own, taken whole. `grain: []` rolls up all of them, and is one row when there is none, so each other column is a figure over all rows or a fixed value |
 | `latest: {key, order}` | one row of each key wins, whole. A part of `order` is `<column> desc`, or `{column, ranking: [approved, draft]}`: the values from best to worst, any other last. [Rows that tie](#rows-that-tie-for-the-latest) are never settled for you |
 | `asofJoin: {model, equal: [columns], before: <own date>, key: <its date>}` | each row takes the nearest row of another model: the first `after` a date or `on_or_after` it, or the last `before` it or `on_or_before` it. A row that finds none stays, and `unmatched: drop` leaves it out. `on_or_after` has to say `unmatched: keep` or `drop`. With `equal: []` the other model has one row for each date |
@@ -349,6 +350,34 @@ For warnings first, write down until when:
 ```yaml
 sql: {levels: {expression: {warn_until: 2027-03-31}}}
 ```
+
+### Every match of two models
+
+`joins` finds one row or none. `pairs` makes a row for each match, such as each review that is of one of the wines of its maker:
+
+```yaml
+customProperties:
+- {property: layer, value: intermediate}
+- {property: source, value: int_wines}
+- {property: pairs, value: {review: {model: int_reviews, on: {maker_key: maker_key}}}}
+- {property: filter, value: "starts_with(place, review.place)"}
+schema:
+- name: int_wine_reviews
+  properties:
+  - {name: wine_id, required: true, primaryKey: true, primaryKeyPosition: 1}
+  - {name: review_id, required: true, primaryKey: true, primaryKeyPosition: 2,
+     customProperties: [{property: from, value: review.review_id}]}
+```
+
+- **A row without a match is left out**, and an empty value matches nothing. The name, here `review`, stands for the other model in a
+  `from`, a `filter` and an `expression`, as a join's does. `joins` may stand beside it.
+- **The key tells each pair.** Both models have a key, and this table's holds both, taken as they are. A column that `on` makes equal
+  to one of the other side counts for both.
+- **`on: {}` needs a `filter` that compares the two**, such as `first_seen <= run.day`. `is_active and run.is_active` compares
+  nothing, and would pair every row with every row, so it is refused.
+- **Where `on` holds the whole key of one side**, a row of the other finds one at most. That is what `joins` is for, so it is refused.
+- **Do one step here.** A group, the latest row, a list's elements or a look along the rows is the model after.
+- `manifest.json` of a build has, under `pairs`, the rows of the source, the pairs and the most that one row has.
 
 ### What changed from one load to the next
 
