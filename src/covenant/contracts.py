@@ -1332,6 +1332,11 @@ def model_named(tables: Tables, name: str | None) -> Table:
 
 def read_contract(path: Path) -> dict[str, Any]:
     document: dict[str, Any] = read_yaml(path)
+    if limited := handed_on.limits_without_type(document):
+        raise ContractError(
+            f"{path.name}: {', '.join(limited)}: a column with logicalTypeOptions says its type "
+            "here, since ODCS reads the options by it"
+        )
     conform("odcs", document, path.name)
     return document
 

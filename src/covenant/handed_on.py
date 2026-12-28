@@ -12,7 +12,8 @@ given a default says its own, and what is said here is never written over. Of a 
 models, all parts have to agree.
 
 `required` is not taken over, since a join can leave a column empty. Neither are keys,
-relationships, quality rules and limits such as a minimum: each is a check of the table it is on.
+relationships, quality rules and limits such as a minimum: each is a check of the table it is on. A
+column with a limit says its type too, by which ODCS reads the limit.
 
 Everything else in covenant reads the full contracts that this makes. They work on the documents
 as they were read, so that `covenant versions` can fill those of an earlier commit too.
@@ -99,6 +100,7 @@ class _Reader:
                 model = table.said.get("dbtModel") or f"{raw_prefix if raw else ''}{table.id}"
                 self.by_name[str(model)] = table
         self.made: dict[tuple[int, str], dict[str, Any]] = {}
+        self.open: list[tuple[int, str]] = []  # the columns whose own source is being read
         self.faults: dict[str, list[str]] = {}
 
     def column(self, table: _Table, name: str) -> dict[str, Any]:
@@ -107,11 +109,11 @@ class _Reader:
         if at in self.made:
             return self.made[at]
         own = dict(table.columns[name])
-        self.made[at] = own  # what goes in a circle is refused elsewhere, by its name
+        self.made[at], self.open = own, [*self.open, at]
         taken = self._taken(
             table, name, own, [g for g, words in GROUPS.items() if not {*words} & {*own}]
         )
-        self.made[at] = {**own, **taken}
+        self.made[at], self.open = {**own, **taken}, self.open[:-1]
         if "enum" in taken:
             self._fits(table, name, taken["enum"])
         return self.made[at]
@@ -152,6 +154,8 @@ class _Reader:
                 absent.append(f"No contract defines model {model}")
             elif column not in held.columns:
                 absent.append(f"{model} has no column {column}, which {name} is taken from")
+            elif (id(held), column) in self.open:
+                absent.append(f"{name} is taken from {model}, which takes it from this table")
             else:
                 found.append(self.column(held, column))
         return found, absent
@@ -235,10 +239,22 @@ def repeated(documents: Mapping[str, Doc], raw_prefix: str) -> dict[Place, list[
 def _again(own: Doc, below: Sequence[Doc]) -> list[str]:
     again: list[str] = []
     for group, words in GROUPS.items() if below else ():
+        if group == "type" and own.get("logicalTypeOptions"):
+            continue  # ODCS reads the one by the other
         said = {word: own[word] for word in words if word in own}
         if said and all(said == _part(one, group) for one in below):
             again += said
     return again
+
+
+def limits_without_type(document: Doc) -> list[str]:
+    """The columns that have limits, and leave to the table below what these are limits of."""
+    return [
+        str(column.get("name"))
+        for doc in _mappings(document.get("schema"))
+        for column in _mappings(doc.get("properties"))
+        if column.get("logicalTypeOptions") and "logicalType" not in column
+    ]
 
 
 def without_description(document: Doc) -> set[tuple[str, str]]:

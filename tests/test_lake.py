@@ -567,6 +567,9 @@ def index(shop):
             )
         ]  # fmt: skip
 
+    for model in (shop.root / "contracts/models").iterdir():
+        model.unlink()  # they take columns that this file has not
+    (shop.root / "products/sales.odps.yaml").unlink()
     shop.edit("contracts/orders.odcs.yaml", contract)
 
     def catalog(d) -> None:

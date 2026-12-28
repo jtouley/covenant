@@ -247,6 +247,7 @@ properties:
   `covenant lint --fix contracts` takes it out. `sql: {levels: {expression: warn}}` makes that a warning.
 - **A column that is worked out, mapped or given a `default`** says its own type and description. Of a `source` of several models
   all parts have to agree, or the column says it here.
+- **A column with a limit says its type too**, since ODCS reads `logicalTypeOptions` by the type beside them.
 - **`required` is not taken over**, since a join can leave a column empty.
 - **`covenant versions` compares the full contracts.** A type or a value of an `enum` that changes below needs a new version of
   each table that hands it on. A description that is corrected there doesn't, and neither does a contract that says the same in fewer words.

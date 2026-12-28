@@ -8,6 +8,7 @@ from models import table
 from covenant.cli import main
 from covenant.contracts import ContractError
 from covenant.respell import fix
+from covenant.roads import told
 
 FILE = "contracts/models/{}.odcs.yaml"
 MART = "contracts/models/fct_daily_sales.odcs.yaml"
@@ -23,6 +24,7 @@ def bare(shop, name: str, columns: list[dict], **customs) -> None:
     shop.edit(FILE.format(name), change)
 
 
+TYPE = {"physicalType": "DECIMAL(9, 2)", "logicalType": "number"}
 KEY = {"name": "cup", "primaryKey": True, "primaryKeyPosition": 1, "required": True}
 
 
@@ -77,6 +79,22 @@ def test_parts_that_do_not_agree_are_refused(cups):
     bare(cups, "int_all", [KEY, {"name": "price"}], source=parts)
     with pytest.raises(ContractError, match="price: the parts of the source do not agree on its"):
         _ = cups.tables
+
+
+def test_two_tables_that_take_a_column_from_each_other_are_named(cups):
+    bare(cups, "int_one", [KEY, {"name": "price"}], source="int_two")
+    bare(cups, "int_two", [KEY, {"name": "price"}], source="int_one")
+    with pytest.raises(ContractError, match="price is taken from int_one, which takes it from"):
+        _ = cups.tables
+
+
+def test_a_limit_stands_beside_its_type(cups):
+    limited = {"name": "price", "logicalTypeOptions": {"minimum": 0}}
+    bare(cups, "int_next", [KEY, limited], source="int_cups")
+    with pytest.raises(ContractError, match="price: a column with logicalTypeOptions says its"):
+        _ = cups.tables
+    bare(cups, "int_next", [KEY, limited | TYPE], source="int_cups")
+    assert not [said for said in told(cups.project, cups.tables)[0] if "int_next" in said]
 
 
 def test_the_same_files_come_out_as_when_all_is_said(cups):

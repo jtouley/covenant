@@ -52,8 +52,8 @@ class Shop:
         documents = self._contracts() if file.endswith(".odcs.yaml") else {}
         document = self.full(file) if documents else yaml.safe_load(path.read_text())
         change(document)
-        for (_, _, column), words in repeated({**documents, file: document}, "stg_").items():
-            for word in words if column in columns(document) else ():
+        for (path_, _, column), words in repeated({**documents, file: document}, "stg_").items():
+            for word in words if path_ == file and column in columns(document) else ():
                 columns(document)[column].pop(word, None)
         path.write_text(yaml.safe_dump(document, sort_keys=False))
         return self

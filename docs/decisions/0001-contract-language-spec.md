@@ -135,6 +135,7 @@ properties:
 
 - This holds for a column that is handed on as it is, or by a plain `from`. A column that is worked out, mapped, a figure of a group or given a default says its own type and description. What a column says again word for word is refused, and `covenant lint --fix contracts` takes it out. In a stacked source, all parts have to agree.
 - `required` is never taken over, because a join can leave a column empty.
+- A column with a limit writes its type here too, because ODCS reads the limit by the type beside it.
 - **Versions** are compared on the full contracts, before and after, for every table. A type or an allowed value that changes below needs a new version in each table that carries it. A corrected description doesn't. Neither does writing the same contract shorter.
 - The full contracts go into the facts file that repositories already read, not into more files in Git.
 - **For:** up to 1,614 columns in coffee, wine and QuantFlux.

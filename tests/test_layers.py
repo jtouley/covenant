@@ -1,6 +1,7 @@
 """The medallion: only the raw layer reads the lake, and nothing reads a later layer."""
 
 import pytest
+import yaml
 
 from covenant.cli import main
 from covenant.contracts import ContractError
@@ -65,7 +66,9 @@ def test_the_last_layer_that_is_built_is_served_unless_the_project_says(
 
 
 def test_a_generated_model_is_held_to_the_same_rule(shop) -> None:
-    shop.edit(INT, lambda d: d["customProperties"][1].update(value="fct_daily_sales"))
+    document = shop.full(INT)
+    document["customProperties"][1].update(value="fct_daily_sales")
+    shop.write(INT, yaml.safe_dump(document))
     with pytest.raises(ContractError) as refused:
         shop.generate()
     assert "int_orders (intermediate) reads fct_daily_sales" in str(refused.value)

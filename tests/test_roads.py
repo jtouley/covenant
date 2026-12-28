@@ -5,7 +5,7 @@ from decimal import Decimal
 
 import pytest
 import yaml
-from conftest import custom
+from conftest import columns, custom
 from models import ROWS, built, expressed, run, table
 
 from covenant import roads
@@ -310,14 +310,18 @@ def test_lint_fix_leaves_a_figure_that_a_word_rounds_another_way(
     table(shop, "int_cups", cups)
     fields = {"shop": "VARCHAR!", "x": ("DECIMAL(9, 2)", {"expression": expression})}
     table(shop, "int_made", fields, source="int_cups", grain=["shop"])
-    before = (shop.root / MADE).read_text()
+
+    def x():
+        return columns(yaml.safe_load((shop.root / MADE).read_text()))["x"]
+
+    before = x()
     (road,) = roads.found(shop.tables)
     assert f"{said}, and the expression from the nearest DOUBLE, so the last digit of x" in str(
         road
     )
     assert run(built(shop, "int_made"), HALVES) == [("a", Decimal("1.00"))]
     roads.fix(shop.root)
-    assert (shop.root / MADE).read_text() == before
+    assert x() == before
     assert f"left as it is: {MADE}, int_made.x: {expression!r}" in capsys.readouterr().out
     fields["x"] = ("DECIMAL(9, 2)", road.instead)
     table(shop, "int_made", fields, source="int_cups", grain=["shop"])
