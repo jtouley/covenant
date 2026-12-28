@@ -447,3 +447,20 @@ def test_a_disk_that_fills_up_never_leaves_an_empty_build(
     assert state.build_id == ids[0] and state.problem
     assert not (following._lake / "builds" / ids[1]).exists()
     assert count(following) == 18
+
+
+def test_trouble_of_this_machine_is_no_damage_and_is_tried_again(
+    publisher, following, ids, monkeypatch
+) -> None:
+    publisher.pushes(1)
+    take = kept.take
+    with monkeypatch.context() as patched:
+        no_room(patched, 8_192)
+        full = following.look().problem
+        patched.setattr(kept, "take", lambda directory, limit: take(directory, "1MB"))
+        small = following.look().problem
+    for said in (full, small):
+        assert "could not be put together on this machine" in said
+        assert "damaged" not in said and "Delete" not in said
+    assert "IOException" in full
+    assert following.look().build_id == ids[1]

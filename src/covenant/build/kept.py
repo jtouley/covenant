@@ -73,6 +73,10 @@ class NotKept(ValueError):
     """The dataset keeps no copy of a build."""
 
 
+class NotHere(OSError):
+    """This machine could not make a build's file, which says nothing of the copy."""
+
+
 def is_name(file: str) -> bool:
     """Whether a file is LATEST or one kept of a build."""
     return _NAME.fullmatch(file) is not None
@@ -338,9 +342,11 @@ def _write(directory: Path, tables: Mapping[str, Any], memory_limit: str) -> Non
 def take(directory: Path, memory_limit: str) -> None:
     """Make the file that later builds are compared with from what a pull brought, and refuse it
     where a table is not the one that the build's manifest digested. What covenant 0.4.0 kept is
-    such a file already, but may hold a table that is not copied any more."""
+    such a file already, but may hold a table that is not copied any more. DuckDB tells a damaged
+    Parquet file by other errors than a full disk, a lack of memory or a refused write."""
     import duckdb
 
+    ours = (duckdb.IOException, duckdb.OutOfMemoryException, duckdb.FatalException)
     made = directory / f".{SERVED}"
     older = directory / SERVED if (directory / SERVED).is_file() else None
     other, why = ["?"], ""
@@ -353,6 +359,12 @@ def take(directory: Path, memory_limit: str) -> None:
         other = _differing(recorded, made, memory_limit)
         why = f"holds other rows of {', '.join(other)} than its manifest says"
     except (duckdb.Error, build_manifest.BuildManifestError, KeyError, TypeError) as exc:
+        if isinstance(cause := exc.__cause__ or exc, ours):
+            raise NotHere(
+                f"{directory.name} could not be put together on this machine "
+                f"({type(cause).__name__}). Look for room on its disk, for memory and for the "
+                "right to write to the lake; the next try starts anew"
+            ) from None
         why = f"can't be read ({type(exc).__name__})"
     except json.JSONDecodeError:
         why = "has a manifest that is cut short"
