@@ -124,75 +124,9 @@ def test_a_file_no_contract_made_is_refused_wherever_it_lies(shop) -> None:
         shop.sync()
 
 
-VIEWS = """
-models:
-  stg_open_orders:
-    table: orders
-    description: Orders still open, by their latest row.
-    columns:
-      - {name: id, from: order_id}
-      - ordered_on
-      - {name: status, default: placed}
-    drop: [updated_at, amount]
-    latest: {key: [order_id], order: ["updated_at desc nulls last"]}
-"""
-
-
-def with_views(shop, text=VIEWS):
-    shop.write("views.yml", text)
-    return shop.edit("covenant.yaml", lambda d: d.update(views="views.yml"))
-
-
-def test_a_configured_view_renames_fills_and_keeps_the_latest(shop) -> None:
-    files = with_views(shop).generate()
-    sql = files["models/staging/generated/stg_open_orders.sql"]
-    assert '"order_id" as "id"' in sql and 'coalesce("status", \'placed\') as "status"' in sql
-    assert 'partition by "order_id" order by "updated_at" desc nulls last,' in " ".join(sql.split())
-    entry = model(files, "models/staging/generated/_views.yml")
-    assert entry["columns"][0]["data_tests"] == ["unique", "not_null"]
-    assert {"accepted_values"} == set(entry["columns"][2]["data_tests"][1])
-
-
-def test_a_view_of_the_latest_rows_names_the_key_it_may_lack(shop) -> None:
-    shop.edit("contracts/orders.odcs.yaml", lambda d: columns(d)["order_id"].pop("required"))
-    shop.edit("contracts/models/int_orders.odcs.yaml", lambda d: d["customProperties"].pop())
-    with pytest.raises(ContractError, match="list it under not_null"):
-        with_views(shop).generate()
-
-
-@pytest.mark.parametrize(
-    ("old", "new", "said"),
-    [
-        ("drop: [updated_at, amount]", "drop: [updated_at]", r"neither output nor dropped"),
-        ("desc nulls last", "sideways", "is not '<column>"),
-        ("table: orders", "table: nope", "no contract has a table nope"),
-        ("stg_open_orders:", "stg_orders:", "a name no contract has"),
-        ("    drop:", "    dorp: 1\n    drop:", "unknown keys"),
-        # dbt runs each of these with the environment of whoever builds.
-        ("Orders still open", "see {{ env_var('SHOP_KEY') }}", "run it as a template"),
-        ("from: order_id", "from: order_id, description: '{% raw %}'", "run it as a template"),
-        ("default: placed", "default: '{{ 1 }}'", "run it as a template"),
-        ("default: placed", "default: {var: 'x\") ~ env_var(\"SHOP_KEY'}", "environment variable"),
-        ("default: placed", "default: {var: 'x\") ~ (\"y'}", "not the name of a dbt var"),
-        ("name: id", "name: var('x')", "dbt would call the column name"),
-        (
-            "    drop:",
-            "    materialized: \"table', x='y\"\n    materialized_why: w\n    drop:",
-            "not one of dbt's words",
-        ),
-    ],
-)
-def test_a_view_that_leaves_a_question_open_is_refused(shop, old, new, said) -> None:
-    said = said.replace("a name no contract has", "takes a snake_case name no contract has")
-    with pytest.raises(ContractError, match=said):
-        with_views(shop, VIEWS.replace(old, new)).generate()
-
-
-@pytest.mark.parametrize("folder", ["staging", "staging/old", "staging/generated"])
+@pytest.mark.parametrize("folder", ["staging", "staging/old"])
 def test_a_generated_folder_holds_no_file_by_hand_where_others_may(shop, folder) -> None:
-    shop.write("contracts/views.yaml", VIEWS)
-    views = {"views": "contracts/views.yaml", "views_dir": "staging/generated"}
-    shop.edit("covenant.yaml", lambda d: d.update(handwritten="allow", **views)).sync()
+    shop.edit("covenant.yaml", lambda d: d.update(handwritten="allow")).sync()
     shop.write("transform/models/intermediate/int_x.sql", "select 1").sync()  # a layer's folder
     shop.write(f"transform/models/{folder}/stg_x.sql", "select 1")
     with pytest.raises(ContractError, match=r"stg_x.sql is written by hand, and its folder holds"):

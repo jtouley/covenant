@@ -24,7 +24,7 @@ from covenant.contracts import ContractError, Table, Tables, load_tables
 from covenant.generate import is_generated
 from covenant.incremental import PENDING
 from covenant.layers import Medallion
-from covenant.project import Project, SqlException, SqlKind
+from covenant.project import EARLIER, Project, SqlException, SqlKind
 from covenant.sqlforms import CHECKS
 from covenant.sqlorigin import Origins
 from covenant.sqlread import MACRO, Place, Reader, Rendered, parsed, written
@@ -336,6 +336,7 @@ class Judge:
         first = {
             "raw",
             "seed",
+            EARLIER.dir,
             "staging",
             *(n for n, layer in config.layers.items() if layer.reads_lake),
         }

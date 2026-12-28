@@ -21,6 +21,9 @@ canonical JSON):
     engines           Python, dbt-core, dbt-duckdb and DuckDB versions
     staged            only where the repository loads its own files (staged.py): the dbt
                       variables, the sha256 of each file behind one, and the models left out
+    served            only where a contract reads what is served now (build/earlier.py): the id of
+                      the build in use, when it was made, and the state and digest of
+                      each table read from it
 
 No clock, host, path or random value is in it, so the same inputs give the same
 id whenever and wherever the build runs. The output digest is a content hash of
@@ -64,7 +67,7 @@ OWN_ENV = frozenset(
     f"COVENANT_{name}"
     for name in (
         *("PROJECT", "CONFIG", "LAKE", "MEMORY_LIMIT", "WAREHOUSE", "BUILD_PIN", "BUILD_ID"),
-        *("STAGED", "CARRIED", "SEEDS"),
+        *("STAGED", "CARRIED", "SEEDS", "SERVED"),
     )
 )
 # dbt's record of every file a run parsed, packed with msgpack.

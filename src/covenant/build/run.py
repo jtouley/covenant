@@ -43,7 +43,7 @@ import yaml
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError
 
 from covenant import broken_rows, incremental, pairs, seeds
-from covenant.build import carry, kept, lineage, moved, release, rows, steps
+from covenant.build import carry, earlier, kept, lineage, moved, release, rows, steps
 from covenant.build import manifest as build_manifest
 from covenant.build.manifest import BuildManifestError, DbtProject
 from covenant.build.manifest import sha256_file as file_sha256
@@ -62,7 +62,7 @@ from covenant.history import loads_read
 from covenant.lake import store
 from covenant.lake.store import Load
 from covenant.products import load_products
-from covenant.project import Project
+from covenant.project import EARLIER, Project
 from covenant.quality import (
     HELD,
     QualityResult,
@@ -256,6 +256,7 @@ def _run_dbt(given: "_Inputs", directory: Path, build_id: str) -> int:
         "COVENANT_BUILD_PIN": str(directory / "pin.json"),
         "COVENANT_CARRIED": carry.names(given.carried),
         "COVENANT_SEEDS": str(directory / LISTS),
+        "COVENANT_SERVED": str(directory / earlier.FOLDER),
         # For a model that writes into its rows which build made them.
         build_manifest.BUILD_ID_ENV: build_id,
         f"DBT_ENV_CUSTOM_ENV_{build_manifest.BUILD_ID_ENV}": build_id,
@@ -281,6 +282,7 @@ def _run_dbt(given: "_Inputs", directory: Path, build_id: str) -> int:
         # Links into this machine's lake, which say nothing once dbt has read them.
         shutil.rmtree(directory / FOLDER, ignore_errors=True)
         shutil.rmtree(directory / LISTS, ignore_errors=True)
+        shutil.rmtree(directory / earlier.FOLDER, ignore_errors=True)
 
 
 def _write_json(path: Path, document: Any) -> None:
@@ -357,6 +359,7 @@ def _pinned(
     pinned = build_manifest.pin(
         project, inputs, code=code, dbt=dbt, staged=ready.pinned if ready else None
     )
+    pinned |= earlier.pin(tables, lake, pinned)
     at = (now or datetime.now(UTC)).astimezone(UTC)
     return _Inputs(project, tables, lake, pinned, dbt, inputs, loads, at, lock, ready)
 
@@ -496,6 +499,8 @@ def _run(directory: Path, given: _Inputs) -> BuildManifest:
         shutil.rmtree(directory)  # what an earlier run that failed left
     directory.mkdir(parents=True)
     _write_json(directory / "pin.json", {"build_id": build_id, **pinned})
+    limit = given.project.config.build.memory_limit
+    earlier.lay(tables, given.lake, pinned, directory / earlier.FOLDER, limit)
     found = carry.plan(
         given.project,
         tables,
@@ -505,7 +510,7 @@ def _run(directory: Path, given: _Inputs) -> BuildManifest:
         build_id,
         in_full=given.in_full,
     )
-    carry.lay(found, tables, given.lake, directory, given.project.config.build.memory_limit)
+    carry.lay(found, tables, given.lake, directory, limit)
     try:
         status = _run_dbt(replace(given, carried=found), directory, build_id)
     except steps.TimedOut as exc:
@@ -545,7 +550,7 @@ def _run(directory: Path, given: _Inputs) -> BuildManifest:
     manifest = BuildManifest(
         build_id=build_id,
         built_at=given.built_at,
-        contracts={t.id: t.version for t in tables.values()},
+        contracts={t.id: t.version for t in tables.values() if not t.is_earlier},
         inputs={} if given.staged else given.loads,
         staged=given.staged.inputs if given.staged else {},
         warehouse_sha256=file_sha256(warehouse),
@@ -611,6 +616,9 @@ def _run_new(directory: Path, given: _Inputs) -> BuildManifest:
     if release.latest_id(directory.parent) != directory.name:
         return _run(directory, given)
     if kept.only_served(directory):
+        if why := earlier.unrepeatable(given.lake, given.pinned):
+            print(f"{directory.name} is in use, and nothing changed. Here {why}", file=sys.stderr)
+            return read_manifest(given.lake, directory.name)
         return _made_whole(directory, given)
     if directory.exists():
         raise BuildFailed(
@@ -1349,6 +1357,11 @@ def build_diff(
         for side in sides:
             among = served_tables(tables).keys()
             side["tables"] = {n: found for n, found in side["tables"].items() if n in among}
+    for side in sides:  # what was read of the build before, which differs each time
+        its_own = {
+            n: t for n, t in side["tables"].items() if n.partition(".")[0] != EARLIER.schema_
+        }
+        side["tables"] = its_own
     changes = release.diff(*sides)
     # Of a table that is never copied, only the number of its rows can be compared.
     there = kept.held(files[0]) & kept.held(files[1])

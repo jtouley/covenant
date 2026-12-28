@@ -6,7 +6,7 @@ enforced dbt contract with each column's type and description, not_null for requ
 unique tests over keys, a relationships test per declared foreign key, and one test per quality
 check (quality.py). dbt enforces no contract on a model in Python, so there a check compares the
 columns and types instead. A model table without a source has hand-written SQL, and gets the schema
-file alone. Configured views (views.py) and the macros the tests use are written too.
+file alone. The macros that the tests use are written too.
 
 A contract whose SQL does more than read declared columns is refused before anything is written
 (guard.py). `covenant generate --check` fails when the committed files differ from what the
@@ -35,6 +35,7 @@ from covenant import (
     roads,
     rules,
     seeds,
+    served,
     stacked,
     taken,
     words,
@@ -53,7 +54,7 @@ from covenant.history_steps import history_sql
 from covenant.incremental import Incremental, incremental_of
 from covenant.joins import Joins, Resolver
 from covenant.layers import Medallion
-from covenant.project import Project, Setting
+from covenant.project import EARLIER, Project, Setting
 from covenant.readable import Beside, Query, may_stop, selected
 from covenant.settings import asked_of_dbt
 from covenant.sqllayout import laid_out
@@ -270,6 +271,7 @@ def _check_readable(table: Table, resolver: Resolver) -> None:
         query = _query(table, resolver)
         unkept = _query(table, resolver, kept=False) if table.custom("keep") else query
         readable.check(table, resolver.tables, query, unkept)
+        readable.check_left_out(table, resolver.model(str(table.source)), query)
 
 
 def _query(table: Table, resolver: Resolver, kept: bool = True) -> Query:
@@ -304,7 +306,8 @@ def _query(table: Table, resolver: Resolver, kept: bool = True) -> Query:
     if conditions := words.conditions(filtered, matching, row, resolver.model, more=asked["where"]):
         lines.append(f"where {' and '.join(conditions)}")
     together = latest.may_tie(table, source)
-    return Query(selects, [*lines, *_rows(table, source, selects, asked)], together)
+    behind = [*lines, *_rows(table, source, selects, asked)]
+    return Query(selects, behind, together, tuple(beside.made.values()))
 
 
 def _stacked(table: Table, resolver: Resolver) -> list[str]:
@@ -524,7 +527,7 @@ def macro_files(
     steps: bool = False,
     settings: Collection[Setting] = (),
     of_the_build: bool = False,
-    of_seeds: bool = False,
+    own: Collection[str] = (),
 ) -> dict[str, str]:
     """The macros and generic tests the generated files call, for macros/covenant/."""
     mark = "{# " + MARK + ": copied from the package. Do not edit. #}\n"
@@ -541,8 +544,8 @@ def macro_files(
         del texts["setting_or_null"]
     if not of_the_build:
         del texts["build_id"]
-    if not of_seeds:
-        del texts["seed_file"]
+    for name in {"seed_file", "served_file"} - {*own}:
+        del texts[name]
     if empty_parts:  # the test of the same name that takes may_be_empty stands in for this one
         texts["generic_tests"] = _KEY_TEST.sub("", texts["generic_tests"])
     else:
@@ -569,6 +572,8 @@ def _table_files(table: Table, tables: Tables, resolver: Resolver) -> dict[str, 
         files[f"{base}.sql"] = raw_sql(table)
     elif table.is_seed:
         files[f"{base}.sql"] = seed_sql(table)
+    elif table.is_earlier:
+        files[f"{base}.sql"] = served.sql(table)
     elif not table.hand_written:
         _check_readable(table, resolver)
         settings = table.project.config.settings
@@ -583,8 +588,6 @@ def _table_files(table: Table, tables: Tables, resolver: Resolver) -> dict[str, 
 
 def generate(project: Project, tables: Tables) -> dict[str, str]:
     """Path under the dbt project to file content."""
-    from covenant import views
-
     layered = project.config.layering == "enforce"
     if layered and (problems := Medallion(project, tables).problems()):
         raise ContractError("\n".join(problems))
@@ -607,13 +610,16 @@ def generate(project: Project, tables: Tables) -> dict[str, str]:
             read, every_load(tables), [one for one in steps if one.from_files]
         )
         files[f"models/{project.config.raw.dir}/_raw_sources.yml"] = listed
-    if project.config.views:
-        files |= views.files(project, tables)
     parts, settings = _empty_parts(project, files), project.config.settings.values()
     of_the_build = any(column.is_of_the_build for t in tables.values() for column in t.columns)
-    if lists := bool(seeds.every(tables)):
+    own = []
+    if seeds.every(tables):
         seeds.check_folder(project)
-    return macro_files(bool(read), parts, bool(steps), settings, of_the_build, lists) | {
+        own.append("seed_file")
+    if served.readers(tables):
+        served.check(tables)
+        own.append("served_file")
+    return macro_files(bool(read), parts, bool(steps), settings, of_the_build, own) | {
         path: laid_out(text) if path.endswith(".sql") else text for path, text in files.items()
     }
 
@@ -671,13 +677,13 @@ def _hand_written_problems(project: Project, tables: Tables, files: dict[str, st
 
 
 def _only_generated(project: Project, path: Path) -> bool:
-    """Whether dbt reads the file as a model, in the raw models' folder or the views', and in no
+    """Whether dbt reads the file as a model, in the raw models' folder, and in no
     layer's inside it. Notes and descriptions written by hand may lie there."""
     if path.suffix not in (".sql", ".py"):
         return False
     config = project.config
     layers = {layer.dir for layer in config.layers.values()}
-    ours = {config.raw.dir, config.seeds.dir, config.views_dir if config.views else None} - layers
+    ours = {config.raw.dir, config.seeds.dir, EARLIER.dir} - layers
     folders = path.relative_to(project.dbt_dir).as_posix().split("/")[1:-1]
     above = ["/".join(folders[:depth]) for depth in range(len(folders), 0, -1)]
     deepest = next((name for name in above if name in ours or name in layers), None)

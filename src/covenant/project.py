@@ -135,6 +135,10 @@ class Seeds(Strict):
     schema_: str = Field(default="seeds", alias="schema", pattern=NAME)
 
 
+# The tables that hold what was served when a build began (served.py).
+EARLIER = Seeds(dir="covenant_served", schema="covenant_served")
+
+
 def _tables_only(layer: RawLayer | ModelLayer) -> None:
     if layer.constraints and layer.materialized == "view":
         raise ValueError("a view holds no constraints; set materialized: table, or leave them out")
@@ -430,11 +434,6 @@ class Config(Strict):
     dbt: str = "transform"
     products: str | None = None
     catalog: str | None = None
-    # A file of configured views (views.py), and the folder of models/ they are written to.
-    views: str | None = None
-    views_dir: Folder = "staging/generated"
-    # The layer the views belong to; unset, the raw one.
-    views_layer: str | None = None
     lake: str = "lake"
     # An environment variable of the project's own that names the lake, as COVENANT_LAKE does.
     lake_env: str | None = Field(default=None, pattern=r"^[A-Z][A-Z0-9_]*$")
@@ -505,6 +504,8 @@ class Config(Strict):
         for own, word in (("raw", "raw"), ("seed", "seeds")):
             if own in self.layers:
                 raise ValueError(f"the {own} layer is configured under {word}:, not layers:")
+        if EARLIER.dir in self.layers:
+            raise ValueError(f"{EARLIER.dir} is covenant's own layer; rename yours")
         if "served_layers" not in self.build.model_fields_set:
             last = [name for name, layer in self.layers.items() if layer.dir][-1:]
             object.__setattr__(self, "build", self.build.model_copy(update={"served_layers": last}))
@@ -515,11 +516,11 @@ class Config(Strict):
                 f"metadata_properties names {', '.join(sorted(unknown))}, which custom_properties "
                 "does not list"
             )
-        named = {self.views_layer or "raw", *(self.contracted_layers or [])}
+        named = {*(self.contracted_layers or [])}
         if unknown := named - {"raw", *self.layers}:
             raise ValueError(f"no layer is named {', '.join(sorted(unknown))}")
         built: list[RawLayer | ModelLayer] = [self.raw, *self.layers.values()]
-        folders = [self.seeds.dir, *(layer.dir for layer in built if layer.dir)]
+        folders = [self.seeds.dir, EARLIER.dir, *(layer.dir for layer in built if layer.dir)]
         if len(set(folders)) != len(folders):
             raise ValueError("two layers share a folder")
         return self

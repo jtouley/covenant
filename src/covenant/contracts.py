@@ -99,10 +99,10 @@ from functools import cached_property
 from pathlib import Path
 from typing import Any, Literal
 
-from covenant import handed_on, promises
+from covenant import handed_on, promises, served
 from covenant.changes import flatten
 from covenant.column_types import dbt_spelling, differences, duckdb_type, is_nested
-from covenant.project import NAME, ModelLayer, Project, RawLayer, Seeds, read_yaml
+from covenant.project import EARLIER, NAME, ModelLayer, Project, RawLayer, Seeds, read_yaml
 from covenant.sqltext import quote
 from covenant.standards import conform
 
@@ -168,6 +168,7 @@ MODEL_ONLY = (
     "incremental",
     *MOVES,
     "keepNoCopy",
+    "leavesOut",
 )
 TABLE_PROPERTIES = frozenset(
     ("layer", "dbtModel", "promises", "exportOf", "reportOnly", "seed", *RAW_ONLY, *MODEL_ONLY)
@@ -758,12 +759,19 @@ class Table:
 
     @property
     def layer(self) -> str:
-        return "seed" if self.is_seed else str(self.custom("layer") or "raw")
+        if self.is_seed or self.is_earlier:
+            return "seed" if self.is_seed else EARLIER.dir
+        return str(self.custom("layer") or "raw")
 
     @property
     def is_seed(self) -> bool:
         """A small list that the project keeps in Git (seeds.py)."""
         return self.custom("seed") is not None
+
+    @property
+    def is_earlier(self) -> bool:
+        """What was served when a build began, which covenant itself brings in (served.py)."""
+        return self.custom(served.MARK) is not None
 
     @property
     def is_raw(self) -> bool:
@@ -782,6 +790,8 @@ class Table:
     def source(self) -> str | None:
         """The one model it is built from."""
         source = self.custom("source")
+        if (earlier := served.asked(source)) is not None:
+            return served.model(earlier)
         return None if source is None or isinstance(source, list) else str(source)
 
     @property
@@ -798,7 +808,8 @@ class Table:
 
     @property
     def hand_written(self) -> bool:
-        return not self.is_raw and not self.is_seed and self.custom("source") is None
+        made = self.is_raw or self.is_seed or self.is_earlier
+        return not made and self.custom("source") is None
 
     @cached_property
     def is_python(self) -> bool:
@@ -815,8 +826,8 @@ class Table:
     def _home(self) -> RawLayer | Seeds | ModelLayer:
         """The settings of the layer that it stands in."""
         config = self.project.config
-        if self.is_seed:
-            return config.seeds
+        if self.is_seed or self.is_earlier:
+            return config.seeds if self.is_seed else EARLIER
         return config.raw if self.is_raw else config.layers[self.layer]
 
     @property
@@ -1219,6 +1230,12 @@ class Table:
         if self.stacked is not None:
             self._check_stacked()
             return
+        source = self.custom("source")
+        if isinstance(source, dict) and not served.is_sound(source):
+            raise ContractError(
+                "source is a model, a list of parts, or {served: <a served table>}, with "
+                "mayBeGone: <why> where the build can do without its copy"
+            )
         grain = self.custom("grain")
         if grain is not None and not (isinstance(grain, list) and {*map(str, grain)} <= {*names}):
             raise ContractError(
@@ -1227,6 +1244,16 @@ class Table:
             )
         self._check_derived(grain)
         self._check_words(grain)
+        left = self.custom("leavesOut")
+        if left is not None and (
+            not isinstance(left, list)
+            or not all(isinstance(name, str) for name in left)
+            or self.custom("history") is not None
+        ):
+            raise ContractError(
+                "leavesOut lists the columns of the source that this table does without, or none, "
+                "as []. A history takes all that it needs"
+            )
 
     def _check_reads_no_text(self) -> None:
         for name in RAW_ONLY:
@@ -1472,6 +1499,9 @@ def load_tables(project: Project) -> Tables:
             faults.append(f"{table.relative_path}, {table.id}: {exc}")
         held[table.id] = table
     faults += _not_copies(copies, found) if not faults else []
+    if not faults:
+        earlier, faults = served.made(found)
+        found |= earlier
     if faults:
         raise ContractError("\n".join(faults))
     _check_models(found.values())

@@ -126,14 +126,16 @@ Each word is the only way to say its thing. **What a row is**, on the table:
 | --- | --- |
 | `source: <model>` | the table is made from the rows of one model |
 | `source: [{model, columns: {<own>: <its column>}, values: {<own>: <value>}}, ...]` | it holds the rows of several models, one below the other. `columns` names what is called otherwise there. `values` gives what the model does not hold: a fixed value, `null` or `{expression: <SQL over its columns>}`; without it a missing column is refused. A part may have a `filter` and a `matching` of its own, and one model may stand in several |
+| `source: {served: <table>}` | it holds the rows of a served table [as people read it now](#a-table-as-people-read-it-now), to compare this build with |
 | `filter: <SQL>` | rows stay by what they hold themselves, or by a column of a [join](#a-join-by-a-key-that-no-contract-declares), before they are grouped |
 | `matching: [{model, on: {<its column>: <own>}, rows: keep}]` | rows stay because another model has a row with the same values, or with `rows: drop` because it has none. With `where: [is_coffee, not is_old]`, only its rows for which those true or false columns hold count, or don't |
-| `keep: [is_sound, not is_partial]` | rows stay by true or false columns that this table works out. Each has to hold, and an empty one holds for neither. The rows are worked out first, so one that goes still counts in a `measure` and as a neighbour; with `latest`, only those that stay compete |
+| `keep: [is_sound, not is_partial]` | rows stay by true or false columns that this table works out. Each has to hold, and an empty one holds for neither. The rows are worked out first, so one that goes still counts in a `measure` and as a neighbour; with `latest`, only those that stay compete. The first row of each key is `latest` itself, and a lone `row_number() = 1` here is refused |
 | `elements: {of, element, position}` | each element of the list `of` is a row. `element` and `position` (from 1) name the columns that hold it, both or one of them: `position` alone is enough to read `variants[place].price`. An empty list gives none |
 | `pairs: {<name>: {model, on: {<its column>: <own>}}}` | each [match with another model](#every-match-of-two-models) is a row |
 | `grain: [columns]` | several rows are rolled up to one. The columns are the source's own, taken whole. `grain: []` rolls up all of them, and is one row when there is none, so each other column is a figure over all rows or a fixed value |
 | `latest: {key, order}` | one row of each key wins, whole. A part of `order` is `<column> desc`, or `{column, ranking: [approved, draft]}`: the values from best to worst, any other last. [Rows that tie](#rows-that-tie-for-the-latest) are never settled for you |
 | `asofJoin: {model, equal: [columns], before: <own date>, key: <its date>}` | each row takes the nearest row of another model: the first `after` a date or `on_or_after` it, or the last `before` it or `on_or_before` it. A row that finds none stays, and `unmatched: drop` leaves it out. `on_or_after` has to say `unmatched: keep` or `drop`. With `equal: []` the other model has one row for each date |
+| `leavesOut: [columns]` | each column of the source is one that a column here is made from, or one of these. A column that comes to the source later is then refused until somebody takes it or lists it. Without the word nobody asks |
 | `history` | [each version of a row](#what-changed-from-one-load-to-the-next) is a row |
 
 **What a column holds**, if not the source's column of its name. One that is taken as it is, by its name, `sourceField` or a plain
@@ -378,6 +380,35 @@ schema:
 - **Where `on` holds the whole key of one side**, a row of the other finds one at most. That is what `joins` is for, so it is refused.
 - **Do one step here.** A group, the latest row, a list's elements or a look along the rows is the model after.
 - `manifest.json` of a build has, under `pairs`, the rows of the source, the pairs and the most that one row has.
+
+### A table as people read it now
+
+A model can compare this build with the one in use, such as a report of what is new since last week:
+
+```yaml
+- {property: layer, value: intermediate}
+- {property: source, value: {served: mart_orders}}
+```
+
+Its rows are those of `mart_orders` in the build that was in use when this one began, with the columns the contract has today.
+`mart_orders` stands in a served layer and has a key, and no `keepNoCopy`. It may be a later table than the one that reads it.
+
+| Case | What happens |
+| --- | --- |
+| Nothing was ever served | no rows, and the state is `first build` |
+| The served table is empty | no rows, and the state is `there` |
+| That build lacks the table, or a column | what it lacks is empty, and its state is `missing`. Without a column of the key the build stops |
+| The copy should be there and is not | the build stops. With `source: {served: mart_orders, mayBeGone: <why>}` it goes on without rows, and the state is `gone` |
+| A value does not fit the type of today | the build stops |
+
+- **The state is a table**, `covenant_served`, with a row for each table and column that is read. Name it as a `source`, or in SQL of your
+  own as `ref('covenant_served')`. It also has the id of that build and when it was made.
+- **The build id holds that build's id** and the digest of each table read. While nothing else changes, the build in use is kept, so a
+  second run doesn't compare a build with itself.
+- **`covenant build --rebuild`** reads the earlier build that the first one read. Where that one is gone, covenant says that the build
+  can't be repeated.
+- **What such a report holds changes with each build**, so a served one says so with [`mayChange`](builds.md), or the build is held.
+- **Nothing made from it is `incremental`.** dbt run by itself, without `covenant build`, finds no rows.
 
 ### What changed from one load to the next
 

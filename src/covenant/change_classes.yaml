@@ -114,6 +114,8 @@ rules:
       - "**.quality[*].dimension"
       - "**.quality[*].businessImpact"
       - "**.authoritativeDefinitions[*].**"
+      # Which columns of the source nobody takes: a check of the contract, and no part of any model.
+      - "**customProperties[leavesOut].**"
   - class: rules
     paths:
       - "**.quality[*].**"

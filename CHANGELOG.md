@@ -21,7 +21,7 @@ What coffee-data-tracker needed to give up its own copies of builds, releases an
   longer to the screen, as with `private: true`. The refusal names the model, the column and the kind of error.
 - Where machines share a lake or a dataset, update them together. An older covenant can't read the new lines in the serving log.
 - dbt no longer gets `HF_TOKEN`, unless a file of the dbt project asks for it.
-- A model written by hand (`.sql` or `.py`) in the folder of the raw models or the views is refused, with `handwritten: allow`
+- A model written by hand (`.sql` or `.py`) in the folder of the raw models is refused, with `handwritten: allow`
   too. Move it to a folder of its own. Notes and YAML may stay.
 - Run `covenant generate` once. covenant now writes its SQL in the forms it asks of yours: lower case, four spaces, the source's
   columns under `group by` and not their numbers, and a direction for each column of an order. The rows are the same. For the
@@ -46,6 +46,10 @@ What coffee-data-tracker needed to give up its own copies of builds, releases an
   list without an order. End the order with the source's key, as the message says. So is a quality rule that does so, or that
   takes `any_value` or a `limit` without an order. Two builds of the same files could differ by it
   ([docs](docs/contracts.md#sql-in-a-contract)).
+- `views`, `views_dir` and `views_layer` are gone from `covenant.yaml`, and with them the second language that they were written in.
+  Write a contract for each view: `latest` for its latest rows, `sourceField` for another name, `default` for what fills a gap, and
+  `leavesOut` for `drop`.
+- `keep` of one column that says `row_number() … = 1` is refused where `latest` keeps the same rows.
 - If `custom_properties` lists one of the new words, a model's column can't use it: give your own another name. On a raw table it stays yours.
 
 **SQL** ([docs](docs/sql.md))
@@ -120,6 +124,8 @@ What coffee-data-tracker needed to give up its own copies of builds, releases an
   stop the build. Its order may name a joined or worked-out column.
 - **`grain: []`** is one row for the whole table, also when there is nothing in it. A join with `on: {}` reaches it.
 - **`asofJoin` looks back too**, with `before` and `on_or_before`, and `unmatched` says what becomes of a row that finds none.
+- **[`source: {served: <table>}`](docs/contracts.md#a-table-as-people-read-it-now)** reads a table as the build in use has it, for a model
+  that says what is new or changed. A copy that is gone stops the build and never passes for a first one.
 - **[`pairs`](docs/contracts.md#every-match-of-two-models)** makes a row for each match of two models, where `joins` finds one or none. Its
   key has to tell each pair, and one that would pair every row with every row is refused.
 - **[`seed`](docs/contracts.md#a-small-list-of-your-own)**: a small list that you keep in Git as a CSV is a table with a contract, typed

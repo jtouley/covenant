@@ -138,7 +138,7 @@ _FIRST: Mapping[str, set[tuple[str | None, str | None]]] = {
 }
 
 
-def _is_first(node: Node) -> bool:
+def is_first(node: Node) -> bool:
     """`= 1`, `<= 1`, `< 2`, or the same turned round."""
     sides = constant(node.get("left") or {}), constant(node.get("right") or {})
     return sides in _FIRST.get(str(node.get("type")), set())
@@ -312,7 +312,7 @@ class Ties:
     def _first_rows(self, query: Node) -> Iterator[Node]:
         """The row_number that a query keeps the first of."""
         for part in _all_of(query.get("qualify")):
-            if _is_first(part):
+            if is_first(part):
                 sides = [self._meant(query, part[side]) for side in ("left", "right")]
                 yield from (side for side in sides if side.get("type") == _NUMBER)
 
@@ -423,7 +423,7 @@ class Ties:
 
     def _ranks(self, query: Node) -> Iterator[Finding]:
         for part in _within(query.get("qualify")):
-            if _is_first(part):
+            if is_first(part):
                 for side in ("left", "right"):
                     kind = str(self._meant(query, part[side]).get("type"))
                     if kind in _RANKS:
@@ -553,5 +553,5 @@ class Ties:
                     number, by, kinds = by, number, _AT_LEAST
                 kind = numbered.get("".join(_plain([number])))
                 limited = kind == "row_number()" and is_value(by) and part["type"] in kinds
-                if kind and (limited or _is_first(part)):
+                if kind and (limited or is_first(part)):
                     yield part, "compare row_number() in `qualify`, in the query that gives it"
