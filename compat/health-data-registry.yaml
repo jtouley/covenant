@@ -24,4 +24,4 @@ custom_properties:
    publisherSuggestedCitation, rateDenominator, rawLoad, readFromCopy, redistribution, refresh,
    releaseStatus, renamedLabels, role, sourceModel, stacks, suppression, tableShape,
    thousandsSeparator, tier, totalRows, unit, unnests, unreliableRule, valueBands, view,
-   viewNote]
+   viewNote, wholeLoad]
