@@ -221,6 +221,7 @@ def test_what_every_word_writes_passes_the_sql_gate(cups, capsys) -> None:
         filter="price > 1",
     )
     made("dropped", one, matching=[on | {"rows": "drop"}])
+    made("paid", {**one, "price": ("DECIMAL(9, 2)", {"default": 0})})
     made(
         "both",
         {**one, "price": money, "mark": "VARCHAR"},

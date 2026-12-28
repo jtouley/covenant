@@ -207,6 +207,13 @@ def test_a_product_names_contracts_that_exist_and_feed_it(shop, change, said) ->
         load_products(shop.project, shop.tables)
 
 
+def test_a_product_is_told_every_input_that_it_misses_and_the_way_there(shop) -> None:
+    """Also what a hand-written model reads, which its file says."""
+    shop.edit("products/sales.odps.yaml", lambda d: d.update(inputPorts=[]))
+    with pytest.raises(ValueError, match=r"no input: orders \(orders < \w+.* < fct_daily_sales\)"):
+        load_products(shop.project, shop.tables)
+
+
 def test_skills_are_the_packaged_ones_and_a_projects_own_are_left_alone(shop) -> None:
     assert skills_sync.sync(shop.root, write=False) == []
     shop.write(".claude/skills/mine/SKILL.md", "my own")

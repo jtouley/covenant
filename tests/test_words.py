@@ -161,6 +161,33 @@ def test_values_are_mapped_and_an_empty_one_stays_empty(cups) -> None:
     )
 
 
+def test_values_that_the_table_works_out_are_mapped(cups) -> None:
+    low = {"low": ("VARCHAR", {"expression": "lower(grade)"})}
+    rank = {"rank": ("INTEGER", {"sourceField": "low", "mapped": GRADES})}
+    fields = {"cup": "INTEGER!", **low, **rank}
+    assert made(cups, fields) == [(1, "good", 1), (2, "bad", 0), (3, None, None), (4, "best", 2)]
+    # A third step, over one that may stop the build, is for the model after this one.
+    steps = {"step": ("INTEGER", {"sourceField": "rank", "mapped": {"map": {0: 0, 1: 1, 2: 1}}})}
+    strict = {"rank": ("INTEGER", {"sourceField": "low",
+              "mapped": {"map": {"good": 1, "bad": 0, "best": 2}}})}  # fmt: skip
+    refused(cups, "rank: mapped takes the values of low, .*work low out in the model before",
+            {**fields, **strict, **steps})  # fmt: skip
+    refused(cups, "mapped reads low, which this table works out further down. Put low above rank",
+            {"cup": "INTEGER!", **rank, **low})  # fmt: skip
+    itself = {"rank": ("INTEGER", {"mapped": GRADES})}
+    refused(
+        cups, "neither int_cups nor this table has another column", {"cup": "INTEGER!", **itself}
+    )
+    # The source's column comes first, as in an expression.
+    again = {"grade": ("VARCHAR", {"expression": "upper(src.grade)"})}
+    fields = {
+        "cup": "INTEGER!",
+        **again,
+        "rank": ("INTEGER", {"sourceField": "grade", "mapped": GRADES}),
+    }
+    assert made(cups, fields)[0] == (1, "GOOD", 1)
+
+
 def test_a_value_that_is_not_mapped_stops_the_build(cups) -> None:
     given = {"sourceField": "grade", "mapped": {"map": {"good": 1, "best": 2}}}
     with pytest.raises(Exception, match="rank: a value of grade is not in mapped"):
@@ -287,10 +314,11 @@ def test_a_column_says_whether_a_row_matches(opened) -> None:
 @pytest.mark.parametrize(
     ("asked", "said"),
     [
-        ({"on": {"cup": "shop"}, "rows": "keep"}, "int_cups.cup, a INTEGER, with int_open.shop"),
+        ({"on": {"shop": "cup"}, "rows": "keep"}, "int_cups.cup, a INTEGER, with int_open.shop"),
         ({"on": {"shop": "shop"}, "rows": "some"}, "rows is keep, for those that match, or drop"),
         ({"on": {"shop": "shop"}}, "matching is {model"),
         ({"on": {"shop": "nope"}, "rows": "keep"}, "no column nope"),
+        ({"on": {"cup": "shop"}, "rows": "keep"}, "of int_open on the left: write shop: cup"),
     ],
 )
 def test_a_match_that_could_mean_either_is_refused(opened, asked, said) -> None:

@@ -481,15 +481,21 @@ def _misplaced(tree: Node) -> str | None:
 def _unquoted(text: str) -> str:
     """A variable that is no text in quotes, or whose own quote ends one."""
     quoted = [found[0] for found in APART.finditer(text) if "''" not in found[0]]
-    found = re.search(rf"{_VARIABLE} (\w+)", " ".join([*quoted, APART.sub(" ", text)]))
-    return found[1] if found else ""
+    if found := re.search(rf"{_VARIABLE} (\w+)", " ".join([*quoted, APART.sub(" ", text)])):
+        return found[1]
+    # Its quote and the one that closes the text read as one that is doubled, and the text runs on.
+    for name in re.findall(rf"{_VARIABLE} (\w+)'", text):
+        if "error" not in parsed(f"select ({text.replace(f"{_VARIABLE} {name}'", name)})"):
+            return str(name)
+    return ""
 
 
 def _bare_variable(name: str) -> str:
     return (
         f"what the variable {name} holds becomes SQL. Put it in quotes, with each quote in it "
-        f"doubled, or take it as an argument, which a contract gives as a $setting: settings: "
-        f"{{{name}: {{type: DOUBLE}}}}, or VARCHAR[] for a list of texts"
+        f"doubled, '{{{{ var('{name}') | replace(\"'\", \"''\") }}}}', or take it as an argument, "
+        f"which a contract gives as a $setting: settings: {{{name}: {{type: DOUBLE}}}}, or "
+        "VARCHAR[] for a list of texts"
     )
 
 

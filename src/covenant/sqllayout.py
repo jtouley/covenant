@@ -14,6 +14,7 @@ from covenant.sqltree import walk
 
 # What dbt writes into, and what is no SQL.
 _ASIDE = re.compile(r"(\{\{.*?\}\}|\{%.*?%\}|" + APART.pattern + ")", re.DOTALL)
+_COMMA = re.compile(r",(?=\S)")  # as in decimal(18,2), DuckDB's own spelling of a type
 _WORD = re.compile(r"\b[A-Za-z_]\w*\b(\()?")
 _NAMES = ("alias", "table_name", "name", "key")
 _CALLED = ("function_name", "type_name")
@@ -68,6 +69,6 @@ def _lowered(sql: str) -> str:
 def laid_out(sql: str) -> str:
     parts = _ASIDE.split(_lowered(sql))
     return "".join(
-        part if n % 2 else re.sub(r"(?<=\n) +", lambda found: found[0] * 2, part)
+        part if n % 2 else _COMMA.sub(", ", re.sub(r"(?<=\n) +", lambda f: f[0] * 2, part))
         for n, part in enumerate(parts)
     )

@@ -94,7 +94,7 @@ Each word is the only way to say its thing. **What a row is**, on the table:
 | `source: <model>` | the table is made from the rows of one model |
 | `source: [{model, columns: {<own>: <its column>}, values: {<own>: <value>}}, ...]` | it holds the rows of several models, one below the other. `columns` names what is called otherwise there. `values` gives what the model does not hold: a fixed value, `null` or `{expression: <SQL over its columns>}`; without it a missing column is refused. A part may have a `filter` and a `matching` of its own, and one model may stand in several |
 | `filter: <SQL>` | rows stay by what they hold themselves, or by a column of a [join](#a-join-by-a-key-that-no-contract-declares), before they are grouped |
-| `matching: [{model, on: {<own>: <its column>}, rows: keep}]` | rows stay because another model has a row with the same values, or with `rows: drop` because it has none. With `where: [is_coffee, not is_old]`, only its rows for which those true or false columns hold count, or don't |
+| `matching: [{model, on: {<its column>: <own>}, rows: keep}]` | rows stay because another model has a row with the same values, or with `rows: drop` because it has none. With `where: [is_coffee, not is_old]`, only its rows for which those true or false columns hold count, or don't |
 | `keep: [is_sound, not is_partial]` | rows stay by true or false columns that this table works out. Each has to hold, and an empty one holds for neither. The rows are worked out first, so one that goes still counts in a `measure` and as a neighbour; with `latest`, only those that stay compete |
 | `elements: {of, element, position}` | each element of the list `of` is a row. `element` and `position` (from 1) name the columns that hold it, both or one of them: `position` alone is enough to read `variants[place].price`. An empty list gives none |
 | `grain: [columns]` | several rows are rolled up to one. The columns are the source's own, taken whole |
@@ -107,7 +107,7 @@ Each word is the only way to say its thing. **What a row is**, on the table:
 | Word | Use it when |
 | --- | --- |
 | `sourceField` | it has another name in the source |
-| `from: <model.column>`, with `via` | a declared foreign key, or the `asofJoin`, reaches the row that has it. `via` says which of several, or the element whose key it is |
+| `from: <model.column>`, with `via` | a foreign key that the source declares, or this table for a column it takes from there, or the `asofJoin`, reaches the row that has it. `via` says which of several, or the element whose key it is |
 | `from: <join.column>`, with `joins` on the table | [a join that the table names](#a-join-by-a-key-that-no-contract-declares) reaches it |
 | `default` | something stands where there is no value: a fixed value, `{column: <the source's>}`, `{from: <model.column>}`, or a list of these, of which the first that is there counts. A fixed one stands last |
 | `mapped: {map: {<value>: <value or null>}, otherwise}` | each value becomes another, or `null` where it says nothing here. A value that is not listed stops the build, unless `otherwise` says what it becomes, `null` too. An empty one stays empty |
@@ -118,6 +118,8 @@ Each word is the only way to say its thing. **What a row is**, on the table:
 
 **A column may be read below**, by an `expression` or by `keep`, whichever word says what it holds, and is worked out once. A
 figure of a figure, or of a row before or after, is refused with the column to read in a model after.
+
+`mapped` reads one in the same way: `sourceField` names the source's column, or else one that stands above it in this table.
 
 **A name is one thing.** In an `expression` it is the source's column, or this table's where the source has none of that name. Where
 both have it and this table holds another value under it, write `src.price` for the source's; to read this table's, give it a name of
@@ -242,8 +244,11 @@ together with a fixed part, the table names the join:
 
 - **`on` gives the whole primary key of that model**, each part as a column of the source or as `{value: <fixed value or $setting>}`,
   so a row finds one row or none. A part that is missing is refused, with its name.
+- **A key that only warns** is refused, since a row could find two, unless the `grain` or the `latest` of that model gives one row
+  for each key, or for each value of a part of it.
 - **An empty value finds nothing**, unless that part of the key [may be empty](#what-a-contract-says-with-a-reason); then empty finds empty.
-- **One model may be joined twice**, by two keys under two names, and a source may be joined to itself. A key that a contract
+- **One model may be joined twice**, by two keys under two names, and a source may be joined to itself by a column that holds the other row's key. By its own key each row would find itself, which
+  is refused. A key that a contract
   declares is refused here unless SQL reads the join, and so is a join that no column uses.
 - **SQL reads it by its name**, and the table does not have to hold the column: `case of_decision.action when 'include' then true else
   is_coffee end` in an `expression`, or in what it gives a rule. A model's name is none in SQL, also where a foreign key is declared:

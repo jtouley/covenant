@@ -110,11 +110,15 @@ def _is_the_same(column: Column) -> bool:
 
 
 def read_by(column: Column, table: Table, source: Table) -> list[str]:
-    """The columns of its own table that an expression reads: a name is the source's first."""
+    """The columns of its own table that an expression or `mapped` reads: a name is the source's
+    first."""
+    theirs = {c.name.lower() for c in source.columns}
+    if column.custom("mapped") is not None:
+        of = column.source_field.lower()
+        return [c.name for c in table.columns if c.name.lower() == of and of not in theirs]
     text = column.custom("expression")
     if not text:
         return []
-    theirs = {c.name.lower() for c in source.columns}
     own = {c.name.lower(): c.name for c in table.columns if c.name.lower() not in theirs}
     named = (part.get("column_names") or [] for part in walk(parsed(f"select {text}")))
     found = {own.get(str(names[0]).lower()) for names in named if len(names) == 1}

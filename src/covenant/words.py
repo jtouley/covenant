@@ -207,9 +207,9 @@ def _neighbour(where: str, given: Any, call: str) -> str:
     return f"{call}({src(given['column'])}{far}) over ({per}order by {by})"
 
 
-def value(column: Column, source: Table) -> str | None:
-    """The checked SQL of a word that needs nothing but the source, or None if the column has none
-    of them."""
+def value(column: Column, source: Table, table: Table | None = None) -> str | None:
+    """The checked SQL of a word that needs nothing but the row, or None if the column has none
+    of them. `table` is the column's own."""
     if (given := column.custom("measure")) is not None:
         made = _measure(column.name, given)
         _check_measure(column, given, source)
@@ -218,7 +218,7 @@ def value(column: Column, source: Table) -> str | None:
         if (given := column.custom(word)) is not None:
             _check_neighbour(column, word, source)
             return text(column)
-    return _mapped(column, source) if column.custom("mapped") is not None else None
+    return _mapped(column, source, table) if column.custom("mapped") is not None else None
 
 
 def _to_the_decimal(column: Column, given: Mapping[str, Any], made: str) -> str:
@@ -304,7 +304,28 @@ def _decides(where: str, into: str, named: Collection[str], source: Table) -> No
     one_row_per_key(source)
 
 
-def _mapped(column: Column, source: Table) -> str:
+def mapped_of(column: Column, source: Table, table: Table | None) -> tuple[Column, str]:
+    """The column whose values `mapped` replaces, and its SQL: the source's, or else one that this
+    table works out above it, as an `expression` reads them."""
+    name = column.source_field
+    if table is None or name.lower() in {c.name.lower() for c in source.columns}:
+        of = source.column(name)
+        return of, src(of.name)
+    listed = [c.name for c in table.columns]
+    if name not in listed or name == column.name:
+        raise ContractError(
+            f"{column.name}: mapped takes the values of {name}, and neither {source.id} nor this "
+            "table has another column of that name. Name it in sourceField"
+        )
+    if listed.index(name) > listed.index(column.name):
+        raise ContractError(
+            f"{column.name}: mapped reads {name}, which this table works out further down. Put "
+            f"{name} above {column.name}"
+        )
+    return table.column(name), quote(name)
+
+
+def _mapped(column: Column, source: Table, table: Table | None) -> str:
     given = column.custom("mapped")
     where = f"{column.name}: mapped"
     pairs = given.get("map") if _shape(given, {"map"}, {"otherwise"}) else None
@@ -313,7 +334,7 @@ def _mapped(column: Column, source: Table) -> str:
             f"{where} is {{map: {{<value>: <value or null>, ...}}}}, with otherwise: <value or "
             "null> where other values may come"
         )
-    of, known = source.column(column.source_field), source.project.config.settings
+    (of, of_sql), known = mapped_of(column, source, table), source.project.config.settings
     asked = [(fixed(k, of.kind, where, known), _target(column, v, known)) for k, v in pairs.items()]
     if of.enum:
         _check_values(where, of, pairs, closed="otherwise" not in given)
@@ -324,7 +345,6 @@ def _mapped(column: Column, source: Table) -> str:
     else:
         unknown = literal(f"{column.name}: a value of {of.name} is not in mapped")
         rest = f" else error({unknown})"
-    of_sql = src(of.name)
     cases = " ".join(f"when {of_sql} = {theirs} then {own}" for theirs, own in asked)
     return f"case when {of_sql} is null then null {cases}{rest} end"
 
@@ -421,12 +441,13 @@ def matches(given: Any, row: Row, model: Model, at: int, more: Collection[str] =
     ):
         said = "".join(f", {name}: keep or drop" for name in more)
         raise ContractError(
-            f"matching is {{model: <model>, on: {{<own column>: <its column>}}{said}}}, with "
+            f"matching is {{model: <model>, on: {{<its column>: <own column>}}{said}}}, with "
             "where: [names of its true or false columns] if only some of its rows count"
         )
     other, alias = model(str(given["model"])), f"m{at}"
     asked = []
-    for own, theirs in given["on"].items():
+    _check_way_round(given["on"], row, other)
+    for theirs, own in given["on"].items():
         (kind, value, where), right = row.value(str(own)), other.column(str(theirs))
         if kind != right.kind:
             raise ContractError(
@@ -438,6 +459,17 @@ def matches(given: Any, row: Row, model: Model, at: int, more: Collection[str] =
     asked += that_count(given, other, f"{alias}.")
     named = f"{{{{ ref('{other.model_name}') }}}} AS {alias}"
     return f"exists (select 1 from {named} where {' and '.join(asked)})"
+
+
+def _check_way_round(on: Mapping[str, Any], row: Row, other: Table) -> None:
+    """`on` has the other table's column on the left, as in `joins`."""
+    ours = {c.name for c in row.source.columns} | {*row.elements}
+    theirs = {c.name for c in other.columns}
+    if turned := [n for n, own in on.items() if n not in theirs and own in theirs and n in ours]:
+        raise ContractError(
+            f"matching: on has the column of {other.id} on the left: write "
+            f"{on[turned[0]]}: {turned[0]}"
+        )
 
 
 def that_count(given: Mapping[str, Any], other: Table, of: str = "") -> list[str]:

@@ -51,7 +51,7 @@ class Resolver:
         return model_named(self.tables, name)
 
     def join_columns(
-        self, source: Table, target: Table, via: str | None = None
+        self, source: Table, target: Table, via: str | None = None, table: Table | None = None
     ) -> list[tuple[str, str]]:
         """(source column, target key column) pairs for a many-to-one join.
 
@@ -60,12 +60,21 @@ class Resolver:
         one to one). Where several do, `via` says which. A key of several columns is reached when
         the source has every key column by name with the same type, as daily events join daily
         bars on (symbol, day).
+
+        A foreign key counts on the source's contract, and on that of `table`, which is made of the
+        source, for a column that it hands on.
         """
+        if source.id == target.id:
+            raise ContractError(
+                f"from {target.id}: each row of it would be joined to itself. To take another row, "
+                f"say which with joins: {{<name>: {{model: {target.id}, on: {{<its key column>: "
+                "<the column that holds the other row's key>}}}"
+            )
         if not target.key:
             raise ContractError(f"{target.id} has no key to be joined to")
         one_row_per_key(target)
         if len(target.key) == 1:
-            return [(_foreign_key(source, target, via), target.key[0].name)]
+            return [(_foreign_key(source, target, via, table), target.key[0].name)]
         if via is not None:
             raise ContractError(f"{target.id} is joined by its whole key, so via says nothing")
         columns = {c.name: c for c in source.columns}
@@ -76,12 +85,32 @@ class Resolver:
         return [(key.name, key.name) for key in target.key]
 
 
-def _foreign_key(source: Table, target: Table, via: str | None) -> str:
+def _foreign_key(source: Table, target: Table, via: str | None, table: Table | None) -> str:
     """The source's column that reaches the target's key of one column."""
     key = target.key[0]
     # The column itself may be the parent the target's key names.
     wanted = {f"{target.id}.{key.name}", *key.parents}
     reaching = [c.name for c in source.columns if wanted & {f"{source.id}.{c.name}", *c.parents}]
+    theirs = {c.name for c in source.columns}
+    # What elements gives has a message of its own, from the caller.
+    given = {*((table.custom("elements") or {}).values())} if table else set()
+    declared = (
+        [c for c in table.columns if wanted & {*c.parents} and c.name not in given] if table else []
+    )
+    handed_on = {
+        c.name: c.source_field
+        for c in declared
+        if c.is_handed_on and c.custom("default") is None and c.source_field in theirs
+    }
+    reaching += [name for name in dict.fromkeys(handed_on.values()) if name not in reaching]
+    if via not in reaching:
+        via = handed_on.get(str(via), via)
+    if not reaching and declared:
+        raise ContractError(
+            f"{declared[0].name} is the foreign key to {target.id}, and this table works it out. A "
+            f"key is taken from the source as it is: work it out in a model before, and declare "
+            "the key there"
+        )
     if not reaching:
         raise ContractError(f"{source.id} declares no foreign key that reaches {target.id}")
     if via is not None and via not in reaching:
@@ -222,7 +251,7 @@ class Joins:
         target = self.resolver.model(given["model"])
         pairs = [
             (self.row.value(own)[1], target.column(theirs).name)
-            for own, theirs in given["on"].items()
+            for theirs, own in given["on"].items()
         ]
         empty = frozenset(c.name for c in target.columns if c.may_be_empty)
         alias, named = self._alias(), {theirs for _, theirs in pairs}
@@ -260,7 +289,7 @@ class Joins:
             _check_one_type(f"via {via}", self.row.value(via), target.key[0])
             return [(via, key)]
         try:
-            return self.resolver.join_columns(self.source, target, via)
+            return self.resolver.join_columns(self.source, target, via, self.table)
         except ContractError as exc:
             by = [name for name in self.row.elements if via is None]
             if reaching := [name for name in by if self._reached_by(name, target)]:
@@ -308,6 +337,11 @@ class Joins:
                 "says which row it is"
             )
         one_row_per_key(target)
+        if target.id == self.source.id and all(on[name] == name for name in key):
+            raise ContractError(
+                f"{where}: each row of {target.id} would be joined to itself. Give the column that "
+                "holds the other row's key"
+            )
         pairs = [(self._own(where, on[c.name], c), c.name) for c in target.key]
         self._check_not_declared(name, target, on)
         return _Named(target, pairs)

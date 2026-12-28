@@ -213,10 +213,11 @@ def _value(column: Column, source: Table, joins: Joins, beside: Beside) -> str:
         if column.name in beside.read:
             return joins.matches(given)
         return words.matches(given, joins.row, joins.resolver.model, 0)
-    expression = words.value(column, source) or column.custom("expression")
+    expression = words.value(column, source, joins.table) or column.custom("expression")
     if joined.read_by(joins.table, column):
         expression = joined.put(joins.table, str(expression), joins.read_for(column))
     if expression and may_stop(column) and column.name in beside.read:
+        _check_one_step(column, joins.table, source)
         return beside.take(column, expression)
     if expression:
         derived = joins.table.custom("derivedOutput")
@@ -227,6 +228,16 @@ def _value(column: Column, source: Table, joins: Joins, beside: Beside) -> str:
             return expression
         return f"({joins.table.project.rules.asked_of_dbt(expression)})"
     return f"src.{quote(source.column(column.source_field).name)}"
+
+
+def _check_one_step(column: Column, table: Table, source: Table) -> None:
+    """Refuse a value that may stop the build and is worked out between two others of its model."""
+    if above := readable.read_by(column, table, source):
+        raise ContractError(
+            f"{column.name}: mapped takes the values of {above[0]}, which this table works "
+            f"out, and another column reads {column.name}. That is a step too many for one "
+            f"model: work {above[0]} out in the model before, or give mapped an otherwise"
+        )
 
 
 def model_sql(table: Table, resolver: Resolver) -> str:

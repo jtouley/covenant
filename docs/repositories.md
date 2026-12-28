@@ -99,6 +99,14 @@ A changed contract needs a higher version. [`change_classes.yaml`](../src/covena
 A larger bump always passes and a lower version never does. A project's own classes, in `contracts/_change_classes.yaml`,
 count from the change after the one that adds them, and so do its `metadata_properties`.
 
+### A review
+
+A check judges what it was given; whether a contract says what the rows do is for a reader. `covenant skills --write` puts
+[covenant-review](../src/covenant/skills/covenant-review/SKILL.md) into `.claude/skills/`, for a coding agent that reviews a pull
+request here or in a repository built with covenant. It follows awkward rows through the change, holds it to the one way of doing each
+thing, and has the parts of the dbt, DuckDB and ODCS reviews that apply. There is one copy, so a repository doesn't write review
+rules of its own for this. What is missing in it is an issue here.
+
 ## Build with it, not onto it
 
 What only one repository needs stays there: its contracts, its config, its own SQL, and an adapter type or source model

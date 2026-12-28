@@ -1,8 +1,9 @@
-"""The odcs-skills this library was tested with, copied into a project (`covenant skills`).
+"""The skills for coding agents that covenant comes with, copied into a project (`covenant skills`).
 
-The skills are jtouley/odcs-skills at the commit below, packaged unchanged with their licence.
-One copy lives here and every project's is checked against it, so four repositories cannot each
-drift to their own. A project's own skills, under other names, are left alone.
+covenant-review is covenant's own. The others are jtouley/odcs-skills at the commit below, packaged
+unchanged with their licence. One copy lives here and every project's is checked against it, so four
+repositories cannot each drift to their own. A project's own skills, under other names, are left
+alone.
 """
 
 from pathlib import Path
@@ -15,9 +16,10 @@ FOLDER = Path(__file__).parent / "skills"
 TARGET = ".claude/skills"
 SOURCE = f"""# Where these skills come from
 
-Copied unchanged from {REPOSITORY} at commit `{COMMIT}` by `covenant skills --write`; their
-licence is `LICENSE-odcs-skills`. Do not edit them here: change odcs-skills, then covenant.
-Skills this list does not name are the project's own.
+Copied by `covenant skills --write`. `covenant-review` is covenant's own, under covenant's licence.
+The others come unchanged from {REPOSITORY} at commit `{COMMIT}`, under
+`LICENSE-odcs-skills`. Do not edit them here: open an issue in covenant or in odcs-skills. Skills
+this list does not name are the project's own.
 
 """
 

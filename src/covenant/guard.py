@@ -519,7 +519,9 @@ class _Origins:
             return set()
         if column.is_handed_on:
             return self.picked(above, column.source_field)
-        text = table.project.rules.expanded(words.text(column) or words.value(column, above) or "")
+        text = table.project.rules.expanded(
+            words.text(column) or words.value(column, above, table) or ""
+        )
         found: set[tuple[str, str]] = set()
         for node, _ in _nodes(_tree(self.connection, f"select {text}"), frozenset()):
             compared = [self.read(table, column, read) for read in _picked(node, self.least)]

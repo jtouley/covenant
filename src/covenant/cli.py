@@ -11,7 +11,7 @@ covenant gate                  judge a dbt run made without `covenant build`
 covenant push | pull           keep the lake in private datasets off this machine
 covenant status                what the lake holds, what is missing, what is served
 covenant versions --base REF   every changed contract carries the version bump it needs
-covenant skills                the odcs-skills for coding agents are here and current
+covenant skills                the skills for coding agents are here and current
 covenant lint                  the code gates: complexity, types, sprawl, copies and the rest
 """
 
@@ -452,7 +452,7 @@ def parser() -> argparse.ArgumentParser:
     add("check", _check, "Check contracts, layers, products, generated files and skills")
     c = add("versions", _versions, "Check that every changed contract has the bump it needs")
     c.add_argument("--base", required=True, help="the git ref to compare with")
-    c = add("skills", _skills, "Compare .claude/skills with the packaged odcs-skills")
+    c = add("skills", _skills, "Compare .claude/skills with the packaged ones")
     c.add_argument("--write", action="store_true", help="install or update them")
 
     c = add("ingest", _ingest, "Bring a source's files into the lake")

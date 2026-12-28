@@ -20,7 +20,7 @@ model tables (`layer` names a layer of covenant.yaml)
                             {expression: SQL}}, filter, matching}]: the rows of several, one below
                             the other (stacked.py)
     filter                  which source rows are kept
-    matching                [{model, on: {own: its column}, rows: keep | drop}]: and which by
+    matching                [{model, on: {its column: own}, rows: keep | drop}]: and which by
                             whether that model has such a row
     elements                {of: a list, element: column, position: column}: a row for each element
     keep                    [column, not column]: which rows stay, by true or false columns of this
@@ -73,7 +73,7 @@ Columns:
                             where: [columns that are true, not those that are false]
     previous, next          {column, per: [columns], by: [columns], steps}: of the row before, after
     mapped                  {map: {value: value}, otherwise: value or null}
-    matching                {model, on: {own: its column}}: whether that model has such a row
+    matching                {model, on: {its column: own}}: whether that model has such a row
     default                 what stands where there is no value: a value, {column: ...}, {from: ...}
                             or a list of these
     expression              SQL over the source's columns, for what no word above says (roads.py)
@@ -1285,12 +1285,26 @@ def _check_figure(column: Column, in_grain: bool) -> None:
 
 
 def one_row_per_key(target: Table) -> None:
-    if target.severity("primaryKey") != "error":
+    """Refuse a table in which a key may be there twice: its build only warns of that, and nothing
+    in the way it is made rules it out."""
+    if target.severity("primaryKey") != "error" and not _made_unique(target):
         raise ContractError(
-            f"{target.id} promises its primary key as a warning, so a key may be there twice, and "
-            "a join to it would give a row twice. Take the key's promise out of promises there, or "
-            "join a model that keeps the latest row of each"
+            f"{target.id} promises its primary key as a warning, so a key may be there twice: a "
+            "join to it would give a row twice, and two rows would tie in an order by it. Take the "
+            "key's promise out of promises there, or join a model that keeps the latest row of each"
         )
+
+
+def _made_unique(table: Table) -> bool:
+    """Whether a `grain` or a `latest` gives one row for each value of the key, or of a part."""
+    key = {c.name for c in table.key}
+    if grain := table.custom("grain"):
+        return {*grain} <= key
+    latest = table.custom("latest")
+    if not isinstance(latest, dict):
+        return False
+    as_it_is = [c for c in table.key if c.is_handed_on and c.custom("default") is None]
+    return {*latest["key"]} <= {c.source_field for c in as_it_is}
 
 
 def pooled(column: Column) -> str | None:

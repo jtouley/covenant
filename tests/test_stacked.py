@@ -100,7 +100,7 @@ def test_a_part_keeps_or_drops_by_a_match_and_takes_a_setting(beans) -> None:
         ({"latest": {}}, "each source of a list is {model"),
         ({"matching": [{"model": "int_shut", "on": {"shop": "shop"}, "rows": "some"}]},
          "source 1, int_cups: matching: rows is keep"),
-        ({"matching": [{"model": "int_shut", "on": {"kind": "shop"}, "rows": "drop"}]},
+        ({"matching": [{"model": "int_shut", "on": {"shop": "kind"}, "rows": "drop"}]},
          "source 1, int_cups: int_cups has no column kind"),
     ],
 )  # fmt: skip

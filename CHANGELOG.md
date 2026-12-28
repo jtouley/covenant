@@ -102,6 +102,11 @@ What coffee-data-tracker needed to give up its own copies of builds, releases an
 - With `served: true` a push also keeps these tables of the build in use, so a job that starts empty goes on from them. A contract
   with `keepNoCopy` keeps one out, and what stands beside it (`__changes`, `__pending`, its loads) out of every export too.
 
+**Reviews** ([docs](docs/repositories.md#a-review))
+
+- **A skill for reviewers, `covenant-review`,** comes with `covenant skills --write`. `covenant check` asks for it in a repository that
+  took the skills. The hooks that leave the copied skills alone name it too: see the template's `.pre-commit-config.yaml`.
+
 **Contracts** ([docs](docs/contracts.md))
 
 - **More of a model is said without SQL** ([every word](docs/contracts.md#the-words-of-a-model)): `measure`, `previous`, `next`, `mapped`, `default` and
@@ -124,8 +129,14 @@ What coffee-data-tracker needed to give up its own copies of builds, releases an
 - **`elements` may give the `position` alone**, without a column for the element.
 - **An `expression` and a `filter` may read a column of a join**, `of_decision.action`, which the table need not hold, and `joins` goes with a
   `grain`: `{count: rows, where: [of_rule.is_coffee]}` ([docs](docs/contracts.md#a-join-by-a-key-that-no-contract-declares)).
+- **`on` reads the same in `joins` and in `matching`**: the other model's column on the left, this table's on the right. One that
+  is turned round is refused, with the line to write.
+- **A foreign key counts on this table too**, for a column that it takes from the source as it is. A table is no longer joined to
+  itself by its own key, where each row found itself: name the join, by the column that holds the other row's key.
+- **A model whose key only warns can be joined** where its `grain` or `latest` gives one row for each key.
+- **A product is told every input it lacks at once**, each with the way to it, also through what a model by hand names in `ref()`.
 - **`matching` takes a `where`**: true or false columns of the other model, which say which of its rows count.
-- **`mapped`** may give `null` for a value that it lists, while one that it does not list still stops the build.
+- **`mapped` reads a column of its own table**, one that stands above it, where the source has none of that name. It may give `null` for a value that it lists, while one that it does not list still stops the build.
 - **Every column can be read by an `expression` below it and by `keep`**, `mapped` and `matching` too, which DuckDB refused
   in the build. `covenant check` now has DuckDB read each model it writes, on empty tables, so what it would refuse is refused
   there.

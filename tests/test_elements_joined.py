@@ -43,7 +43,7 @@ def test_an_element_and_its_place_reach_other_models(notes) -> None:
         "note": NOTE,
         "called": ("VARCHAR", {"from": "of_step.called"}),
         "taste": TASTE,
-        "is_known": ("BOOLEAN", {"matching": {"model": "int_tastes", "on": {"note": "word"}}}),
+        "is_known": ("BOOLEAN", {"matching": {"model": "int_tastes", "on": {"word": "note"}}}),
     }
     found = made(notes, fields, joins={"of_step": OF_STEP})
     assert found == by_hand(f"""
@@ -80,7 +80,7 @@ def test_rows_stay_by_what_an_element_finds(notes) -> None:
     kept = made(notes, fields, keep=["is_acid"])
     assert kept == by_hand(f"{asked} on t.word = e.note where t.taste = 'acid'")
     del fields["is_acid"], fields["taste"]
-    match = {"model": "int_tastes", "on": {"note": "word"}}
+    match = {"model": "int_tastes", "on": {"word": "note"}}
     kept = made(notes, fields, matching=[match | {"rows": "drop"}])
     assert kept == by_hand(f"""select c.cup, e.place, e.note {LIST}
         where not exists (select 1 from int_tastes as t where t.word = e.note)""")
@@ -92,7 +92,7 @@ def test_a_name_that_the_source_has_too_is_refused_as_a_key(notes) -> None:
     spread = SPREAD | {"element": "grade"}
     assert len(made(notes, fields, elements=spread)) == 5  # it is no key here, so it may be there
     clash = "grade is a column of int_cups and what elements gives here"
-    match = {"model": "int_tastes", "on": {"grade": "word"}}
+    match = {"model": "int_tastes", "on": {"word": "grade"}}
     of_word = {"of_word": {"model": "int_tastes", "on": {"word": "grade"}}}
     for column, customs in (
         (("VARCHAR", {"from": "int_tastes.taste", "via": "grade"}), {}),

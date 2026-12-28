@@ -294,9 +294,9 @@ EACH: dict[str, tuple[dict, dict, dict]] = {
     "otherwise": (
         {"sourceField": "shop", "mapped": {"map": {"a": True}, "otherwise": None}}, {}, {}),
     "matching": ({"matching": {"model": "int_days", "on": {"day": "day"}}}, {}, {}),
-    "matching some": ({"matching": {"model": "int_flags", "on": {"is_hot": "is_on"}}}, {}, {}),
+    "matching some": ({"matching": {"model": "int_flags", "on": {"is_on": "is_hot"}}}, {}, {}),
     "matching an element": (
-        {"matching": {"model": "int_tastes", "on": {"note": "word"}}}, {"elements": SPREAD},
+        {"matching": {"model": "int_tastes", "on": {"word": "note"}}}, {"elements": SPREAD},
         IN_A_LIST),
     "measure": ({"measure": {"any": "is_hot"}}, {"grain": ["shop"]}, {}),
     "group": ({"expression": "count(*) > 1"}, {"grain": ["shop"]}, {}),
