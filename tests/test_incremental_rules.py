@@ -275,6 +275,7 @@ def test_a_latest_row_that_takes_from_elsewhere_can_change_by_itself(
     path = furnished.root / "contracts/models/int_orders.odcs.yaml"
     document = yaml.safe_load(path.read_text())
     status = document["schema"][0]["properties"][2]
+    status.update(physicalType="VARCHAR", logicalType="string", description="d")
     custom(status, word, value)
     path.write_text(yaml.safe_dump(document))
     refused(furnished, "status reads another model")

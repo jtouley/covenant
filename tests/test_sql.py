@@ -899,17 +899,6 @@ def test_what_covenant_writes_passes(shop, capsys) -> None:
     assert capsys.readouterr().out == ""
 
 
-VIEWS = """
-models:
-  stg_open_orders:
-    table: orders
-    description: Orders still open, by their latest row.
-    columns: [{name: id, from: order_id}, ordered_on, {name: status, default: placed}]
-    drop: [updated_at, amount]
-    latest: {key: [order_id], order: ["updated_at desc nulls last"]}
-"""
-
-
 def test_the_sql_of_a_history_a_view_and_a_join_passes_too(shop, capsys) -> None:
     fields = {"order_id": "string", "valid_from": "timestamp", "status": "string"}
     kinds = {"string": "VARCHAR", "timestamp": "TIMESTAMP", "array": "VARCHAR[]"}
@@ -938,10 +927,8 @@ def test_the_sql_of_a_history_a_view_and_a_join_passes_too(shop, capsys) -> None
         {"property": "history", "value": {"from": "snapshots"}},
     ]
     shop.write("contracts/models/int_order_history.odcs.yaml", yaml.safe_dump(document))
-    shop.write("views.yml", VIEWS).edit("covenant.yaml", lambda d: d.update(views="views.yml"))
     wrote = shop.sync()
     assert any("int_order_history.sql" in name for name in wrote)
-    assert any("stg_open_orders.sql" in name for name in wrote)
     assert shown(shop, capsys) == (0, "")
 
 

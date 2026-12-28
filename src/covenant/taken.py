@@ -4,10 +4,10 @@ of it, or a value of another kind, and no `expression` says so."""
 from collections.abc import Iterator, Mapping
 from typing import Any
 
+from covenant import joined
 from covenant.column_types import carries
 from covenant.contracts import Column, ContractError, Table
 from covenant.joins import Resolver
-from covenant.joins import given as joined
 
 KEPT = ("last", "first", "min", "max")  # the figures that are one of the column's own values
 
@@ -55,7 +55,7 @@ def _of_one(table: Table, resolver: Resolver) -> Iterator[tuple[Column, Column, 
     if source.reads_text:  # a history of files, which reads each value as staging does
         return
     theirs = {c.name.lower(): c for c in source.columns}
-    models = {name: str(one["model"]) for name, one in joined(table).items()}
+    models = joined.models(table)
 
     def there(reference: str) -> tuple[Column, str]:
         model, name = reference.split(".", 1)

@@ -27,9 +27,8 @@ class Ref(NamedTuple):
 
 
 def models(table: Table) -> dict[str, str]:
-    """The model that each join of a table reaches."""
-    given = table.custom("joins")
-    named = given.items() if isinstance(given, dict) else ()
+    """The model that each join of a table reaches, and the other one of its pairs."""
+    named = table.reached.items()
     return {str(name): str(one["model"]) for name, one in named if _has_a_model(one)}
 
 

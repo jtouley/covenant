@@ -126,6 +126,19 @@ class ModelLayer(Strict):
         return self
 
 
+class Seeds(Strict):
+    """The small lists that a project keeps in Git (seeds.py): the folder of their files, and the
+    folder under models/ and the schema of the tables that covenant makes of them."""
+
+    files: Folder = "seeds"
+    dir: Folder = "seeds"
+    schema_: str = Field(default="seeds", alias="schema", pattern=NAME)
+
+
+# The tables that hold what was served when a build began (served.py).
+EARLIER = Seeds(dir="covenant_served", schema="covenant_served")
+
+
 def _tables_only(layer: RawLayer | ModelLayer) -> None:
     if layer.constraints and layer.materialized == "view":
         raise ValueError("a view holds no constraints; set materialized: table, or leave them out")
@@ -441,6 +454,18 @@ class ArrowSchemas(Strict):
     nullable: Literal["compare", "ignore"] = "compare"
 
 
+class ServedRows(Strict):
+    served: str
+
+
+class Query(Strict):
+    """What an app asks with the SQL of a model and of those before it (queries.py)."""
+
+    model: str
+    # Where the rows of each model come from that the query starts at.
+    inputs: dict[str, Literal["given", "empty"] | ServedRows] = Field(min_length=1)
+
+
 class Config(Strict):
     version: Literal[1]
     name: str = Field(pattern=NAME)
@@ -448,15 +473,11 @@ class Config(Strict):
     dbt: str = "transform"
     products: str | None = None
     catalog: str | None = None
-    # A file of configured views (views.py), and the folder of models/ they are written to.
-    views: str | None = None
-    views_dir: Folder = "staging/generated"
-    # The layer the views belong to; unset, the raw one.
-    views_layer: str | None = None
     lake: str = "lake"
     # An environment variable of the project's own that names the lake, as COVENANT_LAKE does.
     lake_env: str | None = Field(default=None, pattern=r"^[A-Z][A-Z0-9_]*$")
     raw: RawLayer = RawLayer()
+    seeds: Seeds = Seeds()
     layers: dict[str, ModelLayer] = {
         "intermediate": ModelLayer(dir="intermediate", schema="intermediate"),
         "marts": ModelLayer(dir="marts", schema="marts"),
@@ -509,6 +530,7 @@ class Config(Strict):
     sql: SqlRules = SqlRules()
     settings: dict[Annotated[str, Field(pattern=r"^[A-Za-z_]\w*$")], Setting] = {}
     rules: dict[Annotated[str, Field(pattern=NAME)], NamedRule] = {}
+    queries: dict[Annotated[str, Field(pattern=NAME)], Query] = {}
 
     @field_validator("settings")
     @classmethod
@@ -519,8 +541,11 @@ class Config(Strict):
 
     @model_validator(mode="after")
     def layers_named(self) -> "Config":
-        if "raw" in self.layers:
-            raise ValueError("the raw layer is configured under raw:, not layers:")
+        for own, word in (("raw", "raw"), ("seed", "seeds")):
+            if own in self.layers:
+                raise ValueError(f"the {own} layer is configured under {word}:, not layers:")
+        if EARLIER.dir in self.layers:
+            raise ValueError(f"{EARLIER.dir} is covenant's own layer; rename yours")
         if "served_layers" not in self.build.model_fields_set:
             last = [name for name, layer in self.layers.items() if layer.dir][-1:]
             object.__setattr__(self, "build", self.build.model_copy(update={"served_layers": last}))
@@ -531,11 +556,11 @@ class Config(Strict):
                 f"metadata_properties names {', '.join(sorted(unknown))}, which custom_properties "
                 "does not list"
             )
-        named = {self.views_layer or "raw", *(self.contracted_layers or [])}
+        named = {*(self.contracted_layers or [])}
         if unknown := named - {"raw", *self.layers}:
             raise ValueError(f"no layer is named {', '.join(sorted(unknown))}")
         built: list[RawLayer | ModelLayer] = [self.raw, *self.layers.values()]
-        folders = [layer.dir for layer in built if layer.dir]
+        folders = [self.seeds.dir, EARLIER.dir, *(layer.dir for layer in built if layer.dir)]
         if len(set(folders)) != len(folders):
             raise ValueError("two layers share a folder")
         return self

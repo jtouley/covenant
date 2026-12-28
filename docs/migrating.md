@@ -8,7 +8,7 @@ covenant generates with what each has committed:
 
 | Repository | Commit | Result |
 | --- | --- | --- |
-| coffee-data-tracker | `7958800` | 18 tables; 18 base and 9 staging models the same; 62 `text` and `custom` rules not run |
+| coffee-data-tracker | `7958800` | 18 tables; 18 base models the same; its views become contracts when it moves; 62 `text` and `custom` rules not run |
 | health-data-registry | `5969ff8` | 279 contracts load and their SQL passes the guard; **models not generated**; 160 dbt-expectations rules not run |
 
 "The same" compares parsed SQL, less two things: a model's `config()`, and the columns covenant adds to an order so that

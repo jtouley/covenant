@@ -35,7 +35,7 @@ classes:
     compatible: false
     description: >-
       What is computed or checked from the same raw rows: quality rules (query, metric, threshold, severity) and
-      how a model derives its rows and columns (layer, source, filter, matching, keep, elements, grain, latest, history, incremental, asofJoin, joins, derivedOutput, from,
+      how a model derives its rows and columns (layer, source, filter, matching, keep, elements, grain, latest, history, incremental, asofJoin, joins, pairs, derivedOutput, from,
       expression, measure, previous, next, mapped, default), which columns the release gate expects to change (expectedToChange), which part of a key may be
       empty, why a promise only warns, whether a table only reports, and which model a table is a copy of. The raw
       layer is unchanged, but the
@@ -114,6 +114,8 @@ rules:
       - "**.quality[*].dimension"
       - "**.quality[*].businessImpact"
       - "**.authoritativeDefinitions[*].**"
+      # Which columns of the source nobody takes: a check of the contract, and no part of any model.
+      - "**customProperties[leavesOut].**"
   - class: rules
     paths:
       - "**.quality[*].**"
@@ -130,6 +132,7 @@ rules:
       - "**customProperties[latestBy].**"
       - "**customProperties[asofJoin].**"
       - "**customProperties[joins].**"
+      - "**customProperties[pairs].**"
       - "**customProperties[derivedOutput].**"
       - "schema[*].properties[*].customProperties[from].**"
       - "schema[*].properties[*].customProperties[via].**"
@@ -154,6 +157,7 @@ rules:
       - "kind"
       - "id"
       - "**customProperties[member].**"
+      - "**customProperties[seed].**"
       - "schema[*].properties[*].customProperties[sourceField].**"
       - "schema[*].properties[*].customProperties[dateFormat].**"
       - "schema[*].properties[*].customProperties[booleanValues].**"

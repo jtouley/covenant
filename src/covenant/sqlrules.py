@@ -24,7 +24,7 @@ from covenant.contracts import ContractError, Table, Tables, load_tables
 from covenant.generate import is_generated
 from covenant.incremental import PENDING
 from covenant.layers import Medallion
-from covenant.project import Project, SqlException, SqlKind
+from covenant.project import EARLIER, Project, SqlException, SqlKind
 from covenant.sqlforms import CHECKS
 from covenant.sqlorigin import Origins
 from covenant.sqlread import MACRO, Place, Reader, Rendered, parsed, written
@@ -333,7 +333,13 @@ class Judge:
         """The models that give what was read its types, where a cast may fail and is counted."""
         config = self.project.config
         medallion = Medallion(self.project, self.tables)
-        first = {"raw", "staging", *(n for n, layer in config.layers.items() if layer.reads_lake)}
+        first = {
+            "raw",
+            "seed",
+            EARLIER.dir,
+            "staging",
+            *(n for n, layer in config.layers.items() if layer.reads_lake),
+        }
         return self._histories | {
             path.stem
             for path in self.project.models_dir.rglob("*.sql")

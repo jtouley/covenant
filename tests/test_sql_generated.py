@@ -10,24 +10,6 @@ from covenant.generate import is_generated
 from covenant.lint import sql as gate
 from covenant.project import SQL_KINDS
 
-VIEWS = """
-models:
-  stg_open_orders:
-    table: papers
-    description: Papers still open, by their latest row.
-    columns:
-      - {name: id, from: paper}
-      - {name: status, default: placed}
-      - {name: gone, default: false}
-      - {name: seen, default: {var: first_day}}
-    drop: [amount, day]
-    not_null: [seen]
-    match_vars: {day: day}
-    latest: {key: [paper], order: ["seen desc nulls last", status]}
-    retracted: gone
-    materialized: table
-    materialized_why: two models read it
-"""
 DERIVED = {"reason": "sums over many orders", "reviewed": "2026-01-01", "minimumRows": 10}
 REASON = "a step that no contract can say"
 BY_HAND = {
@@ -71,12 +53,20 @@ def every_kind(shop):
     """The incremental tables and histories of incremental_shop, and what else a contract asks."""
     furnish(shop)
     models = "contracts/models"
-    said = {"views": "views.yml", "handwritten": "allow", "sql": STRICT}
+    said = {"handwritten": "allow", "sql": STRICT}
     shop.edit("covenant.yaml", lambda c: c.update(said))
     shop.write("contracts/papers.odcs.yaml", contract("papers", PAPERS, *FILE, layer=""))
     lines = contract("lines", LINES, *FILE, ("latestBy", "at"), layer="")
     shop.write("contracts/lines.odcs.yaml", lines)
-    shop.write("views.yml", VIEWS)
+    fields = {
+        "id": ("VARCHAR!", {"sourceField": "paper"}),
+        "status": ("VARCHAR*", {"default": "placed"}),
+        "gone": ("BOOLEAN*", {"default": False}),
+        "seen": "TIMESTAMP*",
+    }
+    said = {"filter": "seen is not null", "leavesOut": ["day", "amount"]}
+    said["latest"] = {"key": ["paper"], "order": ["seen desc", "status asc"]}
+    table(shop, "int_open_papers", fields, source="stg_papers", **said)
     # A history of every load, read in full.
     full = ("history", {"from": "snapshots"})
     history = contract("int_full_history", HISTORY, ("source", "stg_orders"), full)
@@ -110,7 +100,7 @@ def every_kind(shop):
 def test_every_model_that_covenant_writes_passes_the_gate(shop, capsys) -> None:
     every_kind(shop).sync()
     written = {p.stem for p in shop.project.models_dir.rglob("*.sql") if is_generated(p)}
-    assert {"stg_papers", "stg_lines", "int_full_history", "stg_open_orders"} <= written
+    assert {"stg_papers", "stg_lines", "int_full_history", "int_open_papers"} <= written
     assert {"int_seen_history__loads", "int_order_history__changes", "int_joined"} <= written
     code = gate.run(shop.root)
     assert (capsys.readouterr().out, code) == ("", 0)

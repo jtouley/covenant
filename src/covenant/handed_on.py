@@ -23,6 +23,7 @@ from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+from covenant import served
 from covenant.column_types import duckdb_type
 
 Doc = Mapping[str, Any]
@@ -96,9 +97,12 @@ class _Reader:
                 self.by_name.setdefault(table.id, table)
         for table in self.tables:  # a model's name comes before a contract's
             if table.said.get("exportOf") is None:
-                raw = str(table.said.get("layer") or "raw") == "raw"
+                raw = str(table.said.get("layer") or "raw") == "raw" and "seed" not in table.said
                 model = table.said.get("dbtModel") or f"{raw_prefix if raw else ''}{table.id}"
                 self.by_name[str(model)] = table
+        if any(served.asked(table.said.get("source")) for table in self.tables):
+            state = served.state_document()
+            self.by_name[served.STATE] = _Table("", state, state["schema"][0])
         self.made: dict[tuple[int, str], dict[str, Any]] = {}
         self.open: list[tuple[int, str]] = []  # the columns whose own source is being read
         self.faults: dict[str, list[str]] = {}
@@ -172,10 +176,11 @@ def _targets(table: _Table, name: str, own: Doc) -> Iterator[tuple[str, str]]:
                 yield str(part.get("model")), str(_named(part.get("columns")).get(name, name))
     elif taken := said.get("from"):
         model, _, column = str(taken).partition(".")
-        join = _named(_named(table.said.get("joins")).get(model))
+        named = {**_named(table.said.get("joins")), **_named(table.said.get("pairs"))}
+        join = _named(named.get(model))
         yield str(join.get("model") or model), column
     else:
-        yield str(source), str(said.get("sourceField") or name)
+        yield served.asked(source) or str(source), str(said.get("sourceField") or name)
 
 
 def _part(column: Doc, group: str) -> dict[str, Any]:

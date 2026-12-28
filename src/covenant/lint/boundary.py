@@ -35,6 +35,7 @@ from covenant.versions import listed
 ISSUES = "https://github.com/jtouley/covenant/issues"
 # The modules a repository may import. Anything else may change without notice.
 PUBLIC = {
+    "covenant.ask",
     "covenant.contracts",
     "covenant.files",
     "covenant.generate",
@@ -44,6 +45,7 @@ PUBLIC = {
     "covenant.status",
     "covenant.versions",
     "covenant.build.adopt",
+    "covenant.build.questions",
     "covenant.build.kept",
     "covenant.build.manifest",
     "covenant.build.part",
@@ -51,6 +53,8 @@ PUBLIC = {
     "covenant.build.run",
     "covenant.build.staged",
     "covenant.build.steps",
+    "covenant.build.timing",
+    "covenant.build.unchanged",
     "covenant.lake.accept",
     "covenant.lake.checkpoint",
     "covenant.lake.exports",

@@ -57,6 +57,7 @@ ELSEWHERE = (
     "latest",
     "asofJoin",
     "joins",
+    "pairs",
     "derivedOutput",
 )
 ENDS = (TO, "is_current", "ending")  # what a later load fills in on a version that it ends

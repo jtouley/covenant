@@ -36,11 +36,12 @@ _PLACE = re.compile(r"^LINE \d+:.*", re.DOTALL | re.MULTILINE)
 @dataclass(frozen=True)
 class Query:
     """A model in its parts: the SQL of each column, and what stands behind them. With `distinct`,
-    rows that are the same are one."""
+    rows that are the same are one. `beside` is what a column has worked out next to the row."""
 
     selects: Mapping[str, str]
     behind: list[str]
     distinct: bool = False
+    beside: tuple[str, ...] = ()
 
     def sql(self, columns: Iterable[str]) -> str:
         made = selected({name: self.selects[name] for name in columns})
@@ -165,6 +166,30 @@ class Beside:
             return []
         listed = ",\n".join(f"    {sql} AS {name}" for name, sql in self.made.items())
         return [f"cross join (\n  select\n{listed}\n) AS made"]
+
+
+def check_left_out(table: Table, source: Table, query: Query) -> None:
+    """With `leavesOut`, each column of the source is one that a column here is made from, or one
+    that the contract names: so a column that comes in later is a decision and no surprise."""
+    given = table.custom("leavesOut")
+    if given is None:
+        return
+    settings, rules = table.project.config.settings, table.project.rules
+    taken: set[str] = set()
+    for sql in (*query.selects.values(), *query.beside):
+        text = rules.rendered(asked_of_dbt(sql, settings))
+        named = [part.get("column_names") or [""] for part in walk(parsed(f"select {text}"))]
+        taken |= {str(one[-1]).lower() for one in named if len(one) == 1 or one[0] == "src"}
+    theirs = {column.name: column.name.lower() in taken for column in source.columns}
+    if strange := [name for name in given if name not in theirs]:
+        raise ContractError(f"leavesOut: {source.id} has no column {', '.join(strange)}")
+    if both := [name for name in given if theirs[name]]:
+        raise ContractError(f"leavesOut names {', '.join(both)}, which a column here is made from")
+    if missing := [name for name, is_taken in theirs.items() if not is_taken and name not in given]:
+        raise ContractError(
+            f"no column here is made from {', '.join(missing)} of {source.id}. Take it, or name it "
+            "under leavesOut"
+        )
 
 
 def may_stop(column: Column) -> bool:

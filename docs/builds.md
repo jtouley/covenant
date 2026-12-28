@@ -275,6 +275,74 @@ It saves the work of the model alone. dbt still reads the files, builds staging 
 takes time of its own: for a plain `latest`, about as long as working it out. It pays for slow SQL, for Python, and for a long
 `history`.
 
+## A dbt run while somebody waits
+
+A program that runs dbt itself, into the same warehouse each time, may leave out what nothing has changed for.
+[`covenant.build.unchanged`](../src/covenant/build/unchanged.py) works that out from dbt's own record of the last run that ended
+well. For dbt every model costs some hundredths of a second, however few rows it has, so the time goes by how many run.
+
+```python
+run = Unchanged(
+    record, warehouse, project_dir, {"staged/orders.parquet": path}, variables, environment=env
+)
+subprocess.run(["dbt", "build", ..., *run.flags()], env=env)  # and stop here if it failed
+run.remember(target)  # dbt's target folder
+```
+
+- **What counts**: the files a model's SQL reads, the variables that it, its macros and its schema file ask for, and every model it
+  reads. A test is left out on the same terms, by itself.
+- **Everything runs** after a change of any file of the project, of a version, of covenant, or of dbt's environment, after a run that
+  failed or was stopped, where a file changed while dbt ran, and when the warehouse is not the file that the last run left. So a new
+  contract or macro is always seen.
+- **What can't be known always runs**, with all that is made from it: SQL that asks for the time, for chance or for a file that you
+  did not name, a query while dbt compiles, a source, a snapshot, a Python model, and a test that warned. DuckDB says which of
+  its functions those are, so one that a later version brings counts too.
+- A plugin, `module_paths` or `attach` in `profiles.yml` reads what lies outside the project. Give those files as `code`, or it refuses.
+
+`covenant build` has no use for this: each of its builds is a new file, so that the same inputs can be shown to give the same tables.
+
+## A build that takes longer than usual
+
+Each line of `builds/runs.jsonl` says under `took` what the run cost: its time, its processor time, the most memory, and the seconds of
+each model. A build warns when it takes over 20% and over 2 seconds more processor time than usual, and names the models that slowed
+down. It is served all the same, and nothing of this is in the build's id.
+
+Usual is the middle one of the last five builds that passed, of the same kind and on the same kind of machine. A build that goes on
+from the one in use is another kind than a whole one. With fewer than five, covenant only writes them down. A program that runs dbt
+itself does the same with `covenant.build.timing`.
+
+## An app that asks with the build's own SQL
+
+An app may need what the build would say of rows that are in no table, such as a bottle that nobody owns yet. Name the query in
+`covenant.yaml`, and it is the SQL that dbt ran:
+
+```yaml
+queries:
+  wine_portrait:
+    model: int_portraits
+    inputs:
+      int_portrait_subjects: given                        # the app has the rows
+      int_review_words: {served: mart_review_words}       # a served table has them
+      int_page_evidence: empty                            # there are none
+```
+
+```python
+from covenant.ask import Query
+
+portrait = Query.served(lake, "wine_portrait")  # of the build in use
+rows = portrait.ask({"int_portrait_subjects": [{"subject_id": "a", "grape": "riesling"}]})
+```
+
+- **The query is `model` and every model between it and its inputs**, with the rules and the settings of that build. An input is a
+  model with a contract, which says what columns its rows have.
+- **`covenant check` refuses** an input that nothing reads, a way that ends at a table which the app has not, and a model on the way
+  that is Python, `incremental` or a `history`. A served table that stands for a model has that model's columns.
+- **Each build proves it.** It asks the query over the build's own rows, and compares the answer with the table that the same SQL
+  made. The build is refused if a row differs. An `empty` input has its rows for that, since the table was made with them.
+- **One question reads one build.** The query lies in the build's folder with the types that it takes and gives, and goes wherever the
+  served tables go. Rows that don't fit, and tables of another build, stop it with a message that says which.
+- **A program that runs dbt itself** calls `covenant.build.questions.write`, and names its own tables to `ask` as `relations`.
+
 ## A draft
 
 `covenant build --draft WHY` builds and judges, and leaves `LATEST` where it is. `covenant serve BUILD --reason WHY` then

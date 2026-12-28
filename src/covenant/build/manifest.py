@@ -6,8 +6,9 @@ canonical JSON):
     manifest_version  the layout of the pinned part
     inputs            per catalog source, each pinned file with its raw sha256
     contracts         each contract's version and file sha256, by path
-    files             path -> sha256 of covenant.yaml, every file of the dbt
-                      project, its installed packages and the folders outside
+    files             path -> sha256 of covenant.yaml, the catalog, the project's
+                      own lists (seeds.py), every file of the dbt project, its
+                      installed packages and the folders outside
                       it that dbt_project.yml names, and the folders named
                       under build.pinned. Links are followed, as dbt does
     environment       the sha256 of each variable the dbt project asks for with
@@ -20,6 +21,10 @@ canonical JSON):
     engines           Python, dbt-core, dbt-duckdb and DuckDB versions
     staged            only where the repository loads its own files (staged.py): the dbt
                       variables, the sha256 of each file behind one, and the models left out
+    queries           only where covenant.yaml has some: what it says of each
+    served            only where a contract reads what is served now (build/earlier.py): the id of
+                      the build in use, when it was made, and the state and digest of
+                      each table read from it
 
 No clock, host, path or random value is in it, so the same inputs give the same
 id whenever and wherever the build runs. The output digest is a content hash of
@@ -63,7 +68,7 @@ OWN_ENV = frozenset(
     f"COVENANT_{name}"
     for name in (
         *("PROJECT", "CONFIG", "LAKE", "MEMORY_LIMIT", "WAREHOUSE", "BUILD_PIN", "BUILD_ID"),
-        *("STAGED", "CARRIED"),
+        *("STAGED", "CARRIED", "SEEDS", "SERVED"),
     )
 )
 # dbt's record of every file a run parsed, packed with msgpack.
@@ -203,12 +208,14 @@ def _folder(project: Project, folder: str) -> dict[str, str]:
 
 
 def _settings(project: Project) -> dict[str, str]:
-    """covenant.yaml, and the catalog: it says how a source's files are read, so another delimiter
-    is another build."""
+    """covenant.yaml, the catalog, which says how a source's files are read, so that another
+    delimiter is another build, and the project's own lists."""
     found = {}
     if project.config_path is not None:
         found[project.config_path.name] = sha256_file(project.config_path)
-    return found | (_folder(project, project.config.catalog) if project.config.catalog else {})
+    found |= _folder(project, project.config.catalog) if project.config.catalog else {}
+    lists = project.config.seeds.files  # the project's own lists (seeds.py)
+    return found | (_folder(project, lists) if (project.root / lists).is_dir() else {})
 
 
 def project_files(project: Project, dbt: DbtProject | None = None) -> dict[str, str]:
@@ -331,7 +338,14 @@ def pin(
         "code": dict(code),
         "engines": dict(engine_versions or engines()),
         **({"staged": dict(staged)} if staged is not None else {}),
+        **_asked(project),
     }
+
+
+def _asked(project: Project) -> dict[str, Any]:
+    """The queries of covenant.yaml, which a build writes for an app."""
+    asked = project.config.queries
+    return {"queries": {n: q.model_dump(mode="json") for n, q in asked.items()}} if asked else {}
 
 
 # ------------------------------------------------------- what dbt read of it

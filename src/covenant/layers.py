@@ -1,5 +1,7 @@
 """The medallion: each model stands in one layer, and reads only its own layer or earlier ones.
 
+    seeds              the project's own small lists (seeds.py), which any layer may read
+    covenant_served    the rows that people read when a build began (served.py), for any layer too
     lake     (bronze)  the publishers' files, as sent. No dbt model writes here
     raw      (silver)  one typed model per raw contract; the only layer that reads the lake
     layers   (silver, gold)   the `layers:` of covenant.yaml, in the order they are listed
@@ -18,7 +20,7 @@ from pathlib import Path
 
 from covenant import stacked
 from covenant.contracts import Table, Tables
-from covenant.project import Project
+from covenant.project import EARLIER, Project
 from covenant.words import models
 
 _TEXT = r"'(?:[^']|'')*'|\"[^\"\n]*\""
@@ -37,7 +39,7 @@ def uncommented_file(path: Path) -> str:
 
 def reads(table: Table) -> list[str]:
     """The models that a model is built from, by name, as far as its contract says."""
-    if table.is_raw:
+    if table.is_raw or table.is_seed or table.is_earlier:
         return []
     if table.hand_written:
         given = table.custom("incremental")
@@ -51,12 +53,10 @@ class Medallion:
     def __init__(self, project: Project, tables: Tables) -> None:
         self.project, self.tables = project, tables
         config = project.config
-        self.names = ["raw", *config.layers]
-        self.folders: dict[str, str] = {}
+        self.names = ["seed", EARLIER.dir, "raw", *config.layers]
+        self.folders: dict[str, str] = {config.seeds.dir: "seed", EARLIER.dir: EARLIER.dir}
         if config.raw.dir:
             self.folders[config.raw.dir] = "raw"
-        if config.views and config.views_dir not in self.folders:
-            self.folders[config.views_dir] = config.views_layer or "raw"
         self.folders |= {layer.dir: name for name, layer in config.layers.items() if layer.dir}
         self.of_model = {t.model_name: t.layer for t in tables.values()}
         self.contracted = {*tables, *self.of_model}
@@ -131,7 +131,8 @@ class Medallion:
     def _hidden(self, where: str, text: str) -> list[str]:
         """Tables read by their schema, which dbt then does not know the model is built from."""
         config = self.project.config
-        ours = {"raw", config.raw.schema_, *(layer.schema_ for layer in config.layers.values())}
+        ours = {"raw", config.raw.schema_, config.seeds.schema_, EARLIER.schema_}
+        ours |= {layer.schema_ for layer in config.layers.values()}
         return [
             f"{where} reads {schema}.{table} by its schema: dbt then builds the two in any order. "
             "Read it with ref()"

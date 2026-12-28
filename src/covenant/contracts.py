@@ -99,10 +99,10 @@ from functools import cached_property
 from pathlib import Path
 from typing import Any, Literal
 
-from covenant import handed_on, promises
+from covenant import handed_on, promises, served
 from covenant.changes import flatten
 from covenant.column_types import dbt_spelling, differences, duckdb_type, is_nested
-from covenant.project import NAME, Project, read_yaml
+from covenant.project import EARLIER, NAME, ModelLayer, Project, RawLayer, Seeds, read_yaml
 from covenant.sqltext import quote
 from covenant.standards import conform
 
@@ -132,6 +132,7 @@ NO_TABLES = frozenset(
     "stream topic".split()
 )
 RAW_ONLY = ("catalogSource", "member", "latestBy")
+_FILE = re.compile(r"\w[\w.-]*\.csv")
 # What a table may lose, or hold with other values, from one build to the next.
 MOVES = ("mayLose", "mayChange")
 # What only a generated model can say.
@@ -145,9 +146,10 @@ DERIVES = (
     "history",
     "asofJoin",
     "joins",
+    "pairs",
 )
 # What decides how many rows there are: one of them for a table.
-_ROWS = ("elements", "latest", "grain")
+_ROWS = ("elements", "pairs", "latest", "grain")
 # What says which value a column holds, where it does not take the source's: one of them (words.py).
 WAYS = ("from", "expression", "measure", "previous", "next", "mapped", "matching")
 MODEL_ONLY = (
@@ -161,19 +163,23 @@ MODEL_ONLY = (
     "history",
     "asofJoin",
     "joins",
+    "pairs",
     "derivedOutput",
     "incremental",
     *MOVES,
     "keepNoCopy",
+    "leavesOut",
 )
 TABLE_PROPERTIES = frozenset(
-    ("layer", "dbtModel", "promises", "exportOf", "reportOnly", *RAW_ONLY, *MODEL_ONLY)
+    ("layer", "dbtModel", "promises", "exportOf", "reportOnly", "seed", *RAW_ONLY, *MODEL_ONLY)
 )
 READING = ("dateFormat", "booleanValues", "missingCodes", "mayBeAbsent", "tolerateUnreadable")
 COLUMN_PROPERTIES = frozenset(
     ("sourceField", "via", "default", *WAYS, "expectedToChange", "keyMayBeEmpty")
     + ("promises", "notInModel", *READING)
 )
+# What a column of a seed can't say: how it is worked out, or how its publisher's file differs.
+_NOT_IN_A_SEED = COLUMN_PROPERTIES - {"promises", "dateFormat", "booleanValues", "missingCodes"}
 # What a column of an export may promise only where its model's column does: nothing checks a copy.
 _COPIED = ("primaryKey", "required", "unique", "relationships", "enum", "logicalTypeOptions")
 # strptime's year, month, day and time of day only, with plain separators between them.
@@ -753,7 +759,19 @@ class Table:
 
     @property
     def layer(self) -> str:
+        if self.is_seed or self.is_earlier:
+            return "seed" if self.is_seed else EARLIER.dir
         return str(self.custom("layer") or "raw")
+
+    @property
+    def is_seed(self) -> bool:
+        """A small list that the project keeps in Git (seeds.py)."""
+        return self.custom("seed") is not None
+
+    @property
+    def is_earlier(self) -> bool:
+        """What was served when a build began, which covenant itself brings in (served.py)."""
+        return self.custom(served.MARK) is not None
 
     @property
     def is_raw(self) -> bool:
@@ -772,7 +790,15 @@ class Table:
     def source(self) -> str | None:
         """The one model it is built from."""
         source = self.custom("source")
+        if (earlier := served.asked(source)) is not None:
+            return served.model(earlier)
         return None if source is None or isinstance(source, list) else str(source)
+
+    @property
+    def reached(self) -> dict[str, Any]:
+        """What the contract names a model by: its `joins`, and the other table of its `pairs`."""
+        given = (self.custom("joins"), self.custom("pairs"))
+        return {k: v for one in given if isinstance(one, dict) for k, v in one.items()}
 
     @property
     def stacked(self) -> list[Any] | None:
@@ -782,7 +808,8 @@ class Table:
 
     @property
     def hand_written(self) -> bool:
-        return not self.is_raw and self.custom("source") is None
+        made = self.is_raw or self.is_seed or self.is_earlier
+        return not made and self.custom("source") is None
 
     @cached_property
     def is_python(self) -> bool:
@@ -796,16 +823,22 @@ class Table:
         return f"{self.project.config.raw.prefix}{self.id}" if self.is_raw else self.id
 
     @property
+    def _home(self) -> RawLayer | Seeds | ModelLayer:
+        """The settings of the layer that it stands in."""
+        config = self.project.config
+        if self.is_seed or self.is_earlier:
+            return config.seeds if self.is_seed else EARLIER
+        return config.raw if self.is_raw else config.layers[self.layer]
+
+    @property
     def folder(self) -> str | None:
         """The folder under models/, or None for a layer that dbt does not build."""
-        config = self.project.config
-        return config.raw.dir if self.is_raw else config.layers[self.layer].dir
+        return self._home.dir
 
     @property
     def named_schema(self) -> str | None:
         """The schema covenant.yaml names for the layer. None is the one dbt's target names."""
-        config = self.project.config
-        return config.raw.schema_ if self.is_raw else config.layers[self.layer].schema_
+        return self._home.schema_
 
     @property
     def schema(self) -> str:
@@ -813,14 +846,12 @@ class Table:
 
     @property
     def materialized(self) -> str | None:
-        config = self.project.config
-        return (config.raw if self.is_raw else config.layers[self.layer]).materialized
+        return "table" if isinstance(self._home, Seeds) else self._home.materialized
 
     @property
     def constraints(self) -> bool:
         """Whether required columns are constraints too, which only a contract dbt enforces has."""
-        config = self.project.config
-        asked = (config.raw if self.is_raw else config.layers[self.layer]).constraints
+        asked = not isinstance(self._home, Seeds) and self._home.constraints
         return asked and not self.is_python
 
     @property
@@ -956,7 +987,9 @@ class Table:
             return
         if stray := [c.name for c in self.columns if c.custom("notInModel") is not None]:
             raise ContractError(f"{stray[0]}: notInModel belongs to a table with exportOf")
-        if self.is_raw:
+        if self.is_seed:
+            self._check_seed()
+        elif self.is_raw:
             self._check_raw()
         else:
             self._check_model(names)
@@ -966,7 +999,7 @@ class Table:
             return
         if self.custom("dbtModel") is not None and not re.fullmatch(NAME, self.model_name):
             raise ContractError("dbtModel is the snake_case name of a dbt model")
-        if self.is_raw:
+        if self.is_raw or self.is_seed:
             return
         layers = self.project.config.layers
         if self.layer not in layers:
@@ -1091,7 +1124,7 @@ class Table:
 
     def _check_export(self) -> None:
         """What only a model can say, or a build check, is said in its model's contract."""
-        named = ("layer", "dbtModel", "promises", "reportOnly", *RAW_ONLY, *MODEL_ONLY)
+        named = ("layer", "dbtModel", "promises", "reportOnly", "seed", *RAW_ONLY, *MODEL_ONLY)
         idle = [name for name in named if self.custom(name) is not None]
         idle += ["relationships"] if self.foreign_keys else []
         for column in self.columns:
@@ -1144,6 +1177,22 @@ class Table:
         if self.reads_text and not (self.custom("catalogSource") and self.custom("member")):
             raise ContractError("a raw contract names its catalogSource and member")
 
+    def _check_seed(self) -> None:
+        """A list in Git has no layer and no publisher, and nothing is worked out in it."""
+        named = ("layer", "reportOnly", *RAW_ONLY, *MODEL_ONLY)
+        idle = [name for name in named if self.custom(name) is not None]
+        idle += [f"{c.name}.{n}" for c in self.columns for n in c.customs if n in _NOT_IN_A_SEED]
+        if idle:
+            raise ContractError(
+                f"{', '.join(idle)}: a seed is a file of the project's own, read as it is. Work "
+                "with its rows in a model that has it as its source"
+            )
+        if not _FILE.fullmatch(str(self.custom("seed"))):
+            raise ContractError(
+                f"seed names a CSV in the folder {self.project.config.seeds.files}, as in "
+                f"{self.id}.csv"
+            )
+
     def _check_latest_by(self) -> None:
         latest = self.custom("latestBy")
         if latest is None:
@@ -1181,6 +1230,12 @@ class Table:
         if self.stacked is not None:
             self._check_stacked()
             return
+        source = self.custom("source")
+        if isinstance(source, dict) and not served.is_sound(source):
+            raise ContractError(
+                "source is a model, a list of parts, or {served: <a served table>}, with "
+                "mayBeGone: <why> where the build can do without its copy"
+            )
         grain = self.custom("grain")
         if grain is not None and not (isinstance(grain, list) and {*map(str, grain)} <= {*names}):
             raise ContractError(
@@ -1189,6 +1244,16 @@ class Table:
             )
         self._check_derived(grain)
         self._check_words(grain)
+        left = self.custom("leavesOut")
+        if left is not None and (
+            not isinstance(left, list)
+            or not all(isinstance(name, str) for name in left)
+            or self.custom("history") is not None
+        ):
+            raise ContractError(
+                "leavesOut lists the columns of the source that this table does without, or none, "
+                "as []. A history takes all that it needs"
+            )
 
     def _check_reads_no_text(self) -> None:
         for name in RAW_ONLY:
@@ -1218,9 +1283,9 @@ class Table:
 
     def _check_words(self, grain: list[str] | None) -> None:
         """One model does one step, so what asks for two is two models."""
-        from covenant import asof, buildid, joins, keep, latest  # which read this module
+        from covenant import asof, buildid, joins, keep, latest, pairs  # which read this module
 
-        for one in (latest, buildid, keep, joins, asof):
+        for one in (latest, buildid, keep, pairs, joins, asof):
             one.check(self)
         rows = [name for name in _ROWS if self.custom(name) is not None]
         if len(rows) > 1:
@@ -1434,6 +1499,9 @@ def load_tables(project: Project) -> Tables:
             faults.append(f"{table.relative_path}, {table.id}: {exc}")
         held[table.id] = table
     faults += _not_copies(copies, found) if not faults else []
+    if not faults:
+        earlier, faults = served.made(found)
+        found |= earlier
     if faults:
         raise ContractError("\n".join(faults))
     _check_models(found.values())

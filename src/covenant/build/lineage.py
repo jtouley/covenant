@@ -116,12 +116,15 @@ def explained(
     models: Collection[str],
     edited: Mapping[str, str],
     *,
+    refilled: Collection[str] = (),
     settings_too: bool = False,
 ) -> dict[str, list[str]]:
     """The contracts that changed how each model is made, between the dbt runs in `old` and `new`.
     `models` are those a contract names, `edited` the model of each contract that is new or was
-    edited, with the contract's name. `settings_too` says that the project's settings changed as
-    well, which the SQL may be filled in with. Without both records nothing is explained."""
+    edited, with the contract's name. `refilled` are those of them that read another file of the
+    project's own (seeds.py), which their SQL only names. `settings_too` says that the project's
+    settings changed as well, which the SQL may be filled in with. Without both records nothing is
+    explained."""
     before, after = _made(old, models), _made(new, models)
     if not before or not after:
         return {}
@@ -129,7 +132,8 @@ def explained(
     otherwise = {
         name
         for name in edited
-        if _otherwise(before.get(name, nothing), after.get(name, nothing), settings_too)
+        if name in refilled
+        or _otherwise(before.get(name, nothing), after.get(name, nothing), settings_too)
     }
     found = {name: otherwise & (after[name][1] | before.get(name, nothing)[1]) for name in after}
     return {name: sorted(edited[one] for one in by) for name, by in found.items() if by}

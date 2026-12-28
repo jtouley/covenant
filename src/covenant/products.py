@@ -57,18 +57,20 @@ def _lineage(output: Table, inputs: set[str], tables: Tables, resolver: Resolver
         if table.id in inputs and table is not output:
             found.reached.add(table.id)
             continue
+        if table.is_seed or table.is_earlier:
+            continue  # the project's own list or release, so nobody else's input
         if table.is_raw:
             found.missing[table.id] = " < ".join(reversed(way))
             continue
         read = [resolver.model(name) for name in reads(table)]
         if table.hand_written:
             found.known = False
-            read += [by_model[name] for name in _refs(table) if name in by_model]
+            read += [by_model[name] for name in refs(table) if name in by_model]
         pending += [(above, (*way, above.id)) for above in read]
     return found
 
 
-def _refs(table: Table) -> list[str]:
+def refs(table: Table) -> list[str]:
     """The models that a hand-written model's file names."""
     files = sorted(table.project.models_dir.rglob(f"{table.model_name}.*"))
     text = "\n".join(uncommented_file(path) for path in files if path.suffix in (".sql", ".py"))

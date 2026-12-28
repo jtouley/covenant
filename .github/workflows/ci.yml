@@ -38,7 +38,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     env:
-      BUILDS: tests/test_build.py
+      BUILDS: tests/test_build.py tests/test_queries.py tests/test_timing.py tests/test_unchanged.py
       KEPT: tests/test_history.py tests/test_row_history.py tests/test_incremental.py
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
