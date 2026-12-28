@@ -3,7 +3,7 @@ on:
   push:
     branches: [main]
   pull_request:
-  # Releases what a run on main left unreleased, as when GitHub had no macOS machine to spare.
+  # Releases what a run on main left unreleased, as when GitHub had an outage.
   schedule:
     - cron: "41 5 * * *"
 
@@ -27,41 +27,40 @@ jobs:
       - uses: ./.github/actions/setup
       - uses: ./.github/actions/lint
 
-  # `kept` and `builds` run dbt again and again, so they have jobs of their own. A new test file runs
-  # in `library` until it is named in one of them.
+  # The tests that run dbt again and again have jobs of their own. A new test file runs in `library`
+  # until it is named in one of them. macOS has a workflow of its own (macos.yml), which holds nothing up.
   test:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
-        part: [library, builds, kept]
-    runs-on: ${{ matrix.os }}
+        part: [library, builds, kept, steps]
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
       BUILDS: tests/test_build.py tests/test_queries.py tests/test_timing.py tests/test_unchanged.py
       KEPT: tests/test_history.py tests/test_row_history.py tests/test_incremental.py
+      STEPS: tests/test_steps.py tests/test_staged.py tests/test_settings.py tests/test_rules.py tests/test_build_id.py
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0 # with the tags: a test compares what ships with the last release
       - uses: ./.github/actions/setup
-      # The floor is judged below, on the parts together, as they ran on Linux.
+      # The floor is judged below, on the parts together.
       - env:
           PART: ${{ matrix.part }}
-          COVER: ${{ runner.os == 'Linux' && '--cov --cov-report= --cov-fail-under=0' || '' }}
         run: |
           # shellcheck disable=SC2086 # names, split on purpose
           case "$PART" in
             builds) tests="$BUILDS" ;;
             kept) tests="$KEPT" ;;
-            library) tests="$(printf -- '--ignore=%s ' $BUILDS $KEPT)" ;;
+            steps) tests="$STEPS" ;;
+            library) tests="$(printf -- '--ignore=%s ' $BUILDS $KEPT $STEPS)" ;;
           esac
           # shellcheck disable=SC2086 # arguments, split on purpose
-          uv run --no-sync pytest -q -n auto --durations=15 $COVER $tests
-          if [ -n "$COVER" ]; then mv .coverage "coverage-$PART.db"; fi
-      - if: runner.os == 'Linux'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+          uv run --no-sync pytest -q -n auto --durations=15 --cov --cov-report= --cov-fail-under=0 $tests
+          mv .coverage "coverage-$PART.db"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coverage-${{ matrix.part }}
           path: coverage-${{ matrix.part }}.db
@@ -69,39 +68,18 @@ jobs:
           overwrite: true
           retention-days: 7
       # It collects every test, so it is no commit hook.
-      - if: runner.os == 'Linux' && matrix.part == 'library'
+      - if: matrix.part == 'library'
         run: uv run --no-sync covenant lint dead-fixtures
 
-  # The package as a new project meets it: installed from the wheel, not the checkout.
   quick-start:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup
-      - run: uv build --wheel -o "$RUNNER_TEMP/dist"
-      - run: |
-          mkdir "$RUNNER_TEMP/shop" && cd "$RUNNER_TEMP/shop"
-          git init -q -b main
-          wheel="$(echo "$RUNNER_TEMP"/dist/*.whl)"
-          uvx --from "$wheel" covenant init shop
-          # This commit's wheel in place of the one on main.
-          sed -i.bak "s|^odcs-covenant = .*|odcs-covenant = { path = \"$wheel\" }|" pyproject.toml && rm pyproject.toml.bak
-          # A wheel does not know its commit, which the workflows pin the actions to.
-          sed -i.bak "s|covenant/.github/actions/\(.*\)@main|covenant/.github/actions/\1@$GITHUB_SHA|" .github/workflows/covenant.yml && rm .github/workflows/covenant.yml.bak
-          uv sync
-          uv run covenant ingest shop-orders 2026-01 --file sample/2026-01.csv
-          uv run covenant build
-          # A new project passes its own hooks as written.
-          git add -A
-          # The base of this pull request is no branch of that project.
-          env -u GITHUB_BASE_REF uv run pre-commit run --all-files --show-diff-on-failure
+      - uses: ./.github/actions/quick-start
 
   # The one check to require. always(): GitHub counts a skipped required check as passed.
   result:

@@ -539,8 +539,11 @@ def elements(table: Table, source: Table) -> tuple[list[str], dict[str, str]]:
         made[position.name] = f"item.{PLACE}"
     if said := [name for name in made if table.column(name).says]:
         raise ContractError(f"elements fills {said[0]}, so no other property says what it holds")
-    listed = f"unnest({src(of.name)}) with ordinality AS item ({ELEMENT}, {PLACE})"
-    return [f"cross join {listed}"], made
+    # No WITH ORDINALITY: dbt takes that WITH for the model's own, and puts what a unit test or an
+    # ephemeral model brings behind it. This is also the faster of the two.
+    one = f"select unnest({src(of.name)}) AS {ELEMENT}, "
+    place = f"generate_subscripts({src(of.name)}, 1) AS {PLACE}"
+    return [f"cross join ({one}{place}) AS item"], made
 
 
 def _check_element(of: Column, element: Column, source: Table) -> None:
