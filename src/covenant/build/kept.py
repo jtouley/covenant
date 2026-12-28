@@ -339,6 +339,17 @@ def _write(directory: Path, tables: Mapping[str, Any], memory_limit: str) -> Non
         made.replace(directory / TABLES)
 
 
+def _refuse_no_database(file: Path) -> None:
+    """Of a DuckDB file that is none, DuckDB says the same as of a disk that is full."""
+    import duckdb
+
+    file.open("rb").close()  # which tells what this machine may not read
+    try:
+        held(file)
+    except duckdb.IOException:
+        raise build_manifest.BuildManifestError(f"{file} is no DuckDB file") from None
+
+
 def take(directory: Path, memory_limit: str) -> None:
     """Make the file that later builds are compared with from what a pull brought, and refuse it
     where a table is not the one that the build's manifest digested. What covenant 0.4.0 kept is
@@ -353,6 +364,8 @@ def take(directory: Path, memory_limit: str) -> None:
     try:
         json.loads((directory / "dbt/manifest.json").read_text(encoding="utf-8"))["nodes"]
         recorded = served(directory)
+        if older:
+            _refuse_no_database(older)
         put_together(directory, recorded, made, memory_limit, older)
         # Read under the name that it keeps, so that nothing beside it helps.
         made = made.replace(directory / SERVED)
