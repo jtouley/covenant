@@ -163,7 +163,10 @@ the dataset was last asked, and why nothing newer was taken. For a server in ano
   fetched. So is one whose contract has another major version. More columns do no harm.
 - Newer is what the publisher's serving log says, not a date. So a rollback there is followed, and an older copy of the dataset
   is not. A lake that served a build of its own is left alone: go back where the builds are made, and push.
-- Several servers may share a lake. One brings the build, and the others find it.
-- The builds that following brought are taken away again, but for the one in use and the one before. `builds/followed.jsonl` lists
-  them. Builds made here, or pulled with `--build`, stay.
+- Several servers of one machine may share a lake on its own disk. One brings the build, and the others find it. Give each machine a
+  lake of its own: on a network disk nobody has shown that the locks hold.
+- The builds that following brought are taken away again, but for the one in use and the one before. Each goes a day after it was
+  either, so a slow query ends well, and none while a running `Following` still answers from it. So the disk holds what the
+  publisher pushes in a day, and two more. `builds/followed.jsonl` lists them. Builds made here, or pulled with `--build`, stay.
+- A look that was killed is finished by the next, which also takes away what it left.
 - It sends nothing, and never changes what the publisher serves.

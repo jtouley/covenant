@@ -6,9 +6,12 @@ import os
 import resource
 import shutil
 import signal
+import subprocess
+import sys
 import threading
 import time
 from contextlib import contextmanager
+from datetime import UTC, datetime, timedelta
 
 import duckdb
 import httpx2
@@ -30,8 +33,8 @@ COUNT = "select count(*) from marts.fct_daily_sales"
 
 @pytest.fixture(scope="module")
 def published(built_once, tmp_path_factory):
-    """What a publisher's dataset held after each of three pushes: a build, a newer one, and the
-    first again once the second was rolled back."""
+    """What a publisher's dataset held after each of four pushes: a build, a newer one, the first
+    again once the second was rolled back, and a third."""
     root = tmp_path_factory.mktemp("published") / "shop"
     shutil.copytree(built_once, root)
     shop, first = Shop(root), served(Shop(root))
@@ -42,7 +45,10 @@ def published(built_once, tmp_path_factory):
     held.append(dict(pushed(shop, there).api.repos[KEPT]))
     run.rollback(shop.project.lake(), first, "the new file was wrong", shop.tables)
     held.append(dict(pushed(shop, there).api.repos[KEPT]))
-    return (first, second), held
+    land(shop, shop.sample + MORE + MORE.replace(b"9001,2026-03-01", b"9002,2026-03-02"))
+    third = run.build(shop.project).build_id
+    held.append(dict(pushed(shop, there).api.repos[KEPT]))
+    return (first, second, third), held
 
 
 class Publisher:
@@ -70,7 +76,7 @@ def publisher(published, monkeypatch) -> Publisher:
 
 
 @pytest.fixture
-def ids(published) -> tuple[str, str]:
+def ids(published) -> tuple[str, str, str]:
     return published[0]
 
 
@@ -93,6 +99,16 @@ def following(server) -> Following:
 def count(following: Following) -> int:
     with duckdb.connect(str(following.build()[1]), read_only=True) as con:
         return con.execute(COUNT).fetchone()[0]
+
+
+def here(lake) -> set[str]:
+    return {path.name for path in (lake / "builds").iterdir() if path.is_dir()}
+
+
+@pytest.fixture
+def days_pass(monkeypatch):
+    """What nobody needs any more has been so for a day."""
+    return lambda: monkeypatch.setattr(remote, "LEFT_FOR_S", -1)
 
 
 def until(done) -> None:
@@ -300,16 +316,55 @@ def test_a_build_that_lacks_what_the_code_needs_is_refused_before_its_tables_com
 
 
 def test_a_server_stays_on_its_build_when_another_ones_code_goes_on(
-    server, publisher, following, ids, monkeypatch
+    server, publisher, following, ids, monkeypatch, days_pass
 ) -> None:
     """Two in one lake, of which one has the newer code."""
-    publisher.pushes(1)
-    other = Following(server.project)
+    other, tables = Following(server.project), following._tables
     monkeypatch.setattr(following, "_tables", server.edit(MART, with_a_note).tables)
-    assert other.look().build_id == ids[1]
-    state = following.state()
-    assert state.build_id == ids[0] and "has no note" in state.problem
-    assert following.build()[1].is_file()
+    days_pass()
+    for n, build_id in ((1, ids[1]), (3, ids[2])):
+        publisher.pushes(n)
+        assert other.look().build_id == build_id
+        other.look()  # which clears up
+        state = following.state()
+        assert state.build_id == ids[0] and "has no note" in state.problem
+        assert count(following) == 18
+    monkeypatch.setattr(following, "_tables", tables)
+    assert following.build()[0].build_id == ids[2]
+    other.look()
+    assert here(following._lake) == {ids[1], ids[2]}
+
+
+def test_a_file_that_a_server_gave_out_stays_for_a_day(
+    publisher, following, ids, days_pass
+) -> None:
+    """A query may open it late, or put what does not fit into memory beside it."""
+    file = following.build()[1]
+    for n in (1, 3, 3):
+        publisher.pushes(n)
+        following.look()
+    with duckdb.connect(str(file), read_only=True) as late:
+        assert late.execute(COUNT).fetchone() == (18,)
+    days_pass()
+    following.look()
+    assert here(following._lake) == {ids[1], ids[2]}
+
+
+@pytest.mark.parametrize("cleared", [False, True])
+def test_a_build_that_a_person_pulls_stays(
+    server, publisher, following, ids, days_pass, monkeypatch, cleared
+) -> None:
+    monkeypatch.setattr(remote, "open_store", lambda config: HuggingFace(publisher.api))
+    if cleared:
+        days_pass()
+    for n in (1, 3, 3):
+        publisher.pushes(n)
+        following.look()
+    assert (ids[0] in here(following._lake)) is not cleared
+    assert main(["--root", str(server.root), "pull", "--build", ids[0]]) == 0
+    days_pass()
+    following.look()
+    assert here(following._lake) == {*ids}
 
 
 def test_two_servers_in_one_lake_bring_a_build_once(server, publisher, following, ids) -> None:
@@ -350,19 +405,120 @@ def test_a_look_that_was_stopped_halfway_is_finished_by_the_next(
     assert publisher.tables_fetched() == fetched
 
 
+# A look in a process of its own, which is killed as it is about to call something, or once it did.
+KILLED = """
+import os, signal, sys
+from pathlib import Path
+from covenant.build import kept
+from covenant.lake import follow, remote
+from covenant.lake.folder import Folder
+from covenant.project import Project
+
+root, there, module, name, when, arg = sys.argv[1:]
+class There(Folder):
+    def home(self, dataset): return Path(there)
+follow.open_store = lambda config: There()
+remote.LEFT_FOR_S = -1
+module = {"kept": kept, "remote": remote, "os": os}[module]
+called = getattr(module, name)
+def killed(*args, **more):
+    meant = arg in str(args)
+    if meant and when == "before": os.kill(os.getpid(), signal.SIGKILL)
+    made = called(*args, **more)
+    if meant: os.kill(os.getpid(), signal.SIGKILL)
+    return made
+setattr(module, name, killed)
+follow.Following(Project.load(root)).look()
+"""
+
+
+def look_killed(server, publisher, tmp_path, *where) -> None:
+    there = tmp_path / "there"
+    shutil.rmtree(there, ignore_errors=True)
+    for name, content in publisher.api.repos[KEPT].items():
+        (there / name).parent.mkdir(parents=True, exist_ok=True)
+        (there / name).write_bytes(content)
+    done = subprocess.run(
+        [sys.executable, "-c", KILLED, server.root, there, *where], capture_output=True, text=True
+    )
+    assert done.returncode == -signal.SIGKILL, done.stderr
+
+
+@pytest.mark.parametrize(
+    ("where", "then"),
+    [
+        (("kept", "take", "after", ""), 0),  # nothing is in its place yet
+        (("remote", "_grow", "before", ""), 0),  # the build is, and nothing names it
+        (("os", "replace", "after", "builds/LATEST"), 1),
+    ],
+)
+def test_a_look_that_is_killed_is_finished_by_the_next(
+    server, publisher, following, ids, tmp_path, days_pass, where, then
+) -> None:
+    publisher.pushes(1)
+    look_killed(server, publisher, tmp_path, *where)
+    assert following.build()[0].build_id == ids[then] and count(following) == 18 + then
+    assert following.look().problem is None
+    assert following.build()[0].build_id == ids[1] and count(following) == 19
+    assert not [*following._lake.glob(".follow-*")]
+    publisher.pushes(3)
+    following.look()
+    days_pass()
+    following.look()
+    assert here(following._lake) == {ids[1], ids[2]}
+
+
+def test_a_cleaning_up_that_is_killed_is_finished_by_the_next(
+    server, publisher, following, ids, tmp_path
+) -> None:
+    for n in (1, 3):
+        publisher.pushes(n)
+        following.look()
+    look_killed(server, publisher, tmp_path, "os", "unlink", "after", "served.duckdb")
+    assert here(following._lake) == {ids[1], ids[2]}
+    assert [*following._lake.glob(".follow-*")]
+    following.look()
+    assert not [*following._lake.glob(".follow-*")]
+
+
 def test_only_what_earlier_looks_brought_is_taken_away(tmp_path) -> None:
-    builds = tmp_path / "builds"
-    for name, file in (("a", "served"), ("b", "served"), ("own", "warehouse"), ("asked", "served")):
+    builds, log = tmp_path / "builds", tmp_path / "builds" / remote.FOLLOWED
+
+    def line(day: int, action: str, name: str, before: str | None = None) -> None:
+        at = f"{datetime.now(UTC) - timedelta(days=day, minutes=1):%FT%TZ}"
+        entry = {"at": at, "action": action, "build_id": name}
+        append_record(log, entry | ({"before": before} if action == "use" else {}))
+
+    brought = ("gone", "late", "read", "old", "now", "never", "tried", "own", "asked")
+    for name in (*brought, "pulled"):
         (builds / name).mkdir(parents=True)
-        (builds / name / f"{file}.duckdb").touch()
-    for name in ("a", "b", "c", "own"):
-        append_record(builds / remote.FOLLOWED, {"build_id": name})
-    for name in (".pull-killed", ".pull-now"):
+        (builds / name / "manifest.json").touch()
+        (builds / name / ("warehouse.duckdb" if name == "own" else "served.duckdb")).touch()
+        if name not in ("pulled", "tried"):
+            line(9, "bring", name)
+    line(8, "keep", "asked")
+    with log.open("a") as file:
+        file.write('{"at": "2026-')  # a full disk
+    line(5, "use", "gone")
+    line(4, "use", "read", "gone")
+    line(3, "use", "late", "read")
+    line(2, "use", "old", "late")
+    line(0, "use", "now", "old")
+    line(0, "bring", "tried")
+    (builds / "LATEST").write_text("now")
+    for name in (".pull-killed", ".pull-now", ".follow-killed"):
         (tmp_path / name).mkdir()
     os.utime(tmp_path / ".pull-killed", (0, 0))
-    remote._tidy(tmp_path, {"b", "c"})
-    assert {p.name for p in builds.iterdir() if p.is_dir()} == {"b", "own", "asked"}
-    assert [p.name for p in tmp_path.glob(".pull-*")] == [".pull-now"]
+    whole = here(tmp_path)
+    with run.one_at_a_time(tmp_path):
+        remote.tidy(tmp_path)  # a look is under way
+    assert here(tmp_path) == whole and (tmp_path / ".follow-killed").is_dir()
+    with remote.lease(builds / "read"):
+        remote.tidy(tmp_path)
+    assert here(tmp_path) == whole - {"gone", "never"}
+    assert {p.name for p in tmp_path.iterdir()} == {"builds", ".pull-now"}
+    remote.tidy(tmp_path)
+    assert here(tmp_path) == whole - {"gone", "never", "read"}
 
 
 def test_an_empty_lake_says_why_it_has_no_answer(server, publisher) -> None:

@@ -21,7 +21,8 @@ says which build is in use and why nothing newer was taken.
   which is what a change bears that a reader may have to follow (change_classes.yaml).
 - Each build is a file of its own. A query under way ends on the one that it opened, and two that
   open the same `file` read the same build.
-- Several processes may follow in one lake. One of them brings a build, and the others find it.
+- Several processes of one machine may follow in one lake. One of them brings a build, and the
+  others find it. None takes away the build that another still answers from (remote.tidy).
 - Nothing is ever sent.
 
 The hourly look and the check against the contracts are how health-data-registry and QuantFlux do
@@ -34,7 +35,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import IO, Any
 
 from covenant.build import kept, release
 from covenant.build.run import (
@@ -50,10 +51,12 @@ from covenant.contracts import Table, load_tables
 from covenant.lake.remote import (
     Damaged,
     configured,
+    lease,
     open_store,
     private_state,
     steadily,
     take_newer,
+    tidy,
 )
 from covenant.project import Project
 
@@ -92,7 +95,8 @@ class Following:
         if not kept_in:
             raise ValueError("no dataset under remote: has served: true, so none can be followed")
         self._dataset = kept_in[0]
-        self._held: tuple[BuildManifest, Path] | None = None
+        # The build in use, its file, and what keeps both here while this process has them.
+        self._held: tuple[BuildManifest, Path, IO[bytes]] | None = None
         self._looking = threading.Lock()
         self._due = 0.0
         self._looked_at: datetime | None = None
@@ -143,18 +147,19 @@ class Following:
         held = self._held
         if held and held[0].build_id == release.latest_id(self._lake / "builds"):
             self._unfit = None
-            return held
+            return held[:2]
         try:
             found = latest_build(self._lake)
             if found is None:
                 raise ValueError(self._problem or "no build is in use here yet")
             self._refuse_unfit(found[1].parent)
+            self._held = (*found, lease(found[1].parent))
         except (OSError, ValueError) as exc:
             if held is None or not held[1].is_file():
                 raise
             self._unfit = str(exc)
-            return held
-        self._held, self._unfit = found, None
+            return held[:2]
+        self._unfit = None
         return found
 
     def _refuse_unfit(self, directory: Path) -> None:
@@ -191,8 +196,9 @@ class Following:
         self._due = min(self._due, time.monotonic() + AGAIN_S)
 
     def _take(self) -> str | None:
-        """Take what is newer. Why a copy is not taken that would be fetched whole each time to find
-        it damaged again, until the dataset changes."""
+        """Clear up, and take what is newer. Why a copy is not taken that would be fetched whole
+        each time to find it damaged again, until the dataset changes."""
+        tidy(self._lake)
         store = open_store(self._remote)
         there = f"{self._remote.owner or steadily(store.owner)}/{self._dataset}"
         state = steadily(lambda: private_state(store, there))

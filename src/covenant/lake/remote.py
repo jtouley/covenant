@@ -37,6 +37,7 @@ From QuantFlux's backup.py, ported from health-data-registry; the state of a com
 wine-registry's lake.py.
 """
 
+import fcntl
 import hashlib
 import json
 import os
@@ -44,21 +45,21 @@ import shutil
 import sys
 import time
 from collections import Counter
-from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from datetime import UTC, datetime
 from fnmatch import fnmatch
 from functools import partial
 from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
-from typing import Any, Protocol
+from typing import IO, Any, Protocol
 
 from covenant import broken_rows
 from covenant.build import kept as kept_build
 from covenant.build import release
 from covenant.contracts import Tables, load_tables, named_sources
-from covenant.files import append_record, read_records
+from covenant.files import append_record
 from covenant.lake import exports, secrets
 from covenant.lake.sources import load_catalog, refuse_barred
 from covenant.lake.store import atomic_write, raw_problem
@@ -69,10 +70,15 @@ PER_COMMIT = 500
 OF_SOURCES = ("raw", "landing", "manifests", "rejected")
 # How long a push or a pull waits before each further try, in seconds.
 WAITS_S = (2, 5, 15, 30, 60)
-# In builds/: a line for each build that a lake which follows brought (follow.py).
+# In builds/: what a lake that follows did (follow.py). It `bring`s a build, `use`s one in the place
+# of another, and a person may `keep` one that it brought.
 FOLLOWED = "followed.jsonl"
-# A pull's folder this old is of one that was killed.
+# The folder of a look, which holds the lake's lock: whoever finds one and has the lock may take it
+# away. That of a pull is of one that was killed once it is this old.
+FOLLOWING = ".follow-"
 KILLED_AFTER_S = 24 * 3600
+# How long a build stays once it is neither in use nor the one before, for who still reads it.
+LEFT_FOR_S = 24 * 3600
 STORES = {"huggingface": "covenant.lake.huggingface:HuggingFace"}
 
 
@@ -536,11 +542,13 @@ def pull_build(
     from covenant.build.run import one_at_a_time  # which reads the lake through this package
 
     if kept_build.is_here(lake / "builds" / build_id):
+        _keep(lake, build_id)
         return
     state = private_state(store, name)
     there = kept_build.of_builds(store.files(name, state))
     with one_at_a_time(lake), TemporaryDirectory(dir=lake, prefix=".pull-") as staging:
         fetch = partial(_fetched, store, name, state, Path(staging))
+        _keep(lake, build_id)
         _take_build(lake, there, fetch, Path(staging), build_id, memory_limit, never)
 
 
@@ -563,7 +571,7 @@ def take_newer(
     there, builds = kept_build.of_builds(listed), lake / "builds"
     if kept_build.LATEST not in there:
         raise ValueError(f"{name} names no build in use yet. covenant push sends the one that is")
-    with one_at_a_time(lake), TemporaryDirectory(dir=lake, prefix=".pull-") as staging:
+    with one_at_a_time(lake), TemporaryDirectory(dir=lake, prefix=FOLLOWING) as staging:
         fetch = partial(_fetched, store, name, state, Path(staging))
         latest = fetch(kept_build.LATEST)
         log = fetch(kept_build.LOG).read_bytes() if kept_build.LOG in listed else b""
@@ -575,16 +583,16 @@ def take_newer(
                 if kept_build.only_served(builds / build_id):
                     kept_build.check(builds / build_id, memory_limit)
             else:
+                # Written first: a build that no line names would stay for good.
+                if not _brought(_followed(lake), build_id):
+                    _note(lake, "bring", build_id)
                 _take_build(lake, there, fetch, Path(staging), build_id, memory_limit, never, fits)
-                append_record(
-                    builds / FOLLOWED, {"at": f"{datetime.now(UTC):%FT%TZ}", "build_id": build_id}
-                )
             _still_private(store, name, len(kept_build.names(builds / build_id)), "the pull")
         # Before LATEST, as in every pull. Stopped between the two, the next look goes on from here.
         _grow(lake / kept_build.LOG, log)
         if build_id != before:
+            _note(lake, "use", build_id, before=before)
             os.replace(latest, lake / kept_build.LATEST)
-            _tidy(lake, {build_id, before})
 
 
 def _refuse_own_moves(lake: Path, name: str, log: bytes, build_id: str) -> None:
@@ -606,16 +614,92 @@ def _refuse_own_moves(lake: Path, name: str, log: bytes, build_id: str) -> None:
         )
 
 
-def _tidy(lake: Path, stay: Collection[str | None]) -> None:
-    """Take away what earlier looks brought, but for the builds that `stay`, and what a pull that
-    was killed left behind. A build that was made here, or that a person pulled, is never touched.
-    Who still reads a file that goes reads on to its end."""
-    builds = lake / "builds"
-    brought = {str(entry["build_id"]) for entry in read_records(builds / FOLLOWED)}
-    gone = [builds / name for name in brought - {*stay}]
-    left = [p for p in lake.glob(".pull-*") if p.stat().st_mtime < time.time() - KILLED_AFTER_S]
-    for folder in (*left, *(path for path in gone if kept_build.only_served(path))):
-        shutil.rmtree(folder, ignore_errors=True)
+def _note(lake: Path, action: str, build_id: str, **more: str | None) -> None:
+    entry = {"at": f"{datetime.now(UTC):%FT%TZ}", "action": action, "build_id": build_id}
+    append_record(lake / "builds" / FOLLOWED, entry | more)
+
+
+def _followed(lake: Path) -> list[dict[str, Any]]:
+    """The lines of followed.jsonl. One that was cut short, as a full disk leaves it, is passed
+    over: a build that it named stays, and the others are cleared away all the same."""
+    path, found = lake / "builds" / FOLLOWED, []
+    for line in path.read_bytes().splitlines() if path.is_file() else ():
+        with suppress(ValueError, KeyError, TypeError):
+            entry = json.loads(line)
+            at = datetime.fromisoformat(entry["at"]).timestamp()
+            found.append({"before": None, **entry, "at": at, "action": entry["action"]})
+    return found
+
+
+def _keep(lake: Path, build_id: str) -> None:
+    """A person asked for this build, so following takes it away no more."""
+    if _brought(_followed(lake), build_id):
+        _note(lake, "keep", build_id)
+
+
+def _brought(lines: Iterable[Mapping[str, Any]], build_id: str) -> bool:
+    """Whether a build is one that following brought, and that no person asked for since."""
+    said = [e["action"] for e in lines if e["build_id"] == build_id and e["action"] != "use"]
+    return said[-1:] == ["bring"]
+
+
+def _left_at(lines: Sequence[Mapping[str, Any]], build_id: str) -> float:
+    """When a build stopped being the one in use or the one before it: at the first move after the
+    last that names it. One that never was in use counts from when it was brought."""
+    named = [n for n, e in enumerate(lines) if build_id in (e["build_id"], e["before"])]
+    moved = (e["at"] for e in lines[named[-1] + 1 :] if e["action"] == "use")
+    return float(next(moved, lines[named[-1]]["at"]))
+
+
+def tidy(lake: Path) -> None:
+    """Take away what earlier looks brought and nobody needs, and what was killed halfway. The
+    build in use and the one before stay, and so does each that a server in this lake answers from
+    (lease). Any other stays for a day, since a query may still read it, and DuckDB puts what
+    does not fit into memory beside the file. A build that was made here, or that a person pulled,
+    is never touched. Where another process is at work in the lake, the next look does it."""
+    from covenant.build.run import BuildFailed, one_at_a_time  # which reads the lake through here
+
+    builds, now = lake / "builds", time.time()
+    with suppress(BuildFailed), one_at_a_time(lake):
+        for left in lake.glob(f"{FOLLOWING}*"):
+            shutil.rmtree(left, ignore_errors=True)
+        for left in lake.glob(".pull-*"):
+            if left.stat().st_mtime < now - KILLED_AFTER_S:
+                shutil.rmtree(left, ignore_errors=True)
+        lines = _followed(lake)
+        uses = [e for e in lines if e["action"] == "use"]
+        stay = {
+            release.latest_id(builds),
+            *(e[k] for e in uses[-1:] for k in ("build_id", "before")),
+        }
+        for build_id in {e["build_id"] for e in lines if e["action"] == "bring"} - stay:
+            folder = builds / build_id
+            if (
+                _brought(lines, build_id)
+                and kept_build.only_served(folder)
+                and _left_at(lines, build_id) < now - LEFT_FOR_S
+            ):
+                _clear_away(lake, folder)
+
+
+def _clear_away(lake: Path, folder: Path) -> None:
+    """Out of its place whole, and then away, so that no part of it is taken for a build."""
+    with suppress(OSError), lease(folder, alone=True):
+        away = lake / f"{FOLLOWING}{folder.name}"
+        folder.rename(away)
+        shutil.rmtree(away, ignore_errors=True)
+
+
+def lease(folder: Path, *, alone: bool = False) -> IO[bytes]:
+    """Hold a build for as long as the file that this gives is open: a process that ends lets go of
+    it, however it ends. Who wants it `alone`, to take it away, is refused while anyone holds it."""
+    held = (folder / "manifest.json").open("rb")
+    try:
+        fcntl.flock(held, (fcntl.LOCK_EX if alone else fcntl.LOCK_SH) | fcntl.LOCK_NB)
+    except OSError:
+        held.close()
+        raise
+    return held
 
 
 def _take_served(
