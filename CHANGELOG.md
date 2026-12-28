@@ -120,6 +120,9 @@ What coffee-data-tracker needed to give up its own copies of builds, releases an
   stop the build. Its order may name a joined or worked-out column.
 - **`grain: []`** is one row for the whole table, also when there is nothing in it. A join with `on: {}` reaches it.
 - **`asofJoin` looks back too**, with `before` and `on_or_before`, and `unmatched` says what becomes of a row that finds none.
+- **[`seed`](docs/contracts.md#a-small-list-of-your-own)**: a small list that you keep in Git as a CSV is a table with a contract, typed
+  as a publisher's file is, where dbt's own seeds guess. A mistake in it is refused with its row. To move one of dbt's, take the
+  file out of dbt's folder for them and write its contract.
 - The file of `facts:` has each column's `enum` and `classification`.
 - **[Which rows broke a rule](docs/contracts.md#what-is-checked-without-a-rule-of-yours)**: `broken_rows.json` in a build's folder holds the
   keys of the first 20 rows for each of covenant's own checks, and for an SQL rule with `listsBroken`. It is never logged or

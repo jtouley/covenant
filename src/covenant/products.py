@@ -57,6 +57,8 @@ def _lineage(output: Table, inputs: set[str], tables: Tables, resolver: Resolver
         if table.id in inputs and table is not output:
             found.reached.add(table.id)
             continue
+        if table.is_seed:
+            continue  # the project's own list, so nobody else's input
         if table.is_raw:
             found.missing[table.id] = " < ".join(reversed(way))
             continue

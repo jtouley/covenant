@@ -144,6 +144,9 @@ class Deciding:
         """Whether a file that holds no macros can change how a row of this table is worked out,
         and not only what its input holds."""
         path = Path(file)
+        # A list of the project's own reaches a row through the input that was looked up in it.
+        if path.is_relative_to(self.project.config.seeds.files):
+            return False
         if path.suffix == ".md" or self._holds_macros(file):
             return False
         if not any(self._lies_in(kind, file) for kind in _USUAL if kind != "macro"):

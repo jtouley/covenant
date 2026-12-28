@@ -154,6 +154,7 @@ rules:
       - "kind"
       - "id"
       - "**customProperties[member].**"
+      - "**customProperties[seed].**"
       - "schema[*].properties[*].customProperties[sourceField].**"
       - "schema[*].properties[*].customProperties[dateFormat].**"
       - "schema[*].properties[*].customProperties[booleanValues].**"

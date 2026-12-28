@@ -42,7 +42,7 @@ import duckdb
 import yaml
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError
 
-from covenant import broken_rows, incremental
+from covenant import broken_rows, incremental, seeds
 from covenant.build import carry, kept, lineage, moved, release, rows, steps
 from covenant.build import manifest as build_manifest
 from covenant.build.manifest import BuildManifestError, DbtProject
@@ -93,6 +93,7 @@ REBUILD = ".rebuild"
 
 # How many new files a refusal names; a first build of a long history has hundreds.
 NEW_FILES_SHOWN = 5
+LISTS = "lists"  # the folder of a build that holds the project's own while dbt runs
 
 
 class BuildFailed(RuntimeError):
@@ -252,6 +253,7 @@ def _run_dbt(given: "_Inputs", directory: Path, build_id: str) -> int:
         "COVENANT_WAREHOUSE": str(directory / "warehouse.duckdb"),
         "COVENANT_BUILD_PIN": str(directory / "pin.json"),
         "COVENANT_CARRIED": carry.names(given.carried),
+        "COVENANT_SEEDS": str(directory / LISTS),
         # For a model that writes into its rows which build made them.
         build_manifest.BUILD_ID_ENV: build_id,
         f"DBT_ENV_CUSTOM_ENV_{build_manifest.BUILD_ID_ENV}": build_id,
@@ -259,6 +261,7 @@ def _run_dbt(given: "_Inputs", directory: Path, build_id: str) -> int:
     # Every file is here by now, so nothing that dbt runs needs the key to where they came from.
     for key in STORE_KEYS - set(given.pinned["environment"]):
         env.pop(key, None)
+    seeds.lay_out(given.tables, directory / LISTS, given.pinned["files"])
     if staged is not None:
         staged.lay_out(directory / FOLDER)
         env["COVENANT_STAGED"] = str(directory / FOLDER)
@@ -275,6 +278,7 @@ def _run_dbt(given: "_Inputs", directory: Path, build_id: str) -> int:
     finally:
         # Links into this machine's lake, which say nothing once dbt has read them.
         shutil.rmtree(directory / FOLDER, ignore_errors=True)
+        shutil.rmtree(directory / LISTS, ignore_errors=True)
 
 
 def _write_json(path: Path, document: Any) -> None:
@@ -1352,12 +1356,15 @@ def build_diff(
         project.config.build.memory_limit,
     )
     models = {t.model_name: t for t in built(tables)}
-    edited = changes["contracts"]["added"].keys() | changes["contracts"]["changed"].keys()
+    # Another list in Git is as much the project's own doing as another contract.
+    lists = seeds.edited(tables, *(_files(lake, build_id) for build_id in (old, new)))
+    edited = {*changes["contracts"]["added"], *changes["contracts"]["changed"], *lists}
     by = lineage.explained(
         builds / old / "dbt",
         builds / new / "dbt",
         models,
         {name: t.id for name, t in models.items() if t.id in edited},
+        refilled={t.model_name for t in models.values() if t.id in lists},
         settings_too=_other_settings(lake, old, new),
     )
     for name, contracts in by.items():
@@ -1406,6 +1413,10 @@ def _settings(project: Project) -> str:
     text = (project.dbt_dir / "dbt_project.yml").read_text(encoding="utf-8")
     said = {part: (yaml.safe_load(text) or {}).get(part) for part in ("vars", "models", "seeds")}
     return hashlib.sha256(json.dumps(said, sort_keys=True, default=str).encode()).hexdigest()
+
+
+def _files(lake: Path, build_id: str) -> dict[str, str]:
+    return dict((read_manifest(lake, build_id).pinned or {}).get("files") or {})
 
 
 def _other_settings(lake: Path, old: str, new: str) -> bool:

@@ -40,7 +40,7 @@ def table(shop, name: str, fields: dict[str, str | tuple], **customs) -> None:
         next(c for c in columns if c["name"] == name_).update(
             primaryKey=True, primaryKeyPosition=place
         )
-    listed = {"layer": "intermediate", **customs}
+    listed = {name: v for name, v in ({"layer": "intermediate"} | customs).items() if v is not None}
     document = {
         "apiVersion": "v3.2.0", "kind": "DataContract", "id": name, "version": "1.0.0",
         "status": "active",

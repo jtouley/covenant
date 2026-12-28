@@ -126,6 +126,15 @@ class ModelLayer(Strict):
         return self
 
 
+class Seeds(Strict):
+    """The small lists that a project keeps in Git (seeds.py): the folder of their files, and the
+    folder under models/ and the schema of the tables that covenant makes of them."""
+
+    files: Folder = "seeds"
+    dir: Folder = "seeds"
+    schema_: str = Field(default="seeds", alias="schema", pattern=NAME)
+
+
 def _tables_only(layer: RawLayer | ModelLayer) -> None:
     if layer.constraints and layer.materialized == "view":
         raise ValueError("a view holds no constraints; set materialized: table, or leave them out")
@@ -430,6 +439,7 @@ class Config(Strict):
     # An environment variable of the project's own that names the lake, as COVENANT_LAKE does.
     lake_env: str | None = Field(default=None, pattern=r"^[A-Z][A-Z0-9_]*$")
     raw: RawLayer = RawLayer()
+    seeds: Seeds = Seeds()
     layers: dict[str, ModelLayer] = {
         "intermediate": ModelLayer(dir="intermediate", schema="intermediate"),
         "marts": ModelLayer(dir="marts", schema="marts"),
@@ -492,8 +502,9 @@ class Config(Strict):
 
     @model_validator(mode="after")
     def layers_named(self) -> "Config":
-        if "raw" in self.layers:
-            raise ValueError("the raw layer is configured under raw:, not layers:")
+        for own, word in (("raw", "raw"), ("seed", "seeds")):
+            if own in self.layers:
+                raise ValueError(f"the {own} layer is configured under {word}:, not layers:")
         if "served_layers" not in self.build.model_fields_set:
             last = [name for name, layer in self.layers.items() if layer.dir][-1:]
             object.__setattr__(self, "build", self.build.model_copy(update={"served_layers": last}))
@@ -508,7 +519,7 @@ class Config(Strict):
         if unknown := named - {"raw", *self.layers}:
             raise ValueError(f"no layer is named {', '.join(sorted(unknown))}")
         built: list[RawLayer | ModelLayer] = [self.raw, *self.layers.values()]
-        folders = [layer.dir for layer in built if layer.dir]
+        folders = [self.seeds.dir, *(layer.dir for layer in built if layer.dir)]
         if len(set(folders)) != len(folders):
             raise ValueError("two layers share a folder")
         return self

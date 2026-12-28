@@ -6,8 +6,9 @@ canonical JSON):
     manifest_version  the layout of the pinned part
     inputs            per catalog source, each pinned file with its raw sha256
     contracts         each contract's version and file sha256, by path
-    files             path -> sha256 of covenant.yaml, every file of the dbt
-                      project, its installed packages and the folders outside
+    files             path -> sha256 of covenant.yaml, the catalog, the project's
+                      own lists (seeds.py), every file of the dbt project, its
+                      installed packages and the folders outside
                       it that dbt_project.yml names, and the folders named
                       under build.pinned. Links are followed, as dbt does
     environment       the sha256 of each variable the dbt project asks for with
@@ -63,7 +64,7 @@ OWN_ENV = frozenset(
     f"COVENANT_{name}"
     for name in (
         *("PROJECT", "CONFIG", "LAKE", "MEMORY_LIMIT", "WAREHOUSE", "BUILD_PIN", "BUILD_ID"),
-        *("STAGED", "CARRIED"),
+        *("STAGED", "CARRIED", "SEEDS"),
     )
 )
 # dbt's record of every file a run parsed, packed with msgpack.
@@ -203,12 +204,14 @@ def _folder(project: Project, folder: str) -> dict[str, str]:
 
 
 def _settings(project: Project) -> dict[str, str]:
-    """covenant.yaml, and the catalog: it says how a source's files are read, so another delimiter
-    is another build."""
+    """covenant.yaml, the catalog, which says how a source's files are read, so that another
+    delimiter is another build, and the project's own lists."""
     found = {}
     if project.config_path is not None:
         found[project.config_path.name] = sha256_file(project.config_path)
-    return found | (_folder(project, project.config.catalog) if project.config.catalog else {})
+    found |= _folder(project, project.config.catalog) if project.config.catalog else {}
+    lists = project.config.seeds.files  # the project's own lists (seeds.py)
+    return found | (_folder(project, lists) if (project.root / lists).is_dir() else {})
 
 
 def project_files(project: Project, dbt: DbtProject | None = None) -> dict[str, str]:

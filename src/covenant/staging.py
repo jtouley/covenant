@@ -196,6 +196,11 @@ def _problem(column: Column, expected: bool) -> tuple[str, str] | None:
     return said, f"{sent} AND {empty}"
 
 
+def unreadable(column: Column) -> tuple[str, str] | None:
+    """What a value of the column that can't be read is, and the condition that finds one."""
+    return _problem(column, expected=False)
+
+
 def _expected(column: Column) -> str:
     if column.nested and column.kind != "JSON":
         return f"JSON whose every part fits {column.type}"

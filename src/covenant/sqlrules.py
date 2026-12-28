@@ -333,7 +333,12 @@ class Judge:
         """The models that give what was read its types, where a cast may fail and is counted."""
         config = self.project.config
         medallion = Medallion(self.project, self.tables)
-        first = {"raw", "staging", *(n for n, layer in config.layers.items() if layer.reads_lake)}
+        first = {
+            "raw",
+            "seed",
+            "staging",
+            *(n for n, layer in config.layers.items() if layer.reads_lake),
+        }
         return self._histories | {
             path.stem
             for path in self.project.models_dir.rglob("*.sql")

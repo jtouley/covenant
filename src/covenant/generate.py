@@ -34,6 +34,7 @@ from covenant import (
     readable,
     roads,
     rules,
+    seeds,
     stacked,
     taken,
     words,
@@ -123,6 +124,14 @@ def raw_sql(table: Table) -> str:
         lines += ["select *", "from (", *(f"  {line}" for line in query), ")"]
         lines += [latest_row(map(quote, key), [f"{quote(newest)} desc"], rest)]
     return "\n".join([*lines, ""])
+
+
+def seed_sql(table: Table) -> str:
+    seeds.check(table)
+    file = f"{table.project.config.seeds.files}/{table.custom('seed')}"
+    lines = [HEADER.format(path=table.relative_path)]
+    lines.append(f"-- The rows of {file}, each value read from its text.")
+    return "\n".join([*lines, seeds.select(table, f"{{{{ covenant_seed_file('{file}') }}}}")])
 
 
 def _taken(column: Column, cast: bool) -> str:
@@ -515,6 +524,7 @@ def macro_files(
     steps: bool = False,
     settings: Collection[Setting] = (),
     of_the_build: bool = False,
+    of_seeds: bool = False,
 ) -> dict[str, str]:
     """The macros and generic tests the generated files call, for macros/covenant/."""
     mark = "{# " + MARK + ": copied from the package. Do not edit. #}\n"
@@ -531,6 +541,8 @@ def macro_files(
         del texts["setting_or_null"]
     if not of_the_build:
         del texts["build_id"]
+    if not of_seeds:
+        del texts["seed_file"]
     if empty_parts:  # the test of the same name that takes may_be_empty stands in for this one
         texts["generic_tests"] = _KEY_TEST.sub("", texts["generic_tests"])
     else:
@@ -555,6 +567,8 @@ def _table_files(table: Table, tables: Tables, resolver: Resolver) -> dict[str, 
     files = {f"{base}.yml": schema_yaml(table, resolver)}
     if table.is_raw:
         files[f"{base}.sql"] = raw_sql(table)
+    elif table.is_seed:
+        files[f"{base}.sql"] = seed_sql(table)
     elif not table.hand_written:
         _check_readable(table, resolver)
         settings = table.project.config.settings
@@ -597,7 +611,9 @@ def generate(project: Project, tables: Tables) -> dict[str, str]:
         files |= views.files(project, tables)
     parts, settings = _empty_parts(project, files), project.config.settings.values()
     of_the_build = any(column.is_of_the_build for t in tables.values() for column in t.columns)
-    return macro_files(bool(read), parts, bool(steps), settings, of_the_build) | {
+    if lists := bool(seeds.every(tables)):
+        seeds.check_folder(project)
+    return macro_files(bool(read), parts, bool(steps), settings, of_the_build, lists) | {
         path: laid_out(text) if path.endswith(".sql") else text for path, text in files.items()
     }
 
@@ -661,7 +677,7 @@ def _only_generated(project: Project, path: Path) -> bool:
         return False
     config = project.config
     layers = {layer.dir for layer in config.layers.values()}
-    ours = {config.raw.dir, config.views_dir if config.views else None} - layers
+    ours = {config.raw.dir, config.seeds.dir, config.views_dir if config.views else None} - layers
     folders = path.relative_to(project.dbt_dir).as_posix().split("/")[1:-1]
     above = ["/".join(folders[:depth]) for depth in range(len(folders), 0, -1)]
     deepest = next((name for name in above if name in ours or name in layers), None)

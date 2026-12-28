@@ -64,6 +64,39 @@ A contract for a later table names its `layer` and the `source` it is built from
 holds in the words below. From those covenant writes the dbt model, its enforced types, its tests and its documentation. Leave
 out `source` and you write the SQL yourself, with the contract still enforced on it.
 
+### A small list of your own
+
+A list that you keep in Git, such as the words a flavour goes by, is a table with a contract too (`contracts/models/flavor_lexicon.odcs.yaml`):
+
+```yaml
+apiVersion: v3.2.0
+kind: DataContract
+id: flavor_lexicon
+version: 1.0.0
+status: active
+customProperties:
+- {property: seed, value: flavor_lexicon.csv}   # in the folder seeds/
+schema:
+- name: flavor_lexicon
+  physicalType: table
+  description: One row per word.
+  properties:
+  - {name: word, physicalType: VARCHAR, logicalType: string, required: true, primaryKey: true, primaryKeyPosition: 1,
+     description: A word a roaster writes.}
+  - {name: family, physicalType: VARCHAR, logicalType: string, required: true, description: The flavour it stands for.}
+```
+
+- **Any contract may read it by its name**, whatever its layer. It has no layer, no publisher and nothing that is worked out: do that
+  in a model that has it as its `source`.
+- **It is read as text and typed as a publisher's file is**, so `001` stays `001` in a `VARCHAR`. An empty field holds no value.
+- **A mistake is refused before a build starts**, with its row: a column that is missing, extra, there twice or in another place, a
+  value that is not of its type, and a file that is not UTF-8. It is a CSV with commas and a first line that names the columns.
+- **A build is made from the file as its id names it.** If the file is saved while a build runs, that build is not served.
+- **Editing it explains other values** in the tables that read it, as editing a contract does. Rows that go still hold the build.
+- `covenant.seeds.rows(project, "flavor_lexicon")` gives the same rows, typed the same, to code that runs before a build.
+- `seeds: {files: seeds, dir: seeds, schema: seeds}` in `covenant.yaml` names the folder of the files, and the folder and the schema
+  of the tables. dbt loads what lies in its own seeds folder and guesses the types, so the files can't lie there.
+
 ### The words of a model
 
 A table is config when you can say what it is without saying how to work it out: what one row is, which tables it comes from and
