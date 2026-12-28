@@ -511,11 +511,13 @@ Two kinds of table that covenant writes can have it too:
 
 ### What a contract says with a reason
 
-Four things, each with its reason in writing:
+Five things, each with its reason in writing:
 
 - **A key part that may be empty**: `keyMayBeEmpty: <reason>` on its column. Two rows that agree on the rest and both lack it are
   one key twice, and no other part may be empty. A model without a contract asks for the same in its YAML:
   `unique_key: {arguments: {columns: [a, b], may_be_empty: [b]}}`.
+- **A column that may go empty**: `mayEmpty: <reason>`, on a column of a served table that is neither required nor of the key. Without
+  it, a column that lost all its values [holds the build](builds.md#a-column-that-empties).
 - **A promise that only warns**: `promises: {required: {severity: warning, reason: ...}}` on a column, for `required`, `unique` or
   `relationships`; on a table for `primaryKey`, or `relationships` for the foreign keys declared there. Nothing joins to a key
   that only warns, since a row could come out twice. Softening one of the first three needs the version of a breaking change.
@@ -615,7 +617,29 @@ Each of these holds the build. A value outside a column's `enum` only warns, bec
 makes it hold too. Rules of your own go under `quality:`. Those of type `text` and `custom` are counted by `covenant generate` and
 never run. A rule that measures nothing (no row, NULL or NaN) is an error, never a pass.
 
-**Which rows broke a rule.** The checks above on keys, `required`, allowed values, limits and relationships name the first 20 rows
+### How full a column has to be
+
+A column of the key or with `required` has a value in every row, or the build fails. Where some may be missing, say how many, with
+the standard's own rule on that column:
+
+```yaml
+quality:
+- name: note_is_mostly_there
+  description: Four of five orders come with a note.
+  metric: nullValues
+  unit: percent
+  mustBeLessOrEqualTo: 20
+  dimension: completeness
+  severity: error
+```
+
+More than 20% without a value fails the build. `missingValues` does the same with codes that count as missing beside NULL:
+`arguments: {missingValues: [null, '', n/a]}`. With `unit: rows` the limit is a number of rows. A column whose contract says nothing is
+[compared with the build in use](builds.md#a-column-that-empties): a quarter gone warns, and all of it gone holds the build.
+
+### Which rows broke a rule
+
+The checks above on keys, `required`, missing and allowed values, limits and relationships name the first 20 rows
 that break them, by their keys. A rule of yours does so if its query selects the whole primary key of each such row and says so:
 
 ```yaml

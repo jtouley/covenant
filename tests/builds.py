@@ -60,14 +60,17 @@ def copy_there(there, tmp_path, sql) -> None:
     held[name] = new.read_bytes()
 
 
-def with_a_note(shop: Shop, sql: str) -> None:
-    """Have the shop's mart hold a text that may be missing, worked out by `sql`."""
+def with_a_note(shop: Shop, sql: str, may_empty: str | None = None, **more) -> None:
+    """Have the shop's mart hold a text that may be missing, worked out by `sql`. `more` is what
+    else its contract says of it."""
 
     def change(d) -> None:
         held = [c for c in d["schema"][0]["properties"] if c["name"] != "note"]
         note = {"name": "note", "physicalType": "VARCHAR", "logicalType": "string"}
         note |= {"description": "A text of the day."}
-        note |= {"customProperties": [{"property": "expression", "value": sql}]}
+        note |= {"customProperties": [{"property": "expression", "value": sql}]} | more
+        if may_empty:
+            note["customProperties"].append({"property": "mayEmpty", "value": may_empty})
         d["schema"][0]["properties"] = [*held, note]
 
     shop.edit("contracts/models/fct_daily_sales.odcs.yaml", change).sync()

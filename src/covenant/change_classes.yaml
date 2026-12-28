@@ -106,6 +106,7 @@ rules:
       - "schema[*].properties[*].businessName"
       - "**customProperties[mayLose].**"
       - "**customProperties[mayChange].**"
+      - "schema[*].properties[*].customProperties[mayEmpty].**"
       - "**customProperties[keepNoCopy].**"
       - "**.enum[*].label"
       - "**.enum[*].description"

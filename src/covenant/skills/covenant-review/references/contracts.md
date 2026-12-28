@@ -40,6 +40,7 @@ the need:
 | `mayLose`, `mayChange`, `shrink_limit` | that share of the rows gone or changed |
 | `reportOnly`, `servable_if` | the table's rules decide nothing |
 | `tolerateUnreadable`, `mayBeAbsent`, `missingCodes` | a bad or absent value becomes an empty one |
+| `mayEmpty`, `fill_limit` | a column that loses its values, all of them or that share |
 | `keyMayBeEmpty` | rows without that part are one row, or repeat |
 | `layer_exceptions`, `workarounds`, `sql: exceptions` or `levels` | that rule, for that file |
 

@@ -194,9 +194,17 @@ def _invalid(args: dict[str, Any], col: str, values: tuple[Any, ...]) -> str:
     return f"CASE WHEN count(*) = 0 OR count({col}) > 0 THEN {count} END"
 
 
-def _is_missing(args: dict[str, Any], col: str) -> str:
-    values = [v for v in args.get("missingValues") or () if v is not None]
-    listed = f" OR {col} IN ({', '.join(map(literal, values))})" if values else ""
+def _is_missing(args: dict[str, Any], column: Column | None) -> str:
+    """A code that the column's type can't hold, such as '' for a number, is in no row of it."""
+    col, kind = (quote(column.name), column.kind) if column else ("None", "VARCHAR")
+    values = [
+        literal(v)
+        if kind == "VARCHAR" or not isinstance(v, str)
+        else f"TRY_CAST({literal(v)} AS {kind})"
+        for v in args.get("missingValues") or ()
+        if v is not None
+    ]
+    listed = f" OR {col} IN ({', '.join(values)})" if values else ""
     return f"{col} IS NULL{listed}"
 
 
@@ -213,7 +221,7 @@ def _count(rule: Rule, column: Column | None) -> str:
         distinct = f"select DISTINCT {cols} from {TABLE}"
         return f"count(*) - (select count(*) from ({distinct}))"
     if rule.metric in ("nullValues", "missingValues"):
-        return f"count(*) FILTER (WHERE {_is_missing(args, str(col))})"
+        return f"count(*) FILTER (WHERE {_is_missing(args, column)})"
     return _invalid(args, str(col), tuple(e.value for e in column.enum) if column else ())
 
 
@@ -258,7 +266,7 @@ def _rows_of(rule: Rule, column: Column | None, table: Table) -> str | None:
     if rule.metric == "invalidValues":
         listed = tuple(e.value for e in column.enum)
         return _keys(table, _is_invalid(args, quote(column.name), listed))
-    return _keys(table, _is_missing(args, quote(column.name)))
+    return _keys(table, _is_missing(args, column))
 
 
 def _other_tables(query: str, table: Table, tables: Tables) -> tuple[str, dict[str, str]]:

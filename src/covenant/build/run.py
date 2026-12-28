@@ -13,12 +13,13 @@ and a digest of every table and served view, and a diff against the build LATEST
 (diff.json). A build that fails writes builds/<id>/failure.json with what was pinned and what
 failed, and LATEST stays where it was, so a reader never sees a warehouse whose tests did not pass.
 
-LATEST moves only through release.serve, which logs every move in builds/serving_log.jsonl. A
-build is held until the owner serves it by its id, with --accept-shrink ID --reason WHY, when more
-than build.shrink_limit of the rows a served table already had are gone, or changed (rows.py) with
-no contract that explains it (lineage.py). Two more wait for `covenant rollback ID`: one that was
-rolled back, or that holds a table again as a rollback took it back, and one that --rebuild gave
-another result for, until it gives the same. One build runs at a time.
+LATEST moves only through release.serve, which logs every move in builds/serving_log.jsonl. A build
+is held until the owner serves it by its id, with --accept-shrink ID --reason WHY, when more than
+build.shrink_limit of the rows a served table already had are gone, or changed (rows.py) with no
+contract that explains it (lineage.py), or when a column lost every value it had. Two more wait for
+`covenant rollback ID`: one that was rolled back, or that holds a table again as a rollback took it
+back, and one that --rebuild gave another result for, until it gives the same. One build runs at a
+time.
 
 From QuantFlux's build.py; its parts name the repositories they came from.
 """
@@ -214,22 +215,19 @@ def _allowed(tables: Tables) -> release.Allowed:
     return {name: table.moves for name, table in served_tables(tables).items()}
 
 
-def _optional(tables: Tables) -> dict[str, list[str]]:
-    """The columns of each served table that may be empty in a row."""
-    return {
-        name: [c.name for c in table.columns if not c.never_empty]
-        for name, table in served_tables(tables).items()
-    }
-
-
-def idle_may_empty(tables: Tables) -> list[str]:
-    """What is wrong with `build.may_empty`: each entry names such a column."""
-    known = {f"{name}.{column}" for name, held in _optional(tables).items() for column in held}
-    given = next(iter(tables.values())).project.config.build.may_empty
-    return [
-        f"build.may_empty names {name}, which is no optional column of a served table; take it out"
-        for name in sorted(given.keys() - known)
-    ]
+def _emptied(changes: Mapping[str, Any], tables: Tables, limit: float) -> None:
+    """Judge each column that may be empty in a row by what it held before. Where a rule of the
+    contract says how full it has to be, a fall within that is none to warn of."""
+    for name, table in served_tables(tables).items():
+        optional = {c.name: c.custom("mayEmpty") for c in table.columns if not c.never_empty}
+        ruled = {
+            column.name
+            for column, rule in table.rules()
+            if column and rule.says_how_full and rule.severity == "error"
+        }
+        warns = {column for column, why in optional.items() if not why} - ruled
+        if name in changes["tables"]:
+            release.judge_emptied(changes["tables"][name], limit, warns, optional)
 
 
 def _expected(tables: Tables) -> dict[str, tuple[str, ...]]:
@@ -251,8 +249,6 @@ def _checked(project: Project, staged: Staged | None) -> Tables:
             "staged files are for raw.read: typed; covenant ingest brings in the rest"
         )
     tables = load_tables(project)
-    if idle := idle_may_empty(tables):
-        raise BuildFailed("; ".join(idle))
     if staged is not None:
         _check_staged(tables, staged)
     load_products(project, tables)
@@ -970,6 +966,7 @@ def _promote(
             lost,
             f"{build_id} passed its tests, but LATEST stays on {current}: "
             f"{lost}. The limit is {limit:.0%} of a table's rows, or what its contract allows. "
+            f"{_leave(changes)}"
             f"To see the rows: covenant diff {current} {build_id} --rows TABLE. "
             f"If that is right: {command} --reason WHY",
         )
@@ -979,6 +976,14 @@ def _promote(
         raise BuildHeld(build_id, held[1])
     action, reason = _how_served(changes, limit, served, (lost, accept_shrink, draft))
     release.serve(builds, build_id, action=action, reason=reason)
+
+
+def _leave(changes: Mapping[str, Any] | None) -> str:
+    """How a column that lost all it had is let through, now and later."""
+    empty = (change.get("empty", {}) for change in (changes or {"tables": {}})["tables"].values())
+    if not any(None in found.values() for found in empty):
+        return ""
+    return "A column that is to stay empty says why in its contract, under mayEmpty. "
 
 
 # Why a build is not served: for the log, and as the owner is told, with what to do.
@@ -1452,12 +1457,7 @@ def build_diff(
         {name: table for name, table in served_tables(tables).items() if name in there},
         project.config.build.memory_limit,
     )
-    may, limit = project.config.build.may_empty, project.config.build.fill_limit
-    for name, columns in _optional(tables).items():
-        judged = [column for column in columns if f"{name}.{column}" not in may]
-        change = changes["tables"].get(name, {})
-        if "fell" in change and (found := release.emptied(change, limit, judged)):
-            change["emptied"] = found
+    _emptied(changes, tables, project.config.build.fill_limit)
     models = {t.model_name: t for t in built(tables)}
     # Another list in Git is as much the project's own doing as another contract.
     lists = seeds.edited(tables, *(_files(lake, build_id) for build_id in (old, new)))

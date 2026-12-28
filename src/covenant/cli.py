@@ -87,7 +87,6 @@ def _generate(args: argparse.Namespace) -> int:
 
 def _check(args: argparse.Namespace) -> int:
     from covenant import arrow, enforcers, environment, roads, rounding, skills_sync
-    from covenant.build.run import idle_may_empty
     from covenant.contracts import left_out, load_tables
     from covenant.generate import generate, sync
     from covenant.lake.reading import never_read
@@ -100,9 +99,7 @@ def _check(args: argparse.Namespace) -> int:
     tables = load_tables(project)
     drift = sync(project, tables, generate(project, tables), write=False)
     products = load_products(project, tables)
-    problems = idle_may_empty(tables) + [
-        f"{name} is out of date; run covenant generate" for name in drift
-    ]
+    problems = [f"{name} is out of date; run covenant generate" for name in drift]
     problems += environment.problems(project.root) + enforcers.problems(project)
     refused, warned = roads.told(project, tables)
     problems += refused
@@ -496,14 +493,16 @@ def parser() -> argparse.ArgumentParser:
         "--rebuild", action="store_true", help="build twice, and check that every table repeats"
     )
     c.add_argument(
-        "--accept-shrink", metavar="BUILD", help="serve this held build although rows went"
+        "--accept-shrink",
+        metavar="BUILD",
+        help="serve this held build although rows or values went",
     )
     c.add_argument("--reason", help="why, for the serving log")
     c.add_argument("--draft", metavar="WHY", help="build and log it, and don't serve it yet")
     c = add("serve", _serve, "Serve a draft, unless LATEST moved since it was built")
     c.add_argument("build_id", help="a draft, or LATEST to write what is served out once more")
     c.add_argument("--reason", required=True, help="why, for the serving log")
-    c.add_argument("--accept-shrink", action="store_true", help="although served tables lost rows")
+    c.add_argument("--accept-shrink", action="store_true", help="although rows or values went")
     c = add("diff", _diff, "Compare two builds (default: the served one and the one before)")
     c.add_argument("old", nargs="?")
     c.add_argument("new", nargs="?")

@@ -871,22 +871,31 @@ def diff(old: Mapping[str, Any], new: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
-def emptied(change: Mapping[str, Any], limit: float, judged: Collection[str]) -> list[str]:
-    """The `judged` columns of a table that lost `limit` or more of the share of its rows that they
-    were filled in. A column has to lack FEWEST values that were to be expected, so a tiny table
-    says nothing, nor does a column that was always nearly empty."""
+def judge_emptied(
+    change: dict[str, Any],
+    limit: float,
+    warns: Collection[str],
+    optional: Mapping[str, str | None],
+) -> None:
+    """Name in the change of a table which `optional` columns are `empty` now, each with the reason
+    that its contract gives for that, and which of those in `warns` are `emptied`: they lost `limit`
+    or more of the share of rows that they were filled in. A few values that are missing tell
+    nothing of a share, so FEWEST have to lack; but a column that at least half of the rows had, and
+    now none has, tells in a table of any size."""
     before, now = change["rows"]["old"], change["rows"]["new"]
-    found = []
     for column, filled in change.get("fell", {}).items():
+        if column not in optional:
+            continue
         expected = filled["old"] * now / before
-        lacking = expected - filled["new"]
-        if column in judged and lacking >= max(FEWEST, limit * expected):
-            found.append(column)
-    return found
+        lacking, half = expected - filled["new"], 2 * filled["old"] >= before and filled["old"] > 1
+        if not filled["new"] and (half or lacking >= FEWEST):
+            change.setdefault("empty", {})[column] = optional[column]
+        elif column in warns and lacking >= max(FEWEST, limit * expected):
+            change.setdefault("emptied", []).append(column)
 
 
 def told_empty(changes: Mapping[str, Any]) -> list[str]:
-    """A line for each column that emptied between two builds."""
+    """A line for each column that lost much of what it held between two builds."""
     return [
         f"{table}.{column} was filled in {_share(change, column, 'old')} of "
         f"{change['rows']['old']:,} rows, and is in {_share(change, column, 'new')} of "
@@ -908,8 +917,8 @@ def _lost(change: Mapping[str, Any]) -> int:
     return int(change["rows"]["old"] - (change["rows"]["new"] or 0))
 
 
-# How many values that were to be expected a column lacks before it counts as emptied, as for the
-# check columns_have_values.
+# How many values that were to be expected a column lacks before a share of them tells anything, as
+# for the check columns_have_values.
 FEWEST = 10
 
 # What each served table's contract allows it to lose and to change (contracts.Allowance).
@@ -920,9 +929,10 @@ def _moved(
     changes: Mapping[str, Any], limit: float, served: Allowed
 ) -> Iterator[tuple[str, str | None]]:
     """Each served table where more than `limit` of the rows it had are gone, or hold other values,
-    in plain words, with what explains it. Only its contract excuses a row that is gone, and
-    nothing a table that lost all of them. `served` names the tables served now: one whose contract
-    was removed is not a shrink, since the contract-version check judges that."""
+    and each column that is empty now, in plain words, with what explains it. Only its contract
+    excuses a row that is gone or an empty column, and nothing a table that lost all its rows.
+    `served` names the tables served now: one whose contract was removed is not a shrink, since the
+    contract-version check judges that."""
     for table, change in changes["tables"].items():
         before, past = change["rows"]["old"], change.get("past") or {}
         if table not in served or not before:
@@ -937,6 +947,17 @@ def _moved(
                 continue
             said = f"{table} {what} {n:,} of {before:,} rows ({n / before:.1%})"
             yield from _judged(said, n, before, limit, explained, own)
+        yield from _empty(table, change)
+
+
+def _empty(table: str, change: Mapping[str, Any]) -> Iterator[tuple[str, str | None]]:
+    """Each column that lost every value it had, in plain words, with its contract's leave."""
+    for column, reason in change.get("empty", {}).items():
+        yield (
+            f"{table}.{column} holds nothing in {change['rows']['new']:,} rows, and was filled "
+            f"in {_share(change, column, 'old')} of {change['rows']['old']:,}",
+            f"its contract lets it be empty: {reason}" if reason else None,
+        )
 
 
 def _why(change: Mapping[str, Any]) -> str | None:
@@ -959,7 +980,8 @@ def _judged(
 
 
 def shrunk(changes: Mapping[str, Any], limit: float, served: Allowed) -> list[str]:
-    """What holds a build: too many earlier rows gone, or changed and nothing explains it."""
+    """What holds a build: too many earlier rows gone, or changed and nothing explains it, or a
+    column without any value."""
     return [said for said, why in _moved(changes, limit, served) if why is None]
 
 
@@ -1010,6 +1032,6 @@ def _beneath(change: Mapping[str, Any]) -> Iterator[str]:
         yield f"  not counted, as its contract expects it: {', '.join(apart)}"
     if by := change.get("by"):
         yield f"  made otherwise than before: {', '.join(by)} changed"
-    for column in change.get("emptied", ()):
+    for column in (*change.get("empty", ()), *change.get("emptied", ())):
         shares = " -> ".join(_share(change, column, side) for side in ("old", "new"))
         yield f"  emptied: {column}, filled in {shares} of the rows"

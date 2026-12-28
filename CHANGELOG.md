@@ -102,9 +102,11 @@ What coffee-data-tracker needed to give up its own copies of builds, releases an
 - **A server follows the newest served build** ([docs](docs/builds.md#a-server-that-follows)): `covenant.lake.follow.Following` takes
   it up in the background while the server runs, once it is the one its manifest describes and holds what the server's contracts ask.
   `covenant pull --newer` looks once.
-- **A warning when an optional column empties** ([docs](docs/builds.md#a-column-that-empties)): one that lost a quarter of its filled
-  share since the build in use is named with both shares, and the build is served. `fill_limit` and `may_empty` under `build:` say
-  otherwise. The counts come from the pass that hashes the rows, so no table is read again.
+- **A column that empties** ([docs](docs/builds.md#a-column-that-empties)). One that isn't required is compared with the build in use: a
+  quarter of its filled share gone warns, and all of it gone holds the build, as lost rows do. **`mayEmpty`** on the column gives it
+  leave, with the reason, and `fill_limit` under `build:` sets another share for the warning. The counts come from the pass that hashes
+  the rows, so no table is read again.
+- A rule on `missingValues` takes codes that the column's type can't hold, such as `''` for a number. It could not run before.
 - `latest_build` gives the file that the tables are read from. For a build that a pull brought, it named a warehouse that is not there.
 - A layer with `schema: null` builds into dbt's own target schema. Where a project kept dbt's `generate_schema_name`, it was `main_main`.
 

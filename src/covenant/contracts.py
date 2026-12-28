@@ -82,6 +82,8 @@ Columns:
                             release gate leaves it out when it counts the rows that changed
     keyMayBeEmpty           why this part of the primary key may be empty. Empty then counts as a
                             value like any other, and no other part may be empty
+    mayEmpty                why this column of a served table may come to hold nothing, or much less
+                            than in the build before. The release gate holds or warns otherwise
     promises                as on a table, for required, unique and relationships
     notInModel              of an export: why it holds this column and its model does not
 
@@ -175,7 +177,7 @@ TABLE_PROPERTIES = frozenset(
 )
 READING = ("dateFormat", "booleanValues", "missingCodes", "mayBeAbsent", "tolerateUnreadable")
 COLUMN_PROPERTIES = frozenset(
-    ("sourceField", "via", "default", *WAYS, "expectedToChange", "keyMayBeEmpty")
+    ("sourceField", "via", "default", *WAYS, "expectedToChange", "keyMayBeEmpty", "mayEmpty")
     + ("promises", "notInModel", *READING)
 )
 # What a column of a seed can't say: how it is worked out, or how its publisher's file differs.
@@ -354,6 +356,11 @@ class Rule:
     @property
     def metric(self) -> str | None:
         return self.doc.get("metric")
+
+    @property
+    def says_how_full(self) -> bool:
+        """Whether it counts the rows without a value."""
+        return self.kind == "library" and self.metric in ("nullValues", "missingValues")
 
     @property
     def arguments(self) -> dict[str, Any]:
@@ -596,6 +603,7 @@ class Column:
             raise ContractError(f"{self.name}: via goes with from")
         self._check_expected()
         self._check_empty_part()
+        self._check_may_empty()
         made = {"required": self.required, "unique": self.unique, "relationships": self.parents}
         _check_promises(f"{self.name}: ", self.customs, made)
 
@@ -631,6 +639,15 @@ class Column:
             raise ContractError(
                 f"{self.name}: keyMayBeEmpty gives a written reason, on a column of the "
                 "primary key that is not required"
+            )
+
+    def _check_may_empty(self) -> None:
+        why = self.custom("mayEmpty")
+        filled = self.never_empty or (self.is_key and not self.may_be_empty)
+        if why is not None and (not _reason(why) or filled):
+            raise ContractError(
+                f"{self.name}: mayEmpty gives a written reason, on a column that is neither "
+                "required nor a part of the primary key"
             )
 
     def _check_expected(self) -> None:
@@ -1095,9 +1112,10 @@ class Table:
             )
 
     def _check_moves(self) -> None:
-        if self.moves and not self.is_served:
+        emptied = [f"mayEmpty on {c.name}" for c in self.columns if c.custom("mayEmpty")]
+        if (given := [*self.moves, *emptied]) and not self.is_served:
             raise ContractError(
-                f"{', '.join(self.moves)} is for a served table, since only those are compared "
+                f"{', '.join(given)} is for a served table, since only those are compared "
                 "with the build before (build.served_layers)"
             )
 
