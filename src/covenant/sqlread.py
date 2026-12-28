@@ -17,7 +17,7 @@ import json
 import re
 from collections import defaultdict
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import cache
 from pathlib import Path
 from types import SimpleNamespace
@@ -575,9 +575,16 @@ class Reader:
         finally:
             self.state.on = True
         if isinstance(got, Rendered):
-            return got
+            return got if got.marks else replace(got, marks=(self._begins(name),))
         self.failed[name] = got
         return None
+
+    def _begins(self, name: str) -> tuple[int, int, int]:
+        """Where a macro begins, for one whose `return` puts its text together from pieces."""
+        path = self.written_in[name]
+        head = re.compile(rf"{{%-?\s*macro\s+{re.escape(name)}\b")
+        before = head.split(path.read_text(encoding="utf-8"), maxsplit=1)[0]
+        return 0, self.files.index(self.name(path)), before.count("\n") + 1
 
     def unseen(self) -> dict[str, list[int]]:
         """The lines of each file read whose SQL stands in no reading of a model or a macro."""

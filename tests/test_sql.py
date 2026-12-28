@@ -1031,6 +1031,16 @@ def test_a_model_that_is_one_call_of_a_macro_is_judged_and_laid_out(shop, capsys
     assert "sqlfluff cannot read" not in shown(shop, capsys)[1]
 
 
+def test_a_macro_that_returns_a_text_it_puts_together_is_read(shop, capsys) -> None:
+    path = """{{ return("'" ~ var(dir) ~ '/' ~ file ~ "'") }}"""
+    write(shop, macro_path=f"{{% macro lake_path(file, dir='data_dir') %}}{path}{{% endmacro %}}")
+    write(shop, int_a="select a from read_json({{ lake_path('x.json') }})\n")
+    assert "macro lake_path" not in shown(shop, capsys)[1]
+    reader = Reader(shop.project.dbt_dir, shop.project.relative)
+    (read,) = reader.macro("lake_path")
+    assert str(read.place(0)).endswith("macro_path.sql:1")
+
+
 def test_a_call_in_each_branch_is_judged_too(shop) -> None:
     write(shop, macro_big=IS_BIG)
     write(shop, int_a="{% if var('all') %}{{ is_big(2) }}{% else %}{{is_big(3)}}{% endif %}\n")
