@@ -43,7 +43,18 @@ import yaml
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError
 
 from covenant import broken_rows, incremental, pairs, seeds
-from covenant.build import carry, earlier, kept, lineage, moved, release, rows, steps
+from covenant.build import (
+    carry,
+    earlier,
+    kept,
+    lineage,
+    moved,
+    questions,
+    release,
+    rows,
+    steps,
+    timing,
+)
 from covenant.build import manifest as build_manifest
 from covenant.build.manifest import BuildManifestError, DbtProject
 from covenant.build.manifest import sha256_file as file_sha256
@@ -56,7 +67,7 @@ from covenant.build.staged import (
     prepare,
 )
 from covenant.contracts import Table, Tables, load_tables, named_sources
-from covenant.files import append_record, run_url, who
+from covenant.files import append_record, read_records, run_url, who
 from covenant.generate import generate, sync
 from covenant.history import loads_read
 from covenant.lake import store
@@ -306,6 +317,7 @@ class _Inputs:
     in_full: bool = False  # nothing is carried from the build in use
     # What each incremental table holds of the build in use before dbt starts (carry.py).
     carried: carry.Found = field(default_factory=dict)
+    clock: timing.Clock = field(default_factory=timing.Clock)
 
 
 def _new_files(given: _Inputs, served: str | None) -> list[str]:
@@ -421,10 +433,11 @@ def _reading_outside(warehouse: Path, places: Sequence[str]) -> list[str]:
 
 
 def _outputs(
-    warehouse: Path, given: _Inputs, build_id: str, verdict: release.Verdict
+    directory: Path, given: _Inputs, build_id: str, verdict: release.Verdict
 ) -> dict[str, Any]:
     """The digest of what a passed run wrote. A served table that is not there holds the build:
     nothing could tell what a later one lost of it."""
+    warehouse = directory / "warehouse.duckdb"
     served = served_tables(given.tables)
     limit = given.project.config.build.memory_limit
     try:
@@ -447,7 +460,29 @@ def _outputs(
     # What a later build may go on from (carry.py).
     kept_on = [name for name in carry.kept_tables(given.tables) if name in outputs["tables"]]
     goes_on = {"incremental": kept_on} if kept_on else {}
+    if verdict.passed:
+        goes_on |= _queries(directory, given, build_id, verdict)
     return outputs | {"served": sorted(served)} | never_copied(given.tables, served) | goes_on
+
+
+def _queries(
+    directory: Path, given: _Inputs, build_id: str, verdict: release.Verdict
+) -> dict[str, Any]:
+    """The digest of each query that this build writes for an app. One that does not give the rows
+    of its table holds the build."""
+    models, *_ = steps.targets(given.project, directory)
+    try:
+        found = questions.write(
+            given.project, given.tables, directory / "warehouse.duckdb", models, directory, build_id
+        )
+    except questions.QueryRefused as exc:
+        verdict.incomplete.append(str(exc))
+        return {}
+    except duckdb.Error as exc:
+        why = "" if hides_values(given.tables) else f": {exc}"
+        verdict.incomplete.append(f"queries: DuckDB refused one ({type(exc).__name__}){why}")
+        return {}
+    return {"queries": found} if found else {}
 
 
 def _refusal(directory: Path, given: _Inputs, verdict: release.Verdict, why: list[str]) -> str:
@@ -501,6 +536,7 @@ def _run(directory: Path, given: _Inputs) -> BuildManifest:
     _write_json(directory / "pin.json", {"build_id": build_id, **pinned})
     limit = given.project.config.build.memory_limit
     earlier.lay(tables, given.lake, pinned, directory / earlier.FOLDER, limit)
+    given = replace(given, clock=timing.Clock())
     found = carry.plan(
         given.project,
         tables,
@@ -512,7 +548,8 @@ def _run(directory: Path, given: _Inputs) -> BuildManifest:
     )
     carry.lay(found, tables, given.lake, directory, limit)
     try:
-        status = _run_dbt(replace(given, carried=found), directory, build_id)
+        given = replace(given, carried=found)
+        status = _run_dbt(given, directory, build_id)
     except steps.TimedOut as exc:
         late = [f"{exc}, the build.time_limit_s of covenant.yaml"]
         raise _failed(directory, given, release.Verdict(incomplete=late), late) from None
@@ -521,7 +558,7 @@ def _run(directory: Path, given: _Inputs) -> BuildManifest:
     if verdict.passed:
         *_, target = steps.targets(given.project, directory)
         verdict.incomplete += carry.judged(found, tables, directory, target, verdict.reported)
-    outputs = _outputs(warehouse, given, build_id, verdict) if verdict.passed else {}
+    outputs = _outputs(directory, given, build_id, verdict) if verdict.passed else {}
     statuses = {
         name: status
         for target in (steps.REPORT, steps.TARGET)
@@ -606,8 +643,29 @@ def _log_run(directory: Path, given: _Inputs, verdict: release.Verdict) -> None:
         **({"draft": True} if given.draft else {}),
         **({"rebuild": True} if directory.suffix == REBUILD else {}),
         **({"notes": dict(given.notes)} if given.notes else {}),
+        timing.TOOK: _took(directory, given),
     }
-    append_record(directory.parent / release.RUNS, record)
+    log = directory.parent / release.RUNS
+    if verdict.passed and (slow := timing.slower(_took_before(log), record[timing.TOOK])):
+        print(f"WARN {slow}", file=sys.stderr)
+    append_record(log, record)
+
+
+def _took(directory: Path, given: _Inputs) -> dict[str, Any]:
+    """What a run cost. One that goes on from the build in use does other work than a whole one, and
+    so does one that leaves a part out."""
+    parts = ["goes on" if given.carried else "whole"]
+    if given.staged and (out := given.staged.given.leave_out):
+        parts.append(f"without {', '.join(sorted(out))}")
+    return given.clock.took(steps.targets(given.project, directory), ", ".join(parts))
+
+
+def _took_before(log: Path) -> list[dict[str, Any]]:
+    """What the runs before cost that passed, as far as they say."""
+    runs = read_records(log)
+    return [
+        run[timing.TOOK] for run in runs if run.get("outcome") == "passed" and timing.TOOK in run
+    ]
 
 
 def _run_new(directory: Path, given: _Inputs) -> BuildManifest:

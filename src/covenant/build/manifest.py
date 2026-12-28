@@ -21,6 +21,7 @@ canonical JSON):
     engines           Python, dbt-core, dbt-duckdb and DuckDB versions
     staged            only where the repository loads its own files (staged.py): the dbt
                       variables, the sha256 of each file behind one, and the models left out
+    queries           only where covenant.yaml has some: what it says of each
     served            only where a contract reads what is served now (build/earlier.py): the id of
                       the build in use, when it was made, and the state and digest of
                       each table read from it
@@ -337,7 +338,14 @@ def pin(
         "code": dict(code),
         "engines": dict(engine_versions or engines()),
         **({"staged": dict(staged)} if staged is not None else {}),
+        **_asked(project),
     }
+
+
+def _asked(project: Project) -> dict[str, Any]:
+    """The queries of covenant.yaml, which a build writes for an app."""
+    asked = project.config.queries
+    return {"queries": {n: q.model_dump(mode="json") for n, q in asked.items()}} if asked else {}
 
 
 # ------------------------------------------------------- what dbt read of it

@@ -11,6 +11,7 @@ takes, and no more:
     builds/<id>/manifest.json              what it read, and the digest of every table
     builds/<id>/dbt/manifest.json          how each table was made, for what explains other values
     builds/<id>/not_kept.json              the tables it lacks here, since a contract said so later
+    builds/<id>/queries/<name>.json        what an app asks with (ask.py)
     builds/<id>/served/<schema.table>.parquet   each served table
     builds/<id>/incremental/<schema.table>.parquet   of the build in use, each other table that a
                                            build there goes on from (carry.py)
@@ -43,6 +44,7 @@ from collections.abc import Collection, Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
+from covenant.ask import FOLDER
 from covenant.build import manifest as build_manifest
 from covenant.build import release
 from covenant.lake.store import atomic_write
@@ -62,7 +64,7 @@ NOT_KEPT = "not_kept.json"
 _NAME = re.compile(
     rf"builds/(?:{release.LATEST}|[\w-]+/"
     rf"(?:{'|'.join(map(re.escape, (*PARTS, NOT_KEPT)))}"
-    rf"|(?:{TABLES}|{INCREMENTAL})/[^/]+[.]parquet))"
+    rf"|{FOLDER}/[^/]+[.]json|(?:{TABLES}|{INCREMENTAL})/[^/]+[.]parquet))"
 )
 
 
@@ -127,7 +129,9 @@ def holding(there: Iterable[str], never: Collection[str]) -> list[str]:
 
 def names(directory: Path) -> list[str]:
     """The files that are kept of a build, beside LATEST and the logs, once its manifest is here."""
-    parts = [*PARTS, *map(_file, sorted(served(directory)))]
+    manifest = json.loads((directory / "manifest.json").read_text(encoding="utf-8"))
+    asked = [f"{FOLDER}/{name}.json" for name in (manifest.get("outputs") or {}).get(FOLDER, ())]
+    parts = [*PARTS, *asked, *map(_file, sorted(served(directory)))]
     return [f"builds/{directory.name}/{part}" for part in parts]
 
 

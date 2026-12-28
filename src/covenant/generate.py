@@ -31,6 +31,7 @@ from covenant import (
     keep,
     latest,
     quality,
+    queries,
     readable,
     roads,
     rules,
@@ -610,6 +611,7 @@ def generate(project: Project, tables: Tables) -> dict[str, str]:
             read, every_load(tables), [one for one in steps if one.from_files]
         )
         files[f"models/{project.config.raw.dir}/_raw_sources.yml"] = listed
+    queries.every(tables, project.config.queries)
     parts, settings = _empty_parts(project, files), project.config.settings.values()
     of_the_build = any(column.is_of_the_build for t in tables.values() for column in t.columns)
     own = []

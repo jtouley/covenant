@@ -427,6 +427,18 @@ class ArrowSchemas(Strict):
     nullable: Literal["compare", "ignore"] = "compare"
 
 
+class ServedRows(Strict):
+    served: str
+
+
+class Query(Strict):
+    """What an app asks with the SQL of a model and of those before it (queries.py)."""
+
+    model: str
+    # Where the rows of each model come from that the query starts at.
+    inputs: dict[str, Literal["given", "empty"] | ServedRows] = Field(min_length=1)
+
+
 class Config(Strict):
     version: Literal[1]
     name: str = Field(pattern=NAME)
@@ -491,6 +503,7 @@ class Config(Strict):
     sql: SqlRules = SqlRules()
     settings: dict[Annotated[str, Field(pattern=r"^[A-Za-z_]\w*$")], Setting] = {}
     rules: dict[Annotated[str, Field(pattern=NAME)], NamedRule] = {}
+    queries: dict[Annotated[str, Field(pattern=NAME)], Query] = {}
 
     @field_validator("settings")
     @classmethod

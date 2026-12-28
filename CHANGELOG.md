@@ -89,6 +89,12 @@ What coffee-data-tracker needed to give up its own copies of builds, releases an
 - A push or a pull tries again when the store is busy, and a push also when somebody else wrote to the dataset meanwhile.
 - Less of a build's time goes to anything but the queries: dbt reads the project whole once a build and not once a step
   (`tests: after`, `report_only`), and a contract is held to the ODCS schema once a process.
+- **[An app asks with the build's own SQL](docs/builds.md#an-app-that-asks-with-the-builds-own-sql)**: `queries:` in `covenant.yaml`
+  names a model and where the rows of its inputs come from, and `covenant.ask` answers over rows that are in no table.
+- **[A build that takes longer than usual](docs/builds.md#a-build-that-takes-longer-than-usual) warns** and names the models that slowed
+  down. Each run's time, processor time, memory and models stand in `builds/runs.jsonl`. No build is refused for it.
+- **[`covenant.build.unchanged`](docs/builds.md#a-dbt-run-while-somebody-waits)** says what a program that runs dbt itself, into
+  one warehouse that stays, may leave out.
 - A manifest that a newer covenant wrote is named as that, and not as damaged.
 - A layer with `schema: null` builds into dbt's own target schema. Where a project kept dbt's `generate_schema_name`, it was `main_main`.
 
