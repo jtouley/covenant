@@ -13,6 +13,7 @@ Run each with `uv run`; `--help` has the options.
 | `covenant lint` | the [code checks](repositories.md#the-same-checks); `covenant lint ruff types` runs only those |
 | `covenant ingest SOURCE` | fetch what is missing; `PERIOD --file F` for one fetched by hand |
 | `covenant build`, `diff`, `rollback` | build and serve, compare two builds, go back |
+| `covenant serve BUILD` | serve a [draft](builds.md#a-draft) or a held build; `serve LATEST` writes the exports once more |
 | `covenant gate --target DIR` | judge a dbt run you made yourself; it serves nothing and logs nothing |
 | `covenant push`, `pull` | keep the lake in [private datasets](builds.md#a-private-copy) off this machine |
 | `covenant status` | what is held, missing and served; with `--check`, exits 1 on a problem |

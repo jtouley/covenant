@@ -287,7 +287,7 @@ properties:
 - **`required` is not taken over**, since a join can leave a column empty.
 - **`covenant versions` compares the full contracts.** A type or a value of an `enum` that changes below needs a new version of
   each table that hands it on. A description that is corrected there doesn't, and neither does a contract that says the same in fewer words.
-- **The full contracts stand in the file that [`facts:`](#layers) names**, for code that reads them without covenant.
+- **The full contracts stand in the file that [`facts:`](#4-covenantyaml) names**, for code that reads them without covenant.
 
 #### Rows that tie for the latest
 
@@ -538,7 +538,7 @@ How much of a served table a new build may lose or restate (`mayLose`, `mayChang
 A hand-written model may be Python. dbt enforces no contract on one, so the check `columns_and_types` compares it with its
 contract instead.
 
-The top of [`contracts.py`](../src/covenant/contracts.py) lists every property. One it does not know is refused, and so is a
+The top of [`contracts.py`](../src/covenant/contracts.py) lists every property in a line or two. One it does not know is refused, and so is a
 limit of the standard that covenant would not check, such as a text's `format`.
 
 ## 3. A product
@@ -600,6 +600,17 @@ metadata_properties: [askedBy]                             # some of custom_prop
 - `required` names what each `contract`, `table`, `rule` or `raw_column` has to fill in beyond the standard, so no repository needs a script or
   hook of its own for that.
 - A change to one of the `metadata_properties` needs a patch version only.
+
+The rest, each with what it is when you don't name it:
+
+| Setting | For |
+| --- | --- |
+| `lake: lake`, `lake_env:` | the folder of the lake, and an environment variable of your own that holds the full path of another. `COVENANT_LAKE` does so in every project, and wins |
+| `handwritten: refuse` | whether a model by hand may stand in a folder that covenant generates into: `allow` |
+| `one_table_per_contract: false` | with `true`, a contract holds one table, and the file, the contract and the table share a name |
+| `layering: enforce` | `off` for a project on its way in: no model is held to the layers |
+| `uncontracted_sources: {}` | a catalog entry that no contract reads yet, with the reason. Refused once one does |
+| `tests_per: rule` | `table` runs all rules of a table as one dbt test, for a build that somebody waits for |
 
 ## What is checked without a rule of yours
 

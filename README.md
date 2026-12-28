@@ -85,7 +85,7 @@ Streams, warehouses other than DuckDB, or builds spread over several machines. T
 
 | | |
 | --- | --- |
-| [Contracts](docs/contracts.md) | the three files you write, layers, SQL |
+| [Contracts](docs/contracts.md) | the four files you write, layers, SQL |
 | [Sources](docs/sources.md) | fetching, formats, publishers' terms, bad files |
 | [Builds](docs/builds.md) | what a build promises, reading it, going back, private copies |
 | [Commands](docs/commands.md) | all of them |

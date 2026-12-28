@@ -99,7 +99,7 @@ can't mend at once under `levels`, with the last day on which they are warnings.
 
 ```yaml
 sql:
-  levels: {stacked: {warn_until: 2026-12-31}, form: {warn_until: 2026-12-31}}
+  levels: {stacked: {warn_until: 2027-03-31}, form: {warn_until: 2027-03-31}}
 ```
 
 ## The forms

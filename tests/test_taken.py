@@ -1,10 +1,12 @@
 """What a column takes over as it is, and a type that would make another value of it."""
 
 import pytest
+from conftest import columns
 from models import ROWS, built, run, table
 
 from covenant.column_types import carries
 from covenant.contracts import ContractError
+from covenant.guard import ContractSqlRefused
 
 BEANS = {"cup": "INTEGER!", "n": "INTEGER", "seen": "TIMESTAMP", "weight": "DOUBLE"}
 
@@ -121,3 +123,17 @@ def test_a_sum_and_a_count_are_figures_of_their_own(cups) -> None:
     }
     table(cups, "int_made", fields, source="int_cups", grain=["shop"])
     assert sorted(run(built(cups, "int_made"), ROWS)) == [("a", 3, 5.0), ("b", 1, 5.0)]
+
+
+def test_so_is_one_right_above_staging(shop) -> None:
+    def as_text(d):
+        columns(d)["amount"].update(
+            physicalType="VARCHAR", logicalType="string", description="The amount as it is shown."
+        )
+
+    shop.edit("contracts/models/int_orders.odcs.yaml", as_text)
+    with pytest.raises(
+        (ContractError, ContractSqlRefused),
+        match="is DECIMAL.*: a change of the values that nobody",
+    ):
+        shop.generate()

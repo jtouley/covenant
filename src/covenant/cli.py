@@ -7,6 +7,7 @@ covenant check                 contracts, layers, products, generated files and 
 covenant ingest SOURCE         bring a source's files into the lake
 covenant build                 build, test and serve the warehouse
 covenant diff | rollback       compare two builds, serve an earlier one
+covenant serve BUILD           serve a draft, or write the exports of LATEST once more
 covenant gate                  judge a dbt run made without `covenant build`
 covenant push | pull           keep the lake in private datasets off this machine
 covenant status                what the lake holds, what is missing, what is served

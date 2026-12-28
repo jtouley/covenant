@@ -13,6 +13,8 @@ KEPT = ("last", "first", "min", "max")  # the figures that are one of the column
 
 
 def check(table: Table, resolver: Resolver) -> None:
+    if table.custom("history") and resolver.model(str(table.source)).reads_text:
+        return  # it reads each value as staging does
     held = list(
         _of_parts(table, resolver) if table.stacked is not None else _of_one(table, resolver)
     )
@@ -52,8 +54,6 @@ def _of_parts(table: Table, resolver: Resolver) -> Iterator[tuple[Column, Column
 
 def _of_one(table: Table, resolver: Resolver) -> Iterator[tuple[Column, Column, str, str]]:
     source = resolver.model(str(table.source))
-    if source.reads_text:  # a history of files, which reads each value as staging does
-        return
     theirs = {c.name.lower(): c for c in source.columns}
     models = joined.models(table)
 
