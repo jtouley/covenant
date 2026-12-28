@@ -262,8 +262,9 @@ def test_a_setting_that_only_some_builds_are_given_is_null_in_the_others(shop, c
         build(shop.project)
         assert ask(shop, "select distinct run_of from intermediate.int_runs") == [(held,)]
     shop.edit("covenant.yaml", lambda d: d["settings"]["run_of"].pop("may_be_empty")).sync()
-    shop.edit("transform/dbt_project.yml", lambda d: d.update(vars={"as_of_run": None}))
-    capfd.readouterr()
-    with pytest.raises(BuildFailed):
-        build(shop.project)
-    assert "needs one value" in "".join(capfd.readouterr())
+    for nothing in (None, "", " "):
+        shop.edit("transform/dbt_project.yml", lambda d, v=nothing: d.update(vars={"as_of_run": v}))
+        capfd.readouterr()
+        with pytest.raises(BuildFailed):
+            build(shop.project)
+        assert "needs one value" in "".join(capfd.readouterr())

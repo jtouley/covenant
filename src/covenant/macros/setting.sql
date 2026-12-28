@@ -1,10 +1,11 @@
 {#
   A value that the project keeps, as SQL of its type (`settings:` in covenant.yaml). It stops the
-  build where there is no such value, or more than one, and where the type would round it.
+  build where there is no such value, an empty text, or more than one, and where the type would
+  round it.
 #}
 {% macro covenant_setting(value, name, type) -%}
-{%- if value is undefined or value is none or (value is iterable and value is not string) -%}
-  {{ exceptions.raise_compiler_error("the setting $" ~ name ~ " needs one value; give it as the dbt variable that covenant.yaml names for it") }}
+{%- if value is undefined or value is none or (value is iterable and value is not string) or value | string | trim == "" -%}
+  {{ exceptions.raise_compiler_error("the setting $" ~ name ~ " needs one value; give it as the dbt variable that covenant.yaml names for it, or say may_be_empty: true there") }}
 {%- endif -%}
 {%- set text = value | string -%}
 {%- set whole = type in ("TINYINT", "SMALLINT", "INTEGER", "BIGINT", "HUGEINT") -%}
