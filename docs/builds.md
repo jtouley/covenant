@@ -177,7 +177,7 @@ def answer(sql):
 ```
 
 `build()` gives the build in use. Once an hour (`every_s=`), it also has the dataset asked for a newer one, in the background,
-so no answer waits for that; only an empty lake is filled first. `look()` asks now. `state()` has the build's id and date, when
+so no answer waits for that; only a lake without a build that will do is filled first. `look()` asks now. `state()` has the build's id and date, when
 the dataset was last asked, and why nothing newer was taken. For a server in another language, a timer can run
 `covenant pull --newer`, which looks once and exits 1 when it could take nothing. The file is then
 `builds/<id>/served.duckdb`, with the id that `builds/LATEST` names.

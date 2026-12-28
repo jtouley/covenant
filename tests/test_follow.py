@@ -375,6 +375,21 @@ def test_an_empty_lake_says_why_it_has_no_answer(server, publisher) -> None:
     assert following.look().problem is None
 
 
+def test_newer_code_waits_for_the_build_that_goes_with_it(server, publisher, ids) -> None:
+    lake = server.project.lake()
+    Following(server.project).look()
+    manifest = lake / "builds" / ids[0] / "manifest.json"
+    held = json.loads(manifest.read_text())
+    held["contracts"]["fct_daily_sales"] = "0.9.0"  # what is here was made under an older contract
+    manifest.chmod(0o644)
+    manifest.write_text(json.dumps(held))
+    following = Following(server.project)
+    with pytest.raises(ValueError, match="made under version 0.9.0"):
+        following.build()
+    publisher.pushes(1)
+    assert Following(server.project).build()[0].build_id == ids[1]
+
+
 def test_a_project_that_keeps_no_builds_has_none_to_follow(server) -> None:
     datasets = {"shop-lake-orders": {"files": ["eval/*"]}}
     server.edit("covenant.yaml", lambda d: d["remote"].update(datasets=datasets))

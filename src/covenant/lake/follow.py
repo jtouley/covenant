@@ -11,8 +11,8 @@
 
 `build` gives the build that `LATEST` names here. Once an hour, or as `every_s` says, it has the
 dataset with `served: true` asked for a newer one, in the background: no answer waits for that.
-Only a lake without a build is filled first. `look` asks now and waits, and `state` says which build
-is in use and why nothing newer was taken.
+Only a lake without a build that will do is filled first. `look` asks now and waits, and `state`
+says which build is in use and why nothing newer was taken.
 
 - A newer build is taken as remote.take_newer does it: whole, once its tables are the ones that its
   manifest digested, and with LATEST last. Whatever fails, the build in use stays.
@@ -104,11 +104,9 @@ class Following:
 
     def build(self) -> tuple[BuildManifest, Path]:
         """The build in use and the DuckDB file with its served tables."""
-        if self._held is None and self._is_empty():
-            with self._looking:
-                if self._is_empty() and time.monotonic() >= self._due:
-                    self._look()
-        elif time.monotonic() >= self._due and self._looking.acquire(blocking=False):
+        if self._held is None:
+            self._begin()
+        if time.monotonic() >= self._due and self._looking.acquire(blocking=False):
             threading.Thread(target=self._look_and_release, daemon=True).start()
         return self._in_use()
 
@@ -126,8 +124,18 @@ class Following:
         problem = self._unfit or self._problem
         return State(manifest.build_id, manifest.built_at, self._looked_at, problem)
 
-    def _is_empty(self) -> bool:
-        return release.latest_id(self._lake / "builds") is None
+    def _begin(self) -> None:
+        """Wait for a look where there is nothing to answer with: the lake is empty, or this is
+        newer code, which can't do with the build that is here."""
+        with self._looking:
+            for _ in range(2):
+                try:
+                    self._in_use()
+                    return
+                except (OSError, ValueError):
+                    if time.monotonic() >= self._due:
+                        self._look()
+            self._soon()
 
     def _in_use(self) -> tuple[BuildManifest, Path]:
         """What LATEST names, unless the contracts here can't do with it, as where a server with
@@ -178,8 +186,6 @@ class Following:
         except Exception as exc:
             self._problem = type(exc).__name__  # its words may hold a value
         self._looked_at = datetime.now(UTC)
-        if self._is_empty():
-            self._soon()
 
     def _soon(self) -> None:
         self._due = min(self._due, time.monotonic() + AGAIN_S)
