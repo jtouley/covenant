@@ -277,8 +277,12 @@ def check(project: Project, base: str) -> list[str]:
     edited = {path for status, path in changed if status not in "AD" and is_contract(path)}
     gone = {path for status, path in changed if status == "D" and is_contract(path)}
     old, new = _both(project, root, commit, edited | gone)
+    # New since the base: its file, or covenant.yaml naming it. _both gives it a base side too, for
+    # those that take over from it, with what the tables below it said then.
+    added = {path for status, path in changed if status == "A"}
+    added |= {path for path in new if path not in edited and not before(path)}
     for path in edited - new.keys():  # covenant.yaml leaves it out now
         new[path] = _doc((root / path).read_bytes(), path)
-    for path in sorted(old.keys() & new.keys()):
+    for path in sorted((old.keys() & new.keys()) - added):
         found += _wrong_bump(old[path], new[path], rules)
     return found + _loading_problems(project)

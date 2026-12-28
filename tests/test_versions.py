@@ -60,18 +60,20 @@ def test_each_change_needs_its_own_bump(tracked, change, enough, too_small) -> N
     assert check(tracked.project, "main") == []
 
 
+def _hand_on(document) -> None:
+    """The column price with its name alone, so that the table below says the rest."""
+    column = columns(document)["price"]
+    for word in ("physicalType", "logicalType", "description"):
+        del column[word]
+
+
 def test_a_type_that_changes_below_is_a_change_of_each_table_that_hands_it_on(shop) -> None:
     table(shop, "int_cups", CUPS)
     table(shop, "int_next", {"cup": "INTEGER!", "price": "DECIMAL(9, 2)"}, source="int_cups")
     path = "contracts/models/int_next.odcs.yaml"
 
-    def leave_out(document):
-        column = columns(document)["price"]
-        for word in ("physicalType", "logicalType", "description"):
-            del column[word]
-
     _on_main(shop)
-    shop.edit(path, leave_out)
+    shop.edit(path, _hand_on)
     assert not [line for line in check(shop.project, "main") if "int_next" in line]
     git(shop.root, "commit", "-am", "shorter")
     below = "contracts/models/int_cups.odcs.yaml"
@@ -147,6 +149,27 @@ def test_a_contract_new_since_the_base_needs_no_bump(tracked) -> None:
     _another(tracked, "contracts/returns.odcs.yaml")
     assert "returns" in tracked.tables
     assert check(tracked.project, "main") == []
+
+
+@pytest.mark.parametrize("file_is_new", [True, False], ids=["a new file", "a file named now"])
+def test_a_new_contract_that_hands_on_what_changed_needs_no_bump(shop, file_is_new) -> None:
+    table(shop, "int_cups", CUPS)
+    table(shop, "int_next", {"cup": "INTEGER!", "price": "DECIMAL(9, 2)"}, source="int_cups")
+    shop.edit("contracts/models/int_next.odcs.yaml", _hand_on)
+    later, aside = shop.root / "contracts/later.yaml", shop.root.parent / "later.yaml"
+    (shop.root / "contracts/models/int_next.odcs.yaml").rename(aside if file_is_new else later)
+    _on_main(shop)
+    if file_is_new:
+        aside.rename(later)
+    shop.edit("covenant.yaml", lambda d: d["contracts"].append("contracts/later.yaml"))
+
+    def finer(document):
+        columns(document)["price"].update(physicalType="DECIMAL(9, 3)")
+        document["version"] = "2.0.0"
+
+    shop.edit("contracts/models/int_cups.odcs.yaml", finer)
+    assert "int_next" in shop.tables
+    assert check(shop.project, "main") == []
 
 
 @pytest.mark.parametrize(
