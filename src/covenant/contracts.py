@@ -10,6 +10,8 @@ any table
     exportOf                the model it is a copy of, written elsewhere. It holds that model's
                             columns, with their types, and those that say notInModel. Nothing is
                             generated for it
+small lists in Git (no `layer`)
+    seed                    the CSV in the folder of `seeds:` that holds its rows (seeds.py)
 raw tables (no `layer`, or `layer: raw`)
     catalogSource, member   the catalog source and the part of its files the table reads
     latestBy                keep one row per primary key: the last by this column
@@ -18,7 +20,8 @@ model tables (`layer` names a layer of covenant.yaml)
                             source the SQL is hand-written, and the contract is enforced on it.
                             [{model, columns: {own: its column}, values: {own: value, null or
                             {expression: SQL}}, filter, matching}]: the rows of several, one below
-                            the other (stacked.py)
+                            the other (stacked.py). Or {served: table, mayBeGone: why}: that table
+                            as the build in use has it
     filter                  which source rows are kept
     matching                [{model, on: {its column: own}, rows: keep | drop}]: and which by
                             whether that model has such a row
@@ -41,6 +44,9 @@ model tables (`layer` names a layer of covenant.yaml)
     joins                   {name: {model, on: {its key column: own column or {value: ...}}}}: a
                             row of another model that no declared foreign key reaches, by its whole
                             key. `from` names it as name.column (joins.py)
+    pairs                   {name: {model, on}}: a row for each match with another model (pairs.py)
+    leavesOut               [columns of the source that nothing here takes]: any other that is not
+                            taken is then refused
     incremental             rows whose input is as it was are taken over from the build in use
                             (incremental.py). For SQL or Python you write: {from: the model that
                             holds everything a row is made from, key: [columns] (default: the

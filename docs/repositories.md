@@ -43,6 +43,8 @@ reach every repository at once, with its scheduled jobs.
 | minor, 0.**2**.0 | add something; until 1.0 also refuse a contract that passed, or write generated files anew | read [the changelog](../CHANGELOG.md), then `covenant generate` |
 | major, **1**.0.0 | from 1.0 on, what a minor may do until then | the same |
 
+Why the words of a contract are as they are, and when one may be added, is in [decisions](decisions/0001-contract-language.md).
+
 A fix for a hole in security comes as a patch, even where it refuses something that passed.
 
 Nobody makes a release. A change here that ships raises the version, or its tests fail, and CI releases that version once every

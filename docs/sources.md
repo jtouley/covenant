@@ -58,6 +58,53 @@ the list out of an empty last page, say `last_page_may_lack_list: true`. Paging 
 `total`, with `total_of: load`, wherever the publisher says how many records there are: without it nothing notices that pages
 are missing.
 
+## A JSON API
+
+`next` says how a page leads to the next one, and every page is kept as it was sent:
+
+```yaml
+adapter: json_api
+endpoint_template: https://api.example.com/v1/orders?day={start}
+source:
+  period: day
+  since: 2026-01-01
+  headers_env: {X-Api-Key: SHOP_API_KEY}   # the name of an environment variable, never the key
+  next: {cursor: next_page_token, parameter: page_token}
+  max_pages: 2000                          # 500 unless you say more
+  total: count                             # the field that says how many records a page holds
+```
+
+| `next` | The publisher |
+| --- | --- |
+| `{link: next_url}` | sends the address of the next page in this field |
+| `{cursor: next_page_token, parameter: page_token}` | sends a token in the first, and wants it back as the second |
+| `{offset: offset, limit: limit, size: 1000}` | takes the number of records to pass over, and how many to send |
+
+## How fast, how much, how often
+
+A catalog entry may say, beside `max_bytes`:
+
+| Setting | For |
+| --- | --- |
+| `requests_per_second: 1` | at most 10 |
+| `min_interval_seconds: 0` | a pause between requests on top of that, for a limit that counts by the minute |
+| `max_seconds: 60` | how long one request may take |
+| `refresh_days:` | how often it is to be loaded again. `covenant status` says LATE after that |
+| `license_url:`, `caveats: []` | what a reader of the data should know |
+| `meta: {}` | whatever else you record. covenant doesn't read it |
+
+And `covenant.yaml`, for all sources:
+
+```yaml
+ingest:
+  user_agent: shop-data                    # covenant unless you say. COVENANT_USER_AGENT wins
+  row_drop_refuse_fraction: 0.5            # a load with less than this of the accepted copy's rows is refused
+  crawl: {time_limit_s: 18000, retry_waits_s: [300, 900], resume_within_s: 3600}
+```
+
+A crawl that breaks off asks again after each of `retry_waits_s`, and a later run goes on where it stopped if that is no longer
+ago than `resume_within_s`.
+
 ## Publishers' terms
 
 `terms:` records what you read, and whether a copy may be kept:

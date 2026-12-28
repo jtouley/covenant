@@ -37,8 +37,8 @@ The README is the front door: under 600 words, one idea, one real refusal, a sta
 ## Before a push
 
     uv run pre-commit run --all-files                     # every gate but dead-fixtures, which CI runs
-    uv run pytest -n auto --ignore tests/test_build.py    # seconds
-    uv run pytest -n auto tests/test_build.py             # real dbt builds, half a minute
+    uv run pytest -n auto --ignore tests/test_build.py    # minutes; CI has it in parts
+    uv run pytest -n auto tests/test_build.py             # real dbt builds, minutes too
 
 A change to generation also needs `covenant generate --check` in QuantFlux and wine-registry, and for the two that have not
 moved `uv run python compat/check.py --checkouts DIR`. A difference is a change to every one of them: explain it or undo it.
