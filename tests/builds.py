@@ -58,3 +58,16 @@ def copy_there(there, tmp_path, sql) -> None:
     old.write_bytes(held[name])
     duckdb.sql(f"COPY ({sql} from read_parquet('{old}')) TO '{new}' (FORMAT parquet)")
     held[name] = new.read_bytes()
+
+
+def with_a_note(shop: Shop, sql: str) -> None:
+    """Have the shop's mart hold a text that may be missing, worked out by `sql`."""
+
+    def change(d) -> None:
+        held = [c for c in d["schema"][0]["properties"] if c["name"] != "note"]
+        note = {"name": "note", "physicalType": "VARCHAR", "logicalType": "string"}
+        note |= {"description": "A text of the day."}
+        note |= {"customProperties": [{"property": "expression", "value": sql}]}
+        d["schema"][0]["properties"] = [*held, note]
+
+    shop.edit("contracts/models/fct_daily_sales.odcs.yaml", change).sync()

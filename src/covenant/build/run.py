@@ -200,6 +200,24 @@ def _allowed(tables: Tables) -> release.Allowed:
     return {name: table.moves for name, table in served_tables(tables).items()}
 
 
+def _optional(tables: Tables) -> dict[str, list[str]]:
+    """The columns of each served table that may be empty in a row."""
+    return {
+        name: [c.name for c in table.columns if not c.never_empty]
+        for name, table in served_tables(tables).items()
+    }
+
+
+def idle_may_empty(tables: Tables) -> list[str]:
+    """What is wrong with `build.may_empty`: each entry names such a column."""
+    known = {f"{name}.{column}" for name, held in _optional(tables).items() for column in held}
+    given = next(iter(tables.values())).project.config.build.may_empty
+    return [
+        f"build.may_empty names {name}, which is no optional column of a served table; take it out"
+        for name in sorted(given.keys() - known)
+    ]
+
+
 def _expected(tables: Tables) -> dict[str, tuple[str, ...]]:
     """The columns of each served table that change with every build."""
     return {name: t.expected_to_change for name, t in served_tables(tables).items()}
@@ -219,6 +237,8 @@ def _checked(project: Project, staged: Staged | None) -> Tables:
             "staged files are for raw.read: typed; covenant ingest brings in the rest"
         )
     tables = load_tables(project)
+    if idle := idle_may_empty(tables):
+        raise BuildFailed("; ".join(idle))
     if staged is not None:
         _check_staged(tables, staged)
     load_products(project, tables)
@@ -821,6 +841,8 @@ def _since(
     if current is None or not kept.is_here(builds / current):
         return None
     changes = build_diff(project, tables, lake, current, build_id)
+    for line in release.told_empty(changes):
+        print(f"WARN {line}", file=sys.stderr)
     _write_json(builds / build_id / "diff.json", changes)
     return changes
 
@@ -1352,6 +1374,12 @@ def build_diff(
         {name: table for name, table in served_tables(tables).items() if name in there},
         project.config.build.memory_limit,
     )
+    may, limit = project.config.build.may_empty, project.config.build.fill_limit
+    for name, columns in _optional(tables).items():
+        judged = [column for column in columns if f"{name}.{column}" not in may]
+        change = changes["tables"].get(name, {})
+        if "fell" in change and (found := release.emptied(change, limit, judged)):
+            change["emptied"] = found
     models = {t.model_name: t for t in built(tables)}
     edited = changes["contracts"]["added"].keys() | changes["contracts"]["changed"].keys()
     by = lineage.explained(

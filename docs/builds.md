@@ -26,6 +26,8 @@ print(duckdb.connect(f'lake/builds/{served}/warehouse.duckdb', read_only=True).s
 - **No silent loss.** A build is held when over 1% of a served table's earlier rows are gone, or hold other values that no
   contract explains. Rows are matched by the primary key; without one, by all they hold. The message ends in the command
   that serves that one build: `covenant build --accept-shrink BUILD --reason WHY`.
+- **A column that empties is named.** The rows may all be there while a publisher's renamed field leaves one column empty. That
+  [warns](#a-column-that-empties), and the build is served.
 - **Every move is logged.** `covenant rollback BUILD --reason` serves an earlier build. [What it took
   back](#after-a-rollback) does not return by itself. The log is `builds/serving_log.jsonl`.
 
@@ -78,6 +80,30 @@ What a contract explains is named in the log:
 
 A publisher's restated file that arrives with such an edit passes too: nothing can tell the two apart. `covenant diff` says
 how many rows changed.
+
+## A column that empties
+
+A required column that is empty breaks its rule. For one that isn't required, a build is compared with the one in use:
+
+```
+WARN marts.fct_orders.note was filled in 80.0% of 1,000 rows, and is in 20.0% of 1,100
+```
+
+It is on the screen of `covenant build`, in `covenant status` and `covenant diff`, and as `emptied` in the build's `diff.json`. It never
+holds a build. A column of a served table is named when it lost a quarter of its share or more, and lacks at least ten values that were to
+be expected. A quarter is what goes when one of four sources stops giving it. It is a quarter of the column's own share: one that was
+filled in 10% of the rows and now in none lost everything. So a tiny table, a column that was always nearly empty, a new column and
+a new table say nothing. Nor does the first build after one that covenant 0.4.0 or older made, which counted nothing.
+
+Both can be set, for all columns or for one with the reason:
+
+```yaml
+build:
+  fill_limit: 0.5
+  may_empty: {marts.fct_orders.note: "the shop stopped asking for it"}
+```
+
+Two builds are compared, so a column that loses a little with each build is not named. An empty text counts as a value.
 
 ## On a machine without earlier builds
 
@@ -265,6 +291,7 @@ draft or `covenant rollback BUILD` for a held one, each with `--reason WHY`, and
 build:
   served_layers: [marts]        # guarded against loss; without it, the last layer dbt builds
   shrink_limit: 0.01
+  fill_limit: 0.25              # an optional column that lost this much of its share warns
   pinned: [semantic]            # other folders that decide what a build is
   command: shop-build           # what builds here, if not covenant build
   memory_limit: 6GB

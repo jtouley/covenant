@@ -11,7 +11,7 @@ from pathlib import Path
 
 import duckdb
 import pytest
-from builds import KEPT, SERVED, land, pushed, served
+from builds import KEPT, SERVED, land, pushed, served, with_a_note
 from conftest import Api
 
 from covenant.build import run
@@ -204,23 +204,6 @@ def test_a_push_that_finds_one_sends_nothing(tmp_path) -> None:
     assert remote.push(there, tmp_path, "owner/x", Dataset(fixed=["eval/*"])) == 0
 
 
-def say_of_the_status(shop, sql: str) -> None:
-    """Have the mart hold a text, by hand: the made-up shop has none."""
-
-    def add(d) -> None:
-        d["schema"][0]["properties"].append(
-            {
-                "name": "note",
-                "physicalType": "VARCHAR",
-                "logicalType": "string",
-                "description": "A text of the day.",
-                "customProperties": [{"property": "expression", "value": sql}],
-            }
-        )
-
-    shop.edit("contracts/models/fct_daily_sales.odcs.yaml", add).sync()
-
-
 def test_a_table_with_a_key_is_not_pushed_and_the_mended_one_is(built, monkeypatch, capsys) -> None:
     there = pushed(built)
     monkeypatch.setattr(remote, "open_store", lambda config: there)
@@ -231,7 +214,7 @@ def test_a_table_with_a_key_is_not_pushed_and_the_mended_one_is(built, monkeypat
     before = len(there.api.commits)
     mart = built.root / "contracts/models/fct_daily_sales.odcs.yaml"
     plain = mart.read_text()
-    say_of_the_status(built, f"max(CASE WHEN status = 'placed' THEN '{TOKEN}' END)")
+    with_a_note(built, f"max(CASE WHEN status = 'placed' THEN '{TOKEN}' END)")
     bad = run.build(built.project).build_id
     push = ["--root", str(built.root), "push"]
     assert main(push) == 1
@@ -251,7 +234,7 @@ def test_a_table_with_a_key_is_not_pushed_and_the_mended_one_is(built, monkeypat
 
 
 def test_a_served_table_goes_with_an_excuse(built) -> None:
-    say_of_the_status(built, f"max(CASE WHEN status = 'placed' THEN '{TOKEN}' END)")
+    with_a_note(built, f"max(CASE WHEN status = 'placed' THEN '{TOKEN}' END)")
     run.build(built.project)
     there, lake = HuggingFace(Api()), built.project.lake()
     run.keep_served(built.project, lake)

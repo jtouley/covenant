@@ -433,49 +433,55 @@ def not_as_read(target: Path, files: Mapping[str, str]) -> list[str]:
 # The alias each row is read under; a table with a column of this name is
 # refused, since DuckDB would read the column instead of the row.
 _ROW = "__covenant_digest_row__"
+# And the one its hash is read under.
+_HASH = "__covenant_digest_hash__"
 # Named in every table hash, so a change of method is never read as other data.
 HASH_METHOD = "md5-of-row-json-summed-v1"
 
 
 def _rows_hash(
     con: Any, relation: str, shape: list[list[str]], without: Sequence[str] = ()
-) -> tuple[int, str]:
-    """How many rows a table has, and a hash of them that ignores their order. Each row is hashed
-    as its JSON (so NULL and the text 'NULL' differ) and the hashes are summed, as two 64-bit
-    halves, so every row counts, duplicates included."""
+) -> tuple[int, str, list[int]]:
+    """How many rows a table has, a hash of them that ignores their order, and how many of them
+    have a value in each column. Each row is hashed as its JSON (so NULL and the text 'NULL'
+    differ) and the hashes are summed, as two 64-bit halves, so every row counts, duplicates
+    included."""
     picked = f"* EXCLUDE ({', '.join(map(quote, without))})" if without else "*"
-    rows, high, low = con.execute(
+    rows, high, low, *filled = con.execute(
         "SELECT count(*), "
-        "coalesce(sum(('0x' || h[1:16])::UBIGINT::HUGEINT), 0), "
-        "coalesce(sum(('0x' || h[17:32])::UBIGINT::HUGEINT), 0) "
-        f"FROM (SELECT md5(CAST(to_json({_ROW}) AS VARCHAR)) AS h "
+        f"coalesce(sum(('0x' || {_HASH}[1:16])::UBIGINT::HUGEINT), 0), "
+        f"coalesce(sum(('0x' || {_HASH}[17:32])::UBIGINT::HUGEINT), 0)"
+        f"{''.join(f', count({quote(name)})' for name, _ in shape)} "
+        f"FROM (SELECT md5(CAST(to_json({_ROW}) AS VARCHAR)) AS {_HASH}, {_ROW}.* "
         f"FROM (SELECT {picked} FROM query_table($1)) AS {_ROW})",
         [relation],
     ).fetchone()
     content = canonical([HASH_METHOD, shape, int(rows), str(high), str(low)])
-    return int(rows), hashlib.sha256(content).hexdigest()
+    return int(rows), hashlib.sha256(content).hexdigest(), filled
 
 
 def table_digest(
     con: Any, schema: str, table: str, expected: Collection[str] = ()
 ) -> dict[str, Any]:
-    """One table's row count, its columns, and the hash of its rows. Of a table with columns that
-    are `expected` to change with every build, their names too, and the hash without them."""
+    """One table's row count, its columns, the hash of its rows, and how many rows are `filled` in
+    each column that some row lacks. Of a table with columns that are `expected` to change with
+    every build, their names too, and the hash without them."""
     columns = con.execute(
         "SELECT column_name, data_type FROM duckdb_columns() "
         "WHERE database_name = current_database() "
         "AND schema_name = $1 AND table_name = $2 ORDER BY column_index",
         [schema, table],
     ).fetchall()
-    if any(name == _ROW for name, _ in columns):
+    if taken := {_ROW, _HASH} & {name for name, _ in columns}:
         raise BuildManifestError(
-            f"the build's table {schema}.{table} has a column named {_ROW}, "
+            f"the build's table {schema}.{table} has a column named {', '.join(sorted(taken))}, "
             "which the digest reads rows by"
         )
     relation = f"{quote(schema)}.{quote(table)}"
     shape = [[str(name), str(kind)] for name, kind in columns]
-    rows, sha256 = _rows_hash(con, relation, shape)
-    found = {"rows": rows, "columns": shape, "sha256": sha256}
+    rows, sha256, counts = _rows_hash(con, relation, shape)
+    filled = {name: n for (name, _), n in zip(shape, counts, strict=True) if n < rows}
+    found = {"rows": rows, "columns": shape, "sha256": sha256, "filled": filled}
     if apart := [name for name, _ in shape if name in expected]:
         rest = [column for column in shape if column[0] not in apart]
         found |= {"expected": apart, "steady_sha256": _rows_hash(con, relation, rest, apart)[1]}

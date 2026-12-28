@@ -816,6 +816,24 @@ def _column_changes(old: list[list[str]], new: list[list[str]]) -> dict[str, lis
     }
 
 
+def _fell(old: Mapping[str, Any], new: Mapping[str, Any]) -> dict[str, dict[str, int]]:
+    """The columns of which a smaller share of the rows is filled than before, with how many were
+    and are. A build that an older covenant made has no counts, so nothing is known then."""
+    if "filled" not in old or "filled" not in new:
+        return {}
+    both = [name for name, _ in new["columns"] if name in {name for name, _ in old["columns"]}]
+    counts = {
+        name: {
+            "old": old["filled"].get(name, old["rows"]),
+            "new": new["filled"].get(name, new["rows"]),
+        }
+        for name in both
+    }
+    return {
+        name: n for name, n in counts.items() if n["new"] * old["rows"] < n["old"] * new["rows"]
+    }
+
+
 def compare_tables(old: Mapping[str, Any], new: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
     """Per table in either build: whether it is the same (rows, columns and
     content hash all equal), its rows before and after, and its changed columns."""
@@ -832,6 +850,8 @@ def compare_tables(old: Mapping[str, Any], new: Mapping[str, Any]) -> dict[str, 
             "rows": {"old": a["rows"], "new": z["rows"]},
             "columns": _column_changes(a["columns"], z["columns"]),
         }
+        if fell := _fell(a, z):
+            out[table]["fell"] = fell
         # Only what both builds expected: a contract excuses no change that came with it.
         if apart := sorted({*a.get("expected", ())} & {*z.get("expected", ())}):
             out[table]["expected"] = apart
@@ -851,6 +871,35 @@ def diff(old: Mapping[str, Any], new: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+def emptied(change: Mapping[str, Any], limit: float, judged: Collection[str]) -> list[str]:
+    """The `judged` columns of a table that lost `limit` or more of the share of its rows that they
+    were filled in. A column has to lack FEWEST values that were to be expected, so a tiny table
+    says nothing, nor does a column that was always nearly empty."""
+    before, now = change["rows"]["old"], change["rows"]["new"]
+    found = []
+    for column, filled in change.get("fell", {}).items():
+        expected = filled["old"] * now / before
+        lacking = expected - filled["new"]
+        if column in judged and lacking >= max(FEWEST, limit * expected):
+            found.append(column)
+    return found
+
+
+def told_empty(changes: Mapping[str, Any]) -> list[str]:
+    """A line for each column that emptied between two builds."""
+    return [
+        f"{table}.{column} was filled in {_share(change, column, 'old')} of "
+        f"{change['rows']['old']:,} rows, and is in {_share(change, column, 'new')} of "
+        f"{change['rows']['new']:,}"
+        for table, change in changes["tables"].items()
+        for column in change.get("emptied", ())
+    ]
+
+
+def _share(change: Mapping[str, Any], column: str, side: str) -> str:
+    return f"{change['fell'][column][side] / change['rows'][side]:.1%}"
+
+
 def _lost(change: Mapping[str, Any]) -> int:
     """Rows the table had that are gone. New rows never make up for them, where
     the rows were matched by key."""
@@ -858,6 +907,10 @@ def _lost(change: Mapping[str, Any]) -> int:
         return int(change["past"]["gone"])
     return int(change["rows"]["old"] - (change["rows"]["new"] or 0))
 
+
+# How many values that were to be expected a column lacks before it counts as emptied, as for the
+# check columns_have_values.
+FEWEST = 10
 
 # What each served table's contract allows it to lose and to change (contracts.Allowance).
 Allowed = Mapping[str, Mapping[str, Allowance]]
@@ -944,11 +997,19 @@ def describe(changes: Mapping[str, Any]) -> list[str]:
             f"{table}: rows {rows['old']:,} -> {rows['new']:,}, {same}"
             + ("" if columns == "none" else f", columns: {columns}")
         )
-        if past := change.get("past"):
-            counts = [f"{past[n]:,} {n}" for n in ("gone", "changed", "ended") if n in past]
-            lines.append(f"  of the rows it had: {', '.join(counts)}")
-        if apart := change.get("expected"):
-            lines.append(f"  not counted, as its contract expects it: {', '.join(apart)}")
-        if by := change.get("by"):
-            lines.append(f"  made otherwise than before: {', '.join(by)} changed")
+        lines += _beneath(change)
     return lines
+
+
+def _beneath(change: Mapping[str, Any]) -> Iterator[str]:
+    """What more there is to say of a table that both builds have."""
+    if past := change.get("past"):
+        counts = [f"{past[n]:,} {n}" for n in ("gone", "changed", "ended") if n in past]
+        yield f"  of the rows it had: {', '.join(counts)}"
+    if apart := change.get("expected"):
+        yield f"  not counted, as its contract expects it: {', '.join(apart)}"
+    if by := change.get("by"):
+        yield f"  made otherwise than before: {', '.join(by)} changed"
+    for column in change.get("emptied", ()):
+        shares = " -> ".join(_share(change, column, side) for side in ("old", "new"))
+        yield f"  emptied: {column}, filled in {shares} of the rows"

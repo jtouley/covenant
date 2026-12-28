@@ -173,6 +173,11 @@ class Ingest(Strict):
 class Build(Strict):
     # A served table that loses more than this share of its rows waits for the owner.
     shrink_limit: Share = 0.01
+    # An optional column of a served table warns when the share of rows that it is filled in fell by
+    # this much of itself: a quarter, as when one of four sources stops giving it.
+    fill_limit: Share = 0.25
+    # The columns that may, as `schema.table.column`, and why.
+    may_empty: dict[str, Annotated[str, Field(min_length=10)]] = {}
     # The layers whose tables are served, so guarded against shrinking. Unset, the last one of
     # `layers:` that dbt builds.
     served_layers: list[str] = []

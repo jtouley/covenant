@@ -207,4 +207,9 @@ def lines(project: Project, today: date) -> list[str]:
             for r in found[0].quality
             if r.broken
         ]
+        diff = lake / "builds" / found[0].build_id / "diff.json"
+        if diff.is_file():
+            out += [
+                f"  warning {line}" for line in release.told_empty(json.loads(diff.read_text()))
+            ]
     return out
