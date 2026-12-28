@@ -150,10 +150,13 @@ def answer(sql):
 ```
 
 `build()` gives the build in use. Once an hour (`every_s=`), it also has the dataset asked for a newer one, in the background,
-so no answer waits for that; only a lake without a build that will do is filled first. `look()` asks now. `state()` has the build's id and date, when
-the dataset was last asked, and why nothing newer was taken. For a server in another language, a timer can run
-`covenant pull --newer`, which looks once and exits 1 when it could take nothing. The file is then
-`builds/<id>/served.duckdb`, with the id that `builds/LATEST` names.
+so no answer waits for that; only a lake without a build that will do is filled first. `look()` asks now. `state()` has the
+build's id and date, when the dataset was last asked, and as `problem` why nothing newer was taken. Its `refusal` is set where the
+contracts here refuse a newer build: the code or the build then has to change. It stays through an outage of the store, until a
+look succeeds.
+
+For a server in another language, a timer can run `covenant pull --newer`, which looks once and exits 1 when it could take
+nothing. The file is then `builds/<id>/served.duckdb`, with the id that `builds/LATEST` names.
 
 - A newer build is held against its manifest and swapped in whole: `LATEST` moves last. Each build is a file of its own, so a query
   under way ends on the one it opened. Open the file for each answer, not once for the server's life.

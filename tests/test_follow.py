@@ -222,15 +222,10 @@ def test_a_damaged_build_is_refused_and_fetched_only_once(
     assert state.build_id == ids[0] and said in state.problem
     assert not (following._lake / "builds" / ids[1]).exists()
     fetched = len(publisher.api.fetched)
-    assert following.look() == state.__class__(ids[0], state.built_at, *_told(following))
+    assert (again := following.look()).problem == state.problem and again.refusal is None
     assert len(publisher.api.fetched) == fetched
     publisher.pushes(1)  # mended there
     assert following.look().build_id == ids[1]
-
-
-def _told(following):
-    state = following.state()
-    return state.looked_at, state.problem
 
 
 def gone_public(publisher) -> None:
@@ -620,3 +615,22 @@ def test_trouble_of_this_machine_is_no_damage_and_is_tried_again(
         assert "damaged" not in said and "Delete" not in said
     assert "IOException" in full
     assert following.look().build_id == ids[1]
+
+
+def test_a_refusal_under_the_contracts_is_told_through_an_outage(
+    server, publisher, following, ids, monkeypatch
+) -> None:
+    tables = following._tables
+    monkeypatch.setattr(following, "_tables", server.edit(MART, with_a_note).tables)
+    publisher.pushes(1)
+    refused = following.look()
+    assert "has no note" in refused.refusal and refused.problem == refused.refusal
+    out_of_reach(publisher)
+    out = following.look()
+    assert "no route" in out.problem and out.refusal == refused.refusal
+    publisher.api.trouble = []
+    monkeypatch.setattr(following, "_tables", tables)
+    taken = following.look()
+    assert (taken.build_id, taken.problem, taken.refusal) == (ids[1], None, None)
+    out_of_reach(publisher)
+    assert following.look().refusal is None

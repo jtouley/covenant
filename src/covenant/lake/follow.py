@@ -12,7 +12,7 @@
 `build` gives the build that `LATEST` names here. Once an hour, or as `every_s` says, it has the
 dataset with `served: true` asked for a newer one, in the background: no answer waits for that.
 Only a lake without a build that will do is filled first. `look` asks now and waits, and `state`
-says which build is in use and why nothing newer was taken.
+says which build is in use, why nothing newer was taken, and what the contracts here refuse of it.
 
 - A newer build is taken as remote.take_newer does it: whole, once its tables are the ones that its
   manifest digested, and with LATEST last. Whatever fails, the build in use stays.
@@ -78,6 +78,9 @@ class State:
     looked_at: datetime | None
     # Why nothing newer was taken; None where the build in use is the newest.
     problem: str | None
+    # What the contracts here refuse of a newer build, which no later look mends by itself: the code
+    # or the build has to change. It stays while the store is out of reach, until a look succeeds.
+    refusal: str | None
 
 
 class Following:
@@ -102,7 +105,8 @@ class Following:
         self._looked_at: datetime | None = None
         # Why the last look took nothing, and why the build that LATEST names is not used here.
         self._problem: str | None = None
-        self._unfit: str | None = None
+        self._unfit: Exception | None = None
+        self._refused: str | None = None
         # The state of the dataset that there is no more to get from, and what was wrong with it.
         self._settled: tuple[str, str | None] | None = None
 
@@ -124,9 +128,14 @@ class Following:
         try:
             manifest, _ = self._in_use()
         except (OSError, ValueError) as exc:
-            return State(None, None, self._looked_at, str(exc))
-        problem = self._unfit or self._problem
-        return State(manifest.build_id, manifest.built_at, self._looked_at, problem)
+            return State(None, None, self._looked_at, str(exc), self._refusal(exc))
+        problem = str(self._unfit) if self._unfit else self._problem
+        refusal = self._refusal(self._unfit)
+        return State(manifest.build_id, manifest.built_at, self._looked_at, problem, refusal)
+
+    def _refusal(self, now: Exception | None) -> str | None:
+        """What is refused of the build that LATEST names here, or else of the dataset's."""
+        return str(now) if isinstance(now, Unfit) else self._refused
 
     def _begin(self) -> None:
         """Wait for a look where there is nothing to answer with: the lake is empty, or this is
@@ -157,7 +166,7 @@ class Following:
         except (OSError, ValueError) as exc:
             if held is None or not held[1].is_file():
                 raise
-            self._unfit = str(exc)
+            self._unfit = exc.with_traceback(None)  # which would hold on to the build before
             return held[:2]
         self._unfit = None
         return found
@@ -183,11 +192,15 @@ class Following:
         self._due = time.monotonic() + self._every_s
         try:
             self._problem = self._take()
+            if self._problem is None:
+                self._refused = None
         except BuildFailed as exc:
             self._soon()
             self._problem = str(exc)
         except (OSError, ValueError) as exc:
             self._problem = str(exc)
+            if isinstance(exc, Unfit):
+                self._refused = str(exc)
         except Exception as exc:
             self._problem = type(exc).__name__  # its words may hold a value
         self._looked_at = datetime.now(UTC)
