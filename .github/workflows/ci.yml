@@ -27,19 +27,23 @@ jobs:
       - uses: ./.github/actions/setup
       - uses: ./.github/actions/lint
 
-  # `kept` and `builds` run dbt again and again, so they have jobs of their own. A new test file runs
-  # in `library` until it is named in one of them.
+  # The tests that run dbt again and again have jobs of their own. A new test file runs in `library`
+  # until it is named in one of them. macOS takes the whole suite in one job, since each job there
+  # waits for a machine and GitHub is often short of them.
   test:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
-        part: [library, builds, kept]
+        os: [ubuntu-latest]
+        part: [library, builds, kept, steps]
+        include:
+          - { os: macos-latest, part: all }
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    timeout-minutes: ${{ matrix.part == 'all' && 45 || 15 }}
     env:
       BUILDS: tests/test_build.py tests/test_queries.py tests/test_timing.py tests/test_unchanged.py
       KEPT: tests/test_history.py tests/test_row_history.py tests/test_incremental.py
+      STEPS: tests/test_steps.py tests/test_staged.py tests/test_settings.py tests/test_rules.py tests/test_build_id.py
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -55,7 +59,9 @@ jobs:
           case "$PART" in
             builds) tests="$BUILDS" ;;
             kept) tests="$KEPT" ;;
-            library) tests="$(printf -- '--ignore=%s ' $BUILDS $KEPT)" ;;
+            steps) tests="$STEPS" ;;
+            library) tests="$(printf -- '--ignore=%s ' $BUILDS $KEPT $STEPS)" ;;
+            all) tests="" ;;
           esac
           # shellcheck disable=SC2086 # arguments, split on purpose
           uv run --no-sync pytest -q -n auto --durations=15 $COVER $tests
