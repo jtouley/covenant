@@ -131,6 +131,44 @@ to know:
   numbers and no value of a row. `rebuild` marks a second run of the same inputs. `COVENANT_WHO` and `COVENANT_RUN` say who asked for a run and where it ran; GitHub Actions is told by itself.
 - A busy store or a dropped connection is tried again for some minutes. A refused key is not.
 
+## A server that follows
+
+`covenant pull` leaves a lake with a build as it is. A server that answers from the served tables takes up newer builds with
+`Following`, without a restart:
+
+```python
+import duckdb
+from covenant.lake.follow import Following
+from covenant.project import Project
+
+following = Following(Project.load("."))
+
+
+def answer(sql):
+    manifest, file = following.build()
+    with duckdb.connect(str(file), read_only=True) as con:
+        return con.execute(sql).fetchall()
+```
+
+`build()` gives the build in use. Once an hour (`every_s=`), it also has the dataset asked for a newer one, in the background,
+so no answer waits for that; only an empty lake is filled first. `look()` asks now. `state()` has the build's id and date, when
+the dataset was last asked, and why nothing newer was taken. For a server in another language, a timer can run
+`covenant pull --newer`, which looks once and exits 1 when it could take nothing. The file is then
+`builds/<id>/served.duckdb`, with the id that `builds/LATEST` names.
+
+- A newer build is held against its manifest and swapped in whole: `LATEST` moves last. Each build is a file of its own, so a query
+  under way ends on the one it opened. Open the file for each answer, not once for the server's life.
+- **Whatever goes wrong, the build in use stays**: a store that doesn't answer, a dataset that is public, a copy that is cut short or
+  holds other rows.
+- A build that lacks a table or a column of the server's own contracts, or has it in another type, is refused before its tables are
+  fetched. So is one whose contract has another major version. More columns do no harm.
+- Newer is what the publisher's serving log says, not a date. So a rollback there is followed, and an older copy of the dataset
+  is not. A lake that served a build of its own is left alone: go back where the builds are made, and push.
+- Several servers may share a lake. One brings the build, and the others find it.
+- The builds that following brought are taken away again, but for the one in use and the one before. `builds/followed.jsonl` lists
+  them. Builds made here, or pulled with `--build`, stay.
+- It sends nothing, and never changes what the publisher serves.
+
 ## Files for your own readers
 
 A website or a notebook may read fixed names in the same dataset. `exports:` writes them with each build:

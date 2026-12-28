@@ -86,6 +86,10 @@ What coffee-data-tracker needed to give up its own copies of builds, releases an
 - Less of a build's time goes to anything but the queries: dbt reads the project whole once a build and not once a step
   (`tests: after`, `report_only`), and a contract is held to the ODCS schema once a process.
 - A manifest that a newer covenant wrote is named as that, and not as damaged.
+- **A server follows the newest served build** ([docs](docs/builds.md#a-server-that-follows)): `covenant.lake.follow.Following` takes
+  it up in the background while the server runs, once it is the one its manifest describes and holds what the server's contracts ask.
+  `covenant pull --newer` looks once.
+- `latest_build` gives the file that the tables are read from. For a build that a pull brought, it named a warehouse that is not there.
 - A layer with `schema: null` builds into dbt's own target schema. Where a project kept dbt's `generate_schema_name`, it was `main_main`.
 
 **What changed in a source** ([docs](docs/contracts.md#what-changed-from-one-load-to-the-next))

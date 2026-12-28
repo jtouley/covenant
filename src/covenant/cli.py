@@ -406,10 +406,24 @@ def _remote(args: argparse.Namespace) -> int:
     if args.command == "pull" and args.build:
         print(f"Here to go back to: {bring(project, project.lake(), args.build)}")
         return 0
+    if args.command == "pull" and args.newer:
+        return _newer(project, args.datasets)
     if_there = args.command == "pull" and args.if_there
     for line in run(project, project.lake(), args.command, args.datasets, if_there=if_there):
         print(line)
     return 0
+
+
+def _newer(project: Project, datasets: list[str]) -> int:
+    from covenant.lake.follow import Following
+
+    if datasets:
+        raise ValueError("--newer asks the dataset with served: true, so it takes no name")
+    state = Following(project).look()
+    print(f"In use here: {state.build_id or 'no build'}")
+    if state.problem:
+        _say([f"Nothing newer was taken: {state.problem}"])
+    return int(state.problem is not None)
 
 
 def _status(args: argparse.Namespace) -> int:
@@ -510,8 +524,12 @@ def parser() -> argparse.ArgumentParser:
     ):
         c = add(name, _remote, text)
         c.add_argument("datasets", nargs="*", help="only these (default: all)")
-    c.add_argument("--build", metavar="BUILD", help="bring this kept build, or `previous`")
-    c.add_argument(
+    way = c.add_mutually_exclusive_group()
+    way.add_argument("--build", metavar="BUILD", help="bring this kept build, or `previous`")
+    way.add_argument(
+        "--newer", action="store_true", help="take up the build now in use there, if it is newer"
+    )
+    way.add_argument(
         "--if-there", action="store_true", help="a dataset nobody has made yet is no fault"
     )
     c = add("lint", _lint, "Run the code gates every repository passes (default: all)")

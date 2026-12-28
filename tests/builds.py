@@ -47,3 +47,14 @@ def pushed(shop: Shop, there=None):
     run.keep_served(shop.project, shop.project.lake())
     remote.push(there, shop.project.lake(), KEPT, SERVED)
     return there
+
+
+def copy_there(there, tmp_path, sql) -> None:
+    """Change the copy of the served table that a dataset holds, of its newest build."""
+    held = there.api.repos[KEPT]
+    latest = held["builds/LATEST"].decode().strip()
+    name = f"builds/{latest}/served/marts.fct_daily_sales.parquet"
+    old, new = tmp_path / "old.parquet", tmp_path / "new.parquet"
+    old.write_bytes(held[name])
+    duckdb.sql(f"COPY ({sql} from read_parquet('{old}')) TO '{new}' (FORMAT parquet)")
+    held[name] = new.read_bytes()

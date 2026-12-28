@@ -1192,14 +1192,15 @@ def read_manifest(lake: Path, build_id: str) -> BuildManifest:
 
 
 def latest_build(lake: Path) -> tuple[BuildManifest, Path] | None:
-    """The build LATEST names and its warehouse file, or None before the first build."""
+    """The build LATEST names and the file its tables are read from, or None before the first build:
+    its warehouse, or the copy of what it served where a pull brought it."""
     build_id = release.latest_id(lake / "builds")
     if build_id is None:
         return None
     if not re.fullmatch(BUILD_ID, build_id):
         raise ValueError("builds/LATEST does not name a build")
     manifest = read_manifest(lake, build_id)
-    return manifest, lake / "builds" / build_id / "warehouse.duckdb"
+    return manifest, kept.tables_file(lake / "builds" / build_id)
 
 
 def rollback(

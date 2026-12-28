@@ -13,7 +13,7 @@ import duckdb
 import msgpack
 import pytest
 import yaml
-from builds import HEADER, KEPT, SERVED, ask, land, pushed, row, served
+from builds import HEADER, KEPT, SERVED, ask, copy_there, land, pushed, row, served
 from conftest import Api, Shop, columns, custom, keyed
 
 from covenant.build import kept, release, run, steps
@@ -1008,16 +1008,6 @@ def test_push_keeps_the_served_tables_as_the_config_says(built, tmp_path, monkey
 
 MORE = b"Z9,2026-01-31,paid,1.00,2026-01-31T10:00:00\n"
 RECORDS, LOGS = "owner/shop-lake-records", Dataset(files=["builds/serving_log.jsonl"])
-
-
-def copy_there(there, tmp_path, sql) -> None:
-    """Change the copy of the served table that a dataset holds."""
-    held = there.api.repos[KEPT]
-    (name,) = (file for file in held if file.endswith("fct_daily_sales.parquet"))
-    old, new = tmp_path / "old.parquet", tmp_path / "new.parquet"
-    old.write_bytes(held[name])
-    duckdb.sql(f"COPY ({sql} from read_parquet('{old}')) TO '{new}' (FORMAT parquet)")
-    held[name] = new.read_bytes()
 
 
 def with_a_mean(shop, sql: str = "avg(amount::double)") -> None:

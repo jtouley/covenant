@@ -24,6 +24,8 @@ dataset there holds what: some sources, or some files.
   A log without its build would have the next one compared with nothing. A push is refused where
   the dataset's serving log has a line that this lake lacks, or where the build in use here was
   never compared with the one in use there (build/kept.py).
+- A lake that follows the dataset (follow.py) takes up a newer build in place of the one it has, as
+  far as every line of its own serving log is in the dataset's: it then served nothing of its own.
 - Anything else a pull finds here stays as it is.
 
 `store` is `huggingface` (huggingface.py), or `package.module:Class` for a store of the project's
@@ -43,6 +45,7 @@ from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from datetime import UTC, datetime
 from fnmatch import fnmatch
 from functools import partial
 from pathlib import Path, PurePosixPath
@@ -53,6 +56,7 @@ from covenant import broken_rows
 from covenant.build import kept as kept_build
 from covenant.build import release
 from covenant.contracts import Tables, load_tables, named_sources
+from covenant.files import append_record, read_records
 from covenant.lake import exports
 from covenant.lake.sources import load_catalog, refuse_barred
 from covenant.lake.store import atomic_write, raw_problem
@@ -63,6 +67,10 @@ PER_COMMIT = 500
 OF_SOURCES = ("raw", "landing", "manifests", "rejected")
 # How long a push or a pull waits before each further try, in seconds.
 WAITS_S = (2, 5, 15, 30, 60)
+# In builds/: a line for each build that a lake which follows brought (follow.py).
+FOLLOWED = "followed.jsonl"
+# A pull's folder this old is of one that was killed.
+KILLED_AFTER_S = 24 * 3600
 STORES = {"huggingface": "covenant.lake.huggingface:HuggingFace"}
 
 
@@ -84,6 +92,10 @@ class NotPrivate(ValueError):
 
 class AnotherLedger(ValueError):
     """The dataset's files that never change are not this lake's, so nothing was sent."""
+
+
+class Damaged(ValueError):
+    """The dataset's copy of a build is not the one that was built."""
 
 
 class Store(Protocol):
@@ -432,7 +444,7 @@ def _damaged(build_id: str) -> Iterator[None]:
     except ManifestNewer:
         raise
     except (ValueError, TypeError, AttributeError) as exc:
-        raise ValueError(
+        raise Damaged(
             f"{exc}. Delete builds/{build_id}/ in the dataset, then covenant push from a machine "
             "that has that build"
         ) from None
@@ -446,10 +458,11 @@ def _take_build(
     build_id: str,
     limit: str,
     never: Collection[str],
+    fits: Callable[[Path], None] = lambda directory: None,
 ) -> int:
     """Bring the kept files of one build, without the tables of `never`; how many. It is put
     together under `staging` and moved to its place whole, so a pull that is killed leaves no part
-    of one there."""
+    of one there. `fits` is shown its folder while only its manifest is in it, and may refuse."""
     from covenant.build.run import read_manifest  # which reads the lake through this package
 
     made = staging / "whole"  # laid out as a lake is
@@ -476,6 +489,7 @@ def _take_build(
             raise ValueError(f"the copy of {build_id} lacks {', '.join(missing)}")
         # What a build here goes on from. One that lacks it works those tables out in full.
         parts += sorted({*kept_build.incremental_names(directory)} & there)
+    fits(directory)
     for part in parts:
         if part != first:
             take(part)
@@ -507,6 +521,80 @@ def pull_build(
     with one_at_a_time(lake), TemporaryDirectory(dir=lake, prefix=".pull-") as staging:
         fetch = partial(_fetched, store, name, state, Path(staging))
         _take_build(lake, there, fetch, Path(staging), build_id, memory_limit, never)
+
+
+def take_newer(
+    store: Store,
+    lake: Path,
+    name: str,
+    state: str,
+    fits: Callable[[Path], None],
+    *,
+    memory_limit: str = "6GB",
+    never: Collection[str] = (),
+) -> None:
+    """Take up the build that is in use in the dataset at one state, where that is a newer one than
+    the one here. Newer is what the publisher's log says, so a build that they went back to is one.
+    `fits` refuses a build that whoever reads here can't use. LATEST moves last."""
+    from covenant.build.run import one_at_a_time  # which reads the lake through this package
+
+    listed = store.files(name, state)
+    there, builds = kept_build.of_builds(listed), lake / "builds"
+    if kept_build.LATEST not in there:
+        raise ValueError(f"{name} names no build in use yet. covenant push sends the one that is")
+    with one_at_a_time(lake), TemporaryDirectory(dir=lake, prefix=".pull-") as staging:
+        fetch = partial(_fetched, store, name, state, Path(staging))
+        latest = fetch(kept_build.LATEST)
+        log = fetch(kept_build.LOG).read_bytes() if kept_build.LOG in listed else b""
+        build_id, before = latest.read_text(encoding="utf-8").strip(), release.latest_id(builds)
+        _refuse_own_moves(lake, name, log, build_id)
+        if build_id != before:
+            if kept_build.is_here(builds / build_id):
+                fits(builds / build_id)
+                if kept_build.only_served(builds / build_id):
+                    kept_build.check(builds / build_id, memory_limit)
+            else:
+                _take_build(lake, there, fetch, Path(staging), build_id, memory_limit, never, fits)
+                append_record(
+                    builds / FOLLOWED, {"at": f"{datetime.now(UTC):%FT%TZ}", "build_id": build_id}
+                )
+            _still_private(store, name, len(kept_build.names(builds / build_id)), "the pull")
+        # Before LATEST, as in every pull. Stopped between the two, the next look goes on from here.
+        _grow(lake / kept_build.LOG, log)
+        if build_id != before:
+            os.replace(latest, lake / kept_build.LATEST)
+            _tidy(lake, {build_id, before})
+
+
+def _refuse_own_moves(lake: Path, name: str, log: bytes, build_id: str) -> None:
+    """The dataset is newer only where its log goes on from this lake's."""
+    own = lake / kept_build.LOG
+    lines = {*own.read_bytes().splitlines()} if own.is_file() else set()
+    if lacking := lines - {*log.splitlines()} - {b""}:
+        raise AnotherLedger(
+            f"builds/serving_log.jsonl here has {len(lacking)} line(s) that the one of {name} "
+            "lacks, so this lake served a build of its own, or that dataset is the older one; "
+            "nothing was taken. Serve and go back where the builds are made and push from there, "
+            "or follow in a new lake"
+        )
+    said = release.in_use(json.loads(line) for line in log.splitlines() if line)
+    if said not in (None, build_id):
+        raise AnotherLedger(
+            f"builds/LATEST in {name} names {build_id} and its serving log {said}, so which build "
+            "is in use can't be told; nothing was taken. Push again from the machine that serves"
+        )
+
+
+def _tidy(lake: Path, stay: Collection[str | None]) -> None:
+    """Take away what earlier looks brought, but for the builds that `stay`, and what a pull that
+    was killed left behind. A build that was made here, or that a person pulled, is never touched.
+    Who still reads a file that goes reads on to its end."""
+    builds = lake / "builds"
+    brought = {str(entry["build_id"]) for entry in read_records(builds / FOLLOWED)}
+    gone = [builds / name for name in brought - {*stay}]
+    left = [p for p in lake.glob(".pull-*") if p.stat().st_mtime < time.time() - KILLED_AFTER_S]
+    for folder in (*left, *(path for path in gone if kept_build.only_served(path))):
+        shutil.rmtree(folder, ignore_errors=True)
 
 
 def _take_served(

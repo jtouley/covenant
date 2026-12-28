@@ -57,6 +57,7 @@ PUBLIC = {
     "covenant.lake.fetch",
     "covenant.lake.fixed",
     "covenant.lake.folder",
+    "covenant.lake.follow",
     "covenant.lake.formats",
     "covenant.lake.huggingface",
     "covenant.lake.ingest",
