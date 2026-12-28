@@ -532,12 +532,13 @@ def test_one_dbt_test_for_a_table_still_names_each_broken_rule(built) -> None:
     found = {(r.contract, r.rule): (r.status, r.value) for r in manifest.quality}
     assert found["orders", "enum_status"] == ("warn", 1)
     assert {status for status, _ in found.values()} == {"pass", "warn"}
-    # The same promises as the generic tests, and dbt ran one test for the lot.
+    # The same promises as the generic tests. dbt ran one test for the lot, and one for what only
+    # warns, such as the list of a status that int_orders takes over.
     assert found["orders", "unique_key"] == found["orders", "not_null_amount"] == ("pass", 0)
     ran = json.loads(
         (run.latest_build(built.project.lake())[1].parent / "dbt/run_results.json").read_text()
     )
-    assert sum(r["unique_id"].startswith("test.") for r in ran["results"]) == 4
+    assert sum(r["unique_id"].startswith("test.") for r in ran["results"]) == 5
 
     bad = row("B1", amount="-5.00") * 2 + row("") + row("B2", day="03/02/2026")
     land(built, HEADER + bad, "2026-03")
@@ -1382,6 +1383,14 @@ def model(dbt, session):
     shop.write("transform/models/marts/mart_orders.py", text)
 
 
+KINDS = {
+    "order_id": "VARCHAR",
+    "ordered_on": "DATE",
+    "status": "VARCHAR",
+    "amount": "DECIMAL(18,2)",
+}
+
+
 @pytest.fixture(params=["rule", "table"])
 def by_hand(shop, request) -> Shop:
     """A mart in Python: its key may lack the status, and two promises of its contract only warn."""
@@ -1394,6 +1403,10 @@ def by_hand(shop, request) -> Shop:
         custom(found["status"], "keyMayBeEmpty", "the shop files some before it knows")
         found["ordered_on"].update(unique=True)
         custom(found["ordered_on"], "promises", {"unique": SOFT, "required": SOFT})
+        # A model by hand takes nothing over, so its contract says it all.
+        for name, kind in KINDS.items():
+            found[name].setdefault("physicalType", kind)
+            found[name].setdefault("description", f"The order's {name}.")
 
     d = yaml.safe_load((shop.root / "contracts/models/int_orders.odcs.yaml").read_text())
     contract(d)
