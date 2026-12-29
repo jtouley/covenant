@@ -44,6 +44,18 @@ def test_what_the_layers_allow_passes_and_comments_do_not_count(shop) -> None:
     shop.generate()
 
 
+def test_a_table_that_no_model_makes_can_not_be_read(shop) -> None:
+    def contract_only(d):
+        d["layers"]["intermediate"]["dir"] = None
+
+    shop.edit("covenant.yaml", contract_only)
+    with pytest.raises(ContractError, match="reads int_orders, and dbt builds no model int_orders"):
+        shop.generate()
+    # the project makes that table itself
+    shop.edit("covenant.yaml", allow).write("transform/models/marts/int_orders.sql", "select 1")
+    shop.generate()
+
+
 @pytest.mark.parametrize(
     ("layers", "served"),
     [

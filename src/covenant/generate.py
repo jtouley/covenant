@@ -54,7 +54,7 @@ from covenant.history import NEW_LOADS, every_load, history_of
 from covenant.history_steps import history_sql
 from covenant.incremental import Incremental, incremental_of
 from covenant.joins import Joins, Resolver
-from covenant.layers import Medallion
+from covenant.layers import Medallion, reads
 from covenant.project import EARLIER, Project, Setting
 from covenant.readable import Beside, Query, may_stop, selected
 from covenant.settings import asked_of_dbt
@@ -587,6 +587,26 @@ def _table_files(table: Table, tables: Tables, resolver: Resolver) -> dict[str, 
     return files
 
 
+def _check_built(table: Table, tables: Tables) -> None:
+    """A layer with `dir: null` has contracts and no models, so nothing written here can read one,
+    unless the project has a model of that name itself."""
+    if table.folder is None:
+        return
+    by_name = {one.model_name: one for one in tables.values()}
+    for given in reads(table):
+        # One that no contract describes is a model by hand, which dbt finds or names.
+        source = by_name.get(given) or tables.get(given)
+        if source is None or source.folder is not None:
+            continue
+        name, its_own = source.model_name, table.project.models_dir
+        made = [*its_own.rglob(f"{name}.sql"), *its_own.rglob(f"{name}.py")]
+        if all(map(is_generated, made)):  # one that is left of an earlier covenant.yaml goes
+            raise ContractError(
+                f"it reads {source.id}, and dbt builds no model {name}: {source.layer} has `dir: "
+                "null` in covenant.yaml. Give that layer a folder, or write that model by hand"
+            )
+
+
 def generate(project: Project, tables: Tables) -> dict[str, str]:
     """Path under the dbt project to file content."""
     layered = project.config.layering == "enforce"
@@ -599,6 +619,7 @@ def generate(project: Project, tables: Tables) -> dict[str, str]:
     for table in tables.values():
         try:
             files |= _table_files(table, tables, resolver)
+            _check_built(table, tables)
         except ValueError as exc:
             kind = ContractSqlRefused if isinstance(exc, ContractSqlRefused) else ContractError
             faults.append(kind(f"{table.relative_path}, {table.id}: {exc}"))
