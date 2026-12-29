@@ -115,6 +115,8 @@ and the same for the kinds that `covenant lint sql` prints.
 - Less of a build's time goes to anything but the queries: dbt reads the project whole once a build and not once a step
   (`tests: after`, `report_only`). A process judges the contracts again only when a contract, `covenant.yaml` or a rule's macro
   changed, and holding one to the ODCS schema takes less than half the time.
+  Once dbt has passed the rules, a build works out again only those that can hold it, and not the columns' promises nor a rule that
+  only warns.
 - **[An app asks with the build's own SQL](docs/builds.md#an-app-that-asks-with-the-builds-own-sql)**: `queries:` in `covenant.yaml`
   names a model and where the rows of its inputs come from, and `covenant.ask` answers over rows that are in no table.
 - **[A build that takes longer than usual](docs/builds.md#a-build-that-takes-longer-than-usual) warns** and names the models that slowed

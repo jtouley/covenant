@@ -135,6 +135,12 @@ class Check:
             holds = COMPARE[self.operator](value, self.threshold[0])
         return "pass" if holds else "fail" if self.severity == "error" else "warn"
 
+    def told(self, said: Status | None) -> float | None:
+        """The value that dbt's outcome gives by itself, if it does: a check that asks for one
+        number has it where it passed. Not of an error rule, which the warehouse is asked too."""
+        exact = self.operator == "mustBe" and self.severity == "warning"
+        return self.threshold[0] if exact and said == "pass" else None
+
     def broken_sql(self) -> str:
         """The check's name and value where it is broken, as the odcs_check macro asks one."""
         missing = "Not evaluated: no row has a value" if self.judges_values else "no number"
@@ -704,9 +710,24 @@ def built(tables: Tables) -> list[Table]:
 
 
 def measure(
-    warehouse: Path, tables: Tables, promises: bool | None = None
+    warehouse: Path, tables: Tables, statuses: Mapping[str, Status]
 ) -> dict[str, float | None]:
-    """Each check's value on a built warehouse, None where its model is missing."""
+    """Each check's value on a built warehouse, None where its model is missing. What dbt's
+    `statuses` tell of a check that only warns is not asked again."""
+    told, asked = {}, []
+    for table in built(tables):
+        for name, bundle in dbt_tests(table, tables).items():
+            for check in bundle:
+                if (value := check.told(statuses.get(name))) is not None:
+                    told[check.test_name] = value
+                else:
+                    asked.append((table, check))
+    return told | _measured(warehouse, tables, asked)
+
+
+def _measured(
+    warehouse: Path, tables: Tables, asked: Iterable[tuple[Table, Check]]
+) -> dict[str, float | None]:
     import duckdb
 
     values: dict[str, float | None] = {}
@@ -714,16 +735,15 @@ def measure(
         return values
     known = relations(tables)
     with duckdb.connect(str(warehouse), read_only=True) as connection:
-        for table in built(tables):
-            for check in checks(table, tables, promises):
-                try:
-                    sql = check.sql({**known, TABLE: relation(table)})
-                    row = connection.execute(sql).fetchone()
-                except duckdb.Error:
-                    values[check.test_name] = None
-                    continue
-                value = row[0] if row else None
-                values[check.test_name] = None if value is None else float(value)
+        for table, check in asked:
+            try:
+                sql = check.sql({**known, TABLE: relation(table)})
+                row = connection.execute(sql).fetchone()
+            except duckdb.Error:
+                values[check.test_name] = None
+                continue
+            value = row[0] if row else None
+            values[check.test_name] = None if value is None else float(value)
     return values
 
 
@@ -830,15 +850,13 @@ def _shape(warehouse: Path, table: Table) -> str:
 def broken_promises(tables: Tables, warehouse: Path) -> list[tuple[Table, Check, float]]:
     """The columns' promises a refused build breaks. dbt's own generic tests ask them, and name
     them in dbt's words; these are the contract's."""
-    values = measure(warehouse, tables, promises=True)
-    found = []
+    asked = []
     for table in (t for t in built(tables) if not t.reports_only):
         told = {check.name for check in checks(table, tables)}
-        for check in checks(table, tables, promises=True):
-            value = values.get(check.test_name)
-            if check.name not in told and value:
-                found.append((table, check, value))
-    return found
+        every = checks(table, tables, promises=True)
+        asked += [(table, check) for check in every if check.name not in told]
+    values = _measured(warehouse, tables, asked)
+    return [(table, c, value) for table, c in asked if (value := values.get(c.test_name))]
 
 
 def broken_checks(quality: list[QualityResult], tables: Tables) -> list[tuple[Table, Check]]:
