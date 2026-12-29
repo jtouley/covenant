@@ -240,6 +240,9 @@ and the same for the kinds that `covenant lint sql` prints.
 - **[`source: {served: <table>}`](docs/models.md#a-table-as-people-read-it-now)** reads a table as the build in use has it, for a model
   that says what is new or changed. A copy that is gone stops the build and never passes for a first one.
 - **[`pairs`](docs/models.md#every-match-of-two-models)** makes a row for each match of two models, where `joins` finds one or none. Its
+- **[The nearest row, more than once](docs/models.md#the-nearest-row-more-than-once)**: a join under `joins` takes `before`, `after` or
+  their kin in place of `on`, and SQL reads it by its name. Its key, and that of `asofJoin`, may also be a column that is `unique`
+  and `required` in the other model.
   key has to tell each pair, and one that would pair every row with every row is refused.
 - **[`seed`](docs/contracts.md#a-small-list-of-your-own)**: a small list that you keep in Git as a CSV is a table with a contract, typed
   as a publisher's file is, where dbt's own seeds guess. A mistake in it is refused with its row. To move one of dbt's, take the

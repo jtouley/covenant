@@ -5,6 +5,7 @@ from datetime import date
 
 import duckdb
 import pytest
+from conftest import columns
 from models import made, table
 
 from covenant.contracts import ContractError
@@ -256,3 +257,92 @@ def test_a_rule_that_says_it_again_is_named(cups) -> None:
               lambda d: d["schema"][0].update(quality=[said]))  # fmt: skip
     with pytest.raises(ContractError, match="covenant writes the check one_row itself"):
         cups.generate()
+
+
+# ------------------------------------------------------- the nearest row, more than once
+
+SPANS = {"first": "INTEGER!", "last": ("INTEGER*", {}), "word": "VARCHAR"}
+ROWS_OF_SPANS = "(1, 2, 'low'), (4, 4, 'mid'), (6, 9, null)) t(first, last, word)"
+FROM_LAST = {"model": "int_spans", "equal": [], "on_or_before": "cup", "key": "first"}
+TO_FIRST = {"model": "int_spans", "equal": [], "on_or_after": "cup", "key": "last"}
+BOTH = {"at_or_before": FROM_LAST, "at_or_after": TO_FIRST | {"unmatched": "keep"}}
+
+
+def spans(cups, unique: object = True, **more: object) -> None:
+    """Spans of cups, of which none reaches into another: so its last cup is as good a key."""
+    table(cups, "int_spans", SPANS)
+
+    def change(d) -> None:
+        columns(d)["last"].update(unique=unique, **more)
+
+    cups.edit("contracts/models/int_spans.odcs.yaml", change)
+
+
+def test_a_table_takes_the_nearest_row_from_both_sides(cups) -> None:
+    """Both are the same span where the cup lies in one, and two others where it lies in none."""
+    spans(cups)
+    fields = {
+        "cup": "INTEGER!",
+        "before": ("VARCHAR", {"from": "at_or_before.word"}),
+        "inside": ("BOOLEAN", {"expression": "at_or_before.first = at_or_after.first"}),
+        "until": ("INTEGER", {"from": "at_or_after.last"}),
+    }
+    rows = {"int_spans": ROWS_OF_SPANS}
+    found = [(1, "low", True, 2), (2, "low", True, 2), (3, "low", False, 4), (4, "mid", True, 4)]
+    assert made(cups, fields, rows, joins=BOTH) == found
+    # A row that one of them leaves out is out, whatever the other finds.
+    short = {"int_spans": "(2, 3, 'low')) t(first, last, word)"}
+    dropped = {**BOTH, "at_or_before": FROM_LAST | {"unmatched": "drop"}}
+    assert made(cups, fields, short, joins=dropped) == [
+        (2, "low", True, 3), (3, "low", True, 3), (4, "low", None, None),
+    ]  # fmt: skip
+
+
+def test_the_nearest_rows_are_found_before_the_latest_row_is_taken(cups) -> None:
+    spans(cups)
+    fields = {"shop": "VARCHAR!", "cup": "INTEGER", "of": ("VARCHAR", {"from": "at_or_after.word"})}
+    way = {"at_or_after": TO_FIRST | {"unmatched": "drop"}}
+    rows = {"int_spans": "(1, 2, 'low')) t(first, last, word)"}  # cups 3 and 4 find none
+    latest = {"key": ["shop"], "order": ["cup desc"]}
+    assert made(cups, fields, rows, joins=way, latest=latest) == [("a", 2, "low")]
+
+
+@pytest.mark.parametrize(
+    ("promise", "said"),
+    [
+        ({"unique": False}, r"at_or_after takes one row of int_spans by its whole primary key"),
+        ({"required": False}, r"\(missing: first\), or by a column there that is unique and req"),
+        (
+            {"customProperties": [{"property": "promises", "value": {
+                "unique": {"severity": "warning", "reason": "two were seen once"}}}]},
+            r"at_or_after takes one row of int_spans",
+        ),
+    ],
+)  # fmt: skip
+def test_two_rows_that_could_tie_for_the_nearest_are_refused(cups, promise, said) -> None:
+    spans(cups, **promise)
+    fields = {"cup": "INTEGER!", "of": ("VARCHAR", {"from": "at_or_after.word"})}
+    refused(cups, said, fields, joins={"at_or_after": BOTH["at_or_after"]})
+
+
+@pytest.mark.parametrize(
+    ("way", "said"),
+    [
+        (TO_FIRST, "joins: near: on_or_after says what becomes of a row that finds none"),
+        (FROM_LAST | {"after": "cup"}, "joins: near: asofJoin is"),
+        (FROM_LAST | {"on": {"first": "cup"}}, "joins is"),
+        (FROM_LAST | {"on_or_before": "day"}, "joins: near compares int_cups.day, a DATE"),
+    ],
+)
+def test_a_named_join_to_the_nearest_row_says_one_way(cups, way, said) -> None:
+    spans(cups)
+    fields = {"cup": "INTEGER!", "of": ("VARCHAR", {"from": "near.word"})}
+    refused(cups, said, fields, joins={"near": way})
+
+
+def test_two_named_joins_to_one_nearest_row_are_one(cups) -> None:
+    spans(cups)
+    fields = {"cup": "INTEGER!", "of": ("VARCHAR", {"from": "near.word"}),
+              "at": ("INTEGER", {"from": "same.first"})}  # fmt: skip
+    twice = {"near": FROM_LAST, "same": FROM_LAST}
+    refused(cups, "near and same are one join", fields, joins=twice)

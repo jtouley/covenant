@@ -38,7 +38,7 @@ Each word is the only way to say its thing. **What a row is**, on the table:
 | `pairs: {<name>: {model, on: {<its column>: <own>}}}` | each [match with another model](#every-match-of-two-models) is a row |
 | `grain: [columns]` | several rows are rolled up to one. The columns are the source's own, taken whole. `grain: []` rolls up all of them, and is one row when there is none, so each other column is a figure over all rows or a fixed value |
 | `latest: {key, order}` | one row of each key wins, whole. A part of `order` is `<column> desc`, or `{column, ranking: [approved, draft]}`: the values from best to worst, any other last. [Rows that tie](#rows-that-tie-for-the-latest) are never settled for you |
-| `asofJoin: {model, equal: [columns], before: <own date>, key: <its date>}` | each row takes the nearest row of another model: the first `after` a date or `on_or_after` it, or the last `before` it or `on_or_before` it. A row that finds none stays, and `unmatched: drop` leaves it out. `on_or_after` has to say `unmatched: keep` or `drop`. With `equal: []` the other model has one row for each date |
+| `asofJoin: {model, equal: [columns], before: <own date>, key: <its date>}` | each row takes the nearest row of another model: the first `after` a date or `on_or_after` it, or the last `before` it or `on_or_before` it. A row that finds none stays, and `unmatched: drop` leaves it out. `on_or_after` has to say `unmatched: keep` or `drop`. With `equal: []` the other model has one row for each date. The date may be any value with an order. To take two rows, [name each join](#the-nearest-row-more-than-once) |
 | `leavesOut: [columns]` | each column of the source is one that a column here is made from, or one of these. A column that comes to the source later is then refused until somebody takes it or lists it. Without the word nobody asks |
 | `history` | [each version of a row](#what-changed-from-one-load-to-the-next) is a row |
 
@@ -242,6 +242,27 @@ together with a fixed part, the table names the join:
 - **An element is a key too.** `on` may name the column that `elements` fills with an element or its place, and so may the `on` of
   a `matching`. Where that column declares a foreign key, `via` names it: `{property: via, value: note}`. If the source has a column
   of that name as well, it is refused.
+
+## The nearest row, more than once
+
+A join under `joins` that says `before`, `after`, `on_or_before` or `on_or_after` in place of `on` takes the nearest row, as
+`asofJoin` does, and has a name. So a table takes as many as it needs, also of one model, and SQL compares them:
+
+```yaml
+- property: joins
+  value:
+    opening: {model: int_ranges, equal: [], on_or_before: last_page, key: first_page}
+    closing: {model: int_ranges, equal: [], on_or_after: first_page, key: last_page, unmatched: keep}
+```
+
+```yaml
+- {property: expression, value: case when opening.chapter = closing.chapter then opening.chapter end}
+```
+
+- **The key is any value with an order**: a date, a number, or a text such as an address of a fixed length.
+- **No two rows may tie.** `equal` and `key` hold that model's whole primary key, or one column that its contract calls
+  `unique: true` and `required: true`. A promise that [only warns](contracts.md) is none.
+- **`unmatched: drop`** leaves a row out that finds none in that join, whatever it finds in the others.
 
 ## SQL that a word says
 

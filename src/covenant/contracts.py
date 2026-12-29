@@ -40,10 +40,11 @@ model tables (`layer` names a layer of covenant.yaml)
     asofJoin                {model, equal: [columns], after | on_or_after | before | on_or_before:
                             column, key, unmatched: keep | drop}: `from` columns of that model come
                             from its nearest row after or before a source date (asof.py). equal and
-                            key are that model's whole key
+                            key are that model's whole key, or have a column that is unique there
     joins                   {name: {model, on: {its key column: own column or {value: ...}}}}: a
                             row of another model that no declared foreign key reaches, by its whole
-                            key. `from` names it as name.column (joins.py)
+                            key, or with what asofJoin takes in place of `on`, its nearest row.
+                            `from` names it as name.column (joins.py)
     pairs                   {name: {model, on}}: a row for each match with another model (pairs.py)
     leavesOut               [columns of the source that nothing here takes]: any other that is not
                             taken is then refused
