@@ -215,6 +215,8 @@ run.remember(target)  # dbt's target folder
 
 - **What counts**: the files a model's SQL reads, the variables that it, its macros and its schema file ask for, and every model it
   reads. A test is left out on the same terms, by itself.
+- **A view stands** where only the rows below it changed: what it reads has a contract, so the types are the same. It is in
+  `run.standing` and not in `run.left_out`, since its rows may be others. Its tests and what is made from it run.
 - **Everything runs** after a change of any file of the project, of a version, of covenant, or of dbt's environment, after a run that
   failed or was stopped, where a file changed while dbt ran, and when the warehouse is not the file that the last run left. So a new
   contract or macro is always seen.

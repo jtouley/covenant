@@ -123,7 +123,7 @@ and the same for the kinds that `covenant lint sql` prints.
 - **[A build that takes longer than usual](docs/builds.md#a-build-that-takes-longer-than-usual) warns** and names the models that slowed
   down. Each run's time, processor time, memory and models stand in `builds/runs.jsonl`. No build is refused for it.
 - **[`covenant.build.unchanged`](docs/builds.md#a-dbt-run-while-somebody-waits)** says what a program that runs dbt itself, into
-  one warehouse that stays, may leave out.
+  one warehouse that stays, may leave out. A view whose own SQL and types are as they were isn't written again.
 - A manifest that a newer covenant wrote is named as that, and not as damaged.
 - **A server follows the newest served build** ([docs](docs/copies.md#a-server-that-follows)): `covenant.lake.follow.Following` takes
   it up in the background while the server runs, once it is the one its manifest describes and holds what the server's contracts ask.
