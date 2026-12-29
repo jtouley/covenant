@@ -204,7 +204,7 @@ def kept(lake: Path, dataset: Dataset) -> tuple[set[str], set[str]]:
             fixed |= {file for file in parts if (lake / kept_build.name_here(file)).is_file()}
             growing.append(f"builds/{folder.parent.name}/{kept_build.NOT_KEPT}")
     more = _under(lake, [*growing, *dataset.files])
-    return fixed, {*map(kept_build.name_there, more)} if dataset.served else more
+    return fixed, {*kept_build.names_there(lake, more)} if dataset.served else more
 
 
 def _listed(name: str, patterns: Iterable[str]) -> bool:
@@ -443,6 +443,7 @@ def push(
     with TemporaryDirectory(prefix="covenant-push-") as folder:
         fetch = partial(_fetched, store, name, state, Path(folder))
         if dataset.served:
+            fixed = kept_build.as_kept(fixed, there)
             _refuse_strangers(name, there)
             _refuse_unseen_builds(lake, name, there, fetch)
         # Before the logs are merged in place of the copies they are told from.

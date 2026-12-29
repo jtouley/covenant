@@ -661,9 +661,10 @@ def test_a_reader_gets_a_table_of_every_build_from_one_folder(published, tmp_pat
     for name, content in held[3].items():
         (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / name).write_bytes(content)
-    table = f"'{tmp_path}/served/marts.fct_daily_sales/*/*.parquet'"
+    table = f"'{tmp_path}/served/marts/fct_daily_sales/*/*/*.parquet'"
     rows = f"from read_parquet({table}, hive_partitioning = true)"
     with duckdb.connect() as con:
         found = con.execute(f"select build, count(*) {rows} group by all").fetchall()
         one = con.execute(f"select count(*) {rows} where build = '{ids[1]}'").fetchone()
-    assert dict(found) == {ids[0]: 18, ids[1]: 19, ids[2]: 20} and one == (19,)
+        later = con.execute(f"select count(*) {rows} where build_date > '2999-01-01'").fetchone()
+    assert dict(found) == {ids[0]: 18, ids[1]: 19, ids[2]: 20} and one == (19,) and later == (0,)

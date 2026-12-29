@@ -6,7 +6,7 @@ import re
 import shutil
 import subprocess
 import sys
-from datetime import date
+from datetime import UTC, date
 from pathlib import Path
 
 import duckdb
@@ -997,9 +997,10 @@ def test_push_keeps_the_served_tables_as_the_config_says(built, tmp_path, monkey
     first = f"builds/{served(built)}"
     names = ("LATEST", "serving_log.jsonl", "runs.jsonl")
     parts = ("manifest.json", "dbt/manifest.json")
+    day = run.read_manifest(built.project.lake(), served(built)).built_at.astimezone(UTC).date()
     assert api.repos[KEPT].keys() == {f"builds/{n}" for n in names} | {
         f"{first}/{p}" for p in parts
-    } | {f"served/marts.fct_daily_sales/build={served(built)}/data.parquet"}
+    } | {f"served/marts/fct_daily_sales/build_date={day}/build={served(built)}/data.parquet"}
     assert len(api.commits) == 1
     assert main(["--root", str(built.root), "push"]) == 0 and len(api.commits) == 1
     monkeypatch.setenv("COVENANT_LAKE", str(tmp_path / "empty"))
@@ -1023,9 +1024,9 @@ def with_a_mean(shop, sql: str = "avg(amount::double)") -> None:
 
 def test_a_copy_that_lacks_a_served_table_is_not_taken(built, elsewhere, tmp_path) -> None:
     held = elsewhere.api.repos[KEPT]
-    del held[next(file for file in held if "/marts.fct_daily_sales/" in file)]
+    del held[next(file for file in held if "/fct_daily_sales/" in file)]
     lake = tmp_path / "third"
-    not_taken(elsewhere, lake, "lacks served/marts.fct_daily_sales/build=.*Delete builds/")
+    not_taken(elsewhere, lake, "lacks served/marts/fct_daily_sales/build_date=.*Delete builds/")
 
 
 def test_a_copy_holds_what_the_build_served_whatever_the_contracts_say_now(built, tmp_path) -> None:

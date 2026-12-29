@@ -9,7 +9,7 @@ import sys
 from pathlib import Path
 
 import pytest
-from builds import HEADER, KEPT, land, row, served
+from builds import HEADER, KEPT, land, row, served, tables_there
 from conftest import Api, Shop, custom
 
 from covenant.build import kept, release
@@ -134,7 +134,7 @@ def test_the_first_build_is_compared_with_the_last_one_of_the_old_version(
     assert covenant(old, "pull", "--build", "previous") == 0 and served(old) == second
     assert covenant(old, "rollback", "previous", "--reason", "a bad week") == 0
     assert served(old) == before and covenant(old, "push") == 0
-    assert f"served/{TABLE}/build={before}/data.parquet" in there.api.repos[KEPT]
+    assert len(tables_there(there.api.repos[KEPT], before)) == 1
 
 
 def test_a_table_that_is_never_copied_now_stays_where_the_old_version_put_it(

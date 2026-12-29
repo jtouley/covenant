@@ -529,17 +529,39 @@ def test_a_push_refuses_a_dataset_with_other_files_among_the_tables(tmp_path, ap
     assert not api.commits
 
 
+def _made(lake, build_id: str, at: str) -> None:
+    folder = lake / "builds" / build_id
+    folder.mkdir(parents=True)
+    (folder / "manifest.json").write_text(json.dumps({"built_at": at}))
+
+
 @pytest.mark.parametrize("root", kept.ROOTS)
-def test_a_table_has_one_name_here_and_one_there(root) -> None:
-    here, there = f"builds/b-1/{root}/marts.a.parquet", f"{root}/marts.a/build=b-1/data.parquet"
-    assert (kept.name_there(here), kept.name_here(there)) == (there, here)
+def test_a_table_has_one_name_here_and_one_there(tmp_path, root) -> None:
+    """The day is the one in UTC, whatever zone the machine was in."""
+    _made(tmp_path, "b-1", "2026-03-01T23:30:00-05:00")
+    here = f"builds/b-1/{root}/marts.a.parquet"
+    there = f"{root}/marts/a/build_date=2026-03-02/build=b-1/data.parquet"
+    assert kept.names_there(tmp_path, [here]) == [there] and kept.name_here(there) == here
     assert kept.is_name(there) and kept.build_of(there) == "b-1" and not kept.is_name(here)
     for other in ("builds/b-1/manifest.json", "builds/LATEST"):
-        assert kept.name_there(other) == kept.name_here(other) == other and kept.is_name(other)
-    for out in ("..", ".", "../../raw", "a/b"):
-        name = f"{root}/{out}/build=b-1/data.parquet"
+        assert kept.names_there(tmp_path, [other]) == [other] == [kept.name_here(other)]
+        assert kept.is_name(other)
+    end = "build_date=2026-03-02/build=b-1/data.parquet"
+    for out in ("marts/..", "../a", "marts/.", "../../raw/a", "marts.a", "marts/a/b", "a.b/c"):
+        name = f"{root}/{out}/{end}"
         assert kept.name_here(name) == name and not kept.is_name(name)
-    assert not kept.is_name(f"{root}/marts.a/build=../data.parquet")
+    for out in (end.replace("b-1", ".."), end.replace("2026-03-02", ".."), end[11:]):
+        assert not kept.is_name(f"{root}/marts/a/{out}")
+
+
+def test_a_build_keeps_the_day_that_the_dataset_has_for_it() -> None:
+    """The same inputs built again elsewhere, on a later day, are the build that is there."""
+    name = "served/marts/{}/build_date={}/build={}/data.parquet".format
+    there = {name("a", "2026-03-01", "b-1"), "builds/b-1/manifest.json"}
+    ours = {name("a", "2026-03-09", "b-1"), name("a", "2026-03-09", "b-2"), "builds/LATEST"}
+    assert kept.as_kept(ours, there) == {
+        name("a", "2026-03-01", "b-1"), name("a", "2026-03-09", "b-2"), "builds/LATEST",
+    }  # fmt: skip
 
 
 def test_a_source_whose_terms_bar_a_copy_is_not_sent(shop) -> None:

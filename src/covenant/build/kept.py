@@ -12,14 +12,17 @@ takes, and no more:
     builds/<id>/dbt/manifest.json          how each table was made, for what explains other values
     builds/<id>/not_kept.json              the tables it lacks here, since a contract said so later
     builds/<id>/queries/<name>.json        what an app asks with (ask.py)
-    served/<schema.table>/build=<id>/data.parquet        each served table
-    incremental/<schema.table>/build=<id>/data.parquet   of the build in use, each other table that
-                                           a build there goes on from (carry.py)
+    served/<schema>/<table>/build_date=<day>/build=<id>/data.parquet
+                                           each served table
+    incremental/<schema>/<table>/build_date=<day>/build=<id>/data.parquet
+                                           of the build in use, each other table that a build there
+                                           goes on from (carry.py)
 
-So a reader who is pointed at a table's folder there gets that table, of every build or of one, as
-DuckDB, Spark and Athena expect it. In a lake each build is one folder instead, which is put in its
-place and taken away whole: both are builds/<id>/<root>/<schema.table>.parquet here. `name_there`
-and `name_here` say the one name of a file by the other.
+So a reader who is pointed at a table's folder there gets that table, of every build, of a day's or
+of one, as DuckDB, Spark and Athena expect it. The day is the one in UTC on which the build was
+made, as an id doesn't tell which came first. In a lake each build is one folder instead, which is
+put in its place and taken away whole: both are builds/<id>/<root>/<schema.table>.parquet here.
+`names_there` and `name_here` say the one name of a file by the other.
 
 `covenant push` writes the tables out of the warehouse and sends them. `covenant pull` brings them
 to a lake that has no LATEST, and only once every table that the build served is there with the
@@ -47,6 +50,7 @@ import shutil
 import sys
 import tempfile
 from collections.abc import Collection, Iterable, Mapping
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -70,9 +74,13 @@ NOT_KEPT = "not_kept.json"
 # The folders of a dataset that hold tables, and nothing else.
 ROOTS = (TABLES, INCREMENTAL)
 # A table's name is the contract's. One that would lead out of its folder is none.
-_TABLE = rf"(?P<root>{'|'.join(ROOTS)})/(?P<table>[^/.][^/]*)"
-_THERE = re.compile(rf"{_TABLE}/build=(?P<build>[\w-]+)/data[.]parquet")
-_HERE = re.compile(rf"builds/(?P<build>[\w-]+)/{_TABLE}[.]parquet")
+_ROOT, _BUILD = rf"(?P<root>{'|'.join(ROOTS)})", r"(?P<build>[\w-]+)"
+_SCHEMA, _TABLE = r"(?P<schema>[^/.]+)", r"(?P<table>[^/.][^/]*)"
+_DAY = r"(?P<day>\d{4}-\d\d-\d\d)"
+_THERE = re.compile(
+    rf"{_ROOT}/{_SCHEMA}/{_TABLE}/build_date={_DAY}/build={_BUILD}/data[.]parquet", re.ASCII
+)
+_HERE = re.compile(rf"builds/{_BUILD}/{_ROOT}/{_SCHEMA}[.]{_TABLE}[.]parquet", re.ASCII)
 _NAME = re.compile(
     rf"builds/(?:{release.LATEST}|(?P<build>[\w-]+)/"
     rf"(?:{'|'.join(map(re.escape, (*PARTS, NOT_KEPT)))}|{FOLDER}/[^/]+[.]json))"
@@ -87,12 +95,44 @@ class NotHere(OSError):
     """This machine could not make a build's file, which says nothing of the copy."""
 
 
-def name_there(file: str) -> str:
-    """The name in a dataset of a file of the lake."""
-    found = _HERE.fullmatch(file)
-    if found is None:
-        return file
-    return f"{found['root']}/{found['table']}/build={found['build']}/data.parquet"
+def names_there(lake: Path, files: Iterable[str]) -> list[str]:
+    """The names in a dataset of these files of a lake."""
+    days: dict[str, str] = {}
+    names = []
+    for file in files:
+        if (found := _HERE.fullmatch(file)) is None:
+            names.append(file)
+            continue
+        build_id = found["build"]
+        if build_id not in days:
+            days[build_id] = _day(lake / "builds" / build_id)
+        names.append(_there(found, days[build_id]))
+    return names
+
+
+def _there(found: re.Match[str], day: str) -> str:
+    return (
+        f"{found['root']}/{found['schema']}/{found['table']}/build_date={day}/"
+        f"build={found['build']}/data.parquet"
+    )
+
+
+def _day(directory: Path) -> str:
+    """The day in UTC on which a build was made."""
+    manifest = json.loads((directory / "manifest.json").read_text(encoding="utf-8"))
+    return datetime.fromisoformat(manifest["built_at"]).astimezone(UTC).date().isoformat()
+
+
+def as_kept(files: Iterable[str], there: Iterable[str]) -> set[str]:
+    """These names, with the day that the dataset has for a build it keeps already. The same inputs
+    built again on another machine and another day are the same build."""
+    days = {found["build"]: found["day"] for f in there if (found := _THERE.fullmatch(f))}
+    return {
+        _there(found, days[found["build"]])
+        if (found := _THERE.fullmatch(file)) and found["build"] in days
+        else file
+        for file in files
+    }
 
 
 def name_here(file: str) -> str:
@@ -100,7 +140,7 @@ def name_here(file: str) -> str:
     found = _THERE.fullmatch(file)
     if found is None:
         return file
-    return f"builds/{found['build']}/{found['root']}/{found['table']}.parquet"
+    return f"builds/{found['build']}/{found['root']}/{found['schema']}.{found['table']}.parquet"
 
 
 def is_name(file: str) -> bool:
@@ -172,7 +212,10 @@ def holding(there: Iterable[str], never: Collection[str]) -> list[str]:
         file
         for file in of_builds(there)
         if never
-        and (file.endswith(f"/{SERVED}") or ((t := _THERE.fullmatch(file)) and t["table"] in never))
+        and (
+            file.endswith(f"/{SERVED}")
+            or ((t := _THERE.fullmatch(file)) and f"{t['schema']}.{t['table']}" in never)
+        )
     )
 
 
@@ -182,7 +225,7 @@ def names(directory: Path) -> list[str]:
     manifest = json.loads((directory / "manifest.json").read_text(encoding="utf-8"))
     asked = [f"{FOLDER}/{name}.json" for name in (manifest.get("outputs") or {}).get(FOLDER, ())]
     parts = [*PARTS, *asked, *map(_file, sorted(served(directory)))]
-    return [name_there(f"builds/{directory.name}/{part}") for part in parts]
+    return names_there(directory.parents[1], [f"builds/{directory.name}/{part}" for part in parts])
 
 
 def _incremental(directory: Path) -> dict[str, Any]:
@@ -194,10 +237,9 @@ def _incremental(directory: Path) -> dict[str, Any]:
 
 def incremental_names(directory: Path) -> list[str]:
     """The files of a build's incremental tables in a dataset, which may lack them."""
-    return [
-        name_there(f"builds/{directory.name}/{INCREMENTAL}/{table}.parquet")
-        for table in sorted(_incremental(directory))
-    ]
+    tables = sorted(_incremental(directory))
+    named = [f"builds/{directory.name}/{INCREMENTAL}/{table}.parquet" for table in tables]
+    return names_there(directory.parents[1], named)
 
 
 def incremental_file(directory: Path, table: str) -> Path | None:

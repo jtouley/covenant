@@ -49,11 +49,16 @@ def pushed(shop: Shop, there=None):
     return there
 
 
+def tables_there(held, build_id: str) -> list[str]:
+    """The files of a build's tables among those that a dataset holds."""
+    return sorted(name for name in held if f"/build={build_id}/" in name)
+
+
 def copy_there(there, tmp_path, sql) -> None:
     """Change the copy of the served table that a dataset holds, of its newest build."""
     held = there.api.repos[KEPT]
     latest = held["builds/LATEST"].decode().strip()
-    name = f"served/marts.fct_daily_sales/build={latest}/data.parquet"
+    (name,) = tables_there(held, latest)
     old, new = tmp_path / "old.parquet", tmp_path / "new.parquet"
     old.write_bytes(held[name])
     duckdb.sql(f"COPY ({sql} from read_parquet('{old}')) TO '{new}' (FORMAT parquet)")

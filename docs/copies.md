@@ -132,27 +132,33 @@ to know:
 
 ### The tables of every build
 
-In the dataset each table has a folder, with one folder in it for each build that was pushed:
+In the dataset each table has a folder under its schema's, with one in it for each day and in that one for each build that was pushed:
 
 ```
-builds/LATEST                                             the build in use
-builds/<id>/manifest.json                                 what it read, and the digest of each table
-served/marts.fct_daily_sales/build=<id>/data.parquet      a served table
-incremental/intermediate.int_orders/build=<id>/data.parquet   what the next build goes on from
+builds/LATEST                 the build in use
+builds/<id>/manifest.json     what it read, and the digest of each table
+served/marts/fct_daily_sales/build_date=2026-03-01/build=<id>/data.parquet
+                              a served table
+incremental/intermediate/int_orders/build_date=2026-03-01/build=<id>/data.parquet
+                              what the next build goes on from
 ```
 
-DuckDB, Spark and Athena read a table's folder as one table, with `build` as a column:
+DuckDB, Spark and Athena read a table's folder as one table, with `build_date` and `build` as columns:
 
 ```sql
-select build, count(*)
-from read_parquet('served/marts.fct_daily_sales/*/*.parquet', hive_partitioning = true, union_by_name = true)
-group by build
+select build_date, build, count(*)
+from read_parquet('served/marts/fct_daily_sales/*/*/*.parquet', hive_partitioning = true, union_by_name = true)
+where build_date >= '2026-03-01'
+group by all
 ```
 
+- `build_date` is the day in UTC on which the build was made, not a day in the data. An id doesn't tell which build came first, and a
+  filter on the day leaves the other files unread.
 - Two builds may have different columns. `union_by_name = true` puts them together and leaves `null` where a build has none; without
   it DuckDB stops at the first file that differs.
 - Drafts and builds that were taken back are there too. `builds/LATEST` names the one in use: `where build = '<id>'`.
-- A table with a column of its own named `build` needs `hive_partitioning = false`, or the folder's name takes that column's place.
+- A table with a column of its own named `build` or `build_date` needs `hive_partitioning = false`, or the folder's name takes that
+  column's place.
 - Nothing else may lie under `served/` and `incremental/`: a push refuses a dataset that holds other files there, and `files:`,
   `fixed:` and `exports:` that would write there.
 - In a lake a build stays one folder, `builds/<id>/`, with its tables in it. A program there asks `latest_build` for the file.

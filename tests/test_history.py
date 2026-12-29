@@ -11,7 +11,7 @@ from tempfile import mkdtemp
 import duckdb
 import httpx2
 import pytest
-from builds import HEADER, KEPT, SERVED, ask, land, pushed, row, served
+from builds import HEADER, KEPT, SERVED, ask, land, pushed, row, served, tables_there
 from conftest import Api, Shop, custom
 
 from covenant.build import kept, release, run
@@ -446,9 +446,8 @@ def test_a_table_that_is_never_copied_from_now_on_is_left_out_of_every_copy(
     capsys.readouterr()
     assert covenant(built, "push") == 0
     # What was sent before stays until its owner deletes it, and the push says so.
-    copies = [
-        f"served/{TABLE}/build={build_id}/data.parquet" for build_id in sorted((first, second))
-    ]
+    copies = sorted(tables_there(there, first) + tables_there(there, second))
+    assert len(copies) == 2
     assert sorted(n for n in there if n.endswith(".parquet")) == copies
     said = capsys.readouterr().err
     assert f"has 2 file(s) from before that hold or may hold {TABLE}, such as {copies[0]}" in said
@@ -819,7 +818,11 @@ def test_a_store_that_is_busy_says_nothing_against_the_copy(
 ) -> None:
     (first,) = weeks(built, 1)
     monkeypatch.setenv("COVENANT_LAKE", str(tmp_path / "empty"))
-    parts = [f"builds/{first}/dbt/manifest.json", f"served/{TABLE}/build={first}/data.parquet"]
+    parts = [
+        f"builds/{first}/dbt/manifest.json",
+        *tables_there(kept_store.api.repos[KEPT], first),
+    ]
+    assert len(parts) == 2
     real = kept_store.api.hf_hub_download
 
     def busy_once(repo, name, **kw):

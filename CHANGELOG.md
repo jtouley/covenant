@@ -73,8 +73,8 @@ and the same for the kinds that `covenant lint sql` prints.
   `grain` or a `latest` counts as one whose SQL changed.
 - `covenant lint` has a new gate, `sql`. For what `covenant lint --fix sql` leaves, it prints the lines that make it a warning up to a day.
 - `served: true` now keeps one Parquet file for each table and each build, in place of one `served.duckdb`. Each table has
-  [a folder of its own](docs/copies.md#the-tables-of-every-build), `served/<table>/build=<id>/data.parquet`, so DuckDB, Spark and Athena
-  read all its builds as one table. `served/` and `incremental/` in that dataset are covenant's: a push refuses other files there.
+  [a folder of its own](docs/copies.md#the-tables-of-every-build), `served/<schema>/<table>/build_date=<day>/build=<id>/data.parquet`,
+  so DuckDB, Spark and Athena read all its builds as one table, or those of some days. `served/` and `incremental/` in that dataset are covenant's: a push refuses other files there.
   Else there is nothing to do:
   `covenant pull` reads what v0.4.0 kept, the first build is compared with it, and the next push writes the new files. The same
   holds for a lake that v0.4.0 built. A dataset that v0.3.0 or older filled needs one build and one push with v0.4.0 first.
