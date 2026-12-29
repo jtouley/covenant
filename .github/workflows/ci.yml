@@ -17,13 +17,13 @@ concurrency:
 
 jobs:
   # A pull request that changes only docs skips the tests. The rule is one file that every repo links to
-  # (jtouley/shared-ci). If it gives no answer, they run.
+  # (jtouley/shared-ci). If it gives no answer, they run, and on main they always do.
   changes:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     continue-on-error: true
     outputs:
-      code: ${{ steps.docs.outputs.code }}
+      code: ${{ github.event_name != 'pull_request' || steps.docs.outputs.code }}
     steps:
       - id: docs
         uses: jtouley/shared-ci/docs-only@main
@@ -105,7 +105,8 @@ jobs:
           uv run covenant build
           # A new project passes its own hooks as written.
           git add -A
-          uv run pre-commit run --all-files --show-diff-on-failure
+          # Its hooks look for no pull request: GITHUB_BASE_REF names a branch of covenant's, which it doesn't have.
+          env -u GITHUB_BASE_REF uv run pre-commit run --all-files --show-diff-on-failure
       # The other jobs test on Linux.
       - if: runner.os == 'macOS'
         run: uv run --no-sync pytest -q -n auto
