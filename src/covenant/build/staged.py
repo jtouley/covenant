@@ -7,8 +7,10 @@ looked at again when it is done: a file that changed meanwhile holds the build.
 
     <COVENANT_STAGED>/<table>/<name>    a link to each file; the folder is there without any
 
-So the macro named under raw.macro reads that folder and nothing else of the lake. Everything given
-here is part of the build id. A folder of this machine is not, but what is in it is.
+How many files each table has is in $COVENANT_STAGED_FILES, as JSON, so that covenant's own macro
+stops where it finds another number. A macro named under raw.macro reads the folder too, and
+nothing else of the lake. Everything given here is part of the build id. A folder of this machine is
+not, but what is in it is.
 
 From wine-registry's warehouse.py, which stages its own lines and runs dbt on them, and
 coffee-data-tracker's `coffeedata build`, whose dbt variables decide what a release is.
@@ -158,6 +160,11 @@ class Prepared:
             for name, path in files.items():
                 (folder / table / name).parent.mkdir(parents=True, exist_ok=True)
                 (folder / table / name).symlink_to(path.resolve())
+
+    def environment(self, folder: Path) -> dict[str, str]:
+        """What dbt is told of the folder: where it is, and how many files of each table to find."""
+        counts = {table: len(files) for table, files in self.given.files.items()}
+        return {"COVENANT_STAGED": str(folder), "COVENANT_STAGED_FILES": json.dumps(counts)}
 
     def arguments(self) -> list[str]:
         """What dbt is told beside its project."""

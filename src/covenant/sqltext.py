@@ -67,6 +67,12 @@ def literal(value: Any) -> str:
     return "'" + str(value).replace("'", "''") + "'"
 
 
+def file_literal(path: Any) -> str:
+    """One file's path for read_parquet and the like. They take `[`, `*` and `?` for a pattern, also
+    where a file of that very name is there: of shop[1]/a they read shop1/a."""
+    return literal(re.sub(r"[\[*?]", r"[\g<0>]", str(path)))
+
+
 def exact(value: Any) -> float | int:
     """A number as a float, or as it is where it is a whole one that a float can't hold."""
     near = float(value)

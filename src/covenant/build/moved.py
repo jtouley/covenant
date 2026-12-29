@@ -19,7 +19,7 @@ from typing import Any
 import duckdb
 
 from covenant.build.rows import EXACT, LOOSE, columns_of, differs, side_by_side
-from covenant.sqltext import literal, quote
+from covenant.sqltext import file_literal, literal, quote
 
 # The first column of the list, as Delta and BigQuery name it. A contract can't declare it.
 CHANGE = "_change_type"
@@ -120,7 +120,7 @@ def write(
 def describe(path: Path, key: list[str], limit: int = SHOWN) -> Iterator[str]:
     """The list for a person: how many of each, then the first ones, with what is another value."""
     with duckdb.connect() as con:
-        listed = f"read_parquet({literal(str(path))})"
+        listed = f"read_parquet({file_literal(path)})"
         counted = f"SELECT {CHANGE}, count(*) FROM {listed} GROUP BY ALL"
         found = dict(con.execute(counted).fetchall())
         counts = [found.get(change, 0) for change in (DELETE, AFTER, INSERT)]

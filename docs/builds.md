@@ -354,7 +354,7 @@ build(project, staged=Staged(files, vars={"as_of": "2026-01-01"}))
 
 All that this page promises then holds for it. covenant hashes the files, and links them in one folder,
 `$COVENANT_STAGED/<table>/<name>`, which is there while dbt runs. That folder is what the models over the raw tables read, and
-nothing else of the lake.
+nothing else of the lake. `dbt parse`, `dbt ls` and `dbt docs generate` need no files. `dbt run` by itself stops and says so.
 
 ```yaml
 raw: {dir: staging, schema: staging, prefix: stg_, read: typed}
@@ -366,7 +366,12 @@ covenant reads the Parquet files there by the raw contract, so a contract names 
 - A column that no file has stops the build. With `mayBeAbsent` it is empty.
 - A table that was given `{}` has its columns and no rows.
 - The name of a folder, such as `day=2026-01-01`, is no column. What a table needs of it has to stand in the file.
-- A value that the contract's type would change stops the build, also where files differ in the type.
+- A value that the contract's type would change stops the build: a `DOUBLE` of `1.239` for a `DECIMAL(9, 2)`, but not `2.01`. In a list
+  or a struct each value is asked too, and a field that the contract doesn't name has to be empty.
+- Files may differ in a column's type, as `INTEGER` and `BIGINT` do. A column that some files hold as `FLOAT` or `DOUBLE` and others as an
+  exact number stops the build, since DuckDB would read them all as `DOUBLE`, where 9007199254740993 becomes 9007199254740992. Inside
+  a list or a struct such files stop it once a number would change. A file in which the column is empty may give it any type.
+- A table of which not every file is found stops the build. `$COVENANT_STAGED_FILES` says how many each has.
 - A file of another kind is refused. Read those in a macro of your own that takes the table's name, `macro: lake_rows`, which then
   has to see to all of this itself.
 

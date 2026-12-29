@@ -28,7 +28,7 @@ from covenant.lake.sources import Context
 from covenant.lake.store import Load, manifests
 from covenant.project import Project, Reference, read_yaml
 from covenant.quality import TABLE, Check, checks, relation, relations
-from covenant.sqltext import literal, quote
+from covenant.sqltext import file_literal, literal, quote
 from covenant.staging import raw_relation
 
 
@@ -112,7 +112,7 @@ def _references(con: duckdb.DuckDBPyConnection, project: Project) -> None:
 
 def _seed_sql(ref: Reference, path: Path) -> str:
     types = ", ".join(f"{literal(name)}: {literal(kind)}" for name, kind in ref.columns.items())
-    return f"from read_csv({literal(str(path))}, header=true, types={{{types}}})"
+    return f"from read_csv({file_literal(path)}, header=true, types={{{types}}})"
 
 
 def _last(context: Context, entry: Load) -> list[Any]:

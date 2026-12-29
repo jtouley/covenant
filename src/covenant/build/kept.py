@@ -58,7 +58,7 @@ from covenant.ask import FOLDER
 from covenant.build import manifest as build_manifest
 from covenant.build import release
 from covenant.lake.store import atomic_write
-from covenant.sqltext import literal, quote
+from covenant.sqltext import file_literal, literal, quote
 
 WAREHOUSE = "warehouse.duckdb"
 # What a pull made of the files below, on this machine alone.
@@ -266,12 +266,12 @@ def write_incremental(directory: Path, memory_limit: str) -> None:
             for name, recorded in sorted(tables.items()):
                 schema, table = map(quote, name.split(".", 1))
                 file = made / f"{name}.parquet"
-                path = literal(str(file))
                 con.execute(
-                    f"COPY (FROM build.{schema}.{table}) TO {path} "
+                    f"COPY (FROM build.{schema}.{table}) TO {literal(str(file))} "
                     "(FORMAT parquet, COMPRESSION zstd)"
                 )
-                con.execute(f"CREATE OR REPLACE VIEW copied AS FROM read_parquet({path})")
+                copied = f"FROM read_parquet({file_literal(file)})"
+                con.execute(f"CREATE OR REPLACE VIEW copied AS {copied}")
                 made_of = build_manifest.table_digest(con, "main", "copied")
                 if made_of["sha256"] != recorded["sha256"]:
                     file.unlink()
@@ -363,7 +363,7 @@ def put_together(
         for table in sorted(tables):
             schema, name = map(quote, table.split(".", 1))
             con.execute(f"CREATE SCHEMA IF NOT EXISTS {schema}")
-            path = literal(str(directory / _file(table)))
+            path = file_literal(directory / _file(table))
             rows = f"older.{schema}.{name}" if older else f"read_parquet({path})"
             con.execute(f"CREATE TABLE {schema}.{name} AS FROM {rows}")
         # Closing would do it as well, but says nothing where it fails: the rows are then in a file

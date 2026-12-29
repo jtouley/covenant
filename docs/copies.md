@@ -36,9 +36,9 @@ remote:
 
 ### No key goes along
 
-Every push looks through what it is about to send, before its first commit, and nothing turns that off. It looks at each text column
-of a table, also inside lists, structs and JSON, and at every other file as text, inside gzip, bzip2, xz and zip too. One hit
-and nothing of that dataset is sent:
+Every push looks through what it is about to send, before its first commit, and nothing turns that off. It looks at the name of each
+column of a table, at its text and bytes, also inside lists, structs and JSON, and at every other file as text, inside gzip, bzip2, xz
+and zip too. One hit and nothing of that dataset is sent:
 
 ```
 covenant push: owner/shop-lake: nothing was sent, since marts.fct_reviews.body holds what looks like a Hugging Face token in 3 rows.
@@ -66,8 +66,11 @@ finds nothing of the kind says that the line can go.
   name. A password that stands by itself has no shape, and is not found.
 - A shape of your own is a regular expression as DuckDB reads them (RE2). One that fits an empty text is refused. Begin and end it with
   `\b`, not with `^` and `$`: a file is read in pieces.
-- A Parquet file that can't be read refuses the push. A PDF, a DuckDB file or a damaged archive can't be looked into: it goes, and the
-  push names it.
+- A Parquet file that can't be read refuses the push. What can't be looked into goes, and the push names it: a PDF, a DuckDB file, a
+  damaged archive, a file packed more than three times over or with lz4, zstd, 7z or rar, a text that begins with the mark of UTF-16, and
+  a Parquet file inside an archive. What an archive holds beside such a file is still looked at.
+- It can't tell a packed file inside a tar, a packed value in a column of bytes, or a UTF-16 text without its mark, from other bytes, so
+  it names none of those.
 - 5 million rows with 1.4 GB of text take 12 seconds on four busy cores, where writing them as Parquet takes 19. What a dataset has
   already is not looked at again.
 - If your own code sends files, have it call `covenant.lake.secrets.refuse(files, remote.not_secret, remote.secret_shapes)` first, with

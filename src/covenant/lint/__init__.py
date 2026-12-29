@@ -15,7 +15,8 @@ openssf         the files OpenSSF Scorecard looks for: security policy, updates,
                 in a repository on GitHub
 boundary        nothing built here that belongs in covenant, unless an issue there asks for it
 contracts       `covenant check`, where there is a covenant.yaml. This gate, sql and versions judge
-                each covenant.yaml of the repository, one for each dbt project
+                each covenant.yaml of the repository, one for each dbt project. Its paths start in
+                its own folder where they are there, or else in the repository's root
 sql             dbt's models in SQL: one layout (sqlfluff), one form for each thing, no query or
                 rule in two places, no queries stacked (in dbt's tests either), none by hand that
                 is no algorithm
@@ -35,7 +36,15 @@ from functools import partial
 from pathlib import Path
 
 from covenant.lint import boundary, complexity, copies, openssf, sprawl, sql
-from covenant.lint.base import NOTE, SKIPPED, configs, merge_base_or_none, program, skip
+from covenant.lint.base import (
+    NOTE,
+    SKIPPED,
+    configs,
+    merge_base_or_none,
+    program,
+    root_of,
+    skip,
+)
 from covenant.project import CONFIG_FILE
 from covenant.skills_sync import TARGET as SKILLS
 from covenant.versions import listed
@@ -133,7 +142,7 @@ def _each_project(name: str) -> Gate:
     def run(root: Path) -> int:
         found = configs(root)
         if len(found) < 2:
-            return OF_PROJECT[name](root, found[0]) if found else skip(f"no {CONFIG_FILE}")
+            return run_on(root, found[0], [name]) if found else skip(f"no {CONFIG_FILE}")
 
         def one(config: Path) -> subprocess.CompletedProcess[str]:
             command = [sys.executable, "-m", "covenant", "--root", str(root)]
@@ -192,7 +201,8 @@ def _ruff(*command: str) -> Callable[[Path], None]:
 def _words(root: Path) -> None:
     from covenant import roads
 
-    roads.fix(root)
+    for config in configs(root):
+        roads.fix(root_of(root, config), config)
 
 
 # What --fix does for a gate and needs no thought: ruff's own fixes, sqlfluff's that leave a query
@@ -256,7 +266,8 @@ def run_on(root: Path, config: Path, names: list[str]) -> int:
     """The gates named, on one dbt project alone."""
     if not names or set(names) - set(OF_PROJECT):
         raise ValueError(f"--config goes with these gates, by name: {', '.join(OF_PROJECT)}")
-    return max([OF_PROJECT[name](root, config) for name in names])
+    own = root_of(root, config)
+    return max([OF_PROJECT[name](own, config.resolve()) for name in names])
 
 
 def run(root: Path, names: list[str]) -> int:

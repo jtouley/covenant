@@ -816,6 +816,15 @@ def test_a_number_inside_json_keeps_its_digits_and_stays_a_number(shop, no_pause
     assert json.loads(held) == json.loads(nested)
 
 
+def test_a_number_inside_json_is_read_exactly_as_a_decimal_and_not_as_a_text() -> None:
+    """What docs/sources.md says of the two ways to take it out."""
+    held = '{"price": 12345678901234567.89}'
+    ways = """select $1::json ->> 'price', from_json($1, '{"price": "DECIMAL(19, 2)"}').price"""
+    assert duckdb.execute(ways, [held]).fetchall() == [
+        ("12345678901234568.0", Decimal("12345678901234567.89"))
+    ]
+
+
 def test_a_file_that_is_not_quite_a_table_is_put_in_order(shop, no_pause) -> None:
     settings = {"delimiter": "|", "quoted": False, "encoding": "latin-1", "skip_lines": 1}
     settings |= {"row_count_line": "Rows ([0-9]+)?", "text_field": "status"}

@@ -13,7 +13,7 @@ from incremental_shop import KEY, MARK, contract, keep_latest
 
 from covenant.build import part, release, run, steps
 from covenant.build.run import BuildFailed, BuildHeld, build
-from covenant.build.staged import Staged, prepare
+from covenant.build.staged import Prepared, Staged, prepare
 from covenant.cli import main
 
 MACRO = """
@@ -204,6 +204,127 @@ def test_a_table_without_files_has_its_columns_and_a_missing_one_stops_the_build
         build(typed.project, staged=Staged({"orders": {"short.parquet": short}}))
     with pytest.raises(BuildFailed, match=r"orders/a\.csv: covenant reads Parquet"):
         build(typed.project, staged=Staged({"orders": {"a.csv": short}}))
+
+
+def read_as(shop: Shop, kinds: dict[str, str], *given: str) -> part.Part:
+    """The raw orders with these columns more, from a file for each query."""
+    more = [{"name": n, "physicalType": kind, "description": "x"} for n, kind in kinds.items()]
+    shop.edit("covenant.yaml", raw("macro"))
+    shop.edit("contracts/orders.odcs.yaml", lambda d: d["schema"][0]["properties"].extend(more))
+    shop.sync()
+    base = """'{n}' as order_id, date '2026-01-09' as ordered_on, 'paid' as status,
+        1::decimal(18, 2) as amount, timestamp '2026-01-09' as updated_at"""
+    made = {
+        f"{n}.parquet": written(
+            shop, f"{n}.parquet", f"select {base.format(n=n)}{', ' * bool(q)}{q}"
+        )
+        for n, q in enumerate(given)
+    }
+    return part.run(shop.project, Staged({"orders": made}), ["base_orders"], shop.root / "part")
+
+
+@pytest.mark.parametrize(
+    ("kind", "exact", "floating", "said"),
+    [
+        ("BIGINT", "9007199254740993", "1::double", "as BIGINT and as DOUBLE"),
+        ("INTEGER", "16777217", "1::float", "as INTEGER and as FLOAT"),
+        ("DECIMAL(18, 2)", "99999999999999.99", "1::float", "as DECIMAL(16,2) and as FLOAT"),
+        ("BIGINT[]", "[9007199254740993]", "[1::double]", "as BIGINT[] and as DOUBLE[]"),
+        ("STRUCT(n BIGINT)", "{'n': 9007199254740993}", "{'n': 1::double}", "STRUCT(n BIGINT)"),
+    ],
+    ids=["double", "float", "decimal", "list", "struct"],
+)
+def test_files_that_mix_exact_numbers_and_others_stop_the_build(
+    typed, capfd, kind, exact, floating, said
+) -> None:
+    """DuckDB reads them as the widest type, so the number is another one before any cast."""
+    done = read_as(typed, {"price": kind}, f"{exact} as price", f"{floating} as price")
+    told = capfd.readouterr().out
+    assert not done.passed
+    assert "orders.price: its files hold it as" in told and said in told
+    assert "9007199254740" not in told and "16777217" not in told and "999999.99" not in told
+
+
+def test_files_of_several_types_are_read_where_no_value_changes(typed) -> None:
+    kinds = {"id": "BIGINT", "whole": "BIGINT", "price": "DECIMAL(18, 2)", "rate": "DOUBLE",
+             "many": "BIGINT[]", "late": "DOUBLE", "never": "DECIMAL(9, 2)"}  # fmt: skip
+    done = read_as(
+        typed,
+        kinds,
+        """9007199254740993 as id, 1::integer as whole, 99999999999999.99 as price,
+        0.5::float as rate, [9007199254740993] as many, null::double as never""",
+        """null::double as id, 9007199254740993 as whole, null::float as price,
+        0.1::double as rate, null::double[] as many, null::double as never, 2.5 as late""",
+        # What a job writes for a day without any value.
+        """null as id, null::float as whole, 2::integer as price, null as rate, null as many,
+        null as never""",
+    )
+    assert done.passed
+    with duckdb.connect(str(done.warehouse), read_only=True) as con:
+        rows = con.sql(f"select {', '.join(kinds)} from base.base_orders order by order_id")
+        assert [tuple(map(str, row)) for row in rows.fetchall()] == [
+            (
+                "9007199254740993",
+                "1",
+                "99999999999999.99",
+                "0.5",
+                "[9007199254740993]",
+                *["None"] * 2,
+            ),
+            ("None", "9007199254740993", "None", "0.1", "None", "2.5", "None"),
+            ("None", "None", "2.00", *["None"] * 4),
+        ]
+
+
+@pytest.mark.parametrize(
+    "folder", ["shop[1]", "shop*", "shop's [1]"], ids=["brackets", "star", "quote"]
+)
+def test_a_folder_whose_name_is_a_pattern_is_read_as_it_is_called(typed, folder) -> None:
+    """DuckDB finds no file under shop[1], or those of shop1, and the tables were empty."""
+    given = files(typed)
+    (typed.root.parent / "shop1").mkdir()
+    there = Shop(typed.root.rename(typed.root.parent / folder))
+    there.edit("covenant.yaml", raw("macro")).sync()
+    moved = {n: there.root / p.relative_to(typed.root) for n, p in given["orders"].items()}
+    found = part.run(there.project, Staged({"orders": moved}), ["base_orders"], there.root / "part")
+    with duckdb.connect(str(found.warehouse), read_only=True) as con:
+        ((rows,),) = con.sql("select count(*) from base.base_orders").fetchall()
+    assert rows == sum(1 for _ in there.sample.splitlines()) - 1
+
+
+def test_a_view_of_files_is_refused_in_such_a_folder_too(typed) -> None:
+    given = files(typed)
+    there = Shop(typed.root.rename(typed.root.parent / "shop[1]"))
+    there.edit("covenant.yaml", raw("macro", materialized="view")).sync()
+    moved = {n: there.root / p.relative_to(typed.root) for n, p in given["orders"].items()}
+    with pytest.raises(BuildFailed, match="base.base_orders is a view of files"):
+        build(there.project, staged=Staged({"orders": moved}))
+
+
+def test_a_table_whose_files_are_not_all_found_stops_the_build(typed, monkeypatch, capfd) -> None:
+    def one_more(self, folder):
+        return {"COVENANT_STAGED": str(folder), "COVENANT_STAGED_FILES": '{"orders": 2}'}
+
+    monkeypatch.setattr(Prepared, "environment", one_more)
+    assert not read_as(typed, {}, "").passed
+    assert "orders: 1 of its 2 files are found under" in capfd.readouterr().out
+
+
+def dbt(shop: Shop, *command: str) -> subprocess.CompletedProcess[str]:
+    env = steps.dbt_environment(shop.project, shop.project.lake())
+    env = {name: v for name, v in env.items() if not name.startswith("COVENANT_STAGED")}
+    env["COVENANT_WAREHOUSE"] = str(shop.root / "by-hand.duckdb")
+    asked = steps.dbt_command(shop.project, *command)
+    return subprocess.run(asked, env=env, capture_output=True, text=True, check=False)
+
+
+def test_dbt_reads_the_project_without_files_and_builds_no_table_of_them(typed) -> None:
+    typed.edit("covenant.yaml", raw("macro")).sync()
+    for command in (["parse"], ["ls"], ["docs", "generate"]):
+        read = dbt(typed, *command)
+        assert read.returncode == 0, read.stdout
+    ran = dbt(typed, "run", "--select", "base_orders")
+    assert ran.returncode and "orders: no files were named for it" in ran.stdout
 
 
 @pytest.mark.parametrize("call", ["read_parquet('/x')", "read_text('x')", "glob('*')", "'/x.csv'"])

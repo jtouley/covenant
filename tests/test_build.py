@@ -71,6 +71,14 @@ def test_each_layer_lands_in_its_schema_with_the_right_numbers(built) -> None:
     assert found == [(entry.dataset_version, entry.raw_sha256, "2026-01")]
 
 
+def test_a_project_in_a_folder_named_as_a_pattern_reads_its_own_files(shop) -> None:
+    """DuckDB takes shop[1] for a pattern, and found no pin there."""
+    there = Shop(shop.root.rename(shop.root.with_name("shop[1]")))
+    land(there, there.sample)
+    run.build(there.project)
+    assert ask(there, "select source, files from raw.pinned_files") == [("shop-orders", 1)]
+
+
 def test_a_source_in_parquet_is_built(shop) -> None:
     def parquet(entry) -> None:
         entry["source"]["format"] = "parquet"

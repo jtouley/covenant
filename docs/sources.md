@@ -53,7 +53,9 @@ The last two need `quoted: false`. The file in the lake stays as sent. A header 
 A time with a zone is read in UTC on every machine. A file in an archive may unpack to 20 times `max_bytes`; for one that
 needs more, raise `max_bytes`.
 
-A list or an object of a JSON source is kept as JSON, its keys in order and each number with the digits that were sent.
+A list or an object of a JSON source is kept as JSON, its keys in order and each number with the digits that were sent. DuckDB's `->>`
+and `->` read such a number as a `DOUBLE`, so `1.50` comes out as `1.5` and `12345678901234567.89` as `12345678901234568.0`. Where the digits
+count, take it as a decimal: `from_json(held, '{"price": "DECIMAL(19, 2)"}').price`.
 A page of a JSON API that lacks the contracted list is refused, since error messages look like that. If the publisher leaves
 the list out of an empty last page, say `last_page_may_lack_list: true`. Paging by offset goes on until a page is empty. Give
 `total`, with `total_of: load`, wherever the publisher says how many records there are: without it nothing notices that pages

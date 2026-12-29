@@ -29,7 +29,8 @@ and the same for the kinds that `covenant lint sql` prints.
 - A model written by hand (`.sql` or `.py`) in the folder of the raw models is refused, with `handwritten: allow`
   too. Move it to a folder of its own. Notes and YAML may stay.
 - `covenant lint` judges the contracts, their versions and the SQL of every `covenant.yaml` in the repository. Until now it was the
-  one in the root alone, and a second dbt project went unseen. `covenant --config <file> lint sql` judges one.
+  one in the root alone, and a second dbt project went unseen, as did all where the root had none. A project that is complete in a
+  folder of its own is judged there. `covenant --config <file> lint sql` judges one, and `covenant lint --fix contracts` mends each.
 - Queries may not be stacked in dbt's own tests either, and there is no setting for more than one layer. An exception of kind
   `stacked` names who agreed to it, in `approved_by`.
 - A model that covenant writes can't read a table of a layer with `dir: null`, since dbt builds none for it. Write a model of that name
@@ -69,11 +70,18 @@ and the same for the kinds that `covenant lint sql` prints.
   and after a pull that failed. Before, it was compared with nothing and served. The refusal says how to go on.
 - `covenant push` refuses a build that was served here without being compared with the one in use in the dataset.
 
+- With `raw.read: typed`, a value that the contract's `DECIMAL`, `DOUBLE`, `FLOAT`, list or struct would change stops the build, as it
+  did for whole numbers and dates: a `DOUBLE` of `1.239` for `DECIMAL(9, 2)` became `1.24`. So does a sum such as
+  `0.30000000000000004`: round it where the file is written.
+
 **What changes by itself**
 
 - `covenant push` looks through every row and file for keys and tokens first, and refuses where it finds what looks like one
   ([docs](docs/copies.md#no-key-goes-along)). A false hit is excused under `remote: not_secret:`, and `secret_shapes:` adds
-  what a key of your own looks like. If your own code uploads, have it call `covenant.lake.secrets.refuse`.
+  what a key of your own looks like. It finds one that begins a line inside JSON or bytes, and in a column's name, and names each file
+  that it can't look into. If your own code uploads, have it call `covenant.lake.secrets.refuse`.
+- A project whose path has `[`, `*` or `?` in it, such as `shop[1]`, reads its own files. DuckDB takes such a path for a pattern, and
+  read those of a folder `shop1` beside it, or none.
 - A build in which a column of a served table lost every value it had is held. Say `mayEmpty` on the column where that is right.
 - A build of the same files gets a new id once, so the first build after this one is made anew and compared as usual.
 - covenant writes its SQL in the forms it asks of yours: lower case, four spaces, the source's columns under `group by` and not their
@@ -92,7 +100,9 @@ and the same for the kinds that `covenant lint sql` prints.
   ([#69](https://github.com/jtouley/covenant/issues/69)). Before, a limit above 9,007,199,254,740,992 could be off by a little.
 - A number inside a list or an object of a JSON source stays a number, with the publisher's digits
   ([#80](https://github.com/jtouley/covenant/issues/80)). It became a text: `{"price": 1.50}` was kept as `{"price": "1.50"}`. A
-  column that holds such JSON changes in the first build, and SQL that took the number out as a text gets the same digits.
+  column that holds such JSON changes in the first build. SQL that takes the number out with `->>` gets it as DuckDB writes a
+  `DOUBLE`: `1.5` for `1.50`, and `12345678901234568.0` for `12345678901234567.89`. Take it with
+  `from_json(held, '{"price": "DECIMAL(19, 2)"}').price`, which is exact.
 - The contracts and products are held to their schemas in about half the time: `jsonschema-rs`, in Rust, is asked first, and
   `jsonschema` judges whatever it doesn't pass, in the words it always had
   ([#73](https://github.com/jtouley/covenant/issues/73)). It comes with covenant, at one exact version.
@@ -135,7 +145,8 @@ and the same for the kinds that `covenant lint sql` prints.
 - **`mayLose`** and **`mayChange`** give one table its own limit, with the reason. **`keepNoCopy`** keeps one out of every copy,
   also of the builds from before the contract said so. A push names the files that a dataset still has of it.
 - **`raw.read: typed` needs no macro of yours**: covenant reads the Parquet files that a build was given, by the contract, with a
-  rule for each case that a macro had to think of ([docs](docs/builds.md#a-project-that-loads-its-own-data)). With `raw.dir: null` a
+  rule for each case that a macro had to think of ([docs](docs/builds.md#a-project-that-loads-its-own-data)). It refuses files that
+  hold one column as `DOUBLE` and as an exact number, and a table of which it doesn't find every file. With `raw.dir: null` a
   model contract reads them as its `source`, for raw rows that may stand in no table.
 - **`Staged(attached=...)`** keeps the documents that decided a build in its manifest, and `build(notes=...)` what you want
   remembered of it.

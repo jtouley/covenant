@@ -7,7 +7,7 @@ writes the SQL. SQL by hand is for an algorithm, and then for that one step, in 
 
 `covenant lint sql` holds a repository to it, for the models by hand and for those covenant writes. It is one of the gates
 of [`covenant lint`](repositories.md#the-same-checks), so the commit hook and CI run it, on every dbt project of the
-repository: each has a `covenant.yaml`, and Git knows where they are. `covenant --config <file> lint sql` judges one. `covenant lint --fix sql` lays the
+repository: each has a `covenant.yaml`, and Git knows [where they are](repositories.md#the-same-checks). `covenant --config <file> lint sql` judges one. `covenant lint --fix sql` lays the
 models by hand out and rewrites the forms that say the same. Where DuckDB would read another query after that, the file
 stays as it was.
 

@@ -88,6 +88,7 @@ from covenant.quality import (
     read_run_results,
     results,
 )
+from covenant.sqltext import file_literal, literal
 from covenant.versions import git
 
 PINNED_ID = r"build-[0-9a-f]{64}"
@@ -303,7 +304,7 @@ def _run_dbt(given: "_Inputs", directory: Path, build_id: str) -> int:
     seeds.lay_out(given.tables, directory / LISTS, given.pinned["files"])
     if staged is not None:
         staged.lay_out(directory / FOLDER)
-        env["COVENANT_STAGED"] = str(directory / FOLDER)
+        env |= staged.environment(directory / FOLDER)
     try:
         return steps.run(
             project,
@@ -446,8 +447,8 @@ def _reading_outside(warehouse: Path, places: Sequence[str]) -> list[str]:
         views = con.execute(
             "SELECT schema_name || '.' || view_name, sql FROM duckdb_views() WHERE NOT internal"
         ).fetchall()
-    # As a text in SQL has it: a quote in the path stands there twice.
-    asked = [place.replace("'", "''") for place in places]
+    # As a text in SQL has it, and as covenant's own macros write it.
+    asked = [text[1:-1] for place in places for text in (literal(place), file_literal(place))]
     return [
         f"{name} is a view of files that are there only while dbt runs, so it could not be read "
         "afterwards. Build it as a table (materialized: table under raw: or on its layer in "

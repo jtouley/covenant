@@ -9,7 +9,7 @@
 create or replace table raw.pinned_files as
 {% if pin -%}
 select key as source, json_array_length(value) as files
-from json_each((select content from read_text('{{ pin | replace("'", "''") }}')), '$.inputs')
+from json_each((select content from read_text('{{ covenant_file_path(pin) }}')), '$.inputs')
 {%- else -%}
 select cast(null as varchar) as source, cast(null as bigint) as files where false
 {%- endif %}

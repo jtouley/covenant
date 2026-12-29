@@ -8,10 +8,10 @@ code of its own asks the same:
     remote = project.config.remote
     secrets.refuse({"marts/orders.parquet": path}, remote.not_secret, remote.secret_shapes)
 
-Parquet is read column by column: text, and each list, struct, map or JSON as text. Any other file
-is read as text, inside gzip, bzip2, xz and zip too. DuckDB does the looking, all kinds in one pass,
-and only what has a hit is asked which. A refusal names the place and the kind. The value is in no
-message, since a refusal often ends in a log that others read.
+Parquet is read column by column: its name, text, bytes, and each list, struct, map or JSON as text.
+Any other file is read as text, inside gzip, bzip2, xz and zip too. DuckDB does the looking, all
+kinds in one pass, and only what has a hit is asked which. A refusal names the place and the kind.
+The value is in no message, since a refusal often ends in a log that others read.
 
 Keys are found by their shape, so a password that stands by itself is not. A project adds the shapes
 that only it knows, under remote: secret_shapes in covenant.yaml. No guess is made from how
@@ -35,35 +35,48 @@ from pathlib import Path
 from typing import Any, BinaryIO
 
 from covenant.project import NotSecret, SecretShape
-from covenant.sqltext import literal, quote
+from covenant.sqltext import file_literal, literal, quote
 
+# Where a word begins. Inside JSON, or a text that shows its bytes, the letters of `\n`, `\u201c` or
+# `\x0A` stand right before a key that began a line, and `\b` alone sees one word there.
+START = r"(?:\b|\\(?:[abfnrtv]|u[0-9a-fA-F]{4}|x[0-9a-fA-F]{2}))"
 # What a kind is called, and its shape as DuckDB's regular expressions have it.
 KINDS: Mapping[str, str] = {
     "a private key": r"-----BEGIN [A-Z ]{0,30}PRIVATE KEY",
-    "an AWS key": r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b",
-    "a GitHub token": r"\b(?:gh[pousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{50})",
-    "a GitLab token": r"\bglpat-[A-Za-z0-9_-]{20}",
-    "a Google key": r"\bAIza[A-Za-z0-9_-]{35}",
-    "a Hugging Face token": r"\bhf_[A-Za-z0-9]{30}",
+    "an AWS key": START + r"(?:AKIA|ASIA)[A-Z0-9]{16}\b",
+    "a GitHub token": START + r"(?:gh[pousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{50})",
+    "a GitLab token": START + r"glpat-[A-Za-z0-9_-]{20}",
+    "a Google key": START + r"AIza[A-Za-z0-9_-]{35}",
+    "a Hugging Face token": START + r"hf_[A-Za-z0-9]{30}",
     "a model provider's key": (
-        r"\bsk-(?:(?:ant|proj|svcacct|admin|or)-[A-Za-z0-9_-]{20}|[A-Za-z0-9]{32})"
+        START + r"sk-(?:(?:ant|proj|svcacct|admin|or)-[A-Za-z0-9_-]{20}|[A-Za-z0-9]{32})"
     ),
-    "a Slack token": r"\bxox[a-z]-[A-Za-z0-9-]{10}",
-    "a Stripe key": r"\b[rs]k_(?:live|test)_[A-Za-z0-9]{16}",
-    "an npm token": r"\bnpm_[A-Za-z0-9]{36}",
-    "a PyPI token": r"\bpypi-AgE[A-Za-z0-9_-]{50}",
-    "a signed web token": (r"\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10}"),
-    "an address with a password": r"[a-z]://[^\s/:@]{1,200}:[^\s/:@]{3,200}@",
+    "a Slack token": START + r"xox[a-z]-[A-Za-z0-9-]{10}",
+    "a Stripe key": START + r"[rs]k_(?:live|test)_[A-Za-z0-9]{16}",
+    "an npm token": START + r"npm_[A-Za-z0-9]{36}",
+    "a PyPI token": START + r"pypi-AgE[A-Za-z0-9_-]{50}",
+    "a signed web token": (
+        START + r"eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10}"
+    ),
+    "an address with a password": (r"[a-z]:\\{0,3}/\\{0,3}/[^\s/:@]{0,200}:[^\s/:@]{3,200}@"),
     # Six characters or more, of which one is a digit: "Password: Forgot it?" is on many a page.
     "a password by its name": (
-        r"(?i:(?:(?:\b|_)(?:password|passwd|pwd|(?:api|secret|access)(?:[ _-]?access)?[ _-]?key"
-        r"|(?:access|auth)[ _-]?token|secret)|\btoken)"
+        r"(?i:(?:(?:"
+        + START
+        + r"|_)(?:password|passwd|pwd|(?:api|secret|access)(?:[ _-]?access)?[ _-]?key"
+        r"|(?:access|auth)[ _-]?token|secret)|" + START + r"token)"
         r"\\*[\"']?\s{0,3}(?:[:=]|\bis\b)\s{0,3}\\*[\"']?"
         r"(?:[^\s\"'\\]{0,200}[0-9][^\s\"'\\]{5}|[^\s\"'\\]{5,200}[0-9]))"
     ),
 }
 # A type with one of these in it holds text, or may.
 TEXT = re.compile("VARCHAR|JSON|BLOB|ENUM|VARIANT|UNION")
+# DuckDB shows bytes as text, with `\x22` for a quote and so for all but plain letters. A file is
+# read a byte to a letter, and so are these: what stands for no letter below is none of a key's.
+BYTES = re.compile("BLOB|VARIANT")
+SPACES = {r"\x09": "\t", r"\x0A": "\n", r"\x0C": "\f", r"\x0D": "\r"}
+OTHERS = r"\\x(?:[0189A-F][0-9A-F]|7F)"
+MARKS = {r"\x22": '"', r"\x27": "'", r"\x5C": "\\"}
 TABLE = re.compile(r"\w+\.\w+")
 # A text file is looked at in pieces that overlap by more than the longest shape.
 PIECE, OVERLAP, AT_ONCE = 1 << 18, 1 << 11, 16
@@ -76,8 +89,12 @@ PACKED: tuple[tuple[bytes, Any], ...] = (
 )
 ZIP = b"PK\x03\x04"
 PARQUET = b"PAR1"
-# What packs its text in a way that is not undone here.
-CLOSED = (b"%PDF", b"7z\xbc\xaf\x27\x1c", b"\x28\xb5\x2f\xfd", b"Rar!")
+# What packs its text in a way that is not undone here: also a table inside an archive, lz4 in its
+# two forms, and the two marks of UTF-16, where a letter is no byte.
+CLOSED = (
+    *(b"%PDF", b"7z\xbc\xaf\x27\x1c", b"\x28\xb5\x2f\xfd", b"Rar!", PARQUET),
+    *(b"\x04\x22\x4d\x18", b"\x02\x21\x4c\x18", b"\xff\xfe", b"\xfe\xff"),
+)
 DUCKDB_AT, DUCKDB = 8, b"DUCK"
 # What reading a damaged or a locked one ends in.
 BROKEN = (OSError, EOFError, RuntimeError, zipfile.BadZipFile, zlib.error, lzma.LZMAError)
@@ -99,7 +116,8 @@ class _Found:
 
     kinds: Mapping[str, str]
     places: set[str] = field(default_factory=set)
-    # The file, the place in it, the kind, and in how many rows; None where a file has no rows.
+    # The file, the place in it, the kind, and in how many rows; None where a file has no rows, and
+    # 0 where it is the name of a column.
     hits: list[tuple[str, str, str, int | None]] = field(default_factory=list)
     closed: set[str] = field(default_factory=set)
 
@@ -119,7 +137,8 @@ def refuse(
     and is not `excused`. `shapes` are the project's own, looked for beside KINDS."""
     import duckdb
 
-    found, excused = _Found({**KINDS, **{own.kind: own.shape for own in shapes}}), [*excused]
+    found = _Found({**KINDS, **{own.kind: _in_json_too(own.shape) for own in shapes}})
+    excused = [*excused]
     tables = {name: path for name, path in files.items() if _begins(path, PARQUET)}
     with duckdb.connect() as con:
         con.execute(f"SET memory_limit = '{memory_limit}'")
@@ -142,9 +161,16 @@ def refuse(
     )
 
 
+def _in_json_too(shape: str) -> str:
+    """A project's own shape, found where those of KINDS are."""
+    return START + shape.removeprefix(r"\b") if shape.startswith(r"\b") else shape
+
+
 def _said(place: str, kind: str, rows: int | None) -> str:
     if rows is None:
         return f"{place} holds what looks like {kind}"
+    if rows == 0:
+        return f"{place} has a column whose name holds what looks like {kind}"
     return f"{place} holds what looks like {kind} in {rows:,} row{'' if rows == 1 else 's'}"
 
 
@@ -182,16 +208,18 @@ def _place(name: str, path: Path) -> str:
 def _look_in_table(con: Any, name: str, path: Path, found: _Found) -> None:
     import duckdb
 
-    rows, place = f"read_parquet({literal(str(path))}, hive_partitioning = false)", ""
+    rows = f"read_parquet({file_literal(path)}, hive_partitioning = false)"
+    table = _place(name, path)
     try:
         held = con.execute(f"DESCRIBE FROM {rows}").fetchall()
-        columns = [column for column, kind, *_ in held if TEXT.search(kind)]
-        found.places |= {f"{_place(name, path)}.{column}" for column in columns}
-        for column in _with_a_hit(con, rows, columns, found.any):
-            place = f"{_place(name, path)}.{column}"
-            counts = _count(con, rows, [(column, shape) for shape in found.kinds.values()])
+        # What a place is called: a column's name that looks like a key is in no message either.
+        called = _look_at_names(con, name, table, [(c, kind) for c, kind, *_ in held], found)
+        texts = {column: _as_text(column, kind) for column, kind, *_ in held if TEXT.search(kind)}
+        found.places |= {called[column] for column in texts}
+        for column in _with_a_hit(con, rows, texts, found.any):
+            counts = _count(con, rows, [(texts[column], shape) for shape in found.kinds.values()])
             found.hits += [
-                (name, place, k, n) for k, n in zip(found.kinds, counts, strict=True) if n
+                (name, called[column], k, n) for k, n in zip(found.kinds, counts, strict=True) if n
             ]
     except duckdb.Error as exc:
         # Not in DuckDB's words, which may hold a value.
@@ -201,18 +229,53 @@ def _look_in_table(con: Any, name: str, path: Path, found: _Found) -> None:
         ) from None
 
 
-def _with_a_hit(con: Any, rows: str, columns: list[str], shape: str) -> list[str]:
-    counts = _count(con, rows, [(column, shape) for column in columns])
-    return [column for column, n in zip(columns, counts, strict=True) if n]
+def _look_at_names(
+    con: Any, name: str, table: str, held: list[tuple[str, str]], found: _Found
+) -> dict[str, str]:
+    """Look at the columns' names, and at those inside a struct, which its type holds. A hit is
+    the table's own. Gives what to call each column's place."""
+    found.places.add(table)
+    called = {column: f"{table}.{column}" for column, _ in held}
+    texts = [f"{column} {kind}" for column, kind in held]
+    if not any(_fit(con, "\n".join(texts), [found.any])):
+        return called
+    for n, (text, column) in enumerate(zip(texts, called, strict=True), 1):
+        fits = zip(found.kinds, _fit(con, text, found.kinds.values()), strict=True)
+        if hits := [(name, table, kind, 0) for kind, yes in fits if yes]:
+            found.hits += [hit for hit in hits if hit not in found.hits]
+            called[column] = f"{table}.column {n}"
+    return called
+
+
+def _fit(con: Any, text: str, shapes: Iterable[str]) -> tuple[bool, ...]:
+    asked = ", ".join(f"regexp_matches($1, {literal(shape)})" for shape in shapes)
+    return tuple(con.execute(f"SELECT {asked}", [text]).fetchall()[0])
+
+
+def _as_text(column: str, kind: str) -> str:
+    """A column as SQL that gives its text, bytes a letter each."""
+    text = f"{quote(column)}::VARCHAR"
+    if not BYTES.search(kind):
+        return text
+    for shown, letter in SPACES.items():
+        text = f"replace({text}, {literal(shown)}, {literal(letter)})"
+    text = f"regexp_replace({text}, {literal(OTHERS)}, chr(255), 'g')"
+    for shown, letter in MARKS.items():
+        text = f"replace({text}, {literal(shown)}, {literal(letter)})"
+    return text
+
+
+def _with_a_hit(con: Any, rows: str, texts: Mapping[str, str], shape: str) -> list[str]:
+    counts = _count(con, rows, [(text, shape) for text in texts.values()])
+    return [column for column, n in zip(texts, counts, strict=True) if n]
 
 
 def _count(con: Any, rows: str, asked: list[tuple[str, str]]) -> tuple[int, ...]:
-    """How many rows have each shape in its column, all in one pass."""
+    """How many rows have each shape in its text, all in one pass."""
     if not asked:
         return ()
     counts = ", ".join(
-        f"count(*) FILTER (WHERE regexp_matches({quote(column)}::VARCHAR, {literal(shape)}))"
-        for column, shape in asked
+        f"count(*) FILTER (WHERE regexp_matches({text}, {literal(shape)}))" for text, shape in asked
     )
     return tuple(con.execute(f"SELECT {counts} FROM {rows}").fetchall()[0])
 
@@ -273,12 +336,25 @@ def _unpacked(handle: BinaryIO, deep: int) -> Iterator[BinaryIO]:
     if head.startswith(CLOSED) or head[DUCKDB_AT:].startswith(DUCKDB):
         raise EOFError("its text is packed in a way that is not undone here")
     unpack = next((opened for mark, opened in PACKED if head.startswith(mark)), None)
-    if unpack and deep:
+    if not deep and (unpack or head.startswith(ZIP)):
+        raise EOFError("it is packed deeper than is undone here")
+    if unpack:
         yield from _unpacked(unpack(stream), deep - 1)
-    elif head.startswith(ZIP) and deep:
+    elif head.startswith(ZIP):
         with zipfile.ZipFile(stream) as archive:
-            for member in archive.infolist():
-                with archive.open(member) as inside:
-                    yield from _unpacked(inside, deep - 1)  # type: ignore[arg-type]
+            yield from _members(archive, deep - 1)
     else:
         yield stream
+
+
+def _members(archive: zipfile.ZipFile, deep: int) -> Iterator[BinaryIO]:
+    """Each file of an archive that can be looked into, also after one that can't."""
+    closed = None
+    for member in archive.infolist():
+        try:
+            with archive.open(member) as inside:
+                yield from _unpacked(inside, deep)  # type: ignore[arg-type]
+        except BROKEN as exc:
+            closed = exc
+    if closed:
+        raise closed

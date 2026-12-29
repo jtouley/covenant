@@ -11,7 +11,8 @@ the file it reads:
                      `address.city`), or `page:<key>` for a field of the page around it
 
 Every value stays the text the publisher sent. Numbers in JSON keep their exact digits, lists and
-objects stay JSON. Parquet has types, so its values are written as DuckDB writes them.
+objects stay JSON, out of which from_json with a DECIMAL reads a number exactly and ->> does not.
+Parquet has types, so its values are written as DuckDB writes them.
 
 The archive and page readers are ported from QuantFlux's dbt_raw.py and sec_datasets.py.
 """
@@ -36,7 +37,7 @@ import duckdb
 from pydantic import Field, model_validator
 
 from covenant.project import Strict
-from covenant.sqltext import literal, quote
+from covenant.sqltext import file_literal, literal, quote
 
 Columns = dict[str, list[str | None]]
 WHOLE_FILE = "file"
@@ -147,7 +148,8 @@ def member_sizes(raw: bytes) -> dict[str, int]:
 
 
 class _Number(str):
-    """A number of a JSON page, with the digits that the publisher wrote."""
+    """A number of a JSON page, with the digits that the publisher wrote. They are in the JSON that
+    is kept; what `->>` takes out of it is a DOUBLE."""
 
 
 def _json(value: Any) -> str:
@@ -319,7 +321,7 @@ def _unpack(raw: bytes, fmt: Format, member: str, target: Path) -> None:
 
 
 def _scan(path: Path, fmt: Format) -> str:
-    where = literal(str(path))
+    where = file_literal(path)
     if fmt.format == "parquet":
         return f"read_parquet({where})"
     mark = literal('"' if fmt.quoting else "")

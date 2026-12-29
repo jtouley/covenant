@@ -41,6 +41,7 @@ from covenant import (
     taken,
     words,
 )
+from covenant.column_types import is_nested
 from covenant.contracts import (
     Column,
     ContractError,
@@ -153,10 +154,24 @@ def _taken(column: Column, cast: bool) -> str:
         same = keeps_the_moment(name, kind)
         if kind.startswith("TIMESTAMP"):
             same += f" AND {read} = {name}"
+    elif kind.startswith(("DECIMAL", "FLOAT", "DOUBLE", "TIMESTAMP")) or is_nested(kind):
+        same = _comes_back(name, read, kind)
     if same:
         said = literal(f"{column.name}: the file holds a value that is no {column.type}")
         read = f"CASE WHEN {name} IS NULL OR ({same}) THEN {read} ELSE error({said}) END"
     return f"{read} AS {name}"
+
+
+def _comes_back(name: str, read: str, kind: str) -> str:
+    """Whether a value is the one it was once it is cast back to the file's own type. In lists, as
+    DuckDB casts to no type of a column that is all null and says so. Text has other spellings of
+    one number, so there only the digits are asked that a DECIMAL would round away."""
+    text = "true"
+    if decimal := re.fullmatch(r"DECIMAL\(\d+,(\d+)\)", kind):
+        more = literal(f"[.][0-9]{{{decimal[1]}}}[0-9]*[1-9]|[eE]-")
+        text = f"NOT regexp_matches(CAST({name} AS VARCHAR), {more})"
+    back = f"cast_to_type([{read}], [{name}]) = [{name}]"
+    return f"CASE WHEN typeof({name}) = 'VARCHAR' THEN {text} ELSE {back} END"
 
 
 def _of_loads(entry: dict[str, Any]) -> dict[str, Any]:
@@ -560,6 +575,8 @@ def macro_files(
         texts["generic_tests"] = _KEY_TEST.sub("", texts["generic_tests"])
     else:
         del texts["unique_key"]
+    if not any("covenant_file_path(" in texts[name] for name in texts.keys() - {"file_path"}):
+        del texts["file_path"]
     return {f"macros/covenant/{name}.sql": mark + text for name, text in texts.items()}
 
 

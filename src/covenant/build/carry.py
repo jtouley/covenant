@@ -43,7 +43,7 @@ from covenant.incremental import (
 from covenant.incremental_files import once_run
 from covenant.lake.store import Load
 from covenant.project import Project
-from covenant.sqltext import literal, quote
+from covenant.sqltext import file_literal, literal, quote
 
 IN_FULL = "covenant build --rebuild works everything out in full"
 
@@ -254,7 +254,7 @@ def _copied(con: duckdb.DuckDBPyConnection, one: Incremental, build: Path, carri
             if whole:
                 rows = f"before.{_relation(name)}"
             elif (file := kept.incremental_file(build, name)) is not None:
-                rows = f"read_parquet({literal(str(file))})"
+                rows = f"read_parquet({file_literal(file)})"
             else:
                 return f"no copy of {name} came with {build.name}"
             target = _relation(into[name])

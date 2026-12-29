@@ -50,6 +50,8 @@ HARMLESS = [
     "the task-ant-list and disk-9 of 12:30@noon",
     "https://shop.example:8080/a@b",
     "AKIAN is a place",
+    r"C:\number\token\new\user_secret",
+    "http://shop.example, or: ask@shop.example",
 ]
 
 
@@ -109,6 +111,74 @@ def test_text_inside_a_column_is_looked_at(tmp_path, column, kind) -> None:
     assert f"marts.notes.held holds what looks like {kind} in 1 row" in refused({"x": table})
 
 
+# What stands before a key that begins a line, inside a text of JSON or one that shows bytes.
+BEFORE = ["\\n", "\\t", "\\r\\n", "\\u201c", "\\\\n", "\\x0A"]
+
+
+@pytest.mark.parametrize("kind", [kind for kind in KINDS if "address" not in kind])
+def test_a_key_that_begins_a_line_inside_json_is_found(tmp_path, kind) -> None:
+    for n, before in enumerate(BEFORE):
+        body = f'{{"body": "my own{before}{MADE_UP[kind]}"}}'
+        (tmp_path / "a.json").write_text(body)
+        assert f"a.json holds what looks like {kind}" in refused({"a.json": tmp_path / "a.json"})
+        table = parquet(tmp_path / f"marts.n{n}.parquet", f"select {literal(body)} as body")
+        assert f"marts.n{n}.body holds what looks like {kind} in" in refused({"x": table})
+
+
+def test_a_password_that_begins_a_line_inside_json_is_found(tmp_path) -> None:
+    text = json.dumps({"body": "as told:\n" + "pass" + "word=" + "hunter22", "n": "a\number 22"})
+    rows = f"select {literal(text)}::json as held, {literal('{}')} as other"
+    table = parquet(tmp_path / "marts.notes.parquet", rows)
+    said = refused({"x": table})
+    assert "marts.notes.held holds what looks like a password by its name in 1 row" in said
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        json.dumps({"pass" + "word": "hunter22"}),
+        "it's\n" + TOKEN,
+        "pass" + "word:\t'hunter22'",
+        "pass" + "word=hüntér-22-hunter",
+        "\xff" + TOKEN,
+    ],
+)
+def test_bytes_are_read_as_a_file_is(tmp_path, body) -> None:
+    """DuckDB shows a quote among bytes as \\x22, and a new line as \\x0A."""
+    (tmp_path / "f").write_text(body)
+    kind = refused({"f": tmp_path / "f"}).split("looks like ")[1].split(".")[0]
+    con = duckdb.connect()
+    table = tmp_path / "marts.notes.parquet"
+    con.execute(f"copy (select $1::blob as raw) to '{table}' (format parquet)", [body.encode()])
+    assert f"marts.notes.raw holds what looks like {kind} in 1 row" in refused({"x": table})
+
+
+@pytest.mark.parametrize(
+    "address", ["redis" + "://:{}@db.example", "postgres:\\/\\/bob:{}@db.example"]
+)
+def test_an_address_without_a_user_or_with_escaped_slashes_is_found(tmp_path, address) -> None:
+    (tmp_path / "f").write_text(address.format("hunter22"))
+    assert "an address with a password" in refused({"f": tmp_path / "f"})
+
+
+def test_the_names_of_columns_are_looked_at_and_not_told(tmp_path) -> None:
+    rows = f"""select 1 as "{TOKEN}", {{'{MADE_UP["an AWS key"]}': 'x'}} as held"""
+    files = {"x": parquet(tmp_path / "marts.notes.parquet", rows)}
+    said = refused(files)
+    assert "marts.notes has a column whose name holds what looks like a Hugging Face token" in said
+    assert "marts.notes has a column whose name holds what looks like an AWS key" in said
+    rows = f"""select {literal(TOKEN)} as "{TOKEN}" """
+    said = refused({"x": parquet(tmp_path / "marts.notes.parquet", rows)})
+    assert "marts.notes.column 1 holds what looks like a Hugging Face token in 1 row" in said
+
+
+def test_a_table_beside_a_pattern_of_its_name_is_looked_at_itself(tmp_path) -> None:
+    clean = parquet(tmp_path / "shop1/marts.notes.parquet", "select 'plain' as body")
+    table = parquet(tmp_path / "shop[1]/marts.notes.parquet", f"select {literal(TOKEN)} as body")
+    refuse({"x": clean})
+    assert "marts.notes.body holds" in refused({"x": table})
+
+
 def zipped(body: bytes) -> bytes:
     held = io.BytesIO()
     with zipfile.ZipFile(held, "w", zipfile.ZIP_DEFLATED) as archive:
@@ -140,6 +210,44 @@ def test_what_can_not_be_looked_into_goes_and_is_named(tmp_path, capsys) -> None
     refuse({name: tmp_path / name for name in ("a.duckdb", "b.gz", "c.pdf")})
     said = "3 file(s) could not be looked into for secrets: a.duckdb, b.gz, c.pdf\n"
     assert capsys.readouterr().err == said
+
+
+def deep(body: bytes) -> bytes:
+    return gzip.compress(gzip.compress(gzip.compress(gzip.compress(body))))
+
+
+@pytest.mark.parametrize(
+    "pack",
+    [
+        deep,
+        lambda body: gzip.compress(gzip.compress(gzip.compress(zipped(body)))),
+        lambda body: b"\x04\x22\x4d\x18" + body,
+        lambda body: b"\x02\x21\x4c\x18" + body,
+        lambda body: body.decode().encode("utf-16"),
+        lambda body: b"\xfe\xff" + body.decode().encode("utf-16-be"),
+    ],
+)
+def test_what_is_packed_in_another_way_is_named(tmp_path, capsys, pack) -> None:
+    (tmp_path / "f").write_bytes(pack(b"id,body\n1,x\n"))
+    refuse({"f": tmp_path / "f"})
+    assert capsys.readouterr().err == "1 file(s) could not be looked into for secrets: f\n"
+
+
+@pytest.mark.parametrize("pack", [gzip.compress, zipped])
+def test_a_table_inside_an_archive_is_named(tmp_path, capsys, pack) -> None:
+    rows = f"select if(i = 5000, {literal(TOKEN)}, 'x' || i) as body from range(9999) t(i)"
+    table = tmp_path / "x.parquet"
+    duckdb.sql(f"COPY ({rows}) TO '{table}' (FORMAT parquet, COMPRESSION zstd)")
+    (tmp_path / "f").write_bytes(pack(table.read_bytes()))
+    refuse({"f": tmp_path / "f"})
+    assert "could not be looked into for secrets: f" in capsys.readouterr().err
+
+
+def test_what_is_beside_a_closed_file_in_an_archive_is_looked_at(tmp_path) -> None:
+    with zipfile.ZipFile(tmp_path / "f.zip", "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("a.pdf", b"%PDF-1.7")
+        archive.writestr("b.csv", TOKEN)
+    assert "f.zip holds what looks like a Hugging Face" in refused({"f.zip": tmp_path / "f.zip"})
 
 
 def test_a_table_that_can_not_be_read_is_not_sent(tmp_path) -> None:
@@ -270,6 +378,13 @@ def test_a_projects_own_shape_is_looked_for_beside_the_others(tmp_path) -> None:
     assert f"log.txt holds what looks like {OWN_KIND}" in said
     assert "marts.notes.key holds what looks like a Hugging Face token" in said
     assert OF_THE_TILL not in said
+
+
+def test_a_projects_own_shape_is_found_where_a_line_begins_inside_json(tmp_path) -> None:
+    (tmp_path / "log.json").write_text(json.dumps({"said": f"sent\n{OF_THE_TILL}"}))
+    own = config(secret_shapes=[OWN]).secret_shapes
+    with pytest.raises(SecretFound, match="log.json holds what looks like a till's key"):
+        refuse({"log.json": tmp_path / "log.json"}, shapes=own)
 
 
 def test_an_own_kind_is_excused_as_any_other(tmp_path) -> None:

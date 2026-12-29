@@ -5,7 +5,7 @@
 {% macro covenant_served_file(name, columns) -%}
 {%- set folder = env_var("COVENANT_SERVED", "") -%}
 {%- if folder -%}
-read_parquet('{{ folder | replace("'", "''") }}/{{ name }}.parquet')
+read_parquet('{{ covenant_file_path(folder) }}/{{ name }}.parquet')
 {%- else -%}
 (
   select {% for column in columns %}null as "{{ column }}"{{ ", " if not loop.last }}{% endfor %}

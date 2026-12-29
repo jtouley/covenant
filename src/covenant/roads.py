@@ -521,9 +521,9 @@ def _line(one: Said) -> str:
     return str(text).strip()
 
 
-def fix(root: Path) -> None:
+def fix(root: Path, config: Path | None = None) -> None:
     """Put the words where the expressions stand, and leave the rest of each file as it is."""
-    project = Project.load(root)
+    project = Project.load(root, config)
     older = respelled(project)
     by_file: dict[Path, list[Road]] = {}
     for road in found(load_tables(project)):

@@ -68,7 +68,7 @@ OWN_ENV = frozenset(
     f"COVENANT_{name}"
     for name in (
         *("PROJECT", "CONFIG", "LAKE", "MEMORY_LIMIT", "WAREHOUSE", "BUILD_PIN", "BUILD_ID"),
-        *("STAGED", "CARRIED", "SEEDS", "SERVED"),
+        *("STAGED", "STAGED_FILES", "CARRIED", "SEEDS", "SERVED"),
     )
 )
 # dbt's record of every file a run parsed, packed with msgpack.

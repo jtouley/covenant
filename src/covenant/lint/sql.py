@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from covenant.generate import is_generated
-from covenant.lint.base import configs, note, skip
+from covenant.lint.base import configs, note, root_of, skip
 from covenant.project import SQL_KINDS, Project, SqlKind, WarnUntil
 from covenant.sqllayout import said
 from covenant.sqlread import Reader
@@ -258,7 +258,7 @@ def _fix(root: Path, name: str, config: Path | None = None) -> bool:
 def fix(root: Path) -> None:
     """Let sqlfluff lay out the models written by hand. What a query gives stays as it was."""
     for config in configs(root):
-        _fix_all(Project.load(root, config))
+        _fix_all(Project.load(root_of(root, config), config))
 
 
 def _fix_all(project: Project) -> None:

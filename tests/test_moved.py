@@ -11,6 +11,7 @@ from builds import land, served
 from covenant.build import moved, rows
 from covenant.build.run import BuildHeld, build
 from covenant.cli import main
+from covenant.sqltext import file_literal
 
 TABLE = "marts.t"
 
@@ -25,7 +26,7 @@ def listed(tmp_path, old: str, new: str, key=("id",), apart=()) -> list[tuple]:
     target = tmp_path / "moved.parquet"
     files = (warehouse(tmp_path / "a.duckdb", old), warehouse(tmp_path / "b.duckdb", new))
     moved.write(*files, TABLE, [*key], target, apart=apart)
-    return duckdb.sql(f"from read_parquet('{target}')").fetchall()
+    return duckdb.sql(f"from read_parquet({file_literal(target)})").fetchall()
 
 
 def values(*rows_: str) -> str:
@@ -48,6 +49,16 @@ def test_each_row_is_listed_as_what_happened_to_it(tmp_path) -> None:
     assert "changed id=2: name: b -> B" in said and "added id=4" in said
     short = [*moved.describe(tmp_path / "moved.parquet", ["id"], limit=1)]
     assert short[-1] == "  and 3 more: --out FILE.parquet writes them all"
+
+
+def test_a_list_in_a_folder_named_as_a_pattern_is_read_itself(tmp_path) -> None:
+    """To DuckDB a[1] is a pattern, which the folder a1 beside it fits."""
+    for folder, old, new in (("a1", "(1, 'a', 1)", "(1, 'b', 1)"), ("a[1]", "(1, 'a', 1)", "")):
+        (tmp_path / folder).mkdir()
+        gone = "SELECT 1 AS id, 'a' AS name, 1 AS price WHERE false"
+        listed(tmp_path / folder, values(old), values(new) if new else gone)
+    said = [*moved.describe(tmp_path / "a[1]/moved.parquet", ["id"])]
+    assert said[0] == "1 removed, 0 changed, 0 added"
 
 
 def test_a_last_digit_and_a_column_that_always_moves_are_no_change(tmp_path) -> None:

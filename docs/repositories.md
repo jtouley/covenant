@@ -86,6 +86,10 @@ covenant's own baselines are empty.
 `origin/main`, `origin/master`, or a local `main` or `master`. Where none of these is there, they fail, and `COVENANT_BASE`
 names the branch or commit to use.
 
+`contracts`, `sql` and `versions` judge every dbt project of the repository: each `covenant.yaml` that Git knows, also where the root has
+none. Its paths start in its own folder where the project is complete there, or else in the repository's root. Where both
+would do, or neither, the gate refuses and names the two.
+
 A gate with nothing to judge says `skipped` and why. One that passes over something says so under its `ok`: a function an
 ignore comment hides, or a finding this change adds to a baseline.
 
