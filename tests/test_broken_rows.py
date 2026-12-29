@@ -9,9 +9,10 @@ from conftest import columns
 from models import table
 
 from covenant import broken_rows
+from covenant.build import release, run
 from covenant.contracts import ContractError
 from covenant.guard import ContractSqlRefused
-from covenant.quality import checks
+from covenant.quality import Check, checks, measure, results
 
 CUPS = "contracts/models/int_cups.odcs.yaml"
 ROWS = """
@@ -48,8 +49,7 @@ def ruled(shop, *rules: dict) -> None:
     shop.edit(CUPS, lambda d: d["schema"][0].update(quality=list(rules)))
 
 
-def written(shop, tmp_path: Path, rows: str = ROWS) -> dict:
-    tables = shop.tables
+def made(tmp_path: Path, rows: str = ROWS) -> Path:
     warehouse = tmp_path / "warehouse.duckdb"
     with duckdb.connect(str(warehouse)) as con:
         con.execute("create schema intermediate")
@@ -57,6 +57,11 @@ def written(shop, tmp_path: Path, rows: str = ROWS) -> dict:
             f"create table intermediate.int_cups as from (values {rows}) t(cup, shop, grade, price)"
         )
         con.execute("create table intermediate.int_shops as select 'a' as shop")
+    return warehouse
+
+
+def written(shop, tmp_path: Path, rows: str = ROWS) -> dict:
+    tables, warehouse = shop.tables, made(tmp_path, rows)
     held = tables["int_cups"]
     asked = [(held, check) for check in checks(held, tables, promises=True)]
     path = broken_rows.write(tmp_path, tables, asked, warehouse)
@@ -146,3 +151,56 @@ def test_a_property_that_says_nothing_is_refused(bad_cups, customs, said) -> Non
     ruled(bad_cups, OWN | {"customProperties": listed})
     with pytest.raises(ContractError, match=said):
         bad_cups.generate()
+
+
+ENUM, PRICE = "odcs__int_cups__enum_grade", "odcs__int_cups__price_above_zero"
+
+
+@pytest.fixture
+def asked(monkeypatch) -> list[str]:
+    """The checks that the warehouse is asked."""
+    found, sql = [], Check.sql
+    monkeypatch.setattr(
+        Check, "sql", lambda self, known: found.append(self.name) or sql(self, known)
+    )
+    return found
+
+
+@pytest.mark.parametrize("tests_per", ["rule", "table"])
+def test_a_rule_that_only_warns_is_not_worked_out_again_once_dbt_passed_it(
+    bad_cups, tmp_path, asked, tests_per
+) -> None:
+    bad_cups.edit("covenant.yaml", lambda d: d.update(tests_per=tests_per))
+    enum = ENUM if tests_per == "rule" else "odcs__int_cups__warnings"
+    price = PRICE if tests_per == "rule" else "odcs__int_cups"
+    tables, warehouse = bad_cups.tables, made(tmp_path)
+
+    def judged(said: str) -> dict[str, tuple]:
+        asked.clear()
+        statuses = {enum: said, price: "pass"}
+        found = results(tables, statuses, measure(warehouse, tables, statuses))
+        return {r.rule: (r.status, r.value) for r in found}
+
+    # An error rule is asked of the warehouse all the same, and what it breaks has failed.
+    held = judged("pass")
+    assert held["enum_grade"] == ("pass", 0) and held["price_above_zero"] == ("fail", 1)
+    assert "enum_grade" not in asked and "price_above_zero" in asked
+    held = judged("warn")
+    assert held["enum_grade"] == ("warn", 2) and asked.count("enum_grade") == 1
+
+
+def test_promises_are_measured_for_a_refusal_and_not_for_a_build_that_passed(
+    bad_cups, tmp_path, asked
+) -> None:
+    tables, warehouse = bad_cups.tables, made(tmp_path)
+    statuses = {ENUM: "warn", PRICE: "pass"}
+    quality = results(tables, statuses, measure(warehouse, tables, statuses))
+    asked.clear()
+    item = {"node": ENUM, "status": "warn", "message": ""}
+    run._broken(tmp_path, tables, quality, release.Verdict(warnings=[item]))
+    listed = json.loads((tmp_path / broken_rows.FILE).read_text())
+    assert asked == [] and "int_cups.enum_grade" in listed
+    refused = release.Verdict(rule_failures=[{**item, "node": PRICE, "status": "fail"}])
+    said = "\n".join(run._broken(tmp_path, tables, quality, refused))
+    assert "int_cups.not_null_shop: Every row has a shop. 1 breaks this." in said
+    assert "not_null_shop" in asked and "enum_grade" not in asked  # which `quality` has

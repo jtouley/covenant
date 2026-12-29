@@ -19,6 +19,7 @@ A variable's value is known only to a build. Each stands here for a text with a 
 has to come out as one text of the SQL: then no value can be anything else.
 """
 
+import hashlib
 import re
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
@@ -33,9 +34,9 @@ import jinja2.sandbox
 from covenant import guard, stacked
 from covenant.column_types import canonical
 from covenant.contracts import ContractError, Table, Tables
-from covenant.project import NamedRule, Project
+from covenant.project import NamedRule, Project, read_yaml
 from covenant.settings import Settings, in_jinja
-from covenant.sqlread import Reader, Word, parsed, query_of
+from covenant.sqlread import Reader, Word, macro_files, parsed, query_of
 from covenant.sqltext import APART, uncommented
 from covenant.sqltree import Node, arguments, function, walk
 
@@ -151,6 +152,7 @@ class Rules:
         self.named: Mapping[str, NamedRule] = project.config.rules
         self._texts: dict[tuple[object, ...], str] = {}
         self._writer: _Writer | None = None
+        self._read = ""  # the hash of the files that the writer has read
 
     # ------------------------------------------------------------------- the calls
 
@@ -282,8 +284,22 @@ class Rules:
     @property
     def writer(self) -> _Writer:
         if self._writer is None:
+            self._read = self.macros()
             self._writer = _Writer(self.project.dbt_dir, self.project.relative)
         return self._writer
+
+    def macros(self) -> str:
+        """The hash of every file that decides what a macro writes: as they were read, once they
+        have been, and else as they are."""
+        if self._writer is not None:
+            return self._read
+        said = self.project.dbt_dir / "dbt_project.yml"
+        if not said.is_file():
+            return ""
+        found = hashlib.sha256()
+        for path in [said, *macro_files(self.project.dbt_dir, read_yaml(said) or {})]:
+            found.update(f"{path}\0{hashlib.sha256(path.read_bytes()).hexdigest()}\0".encode())
+        return found.hexdigest()
 
     def text(self, name: str, given: Iterable[str], on: bool = True) -> str:
         """What the macro writes for these arguments. `on` is whether a variable holds anything."""
