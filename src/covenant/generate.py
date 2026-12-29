@@ -30,6 +30,7 @@ from covenant import (
     joined,
     keep,
     latest,
+    only_into,
     quality,
     queries,
     readable,
@@ -569,7 +570,7 @@ def macro_files(
         del texts["setting_or_null"]
     if not of_the_build:
         del texts["build_id"]
-    for name in {"seed_file", "served_file", "files", "not_evaluated"} - {*own}:
+    for name in {"seed_file", "served_file", "files", "not_evaluated", "only_into"} - {*own}:
         del texts[name]
     if empty_parts:  # the test of the same name that takes may_be_empty stands in for this one
         texts["generic_tests"] = _KEY_TEST.sub("", texts["generic_tests"])
@@ -612,7 +613,7 @@ def _own_macros(project: Project, tables: Tables) -> list[str]:
     if served.readers(tables):
         served.check(tables)
         own.append("served_file")
-    return own
+    return own + (["only_into"] if project.config.build.only_into else [])
 
 
 def _table_files(table: Table, tables: Tables, resolver: Resolver) -> dict[str, str]:
@@ -688,6 +689,8 @@ def generate(project: Project, tables: Tables) -> dict[str, str]:
     layered = project.config.layering == "enforce"
     if layered and (problems := Medallion(project, tables).problems()):
         raise ContractError("\n".join(problems))
+    if unasked := only_into.fault(project):
+        raise ContractError(unasked)
     rules.check(project.rules)
     resolver = Resolver(tables)
     files: dict[str, str] = {}
@@ -713,7 +716,9 @@ def generate(project: Project, tables: Tables) -> dict[str, str]:
     parts, settings = _empty_parts(project, files), project.config.settings.values()
     of_the_build = any(column.is_of_the_build for t in tables.values() for column in t.columns)
     own = _own_macros(project, tables)
-    return macro_files(bool(read), parts, bool(steps), settings, of_the_build, own) | {
+    macros = macro_files(bool(read), parts, bool(steps), settings, of_the_build, own)
+    beside = {at.partition(".")[2] for one in steps for at in one.everywhere}
+    return only_into.filled(macros, project, beside) | {
         path: laid_out(text) if path.endswith(".sql") else text for path, text in files.items()
     }
 

@@ -43,7 +43,7 @@ import duckdb
 import yaml
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError
 
-from covenant import broken_rows, incremental, pairs, seeds
+from covenant import broken_rows, incremental, only_into, pairs, seeds
 from covenant.build import (
     carry,
     earlier,
@@ -1167,6 +1167,8 @@ def build(
     lake, tables = lake or project.lake(), _checked(project, staged)
     builds = lake / "builds"
     with one_at_a_time(lake) as lock:
+        if elsewhere := only_into.refusal(project, lake):
+            raise BuildFailed(elsewhere)
         if lost := release.lost(builds, alone=draft is not None or not _keeps_builds(project)):
             raise BuildFailed(lost)
         try:

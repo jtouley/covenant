@@ -215,6 +215,8 @@ class Build(Strict):
     # Whether what is printed holds names and numbers only: dbt's own words, which may repeat a
     # value, then go to a file beside the build.
     private: bool = False
+    # The only databases that dbt may write, and folders in which covenant may build (only_into.py).
+    only_into: list[Annotated[str, Field(pattern=r"^[\w-][\w.-]*(/[\w-][\w.-]*)*$")]] = []
     # The project's own Python packages, whose code is part of what a build is.
     packages: list[Annotated[str, Field(pattern=NAME)]] = []
     # Other folders whose files decide what a build is, such as a semantic layer.

@@ -346,6 +346,7 @@ build:
   commit_from: SHOP_COMMIT      # the variable with the commit, where there is no Git checkout
   packages: [shop]              # your own Python packages whose code decides what a build is
   private: true                 # print names and numbers only
+  only_into: [build/till.duckdb, build/till-build]    # the databases dbt may write
 ```
 
 - **`report_only`** is for tables about the build itself. A served table can't be one of them, nor read one. They run after the
@@ -366,6 +367,8 @@ build:
   can be a row's value, so the rule says whether it held, and `value_hidden` stands for the number. Counts are shown. The same holds without the setting where
   a contract says `keepNoCopy` or a source of the catalog has `access: private`.
 
+- **`only_into`** names [the only databases](#a-database-of-its-own) that dbt may write.
+
 How much a served table may lose or change is set for all by `shrink_limit`. One that moves more by its nature says so in its
 own contract, with the reason:
 
@@ -385,6 +388,34 @@ refuses and names it, and so does the message of a held build, so give it `--acc
 them on as `accept_id` and `accept_shrink`.
 
 A served view is run again each time it is compared, so serve a costly one as a table.
+
+## A database of its own
+
+A repository may hold two dbt projects, one of them private. A profile takes the path of its database from the environment, so
+one wrong value would write private tables into the database that the public site is made from. `only_into` stops that:
+
+```yaml
+# covenant.yaml
+build:
+  only_into: [build/till.duckdb, build/till-build]
+```
+
+```yaml
+# dbt_project.yml, before every other hook
+on-run-start:
+  - "{{ covenant_only_into() }}"
+```
+
+A path that ends in `.duckdb` is a database, written as the profile gives it. Any other is a folder in which covenant builds: the one
+that `lake` names, or the one your code hands to `covenant.build.run.build`. Paths are those from the repository's root. However dbt is
+started, by covenant or by hand, it stops before it writes a table
+
+- where the database is none of these. It isn't opened, or made;
+- where it holds a table that is none of the project's: no model, seed or snapshot, nor a work table that dbt left beside one.
+  Those of a database that the profile attaches count too.
+
+`covenant generate` refuses the setting where the hook is not the first. A build is refused before dbt starts where its
+folder is none of these, or is a link to another. `dbt run-operation` runs no hooks, so there only the path is judged.
 
 ## A project that loads its own data
 

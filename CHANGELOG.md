@@ -278,6 +278,9 @@ and the same for the kinds that `covenant lint sql` prints.
 - **`constraints: true`** on a layer has DuckDB check required columns as dbt writes a table.
 - **Data products** may follow ODPS v1.1.0 and name inputs that no contract describes.
 - `covenant check` finds an Arrow schema in your code that differs from its contract, and a test or a macro that reads the lake by itself.
+- **`build.only_into`** names the only databases that dbt may write, and stops it before it writes a table into another, or beside
+  tables that are not the project's own ([docs](docs/builds.md#a-database-of-its-own)). It takes the place of a guard by hand in a repository that
+  keeps a private project beside a public one.
 - **A `latency` under `slaProperties`** is checked: the newest value of the column it names may be so many days or hours old. It warns, or holds
   the build with `severity: error`, and `covenant build` and `covenant status` ask the build in use too, since a source that stopped
   sends nothing to build ([docs](docs/contracts.md#how-fresh-a-table-has-to-be)). It was read by nobody before.
