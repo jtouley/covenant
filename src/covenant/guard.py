@@ -121,8 +121,17 @@ def _nodes(tree: Any, tables: frozenset[str]) -> Iterator[tuple[dict[str, Any], 
             for name, query in _parts(node):
                 stack.append((query, names))
                 names |= {name}
+            if node.get("class") == "LAMBDA":
+                node = {**node, "lhs": _lambda_names(node["lhs"])}
             yield node, names
             stack.extend((value, names) for key, value in node.items() if key != "cte_map")
+
+
+def _lambda_names(names: dict[str, Any]) -> Any:
+    """The names that a lambda gives its values. DuckDB writes two or more as a call of `row`."""
+    held = [argument["expression"] for argument in names.get("arguments") or []]
+    of_row = names.get("function_name") == "row" and not names.get("schema")
+    return held if of_row and all(e.get("class") == "COLUMN_REF" for e in held) else names
 
 
 def _function_refusal(node: dict[str, Any], allowed: frozenset[str]) -> str | None:
