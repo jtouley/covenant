@@ -99,6 +99,16 @@ def shop(template: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Ite
 
 
 @pytest.fixture
+def landed(shop: Shop) -> Shop:
+    """A shop whose first file is there, and which may write models by hand."""
+    from builds import land  # which needs this file
+
+    land(shop, shop.sample)
+    shop.edit("covenant.yaml", lambda d: d.update(handwritten="allow"))
+    return shop
+
+
+@pytest.fixture
 def cups(shop: Shop) -> Shop:
     """A shop with a model of a few cups (models.CUPS, and models.ROWS for its rows)."""
     table(shop, "int_cups", CUPS)

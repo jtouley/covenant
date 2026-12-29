@@ -119,6 +119,49 @@ Only served tables are compared. A new column or table has nothing to be compare
 covenant 0.4.0 or older made, which counted nothing. An empty text counts as a value. A column that loses a little with each
 build is not named: a rule in its contract finds that. `build: fill_limit` in covenant.yaml sets another share for the warning.
 
+## A test that passed without looking
+
+dbt says that a test passed when its query gave no row. `select 1 where false`, written for a day that nobody gave, gives none
+either. So a build asks each test that passed whether it had anything to judge:
+
+| Outcome | What happened | Does it hold the build |
+| --- | --- | --- |
+| `not_evaluated` | no row could come of its query, whatever the tables hold, or the test says itself what was missing | yes. With severity `warn` the build says so and goes on |
+| `skipped_on_purpose` | the same, and `build.may_skip` or the test itself says why that is right | no |
+| `no_rows` | every table that it reads is empty | no |
+
+A build that is held names each test and what it lacked. One that passes prints them, and they stand in the manifest under
+`not_judged`, in `runs.jsonl` and in `covenant status`. None of the three counts as a pass for `servable_if`.
+
+Whether a query can give a row is asked of DuckDB, which plans it over empty copies of your tables and runs nothing. A test that
+needs something says so better itself. covenant writes these macros into your project once a test calls one:
+
+```sql
+{% if var('today', '') %}
+select max(day) as newest from {{ ref('orders') }} having max(day) < date '{{ var("today", "") }}' - 9
+{% else %}
+{{ covenant_not_evaluated('no day was given (today)') }}
+{% endif %}
+```
+
+```sql
+{{ covenant_judges_if('(select count(*) from ' ~ ref('catalog') ~ ') > 0', 'no catalog was given') }}
+select c.id from {{ ref('clicks') }} as c anti join {{ ref('catalog') }} as k on k.id = c.id
+```
+
+```sql
+{{ covenant_skips_if('not exists (from ' ~ ref('past_builds') ~ ')', 'no build was made before this one') }}
+{{ covenant_judges_if('exists (from ' ~ ref('baseline') ~ ')', 'the build to compare with has no figures') }}
+select ...
+```
+
+The last two ask their condition on the finished tables, and the first that says something counts. A test that `covenant_skips_if`
+stops was skipped on purpose, and holds nothing. Write no value of a row into a reason. Not seen without these: a test that has
+nothing to compare with because of what the tables hold.
+
+A contract's rule about each row of a table without a row is `no_data` in `quality.json`, not `pass`. One that finds no value to
+judge holds the build, as `not_evaluated` too.
+
 ## Files for your own readers
 
 A website or a notebook may read fixed names in the same dataset. `exports:` writes them with each build:
@@ -298,6 +341,8 @@ build:
   report_only: reporting        # models with this tag run last, and no failure of theirs holds a build
   unit_tests: false             # dbt's unit tests are left to your CI; without it, a build runs them
   servable_if: [verdicts]       # a build where this test only warned is kept, and never served
+  may_skip:                     # a test that a build may do without, and why
+    stock_is_counted: "the shop counts its stock once a quarter"
   commit_from: SHOP_COMMIT      # the variable with the commit, where there is no Git checkout
   packages: [shop]              # your own Python packages whose code decides what a build is
   private: true                 # print names and numbers only
@@ -313,6 +358,8 @@ build:
   nothing of a build's data. No step runs them then, and the manifest names each under `unit_tests_left_out`.
 - **`servable_if`** names tests that may warn. The build passes, and `LATEST` stays. To serve one all the same:
   `covenant rollback BUILD --without verdicts --reason WHY`. Such a build stays on this machine: a push refuses it.
+- **`may_skip`** names tests of your own that may pass [without having looked](#a-test-that-passed-without-looking). A
+  contract's rule can't be one of them.
 - **`commit_from`** is refused when it names another commit than the checkout.
 - **`private`** shows no value of a row, on the screen or in a record. dbt's own words may repeat one, so they go to `logs/` in
   the build's folder, and a refusal names the model, the column and the kind of error. The number that a rule's own SQL measures
@@ -412,7 +459,7 @@ Name your command under `build.command`, so that messages point to it. A bad fil
 build is then another one. If other tables came with the bad build, that one is held once, as after a mended contract.
 
 Without this, run `dbt build` yourself, then `covenant gate
---target DIR`, which judges the rules, with `report_only` and `unit_tests` as set, and promises nothing else above. The gate reads the record of dbt's last command, so `dbt run`
+--target DIR --warehouse FILE`, which judges the rules, with `report_only`, `may_skip` and `unit_tests` as set, and promises nothing else above. The gate reads the record of dbt's last command, so `dbt run`
 and then `dbt test` leaves it no model built. It holds a run whose files are not the ones the contracts give
 now, one without a model or a test the contracts ask for, and one made with `--empty` or `--sample`.
 

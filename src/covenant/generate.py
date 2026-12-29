@@ -569,7 +569,7 @@ def macro_files(
         del texts["setting_or_null"]
     if not of_the_build:
         del texts["build_id"]
-    for name in {"seed_file", "served_file", "files"} - {*own}:
+    for name in {"seed_file", "served_file", "files", "not_evaluated"} - {*own}:
         del texts[name]
     if empty_parts:  # the test of the same name that takes may_be_empty stands in for this one
         texts["generic_tests"] = _KEY_TEST.sub("", texts["generic_tests"])
@@ -587,6 +587,32 @@ def _empty_parts(project: Project, files: dict[str, str]) -> bool:
     return any(map(asked.search, files.values())) or any(
         asked.search(path.read_text(encoding="utf-8")) for path in by_hand
     )
+
+
+def _says_what_it_lacks(project: Project) -> bool:
+    """Whether a test or a macro by hand calls one of macros/not_evaluated.sql."""
+    said = re.compile(r"\bcovenant_(not_evaluated|judges_if|skips_if)\(")
+    by_hand = (
+        path
+        for folder in ("macros", "tests")
+        for path in (project.dbt_dir / folder).rglob("*.sql")
+        if not is_generated(path)
+    )
+    return any(said.search(path.read_text(encoding="utf-8")) for path in by_hand)
+
+
+def _own_macros(project: Project, tables: Tables) -> list[str]:
+    """The macros that this project needs beside those that every one has."""
+    raw = project.config.raw
+    own = ["files"] if raw.read == "typed" and raw.macro is None else []
+    own += ["not_evaluated"] if _says_what_it_lacks(project) else []
+    if seeds.every(tables):
+        seeds.check_folder(project)
+        own.append("seed_file")
+    if served.readers(tables):
+        served.check(tables)
+        own.append("served_file")
+    return own
 
 
 def _table_files(table: Table, tables: Tables, resolver: Resolver) -> dict[str, str]:
@@ -686,13 +712,7 @@ def generate(project: Project, tables: Tables) -> dict[str, str]:
     queries.every(tables, project.config.queries)
     parts, settings = _empty_parts(project, files), project.config.settings.values()
     of_the_build = any(column.is_of_the_build for t in tables.values() for column in t.columns)
-    own = ["files"] if raw.read == "typed" and raw.macro is None else []
-    if seeds.every(tables):
-        seeds.check_folder(project)
-        own.append("seed_file")
-    if served.readers(tables):
-        served.check(tables)
-        own.append("served_file")
+    own = _own_macros(project, tables)
     return macro_files(bool(read), parts, bool(steps), settings, of_the_build, own) | {
         path: laid_out(text) if path.endswith(".sql") else text for path, text in files.items()
     }

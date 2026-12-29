@@ -1,0 +1,210 @@
+"""Whether a test that passed had looked at anything.
+
+dbt says that a test passed when its query gave no row. A query that can give none, whatever the
+tables hold, passes too: `select 1 where false`, written for the case that a variable is empty, or
+a comparison with a setting that is null. So every test that passed is asked once more, on the
+finished warehouse and without running it:
+
+    not_evaluated       DuckDB's own plan of its query is an empty result, or the test says itself
+                        that what it needs was missing (macros/not_evaluated.sql)
+    skipped_on_purpose  the same, of a test that `build.may_skip` lets a build do without, or one
+                        that says itself when it has nothing to do
+    no_rows             every table that the test reads is empty, so no row was judged
+
+The plan is made over empty tables with the columns of the real ones, and nothing else of them.
+Over the real ones DuckDB also plans an empty result where it knows that the highest price is under
+the limit, or that a view's column is never null, and those are checks that were made.
+"""
+
+import json
+import re
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import suppress
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Literal
+
+import duckdb
+
+from covenant.sqltext import quote
+
+Outcome = Literal["not_evaluated", "skipped_on_purpose", "no_rows"]
+SAID: dict[str, str] = {
+    "not_evaluated": "was not evaluated",
+    "skipped_on_purpose": "was skipped on purpose",
+    "no_rows": "judged no row",
+}
+GIVES_NOTHING = "its query can give no row, whatever the tables hold"
+# The ends of a plan that are read elsewhere in it.
+_READ_ELSEWHERE = {"CTE_SCAN", "REC_CTE_SCAN", "DELIM_SCAN"}
+_MARKED = re.compile(r"/\* covenant_(not_evaluated|judges_if|skips_if) (\{.*?\}) \*/", re.DOTALL)
+
+
+@dataclass(frozen=True)
+class Unjudged:
+    """A test that dbt passed and that had nothing to judge."""
+
+    test: str
+    outcome: Outcome
+    why: str
+
+
+@dataclass(frozen=True)
+class Asking:
+    """What the tests of one dbt run are asked on. Without a `warehouse` only the plan of a query
+    that names no table can be told."""
+
+    warehouse: Path | None
+    # The tests a build may do without, and why.
+    may_skip: Mapping[str, str] = field(default_factory=dict)
+
+
+class _Tables:
+    """The finished tables, read-only, and beside them empty ones with the same columns."""
+
+    def __init__(self, connection: duckdb.DuckDBPyConnection, nodes: Mapping[str, Any]) -> None:
+        self.connection = connection
+        self.nodes = nodes
+        self._empty: dict[str, bool] = {}
+        self.bare = duckdb.connect()
+        self.bare.execute("SET disabled_optimizers = 'statistics_propagation'")
+        self._copy_columns()
+
+    def _copy_columns(self) -> None:
+        held = self.connection.execute(
+            "SELECT database_name, schema_name, table_name, column_name, data_type "
+            "FROM duckdb_columns() WHERE NOT internal ORDER BY ALL"
+        ).fetchall()
+        found: dict[tuple[str, str, str], list[str]] = {}
+        for database, schema, table, column, kind in held:
+            found.setdefault((database, schema, table), []).append(f"{quote(column)} {kind}")
+        for database in {names[0] for names in found}:
+            self.bare.execute(f"ATTACH ':memory:' AS {quote(database)}")
+        for database, schema, table in found:
+            into = f"{quote(database)}.{quote(schema)}"
+            self.bare.execute(f"CREATE SCHEMA IF NOT EXISTS {into}")
+            columns = ", ".join(found[database, schema, table])
+            # A query over a table that can't be copied has no plan, so it is no finding.
+            with suppress(duckdb.Error):
+                self.bare.execute(f"CREATE TABLE {into}.{quote(table)} ({columns})")
+
+    def gives_nothing(self, sql: str) -> bool:
+        """Whether a query is one of no row. One that can't be planned any more, as its files were
+        there only while dbt ran, was read then."""
+        try:
+            row = self.bare.execute(f"EXPLAIN (FORMAT json) {sql}").fetchone()
+        except duckdb.Error:
+            return False
+        ends = {*_ends(json.loads(row[1]))} - _READ_ELSEWHERE if row else set()
+        return ends == {"EMPTY_RESULT"}
+
+    def marked(self, kind: str, given: Mapping[str, str]) -> tuple[Outcome, str] | None:
+        """What a test says of itself, once its condition is asked. One that can't be asked is as
+        good as missing."""
+        if kind == "not_evaluated":
+            return "not_evaluated", given["why"]
+        try:
+            row = self.connection.execute(f"SELECT ({given['condition']})").fetchone()
+        except duckdb.Error as exc:
+            why = f"what it needs could not be asked ({type(exc).__name__}): {given['why']}"
+            return "not_evaluated", why
+        holds = bool(row and row[0] is True)
+        if kind == "skips_if":
+            return ("skipped_on_purpose", given["why"]) if holds else None
+        return None if holds else ("not_evaluated", given["why"])
+
+    def of(self, uid: str) -> set[str]:
+        """The tables under a node, through the models that dbt writes into what reads them."""
+        found: set[str] = set()
+        todo, seen = [uid], {uid}
+        while todo:
+            needs = self.nodes.get(todo.pop(), {}).get("depends_on") or {}
+            for other in {*(needs.get("nodes") or [])} - seen:
+                seen.add(other)
+                node = self.nodes.get(other) or {}
+                if (node.get("config") or {}).get("materialized") == "ephemeral":
+                    todo.append(other)
+                else:
+                    # A source is what the build reads, and no table of the warehouse.
+                    found.add(str(node.get("relation_name") or ""))
+        return found
+
+    def empty(self, relation: str) -> bool:
+        if relation not in self._empty:
+            try:
+                row = self.connection.execute(f"SELECT 1 FROM {relation} LIMIT 1").fetchone()
+                self._empty[relation] = row is None
+            except duckdb.Error:
+                self._empty[relation] = False
+        return self._empty[relation]
+
+
+def _ends(plan: list[dict[str, Any]]) -> Iterator[str]:
+    for part in plan:
+        if below := part.get("children"):
+            yield from _ends(below)
+        else:
+            yield str(part.get("name", "")).strip()
+
+
+def _why(uid: str, sql: str, tables: _Tables) -> tuple[Outcome, str] | None:
+    """What kept a test from judging anything, if something did."""
+    for kind, text in _MARKED.findall(sql):
+        if said := tables.marked(kind, json.loads(text)):
+            return said
+    if tables.gives_nothing(sql):
+        return "not_evaluated", GIVES_NOTHING
+    read = tables.of(uid)
+    if read and all(map(tables.empty, read)):
+        named = ", ".join(sorted(name.replace('"', "") for name in read))
+        return "no_rows", f"no row stands in {named}"
+    return None
+
+
+def at_nothing(
+    target: Path,
+    asking: Asking,
+    contracted: Callable[[str, Mapping[str, Any]], bool] = lambda uid, node: False,
+) -> dict[str, Unjudged]:
+    """The tests of one dbt run that passed and had nothing to judge, by dbt's id. `contracted`
+    says whether one is a contract's: quality.py tells whether its table has a row."""
+    try:
+        results = json.loads((target / "run_results.json").read_text(encoding="utf-8"))["results"]
+        nodes = json.loads((target / "manifest.json").read_text(encoding="utf-8"))["nodes"]
+    except (OSError, ValueError, KeyError):
+        return {}  # the gate refuses such a run
+    there = asking.warehouse if asking.warehouse and asking.warehouse.is_file() else None
+    found: dict[str, Unjudged] = {}
+    with duckdb.connect(str(there or ":memory:"), read_only=there is not None) as connection:
+        tables = _Tables(connection, nodes)
+        for row in results:
+            uid, sql = str(row.get("unique_id", "")), row.get("compiled_code")
+            if not (uid.startswith("test.") and row.get("status") == "pass" and sql):
+                continue
+            name = str((nodes.get(uid) or {}).get("name") or uid.split(".")[2])
+            why = _why(uid, str(sql), tables)
+            if why is None or (why[0] == "no_rows" and contracted(uid, nodes.get(uid) or {})):
+                continue
+            found[uid] = _told(name, *why, asking)
+    return found
+
+
+def _told(name: str, outcome: Outcome, why: str, asking: Asking) -> Unjudged:
+    if outcome == "not_evaluated" and name in asking.may_skip:
+        return Unjudged(name, "skipped_on_purpose", f"{asking.may_skip[name]} ({why})")
+    return Unjudged(name, outcome, why)
+
+
+def told(not_judged: Mapping[str, Mapping[str, str]]) -> list[str]:
+    """What a person reads of a build's tests that had nothing to judge. One that could not be
+    evaluated is a warning, since nobody has said that a build may do without it."""
+    return [
+        f"{'WARN ' if said['outcome'] == 'not_evaluated' else ''}{name} passed, and "
+        f"{SAID[said['outcome']]}: {said['why']}"
+        for name, said in sorted(not_judged.items())
+    ]
+
+
+def outcomes(not_judged: Mapping[str, Mapping[str, str]]) -> dict[str, str]:
+    """Names alone, for a log that every machine reads."""
+    return {name: said["outcome"] for name, said in sorted(not_judged.items())}

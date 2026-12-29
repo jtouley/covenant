@@ -207,6 +207,9 @@ class Build(Strict):
     # dbt tests that must have run and passed before a build is served. One that warned, or was
     # turned off, leaves the build recorded and not servable.
     servable_if: list[str] = []
+    # Tests of the project's own that a build may do without where they can't be evaluated, such as
+    # by hand without the day of the build, and why. Any other one that fails a build holds it then.
+    may_skip: dict[str, Annotated[str, Field(min_length=10)]] = {}
     # The environment variable that names the commit where no git checkout is, as in an image.
     commit_from: str | None = Field(default=None, pattern=r"^[A-Za-z_][A-Za-z0-9_]*$")
     # Whether what is printed holds names and numbers only: dbt's own words, which may repeat a

@@ -18,6 +18,7 @@ covenant lint                  the code gates: complexity, types, sprawl, copies
 
 import argparse
 import json
+import os
 import sys
 from collections import Counter
 from collections.abc import Callable
@@ -277,9 +278,7 @@ def _build(args: argparse.Namespace) -> int:
     if (listed := project.lake() / "builds" / manifest.build_id / broken_rows.FILE).is_file():
         print(f"  The keys of the first rows that break them: {listed}")
     unread = Counter(r.contract for r in judged if r.status == "no_data")
-    _say(
-        [f"{name}: no file in the lake, so {n} rules judged nothing" for name, n in unread.items()]
-    )
+    _say([f"{name}: no row, so {n} rules judged nothing" for name, n in unread.items()])
     if told := [r for r in manifest.quality if r.reported]:
         print(f"{len(told)} more only report, {sum(r.broken for r in told)} of them broken")
     if units := manifest.unit_tests_left_out:
@@ -347,8 +346,16 @@ def _serve(args: argparse.Namespace) -> int:
     return 0
 
 
+def _warehouse(named: Path | None) -> Path | None:
+    """The database that a dbt run built, as far as somebody says where it is."""
+    given = named or Path(os.environ.get("COVENANT_WAREHOUSE") or "none")
+    if named and not named.is_file():
+        raise ValueError(f"no database at {named}")
+    return given if given.is_file() else None
+
+
 def _gate(args: argparse.Namespace) -> int:
-    from covenant.build import release
+    from covenant.build import looked, release
     from covenant.build.manifest import not_as_read
     from covenant.contracts import load_tables
     from covenant.generate import generate, sync
@@ -375,6 +382,7 @@ def _gate(args: argparse.Namespace) -> int:
         reports=[t.model_name for t in built(tables) if t.reports_only],
         unit_tests=build.unit_tests,
         hidden=hides_values(tables),
+        asking=looked.Asking(_warehouse(args.warehouse), build.may_skip),
     )
     if verdict.passed and (other := not_as_read(target, files)):
         verdict.incomplete.append(
@@ -382,6 +390,7 @@ def _gate(args: argparse.Namespace) -> int:
         )
     print(f"{verdict.models_built} models built, {verdict.tests_passed} tests passed")
     _say([f"  warning: {w['node']}: {w['message']}" for w in verdict.warnings])
+    _say(looked.told(verdict.not_judged))
     if not verdict.passed:
         _say([f"HOLD {verdict.reason()}"])
     return int(not verdict.passed)
@@ -520,6 +529,13 @@ def parser() -> argparse.ArgumentParser:
     )
     c = add("gate", _gate, "Judge a dbt run this project made itself")
     c.add_argument("--target", type=Path, help="dbt's target folder")
+    c.add_argument(
+        "--warehouse",
+        type=Path,
+        metavar="FILE",
+        help="the database that dbt built, to see which tests had something to judge "
+        "(default: $COVENANT_WAREHOUSE)",
+    )
     for name, text in (
         ("push", "Send what the private datasets under remote: lack"),
         ("pull", "Add what this lake lacks from the datasets; overwrites nothing"),

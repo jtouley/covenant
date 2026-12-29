@@ -26,6 +26,9 @@ and the same for the kinds that `covenant lint sql` prints.
 
 **What is refused now**
 
+- A test of your own that passed without having looked, such as `select 1 where false` for a variable that nobody set. The refusal
+  says which and why. Give it what it needs, or name it under `build.may_skip` with the reason. One of severity `warn` is only told
+  ([docs](docs/builds.md#a-test-that-passed-without-looking)).
 - A model written by hand (`.sql` or `.py`) in the folder of the raw models is refused, with `handwritten: allow`
   too. Move it to a folder of its own. Notes and YAML may stay.
 - `covenant lint` judges the contracts, their versions and the SQL of every `covenant.yaml` in the repository. Until now it was the

@@ -11,10 +11,10 @@ From coffee-data-tracker's cli.dbt_build, as its fetch-health check calls it.
 import json
 import shutil
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
-from covenant.build import steps
+from covenant.build import looked, steps
 from covenant.build.manifest import BUILD_ID_ENV, BuildManifestError
 from covenant.build.run import STORE_KEYS
 from covenant.build.staged import FOLDER, Staged, prepare
@@ -26,11 +26,13 @@ from covenant.quality import hides_values
 @dataclass(frozen=True)
 class Part:
     """What a partial run left: whether dbt ended well, how each node that ran ended, by dbt's own
-    name and word for it, and the file."""
+    name and word for it, and the file. `not_judged` says which tests passed and had nothing to
+    judge, and why: whoever asked for them has no answer."""
 
     passed: bool
     statuses: dict[str, str]
     warehouse: Path
+    not_judged: dict[str, looked.Unjudged] = field(default_factory=dict)
 
 
 def run(
@@ -73,9 +75,12 @@ def run(
         hidden=hides_values(tables),
     )
     found: dict[str, str] = {}
+    apart: dict[str, looked.Unjudged] = {}
+    asking = looked.Asking(warehouse, project.config.build.may_skip)
     for target in steps.targets(project, folder):
         record = target / "run_results.json"
         if record.is_file():
             nodes = json.loads(record.read_text(encoding="utf-8"))["results"]
             found |= {str(node["unique_id"]): str(node["status"]) for node in nodes}
-    return Part(status == 0, found, warehouse)
+            apart |= looked.at_nothing(target, asking)
+    return Part(status == 0, found, warehouse, apart)

@@ -214,7 +214,8 @@ The rest, each with what it is when you don't name it:
 
 Each of these holds the build. A value outside a column's `enum` only warns, because publishers add codes; `enum_severity: error`
 makes it hold too. Rules of your own go under `quality:`. Those of type `text` and `custom` are counted by `covenant generate` and
-never run. A rule that measures nothing (no row, NULL or NaN) is an error, never a pass.
+never run. A rule that measures nothing (no row, NULL or NaN) was
+[not evaluated](builds.md#a-test-that-passed-without-looking), which is never a pass.
 
 ### How full a column has to be
 

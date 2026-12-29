@@ -8,6 +8,9 @@ result into:
     rule error    a test could not run: it errored, has no result, or a contract
                   rule has no test in the dbt project at all
     rule failed   a test ran and its data broke it
+    not evaluated a test that dbt passed though its query could give no row, whatever
+                  the tables hold (looked.py), or a contract's rule that found no value
+                  to judge. A test that only warns is recorded and holds nothing
     skipped       a model or test dbt skipped because something before it failed
                   (kept apart, so one failed rule is not read as failed models)
     warning       a warning-severity rule failed: served, and recorded
@@ -36,6 +39,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from covenant.build.looked import Asking, Unjudged, at_nothing
 from covenant.build.manifest import BUILD_ID_ENV, node_name
 from covenant.contracts import Allowance
 from covenant.files import append_record, read_records, run_url, who
@@ -72,6 +76,8 @@ UNTOUCHED: Mapping[str, Any] = {
     "warn_if": "!= 0",
     "error_if": "!= 0",
 }
+# What the odcs_check macros raise where a rule about values finds none.
+NOTHING_TO_JUDGE = "Not evaluated:"
 # Other words for "any broken row".
 ANY_ROW = re.compile(r"\s*(!=\s*0|<>\s*0|>\s*0|>=\s*1)\s*")
 
@@ -89,6 +95,7 @@ class Verdict:
     model_errors: list[dict[str, str]] = field(default_factory=list)
     rule_errors: list[dict[str, str]] = field(default_factory=list)
     rule_failures: list[dict[str, str]] = field(default_factory=list)
+    not_evaluated: list[dict[str, str]] = field(default_factory=list)
     skipped: list[dict[str, str]] = field(default_factory=list)
     warnings: list[dict[str, str]] = field(default_factory=list)
     incomplete: list[str] = field(default_factory=list)
@@ -97,6 +104,9 @@ class Verdict:
     reported: list[str] = field(default_factory=list)
     # dbt's unit tests, where the project has its builds leave them out.
     unit_tests_left_out: list[str] = field(default_factory=list)
+    # The tests that dbt passed and that had nothing to judge, with how that came: each of
+    # `not_evaluated` too, those that only warn, those skipped on purpose, those without a row.
+    not_judged: dict[str, dict[str, str]] = field(default_factory=dict)
     # How each test ended that the project asks for before it serves a build.
     asked: dict[str, str] = field(default_factory=dict)
     models_built: int = 0
@@ -109,6 +119,7 @@ class Verdict:
             or self.model_errors
             or self.rule_errors
             or self.rule_failures
+            or self.not_evaluated
             or self.skipped
         )
 
@@ -119,6 +130,7 @@ class Verdict:
             (self.model_errors, "model(s) not built"),
             (self.rule_errors, "rule(s) could not run"),
             (self.rule_failures, "rule(s) failed"),
+            (self.not_evaluated, "rule(s) not evaluated"),
             (self.skipped, "model(s) or rule(s) skipped after a failure"),
         ):
             if items:
@@ -153,12 +165,15 @@ def _sort_result(
     node: Mapping[str, Any],
     failed: Collection[str],
     hidden: bool,
+    unjudged: Unjudged | None,
 ) -> None:
     """`failed` are the models that did not build, so a test of one had nothing to judge. dbt's
     message may repeat a value, which `hidden` leaves out."""
     uid = str(result.get("unique_id", ""))
     kind, status = _kind(uid, node), str(result.get("status", ""))
     message = str(result.get("message") or "")
+    if unjudged is not None:
+        return _not_judged(verdict, unjudged, node)
     item = {
         "node": _name(uid, node),
         "status": status,
@@ -168,16 +183,35 @@ def _sort_result(
     if status == "skipped" or untested:
         verdict.skipped.append(item)
     elif kind in TEST_TYPES:
-        if status == "pass":
-            verdict.tests_passed += 1
-            return
-        sorted_to = {"warn": verdict.warnings, "fail": verdict.rule_failures}
-        # error, or a status this gate does not know: it did not run
-        sorted_to.get(status, verdict.rule_errors).append(item)
+        _sort_test(verdict, status, message, item)
     elif kind in BUILT_TYPES and status == "success":
         verdict.models_built += 1
     elif kind in BUILT_TYPES or status != "success":  # anything else fails closed
         verdict.model_errors.append(item)
+
+
+def _sort_test(verdict: Verdict, status: str, message: str, item: dict[str, str]) -> None:
+    if status == "pass":
+        verdict.tests_passed += 1
+        return
+    sorted_to = {"warn": verdict.warnings, "fail": verdict.rule_failures}
+    if status == "error" and NOTHING_TO_JUDGE in message:
+        sorted_to[status] = verdict.not_evaluated
+    # error, or a status this gate does not know: it did not run
+    sorted_to.get(status, verdict.rule_errors).append(item)
+
+
+def _not_judged(verdict: Verdict, unjudged: Unjudged, node: Mapping[str, Any]) -> None:
+    """Sort a test that dbt passed and that had nothing to judge. One that could not be evaluated
+    holds the build, unless no failure of it would."""
+    warns = str((node.get("config") or {}).get("severity", "error")).lower() == "warn"
+    severity = "warning" if warns else "error"
+    said = {"outcome": unjudged.outcome, "why": unjudged.why, "severity": severity}
+    verdict.not_judged[unjudged.test] = said
+    if unjudged.outcome == "not_evaluated" and not warns:
+        verdict.not_evaluated.append(
+            {"node": unjudged.test, "status": "not evaluated", "message": unjudged.why}
+        )
 
 
 def _no_result(name: str, message: str) -> dict[str, str]:
@@ -251,6 +285,22 @@ def _reporting(
     return found
 
 
+def _may_skip(
+    verdict: Verdict, nodes: Mapping[str, Any], names: Iterable[str], contracted: Contracted
+) -> None:
+    """Refuse an excuse for a test that is not there, or that a contract asks for."""
+    tests = {_name(u, n): (u, n) for u, n in nodes.items() if _kind(u, n) == "test"}
+    for name in sorted(names):
+        if name not in tests:
+            verdict.incomplete.append(
+                f"build.may_skip names {name}, which is no test of the dbt project"
+            )
+        elif contracted(*tests[name]):
+            verdict.incomplete.append(
+                f"build.may_skip names {name}, which is a contract's rule: no build does without it"
+            )
+
+
 def _asked(verdict: Verdict, rows: Collection[Any], nodes: Mapping[str, Any], names: Any) -> None:
     """How each named test ended. One that no file declares is a mistake in the setting."""
     declared = {_name(u, n) for u, n in nodes.items() if _kind(u, n) in TEST_TYPES}
@@ -264,6 +314,7 @@ def _asked(verdict: Verdict, rows: Collection[Any], nodes: Mapping[str, Any], na
         for row in rows
         if (uid := str(row.get("unique_id", "")))
     }
+    ended |= {name: said["outcome"].replace("_", " ") for name, said in verdict.not_judged.items()}
     verdict.asked = {name: ended.get(name, "never ran") for name in names}
 
 
@@ -411,6 +462,7 @@ def judge(
     asked: Collection[str] = (),
     unit_tests: bool = True,
     hidden: bool = False,
+    asking: Asking = Asking(None),  # noqa: B008 - it can't be changed
 ) -> Verdict:
     """Sort one dbt build (run_results.json and manifest.json in `target`).
 
@@ -422,6 +474,7 @@ def judge(
     `report_only` is the tag of nodes that decide nothing, and `reports` names the models of the
     contracts that say so of themselves. `asked` names the tests whose outcome is wanted. Without
     `unit_tests` dbt's own decide nothing either. `hidden` says that no value of a row may be told.
+    `asking` says where to look whether a test that passed had judged anything, and which may not.
     """
     verdict = Verdict()
     runs = [
@@ -456,15 +509,21 @@ def judge(
         if _kind(uid := str(row.get("unique_id", "")), nodes.get(uid) or {}) in BUILT_TYPES
         and row.get("status") != "success"
     ]
+    unjudged = {
+        uid: found
+        for folder in (*before, target)
+        for uid, found in at_nothing(folder, asking, contracted).items()
+    }
     for row in rows:
-        node = nodes.get(str(row.get("unique_id", ""))) or {}
-        _sort_result(verdict, row, node, failed, hidden)
+        uid = str(row.get("unique_id", ""))
+        _sort_result(verdict, row, nodes.get(uid) or {}, failed, hidden, unjudged.get(uid))
 
     seen = {str(row.get("unique_id", "")) for row in rows} | idle | _written_in(nodes, contracted)
     _unreached(verdict, nodes, seen, left_out, contracted)
     _undeclared(verdict, manifest, models, expected)
     verdict.incomplete += _changed(nodes, models, expected) + _replaced(manifest)
     _asked(verdict, rows, nodes, asked)
+    _may_skip(verdict, nodes, asking.may_skip, contracted)
     if not rows:
         verdict.incomplete.append("dbt's run record lists nothing built or tested")
     for results, parsed in whole:

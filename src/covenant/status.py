@@ -11,8 +11,8 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
+from covenant.build import looked, release
 from covenant.build import manifest as build_manifest
-from covenant.build import release
 from covenant.build.run import BuildManifest, latest_build
 from covenant.contracts import Tables, load_tables, stale
 from covenant.history import loads_read
@@ -207,6 +207,7 @@ def lines(project: Project, today: date) -> list[str]:
             for r in found[0].quality
             if r.broken
         ]
+        out += [f"  {line}" for line in looked.told(found[0].not_judged)]
         diff = lake / "builds" / found[0].build_id / "diff.json"
         if diff.is_file():
             out += [

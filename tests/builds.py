@@ -79,3 +79,15 @@ def with_a_note(shop: Shop, sql: str, may_empty: str | None = None, **more) -> N
         d["schema"][0]["properties"] = [*held, note]
 
     shop.edit("contracts/models/fct_daily_sales.odcs.yaml", change).sync()
+
+
+def settings(shop: Shop, **given) -> None:
+    shop.edit("covenant.yaml", lambda d: d.update(build={**d.get("build", {}), **given}))
+
+
+def singular(shop: Shop, name: str, sql: str) -> None:
+    shop.write(f"transform/tests/{name}.sql", sql)
+
+
+def log(shop: Shop) -> list[dict]:
+    return release.serving_log(shop.project.lake() / "builds")

@@ -63,7 +63,7 @@ from covenant.sqltext import exact, literal, number, quote
 from covenant.staging import problem_select, raw_relation, typed
 
 TABLE = "{object}"
-# no_data: it held, on a table whose source has no file, so it judged nothing.
+# no_data: it held on a table without a row, or whose source has no file, so it judged nothing.
 Status = Literal["pass", "warn", "fail", "error", "not_evaluated", "skipped", "not_run", "no_data"]
 STATUS: dict[str, Status] = {status: status for status in get_args(Status)}
 HELD = ("fail", "error", "not_evaluated")
@@ -99,6 +99,8 @@ class Check:
     description: str
     # A value rule: a missing number means its column holds nothing to judge.
     judges_values: bool = False
+    # It asks something of each row and of nothing else, so a table without one says nothing.
+    of_each_row: bool = False
     # A rule's own SQL gives the number, so it can be a row's value: a private project hides it.
     measures: bool = False
     # The rows that break the check, for a dbt test that lists them.
@@ -323,6 +325,8 @@ def own_checks(table: Table, tables: Tables) -> list[Check]:
                 dimension=str(rule.doc.get("dimension") or "conformity"),
                 description=str(rule.doc.get("description") or rule.name),
                 judges_values=rule.metric == "invalidValues",
+                of_each_row=not reads
+                and (rule.lists_broken if rule.kind == "sql" else rule.metric != "rowCount"),
                 measures=rule.kind == "sql" and not rule.lists_broken,
                 reads=reads,
                 rows=rows,
@@ -449,6 +453,7 @@ def _none_where(
     return replace(
         _none(table, name, query, "conformity", said, column=column.name, severity=severity),
         rows=_keys(table, broken),
+        of_each_row=True,
     )
 
 
@@ -500,7 +505,8 @@ def _key_check(table: Table, tables: Tables) -> Check:
     query = f"select count(*) from (select 1 from {TABLE} group by {key} having {broken})"
     severity = table.severity("primaryKey")
     rows = f"select {key} from {TABLE} group by {key} having {broken}"
-    return _none(table, "unique_key", query, "conformity", said, severity=severity, rows=rows)
+    asked = _none(table, "unique_key", query, "conformity", said, severity=severity, rows=rows)
+    return replace(asked, of_each_row=True)
 
 
 def _promises(table: Table, tables: Tables) -> list[Check]:
@@ -520,7 +526,7 @@ def _promises(table: Table, tables: Tables) -> list[Check]:
             shared = _none(
                 table, f"unique_{name}", query, "conformity", said, column=name, severity=severity
             )
-            found.append(replace(shared, rows=_twice(table, [name])))
+            found.append(replace(shared, rows=_twice(table, [name]), of_each_row=True))
         if bounds := [x for x in column.limits if x.option in _asked_as_bounds(column)]:
             broken = " or ".join(x.broken for x in bounds)
             said = " and ".join(limit.said for limit in bounds).replace("and is", "and")
@@ -561,7 +567,8 @@ def _reference(
         severity=severity,
         rows=f"select {key} {orphans}" if key else None,
     )
-    return [replace(check, reads={f"{{{parent}}}": tables[parent].model_name})]
+    reads = {f"{{{parent}}}": tables[parent].model_name}
+    return [replace(check, reads=reads, of_each_row=True)]
 
 
 def _latest_check(table: Table) -> list[Check]:
@@ -770,6 +777,23 @@ def _measured(
     return values
 
 
+def without_rows(warehouse: Path, tables: Tables) -> set[str]:
+    """The built tables that hold no row. One that is missing or can't be read is none of them."""
+    import duckdb
+
+    found: set[str] = set()
+    if not warehouse.exists():
+        return found
+    with duckdb.connect(str(warehouse), read_only=True) as connection:
+        for table in built(tables):
+            try:
+                if not connection.execute(f"select 1 from {relation(table)} limit 1").fetchall():
+                    found.add(table.id)
+            except duckdb.Error:
+                continue
+    return found
+
+
 def _outcome(table: Table, check: Check, said: Status, value: float | None) -> Status:
     """One check's outcome: what dbt said of its test, or what its value says where that test held
     all the table's checks. An error rule the warehouse breaks has failed, whatever dbt said."""
@@ -791,8 +815,10 @@ def results(
     statuses: Mapping[str, Status],
     values: dict[str, float | None],
     without: Collection[str] = (),
+    empty: Collection[str] = (),
 ) -> list[QualityResult]:
-    """Every rule's outcome. `without` names the sources the build had no file of."""
+    """Every rule's outcome. `without` names the sources the build had no file of, and `empty` the
+    tables that hold no row."""
     out, private = [], hides_values(tables)
     for table in built(tables):
         # Files that the repository stages itself go by their table's name.
@@ -803,6 +829,8 @@ def results(
             for check in bundle:
                 value = values.get(check.test_name)
                 status = _outcome(table, check, said, value)
+                idle = unread and status in SERVED
+                idle |= table.id in empty and check.of_each_row and status == "pass"
                 out.append(
                     QualityResult(
                         contract=table.id,
@@ -811,7 +839,7 @@ def results(
                         dimension=check.dimension,
                         severity=check.severity,
                         condition=check.condition,
-                        status="no_data" if unread and status in SERVED else status,
+                        status="no_data" if idle else status,
                         reported=table.reports_only,
                         **_recorded(check, value, private),
                     )

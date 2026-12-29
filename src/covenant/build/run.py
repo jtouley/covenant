@@ -49,6 +49,7 @@ from covenant.build import (
     earlier,
     kept,
     lineage,
+    looked,
     moved,
     questions,
     release,
@@ -87,6 +88,7 @@ from covenant.quality import (
     measure,
     read_run_results,
     results,
+    without_rows,
 )
 from covenant.sqltext import file_literal, literal
 from covenant.versions import git
@@ -155,6 +157,8 @@ class BuildManifest(BaseModel):
     sources: tuple[str, ...] = ()
     # How each test that `build.servable_if` named ended.
     servable: dict[str, str] = {}
+    # The tests that passed and had nothing to judge, each with how that came (looked.py).
+    not_judged: dict[str, dict[str, str]] = {}
     # How the nodes of `build.report_only` ended (steps.report).
     report: dict[str, Any] | None = None
     # dbt's unit tests, where `build.unit_tests: false` left them out.
@@ -422,6 +426,7 @@ def _judged(directory: Path, given: _Inputs, build_id: str, status: int) -> rele
         unit_tests=given.project.config.build.unit_tests,
         asked=given.project.config.build.servable_if,
         hidden=hides_values(tables),
+        asking=looked.Asking(warehouse, given.project.config.build.may_skip),
     )
     if status != 0 and verdict.passed:
         verdict.incomplete.append(f"dbt exited with status {status}")
@@ -514,7 +519,7 @@ def _queries(
 def _refusal(directory: Path, given: _Inputs, verdict: release.Verdict, why: list[str]) -> str:
     served = release.latest_id(directory.parent)
     # Only a rule judges a file. A model that did not build says nothing about one.
-    broken = verdict.rule_failures or verdict.rule_errors
+    broken = verdict.rule_failures or verdict.rule_errors or verdict.not_evaluated
     return "\n  ".join(
         [
             f"{f'{served} is still served' if served else 'nothing is served yet'}.",
@@ -592,7 +597,8 @@ def _run(directory: Path, given: _Inputs) -> BuildManifest:
         for name, status in read_run_results(directory / target / "run_results.json").items()
     }
     unread = [source for source, entries in given.inputs.items() if not entries]
-    quality = results(tables, statuses, measure(warehouse, tables, statuses), unread)
+    values, empty = measure(warehouse, tables, statuses), without_rows(warehouse, tables)
+    quality = results(tables, statuses, values, unread, empty)
     judged = [r for r in quality if not r.reported]
     for said, statuses_held in (
         ("dbt passed rules that the warehouse breaks", HELD),
@@ -601,12 +607,13 @@ def _run(directory: Path, given: _Inputs) -> BuildManifest:
         if verdict.passed and (unmet := [r for r in judged if r.status in statuses_held]):
             named = ", ".join(f"{r.contract}.{r.rule}" for r in unmet)
             verdict.incomplete.append(f"{said}: {named}")
-    report = steps.report(directory) if given.project.config.build.report_only else None
+    report = _report(directory, given) if given.project.config.build.report_only else None
     _write_json(directory / "quality.json", [r.model_dump(mode="json") for r in quality])
     broken = _broken(directory, tables, quality, verdict)
     if not verdict.passed:
         why = [
             *broken,
+            *_unevaluated(verdict),
             f"dbt: {verdict.reason()}",
             *(_unsaid(directory, verdict) if hides_values(tables) else []),
         ]
@@ -626,6 +633,7 @@ def _run(directory: Path, given: _Inputs) -> BuildManifest:
         attached=dict(given.staged.given.attached) if given.staged else {},
         notes=dict(given.notes),
         servable=verdict.asked,
+        not_judged=verdict.not_judged,
         report=report,
         unit_tests_left_out=tuple(verdict.unit_tests_left_out),
         settings=_settings(given.project),
@@ -635,6 +643,7 @@ def _run(directory: Path, given: _Inputs) -> BuildManifest:
     )
     warehouse.chmod(0o444)
     _log_run(directory, given, verdict)
+    sys.stderr.writelines(f"{line}\n" for line in looked.told(verdict.not_judged))
     # Last and whole: its being there is what says that the build passed.
     store.atomic_write(
         directory / "manifest.json", manifest.model_dump_json(indent=2, exclude_defaults=True)
@@ -642,11 +651,31 @@ def _run(directory: Path, given: _Inputs) -> BuildManifest:
     return manifest
 
 
+def _report(directory: Path, given: _Inputs) -> dict[str, Any]:
+    """How what only reports ended. A test of it that looked at nothing says so in dbt's place."""
+    said = steps.report(directory)
+    asking = looked.Asking(directory / "warehouse.duckdb", given.project.config.build.may_skip)
+    for uid, found in looked.at_nothing(directory / steps.REPORT, asking).items():
+        said["nodes"][uid] = found.outcome
+    return said
+
+
+def _unevaluated(verdict: release.Verdict) -> list[str]:
+    """Each test of the project's own that held a build because it had looked at nothing."""
+    return [
+        f"{item['node']} passed and was not evaluated: {item['message']}. Give it what it needs, "
+        "or name it with the reason under build.may_skip in covenant.yaml, where a build may do "
+        "without it"
+        for item in verdict.not_evaluated
+        if item["node"] in verdict.not_judged
+    ]
+
+
 def _unsaid(directory: Path, verdict: release.Verdict) -> list[str]:
     """What dbt would have said on the screen of what did not run, less the values."""
     lines = [
         f"{item['node']}: {next(iter(item['message'].splitlines()), item['status'])}"
-        for item in (*verdict.model_errors, *verdict.rule_errors)
+        for item in (*verdict.model_errors, *verdict.rule_errors, *verdict.not_evaluated)
     ]
     return [*lines, f"dbt's own words, which may repeat a value, are in {directory / 'logs'}"]
 
@@ -666,6 +695,7 @@ def _log_run(directory: Path, given: _Inputs, verdict: release.Verdict) -> None:
         "tests_passed": verdict.tests_passed,
         "warned": sorted(w["node"] for w in verdict.warnings),
         "commit": given.pinned["code"]["commit"],
+        **({"not_judged": apart} if (apart := looked.outcomes(verdict.not_judged)) else {}),
         **({"unit_tests_left_out": len(units)} if (units := verdict.unit_tests_left_out) else {}),
         **({"draft": True} if given.draft else {}),
         **({"rebuild": True} if directory.suffix == REBUILD else {}),

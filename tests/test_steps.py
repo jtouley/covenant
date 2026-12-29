@@ -9,7 +9,7 @@ from datetime import date
 from pathlib import Path
 
 import pytest
-from builds import HEADER, ask, land, row, served
+from builds import HEADER, ask, land, log, row, served, settings, singular
 from conftest import Shop, custom
 from models import table
 
@@ -23,27 +23,8 @@ MART = "marts.fct_daily_sales"
 PER_DAY = "contracts/models/fct_daily_sales.odcs.yaml"
 
 
-def settings(shop: Shop, **given) -> None:
-    shop.edit("covenant.yaml", lambda d: d.update(build={**d.get("build", {}), **given}))
-
-
-def singular(shop: Shop, name: str, sql: str) -> None:
-    shop.write(f"transform/tests/{name}.sql", sql)
-
-
-def log(shop: Shop) -> list[dict]:
-    return release.serving_log(shop.project.lake() / "builds")
-
-
 def _read(said: BuildFailed) -> str:
     return Path(re.search(r"Record: (\S+)", str(said))[1]).read_text()
-
-
-@pytest.fixture
-def landed(shop: Shop) -> Shop:
-    land(shop, shop.sample)
-    shop.edit("covenant.yaml", lambda d: d.update(handwritten="allow"))
-    return shop
 
 
 # Tests after all models --------------------------------------------------------
@@ -398,7 +379,7 @@ def test_a_build_may_leave_out_the_unit_tests(landed, capsys, tests) -> None:
 # Tests that must have passed ---------------------------------------------------
 
 VERDICTS = """{{ config(severity='warn' if var('off', false) else 'error') }}
-select 1 as x where {{ var('off', false) }}"""
+select * from {{ ref('stg_orders') }} where {{ var('off', false) }} or amount < 0"""
 
 
 def test_a_build_is_not_served_before_the_named_tests_passed(landed, capsys) -> None:
