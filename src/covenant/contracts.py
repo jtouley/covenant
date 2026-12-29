@@ -56,6 +56,8 @@ model tables (`layer` names a layer of covenant.yaml)
                             values: 5%, a number of rows, or the words not judged
     keepNoCopy              why this served or incremental table never leaves the machine that
                             built it
+    noKey                   why nothing says which row is which, of a table without a primary key
+                            (untested.py)
     reportOnly              why this table, raw or not, tells of the build and never holds one back.
                             In dbt it has the tag that build.report_only names
     derivedOutput           {reason, reviewed, minimumRows}: every row pools at least minimumRows
@@ -183,7 +185,8 @@ MODEL_ONLY = (
     "leavesOut",
 )
 TABLE_PROPERTIES = frozenset(
-    ("layer", "dbtModel", "promises", "exportOf", "reportOnly", "seed", *RAW_ONLY, *MODEL_ONLY)
+    ("layer", "dbtModel", "promises", "exportOf", "reportOnly", "seed", "noKey")
+    + (*RAW_ONLY, *MODEL_ONLY)
 )
 READING = ("dateFormat", "booleanValues", "missingCodes", "mayBeAbsent", "tolerateUnreadable")
 COLUMN_PROPERTIES = frozenset(
@@ -1089,6 +1092,11 @@ class Table:
         positions = [c.key_position for c in self.key]
         if positions != list(range(1, len(positions) + 1)):
             raise ContractError("primaryKeyPosition must run 1, 2, ...")
+        why = self.custom("noKey")
+        if why is not None and (self.key or self.custom("grain") is not None or not _reason(why)):
+            raise ContractError(
+                "noKey gives a written reason, on a table with neither a primaryKey nor a grain"
+            )
         if not self.key and set(self.expected_to_change) == set(self._by_name):
             raise ContractError(
                 "expectedToChange on every column of a table without a primary key leaves nothing "
@@ -1181,7 +1189,8 @@ class Table:
 
     def _check_export(self) -> None:
         """What only a model can say, or a build check, is said in its model's contract."""
-        named = ("layer", "dbtModel", "promises", "reportOnly", "seed", *RAW_ONLY, *MODEL_ONLY)
+        own = ("layer", "dbtModel", "promises", "reportOnly", "seed", "noKey")
+        named = (*own, *RAW_ONLY, *MODEL_ONLY)
         idle = [name for name in named if self.custom(name) is not None]
         idle += ["relationships"] if self.foreign_keys else []
         for column in self.columns:

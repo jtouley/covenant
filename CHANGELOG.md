@@ -29,6 +29,9 @@ and the same for the kinds that `covenant lint sql` prints.
 - A test of your own that passed without having looked, such as `select 1 where false` for a variable that nobody set. The refusal
   says which and why. Give it what it needs, or name it under `build.may_skip` with the reason. One of severity `warn` is only told
   ([docs](docs/builds.md#a-test-that-passed-without-looking)).
+- `covenant check` refuses a table that says neither a key nor a `grain`, since no check would see a row that is there twice. Give
+  the `primaryKey`, or say why there is none, as `noKey: <reason>`. Until a day it can be a warning, with
+  `sql: {levels: {untested: {warn_until: <date>}}}` ([docs](docs/contracts.md#a-table-without-a-key)).
 - A rule of your own named `one_row` or `one_row_per_grain` on a table with a `grain`: covenant writes that check itself now.
 - A model written by hand (`.sql` or `.py`) in the folder of the raw models is refused, with `handwritten: allow`
   too. Move it to a folder of its own. Notes and YAML may stay.

@@ -88,7 +88,7 @@ def _generate(args: argparse.Namespace) -> int:
 
 
 def _check(args: argparse.Namespace) -> int:
-    from covenant import arrow, enforcers, environment, roads, rounding, skills_sync
+    from covenant import arrow, enforcers, environment, roads, rounding, skills_sync, untested
     from covenant.contracts import left_out, load_tables
     from covenant.generate import generate, sync
     from covenant.lake.reading import never_read
@@ -103,8 +103,11 @@ def _check(args: argparse.Namespace) -> int:
     products = load_products(project, tables)
     problems = [f"{name} is out of date; run covenant generate" for name in drift]
     problems += environment.problems(project.root) + enforcers.problems(project)
-    refused, warned = roads.told(project, tables)
-    problems += refused
+    warned = []
+    for judge in (roads, untested):
+        refused, warnings = judge.told(project, tables)
+        problems += refused
+        warned += warnings
     differ, unjudged = arrow.compared(project)
     problems += differ
     if project.config.catalog:

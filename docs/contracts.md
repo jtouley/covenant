@@ -99,11 +99,12 @@ schema:
 
 ### What a contract says with a reason
 
-Five things, each with its reason in writing:
+Six things, each with its reason in writing:
 
 - **A key part that may be empty**: `keyMayBeEmpty: <reason>` on its column. Two rows that agree on the rest and both lack it are
   one key twice, and no other part may be empty. A model without a contract asks for the same in its YAML:
   `unique_key: {arguments: {columns: [a, b], may_be_empty: [b]}}`.
+- **A table without a key**: [`noKey: <reason>`](#a-table-without-a-key).
 - **A column that may go empty**: `mayEmpty: <reason>`, on a column of a served table that is neither required nor of the key. Without
   it, a column that lost all its values [holds the build](builds.md#a-column-that-empties).
 - **A promise that only warns**: `promises: {required: {severity: warning, reason: ...}}` on a column, for `required`, `unique` or
@@ -218,6 +219,19 @@ makes it hold too. Rules of your own go under `quality:`. Those of type `text` a
 never run. A rule that measures nothing (no row, NULL or NaN) was
 [not evaluated](builds.md#a-test-that-passed-without-looking), which is never a pass.
 
+### A table without a key
+
+`covenant check` refuses a table that says neither a `primaryKey`, a `grain` nor a column that is `unique` and `required`: a row that
+came twice would be in every total, and no check would see it. Give the key, or say why there is none:
+
+```yaml
+customProperties:
+- {property: noKey, value: "the till sends a sale again after a timeout"}
+```
+
+Until a day, this can be a warning, in `covenant.yaml`: `sql: {levels: {untested: {warn_until: <date>}}}`.
+
+### How fresh a table has to be
 ### How full a column has to be
 
 A column of the key or with `required` has a value in every row, or the build fails. Where some may be missing, say how many, with

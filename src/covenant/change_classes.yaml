@@ -108,6 +108,7 @@ rules:
       - "**customProperties[mayChange].**"
       - "schema[*].properties[*].customProperties[mayEmpty].**"
       - "**customProperties[keepNoCopy].**"
+      - "**customProperties[noKey].**"
       - "**.enum[*].label"
       - "**.enum[*].description"
       - "**.customProperties[*].description"

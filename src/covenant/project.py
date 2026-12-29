@@ -421,6 +421,9 @@ class SqlException(Strict):
         return self
 
 
+OfContracts = Literal["expression", "untested"]
+
+
 class WarnUntil(Strict):
     """What a kind finds is a warning up to and with this day, and an error after it."""
 
@@ -434,8 +437,9 @@ class SqlRules(Strict):
     # fewer; for more, each model takes an exception of its own.
     depth: int = Field(default=1, ge=0, le=1)
     # `warn` for `by_hand` is the default, until contracts can say all that such a model does.
-    # `expression` is of the contracts, and `covenant check` holds them to it (roads.py).
-    levels: dict[SqlKind | Literal["expression"], Literal["error", "warn"] | WarnUntil] = {}
+    # `expression` and `untested` are of the contracts, and `covenant check` holds them to those
+    # (roads.py, untested.py).
+    levels: dict[SqlKind | OfContracts, Literal["error", "warn"] | WarnUntil] = {}
     # More of sqlfluff's rules, by code.
     more_rules: list[Annotated[str, Field(pattern=r"^[A-Z]{2}\d{2}$")]] = []
     exceptions: list[SqlException] = []
@@ -448,7 +452,7 @@ class SqlRules(Strict):
             )
         return self
 
-    def warns(self, kind: SqlKind | Literal["expression"], today: dt.date) -> bool:
+    def warns(self, kind: SqlKind | OfContracts, today: dt.date) -> bool:
         level = self.levels.get(kind, "warn" if kind == "by_hand" else "error")
         return today <= level.warn_until if isinstance(level, WarnUntil) else level == "warn"
 
