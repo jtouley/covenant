@@ -37,8 +37,12 @@ The README is the front door: under 600 words, one idea, one real refusal, a sta
 ## Before a push
 
     uv run pre-commit run --all-files                     # every gate but dead-fixtures, which CI runs
-    uv run pytest -n auto --ignore tests/test_build.py    # minutes; CI has it in parts
-    uv run pytest -n auto tests/test_build.py             # real dbt builds, minutes too
+    uv run pytest -n auto tests/test_guard.py             # the test files that the change touches
+
+Those are the tests of each module you changed and of what calls it: `grep -l` for its names in `tests/`. For a macro, or SQL that
+covenant writes, `tests/test_build.py` and `tests/test_generate.py` are among them. CI runs every test on each push, in minutes. So
+push to a draft, watch it, and mend what turns red before anything else goes on top. Nothing merges, and no repository goes live on
+a commit, until "CI result" is green on that very commit.
 
 A change to generation also needs `covenant generate --check` in QuantFlux and wine-registry, and for the two that have not
 moved `uv run python compat/check.py --checkouts DIR`. A difference is a change to every one of them: explain it or undo it.
