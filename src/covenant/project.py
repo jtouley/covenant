@@ -395,6 +395,8 @@ class SqlException(Strict):
     model: str = Field(min_length=1)
     what: str | None = None
     reason: str = Field(min_length=10)
+    # Who agreed that queries may stack here, and when: that takes a person's word.
+    approved_by: str | None = Field(default=None, min_length=5)
 
     @model_validator(mode="after")
     def says_what(self) -> "SqlException":
@@ -407,6 +409,11 @@ class SqlException(Strict):
             )
         if self.kind == "by_hand" and self.what not in get_args(ByHand):
             raise ValueError(f"{self.what} is no reason to write a model by hand: {asked}")
+        if (self.kind == "stacked") != (self.approved_by is not None):
+            raise ValueError(
+                "an exception of kind stacked says in `approved_by` which owner of the repository "
+                "agreed to it, and when; no other kind does"
+            )
         return self
 
 
@@ -419,8 +426,9 @@ class WarnUntil(Strict):
 class SqlRules(Strict):
     """The `sql` gate of `covenant lint` (lint/sql.py)."""
 
-    # How many queries may select one from another below a model's last one.
-    depth: int = Field(default=1, ge=0)
+    # How many queries may select one from another below a model's last one. A project may ask for
+    # fewer; for more, each model takes an exception of its own.
+    depth: int = Field(default=1, ge=0, le=1)
     # `warn` for `by_hand` is the default, until contracts can say all that such a model does.
     # `expression` is of the contracts, and `covenant check` holds them to it (roads.py).
     levels: dict[SqlKind | Literal["expression"], Literal["error", "warn"] | WarnUntil] = {}

@@ -21,8 +21,8 @@ from pathlib import Path
 from typing import Any
 
 from covenant.generate import is_generated
-from covenant.lint.base import note, skip
-from covenant.project import CONFIG_FILE, SQL_KINDS, Project, SqlKind, WarnUntil
+from covenant.lint.base import configs, note, skip
+from covenant.project import SQL_KINDS, Project, SqlKind, WarnUntil
 from covenant.sqllayout import said
 from covenant.sqlread import Reader
 from covenant.sqlrules import Finding, Judge
@@ -44,9 +44,11 @@ _DAYS = 30
 
 
 @cache
-def _linter(root: Path, rules: tuple[str, ...] = ()) -> tuple[Project, Any]:
+def _linter(
+    root: Path, config: Path | None = None, rules: tuple[str, ...] = ()
+) -> tuple[Project, Any]:
     """sqlfluff's linter with covenant's rules, and with covenant's reading of a template."""
-    project = Project.load(root)
+    project = Project.load(root, config)
     from sqlfluff.core import FluffConfig, Linter, SQLTemplaterError
     from sqlfluff.core.templaters import JinjaTemplater, TemplatedFile
 
@@ -70,17 +72,17 @@ def _linter(root: Path, rules: tuple[str, ...] = ()) -> tuple[Project, Any]:
 
     text = CONFIG.read_text(encoding="utf-8")
     chosen = rules or [*_RULES.findall(text)[0].split(","), *project.config.sql.more_rules]
-    config = FluffConfig.from_string(text, overrides={"rules": ",".join(dict.fromkeys(chosen))})
-    linter = Linter(config=config)
+    settings = FluffConfig.from_string(text, overrides={"rules": ",".join(dict.fromkeys(chosen))})
+    linter = Linter(config=settings)
     linter.templater = Templater()
     # It warns of a templater that no configuration names.
     logging.getLogger("sqlfluff.linter").setLevel(logging.ERROR)
     return project, linter
 
 
-def _lint(root: Path, name: str) -> list[Fault]:
+def _lint(root: Path, name: str, config: Path | None = None) -> list[Fault]:
     """The faults of one file. One that sqlfluff breaks on is unread, and the rest are judged."""
-    project, linter = _linter(root)
+    project, linter = _linter(root, config)
     path = project.models_dir / name
     try:
         found = linter.lint_string(path.read_text(encoding="utf-8"), fname=path.name)
@@ -102,12 +104,13 @@ def _models(project: Project) -> list[str]:
 
 
 def _each[T](
-    does: Callable[[Path, str], T], project: Project, names: list[str]
+    does: Callable[[Path, str, Path | None], T], project: Project, names: list[str]
 ) -> Iterator[tuple[str, T]]:
     """Files side by side, each process a new one: DuckDB does not outlive a fork."""
     workers = max(min(4, os.cpu_count() or 1, len(names) // 4), 1)
     with ProcessPoolExecutor(workers, mp_context=get_context("spawn")) as pool:
-        done = pool.map(does, [project.root] * len(names), names, chunksize=4)
+        roots, of = [project.root] * len(names), [project.config_path] * len(names)
+        done = pool.map(does, roots, names, of, chunksize=4)
         yield from zip(names, done, strict=True)
 
 
@@ -193,8 +196,8 @@ def _say(kind: SqlKind, found: list[Finding], fails: bool, given: object) -> Non
         note(f"{kind} finds nothing any more: take it out of sql: levels in covenant.yaml")
 
 
-def run(root: Path, today: dt.date | None = None) -> int:
-    project = Project.load(root)
+def run(root: Path, config: Path | None = None, today: dt.date | None = None) -> int:
+    project = Project.load(root, config)
     if not any(project.models_dir.rglob("*.sql")):
         return skip("no dbt model in SQL")
     today = today or dt.datetime.now(dt.UTC).date()
@@ -224,15 +227,14 @@ def run(root: Path, today: dt.date | None = None) -> int:
 # ------------------------------------------------------------------------------ --fix
 
 
-def _gives(root: Path, path: Path) -> list[Any]:
+def _gives(project: Project, path: Path) -> list[Any]:
     """What a model says in each reading, however it is laid out."""
-    project = Project.load(root)
     return [said(read.tree) for read in Reader(project.dbt_dir, project.relative).model(path)]
 
 
-def _fix(root: Path, name: str) -> bool:
+def _fix(root: Path, name: str, config: Path | None = None) -> bool:
     """Lay one file out, or leave it as it was where DuckDB would read another query."""
-    project, linter = _linter(root, FIXED)
+    project, linter = _linter(root, config, FIXED)
     path = project.models_dir / name
     before = path.read_text(encoding="utf-8")
     try:
@@ -245,9 +247,9 @@ def _fix(root: Path, name: str) -> bool:
     after = before if unread else done.fix_string()[0]
     if after == before:
         return True
-    read = _gives(root, path)
+    read = _gives(project, path)
     path.write_text(after, encoding="utf-8")
-    if read and _gives(root, path) == read:
+    if read and _gives(project, path) == read:
         return True
     path.write_text(before, encoding="utf-8")
     return False
@@ -255,9 +257,11 @@ def _fix(root: Path, name: str) -> bool:
 
 def fix(root: Path) -> None:
     """Let sqlfluff lay out the models written by hand. What a query gives stays as it was."""
-    if not (root / CONFIG_FILE).is_file():
-        return
-    project = Project.load(root)
+    for config in configs(root):
+        _fix_all(Project.load(root, config))
+
+
+def _fix_all(project: Project) -> None:
     names = [name for name in _models(project) if not is_generated(project.models_dir / name)]
     for name, done in _each(_fix, project, names):
         if not done:

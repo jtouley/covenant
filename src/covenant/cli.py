@@ -390,12 +390,11 @@ def _gate(args: argparse.Namespace) -> int:
 def _lint(args: argparse.Namespace) -> int:
     from covenant import lint
 
-    if args.config:
-        raise ValueError(
-            "lint reads covenant.yaml in the project's folder, as the commit hook and CI do; "
-            "--config is not for it"
-        )
     root = Path(args.root).resolve()
+    if args.config:
+        if args.fix or args.accept_new:
+            raise ValueError("--fix and --accept-new act on every project: leave --config out")
+        return lint.run_on(root, args.config, args.gates)
     lint.prepare(root, args.gates, args.fix, args.accept_new)
     return lint.run(root, args.gates)
 

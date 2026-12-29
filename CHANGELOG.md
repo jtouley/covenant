@@ -28,6 +28,12 @@ and the same for the kinds that `covenant lint sql` prints.
 
 - A model written by hand (`.sql` or `.py`) in the folder of the raw models is refused, with `handwritten: allow`
   too. Move it to a folder of its own. Notes and YAML may stay.
+- `covenant lint` judges the contracts, their versions and the SQL of every `covenant.yaml` in the repository. Until now it was the
+  one in the root alone, and a second dbt project went unseen. `covenant --config <file> lint sql` judges one.
+- Queries may not be stacked in dbt's own tests either, and there is no setting for more than one layer. An exception of kind
+  `stacked` names who agreed to it, in `approved_by`.
+- A model that covenant writes can't read a table of a layer with `dir: null`, since dbt builds none for it. Write a model of that name
+  by hand, or give the layer a folder.
 - `covenant check` refuses an `expression` that only says what a word says, such as `sum(price)`, and a column of a `grain` that is
   worked out on the way. `covenant lint --fix contracts` writes most of them, and none that changes a figure. It leaves `avg(x)`
   in a `DECIMAL` column, and a median or a quantile of a `DOUBLE` there, and names the column: the word rounds from the exact mean, so

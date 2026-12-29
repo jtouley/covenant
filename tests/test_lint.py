@@ -397,3 +397,26 @@ def test_the_guards_read_a_projects_own_skills_and_the_copied_ones_stay_as_they_
     for pattern in skipping.values():
         assert all(re.search(pattern, name) for name in skills_sync.files())
         assert not re.search(pattern, ".claude/skills/mine/SKILL.md")
+
+
+def test_every_dbt_project_of_a_repository_is_judged(shop, capsys) -> None:
+    """A second covenant.yaml is found in Git, so nobody has to name it."""
+    git(shop.root, "init", "-q")
+    second = yaml.safe_load((shop.root / "covenant.yaml").read_text())
+    second |= {"name": "second", "dbt": "second", "contracts": []}
+    shop.write("second/covenant.yaml", yaml.safe_dump(second, sort_keys=False))
+    project = (shop.root / "transform/dbt_project.yml").read_text()
+    shop.write("second/dbt_project.yml", project)
+    stacked = "with x as (\n    select 1 as a\n), y as (select a from x)\n\nselect a from y\n"
+    shop.write("second/models/intermediate/int_x.sql", stacked)
+    assert base.configs(shop.root) == [
+        shop.root / "covenant.yaml",
+        shop.root / "second/covenant.yaml",
+    ]
+    assert lint.run(shop.root, ["sql"]) == 1
+    said = capsys.readouterr().out
+    assert "second/covenant.yaml:\n" in said and "FAIL stacked: int_x stacks 2 queries" in said
+    alone = ["--root", str(shop.root), "--config", str(shop.root / "covenant.yaml"), "lint"]
+    assert main([*alone, "sql"]) == 0
+    assert main(alone) == 1
+    assert "--config goes with these gates" in capsys.readouterr().err

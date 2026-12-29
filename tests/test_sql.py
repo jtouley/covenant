@@ -53,7 +53,7 @@ def named(contract: dict, name: str) -> dict:
 
 
 def shown(shop, capsys, today: dt.date = TODAY) -> tuple[int, str]:
-    code = gate.run(shop.root, today)
+    code = gate.run(shop.root, today=today)
     return code, capsys.readouterr().out
 
 
@@ -277,12 +277,21 @@ def test_how_deep_queries_stack(sql, deep) -> None:
     assert len(depth(parsed(sql))) == deep
 
 
-def test_a_stacked_model_is_named_with_its_queries_and_the_limit_can_be_moved(shop) -> None:
+def test_a_stacked_model_is_named_with_its_queries(shop) -> None:
     sql = "with x as (select a from STG), y as (select a from x) select a from y"
     (said,) = found(shop, "stacked", int_a=sql)
     assert "int_a stacks 2 queries" in said and "y < x" in said
-    rules(shop, depth=2)
-    assert not found(shop, "stacked")
+    with pytest.raises(ValidationError, match="less than or equal to 1"):
+        SqlRules(depth=2)
+
+
+def test_a_test_of_dbts_may_not_stack_queries_either(shop, capsys) -> None:
+    sql = "with x as (\n    select a from STG\n), y as (select a from x)\n\nselect a from y\n"
+    shop.write("transform/tests/a_is_known.sql", sql.replace("STG", STG))
+    code, said = shown(shop, capsys)
+    assert code == 1 and "FAIL stacked: a_is_known stacks 2 queries" in said
+    excused(shop, {"kind": "stacked", "model": "a_is_known", "approved_by": "ana, 2026-05-30"})
+    assert shown(shop, capsys)[0] == 0
 
 
 # ------------------------------------------------------------------------- by hand
@@ -624,7 +633,7 @@ def test_an_exception_names_the_model_and_one_that_excuses_nothing_fails(shop, c
     excused(
         shop,
         {"kind": "repeated_rule", "model": "int_b", "what": "n > 5"},
-        {"kind": "stacked", "model": "int_b"},
+        {"kind": "stacked", "model": "int_b", "approved_by": "ana, 2026-05-30"},
         {"kind": "form", "model": "int_a", "what": "choice"},
         {"kind": "sqlfluff", "model": "int_a", "what": "LT01"},
         {"kind": "by_hand", "model": "int_gone", "what": "parsing"},
@@ -642,7 +651,7 @@ def test_an_exception_lets_each_kind_through(shop, capsys) -> None:
     assert shown(shop, capsys)[0] == 1
     excused(
         shop,
-        {"kind": "stacked", "model": "int_a"},
+        {"kind": "stacked", "model": "int_a", "approved_by": "ana, 2026-05-30"},
         {"kind": "form", "model": "int_a", "what": "choice"},
         {"kind": "by_hand", "model": "int_a", "what": "parsing"},
     )  # fmt: skip
@@ -652,8 +661,22 @@ def test_an_exception_lets_each_kind_through(shop, capsys) -> None:
 @pytest.mark.parametrize(
     "exception",
     [
-        {"kind": "stacked", "model": "m", "reason": "short"},
-        {"kind": "stacked", "model": "m", "reason": "long enough", "what": "x"},
+        {"kind": "stacked", "model": "m", "reason": "short", "approved_by": "ana, today"},
+        {
+            "kind": "stacked",
+            "model": "m",
+            "reason": "long enough",
+            "what": "x",
+            "approved_by": "ana, today",
+        },
+        {"kind": "stacked", "model": "m", "reason": "long enough"},
+        {
+            "kind": "form",
+            "model": "m",
+            "reason": "long enough",
+            "what": "choice",
+            "approved_by": "ana, today",
+        },
         {"kind": "form", "model": "m", "reason": "long enough"},
         {"kind": "by_hand", "model": "m", "reason": "long enough", "what": "quicker"},
         {"kind": "other", "model": "m", "reason": "long enough"},
@@ -720,7 +743,7 @@ def test_fix_leaves_what_would_read_otherwise(shop, monkeypatch, capsys) -> None
         def fix_string(self):
             return before.replace("a, b", "b, a"), True
 
-    monkeypatch.setattr(gate, "_linter", lambda root, rules: (shop.project, Other()))
+    monkeypatch.setattr(gate, "_linter", lambda root, config, rules: (shop.project, Other()))
     monkeypatch.setattr(gate, "_each", lambda does, p, names: ((n, does(p.root, n)) for n in names))
     gate.fix(shop.root)
     assert (shop.root / MODELS / "int_a.sql").read_text() == before
@@ -981,7 +1004,7 @@ def test_a_file_that_sqlfluff_breaks_on_is_named_and_the_others_are_judged(shop,
         raise TypeError("not this one")
 
     write(shop, int_a="select a from {{ ref('stg_orders') }}")
-    _, linter = gate._linter(shop.root)
+    _, linter = gate._linter(shop.root, None)
     monkeypatch.setattr(linter, "lint_string", breaks)
     found = gate._lint(shop.root, "intermediate/int_a.sql")
     assert found == [("int_a", "TMP", 1, "TypeError: not this one")]

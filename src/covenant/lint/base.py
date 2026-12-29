@@ -9,7 +9,8 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from covenant.versions import GitError, git, merge_base, show, top
+from covenant.project import CONFIG_FILE
+from covenant.versions import GitError, git, listed, merge_base, show, top
 
 BASE_ENV = "COVENANT_BASE"
 # Where a change starts, when nothing names it: the first of these that is there.
@@ -26,6 +27,19 @@ def skip(why: str) -> int:
 def note(text: str) -> None:
     """What a full run shows of a gate that passes: what was let through, and not looked at."""
     print(f"{NOTE}{text}")
+
+
+def configs(root: Path) -> list[Path]:
+    """Each covenant.yaml of the repository, the one in its root first. A repository may hold more
+    dbt projects than one, and a gate that looked at the first alone would pass for all."""
+    first = root / CONFIG_FILE
+    if not first.is_file():
+        return []
+    if not (root / ".git").exists():
+        return [first]
+    names = ("ls-files", "--cached", "--others", "--exclude-standard", f"*{CONFIG_FILE}")
+    found = {root / name for name in listed(root, *names) if Path(name).name == CONFIG_FILE}
+    return [first, *sorted(path for path in found - {first} if path.is_file())]
 
 
 def program(name: str) -> str:

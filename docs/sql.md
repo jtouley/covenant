@@ -6,7 +6,8 @@ typed, defaulted, mapped, counted or summed, or follows a named rule. A [contrac
 writes the SQL. SQL by hand is for an algorithm, and then for that one step, in a model of its own.
 
 `covenant lint sql` holds a repository to it, for the models by hand and for those covenant writes. It is one of the gates
-of [`covenant lint`](repositories.md#the-same-checks), so the commit hook and CI run it. `covenant lint --fix sql` lays the
+of [`covenant lint`](repositories.md#the-same-checks), so the commit hook and CI run it, on every dbt project of the
+repository: each has a `covenant.yaml`, and Git knows where they are. `covenant --config <file> lint sql` judges one. `covenant lint --fix sql` lays the
 models by hand out and rewrites the forms that say the same. Where DuckDB would read another query after that, the file
 stays as it was.
 
@@ -41,12 +42,14 @@ The gate does not see
 
 - a rule written in two ways that mean the same, such as `price > 100` and `not price <= 100`;
 - two sets of values that differ in one, or a value that is a variable here and a number there;
-- a rule in dbt's tests or in Python.
+- a rule in Python, or in dbt's tests, of which it judges the depth alone.
 
 **Depth** is the longest line of queries that select one from another below a model's last `select`. A CTE is one, and so is
 a query in brackets under `from`. A query inside a condition or a value is none, but what it reads counts as read by the
 query it stands in. So 1, the limit, means CTEs that read tables only, and a last `select` over them. It counts a CTE that
-reads itself once. `depth: 2` under `sql:` moves the limit for a project.
+reads itself once. A project can ask for less with `depth: 0`. For more there is no setting: each model or test takes an
+[exception](#exceptions), which an owner of the repository has to agree to. dbt's own tests are held to this limit too, for a
+check that nobody can follow is no check. Split one that stacks into several, or let it read a model.
 
 **An expression in a contract** has no query in it, one `case` and not one in another, and at most 12 calls, casts,
 comparisons, conjunctions and choices. Of the 158 expressions measured when the number was set, half had 2 of these, nine in
@@ -66,7 +69,8 @@ step of it needs a window over the one before, and as tables every build would w
 
 ## Exceptions
 
-An exception names a model, or `macro <name>`, with the reason. One that excuses nothing any more is an error. There is no
+An exception names a model, a test, or `macro <name>`, with the reason. One of kind `stacked` also says in `approved_by` who
+agreed and when, such as `ana, 2026-05-30`. An agent asks; it doesn't write that by itself. An exception that excuses nothing any more is an error. There is no
 baseline file.
 
 ```yaml

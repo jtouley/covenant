@@ -65,6 +65,7 @@ class Sources:
     macros: list[Model] = field(default_factory=list)
     contracts: dict[str, Model] = field(default_factory=dict)  # by table and column
     python: list[Path] = field(default_factory=list)
+    tests: list[Model] = field(default_factory=list)  # dbt's own, each a query in a file
 
 
 def _lines(text: str) -> dict[str, list[int]]:
@@ -111,6 +112,8 @@ class Judge:
         for name, path in sorted(self.reader.written_in.items()):
             into = self.sources.generated if is_generated(path) else self.sources.macros
             into += map(Model, self.reader.macro(name))
+        for path in sorted((self.project.dbt_dir / "tests").rglob("*.sql")):
+            self.sources.tests += map(Model, self.reader.model(path))
         for table in self.tables.values():
             self.sources.contracts |= self._said(table)
         self.unread = self.reader.unread
@@ -260,7 +263,7 @@ class Judge:
     def _stacked(self) -> Iterator[Finding]:
         limit = self.rules.depth
         deepest: dict[str, tuple[str, ...]] = {}
-        for model in self._every():
+        for model in [*self._every(), *self.sources.tests]:
             below = depth(model.read.tree)
             deepest[model.name] = max(below, deepest.get(model.name, ()), key=len)
         for name, below in deepest.items():
@@ -269,7 +272,7 @@ class Judge:
                     "stacked",
                     name,
                     f"{name} stacks {len(below)} queries, and {limit} may stand below the last "
-                    f"one: {' < '.join(below)}. Make each of the lower ones a model",
+                    f"one: {' < '.join(below)}. Make each of the lower ones a model, by contract",
                 )
 
     def _by_hand(self) -> Iterator[Finding]:
