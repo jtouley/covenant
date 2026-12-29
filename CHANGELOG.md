@@ -84,6 +84,8 @@ and the same for the kinds that `covenant lint sql` prints.
   Else there is nothing to do:
   `covenant pull` reads what v0.4.0 kept, the first build is compared with it, and the next push writes the new files. The same
   holds for a lake that v0.4.0 built. A dataset that v0.3.0 or older filled needs one build and one push with v0.4.0 first.
+- `multipleOf` is asked exactly of whole numbers and decimals ([#60](https://github.com/jtouley/covenant/issues/60)). Before, exact
+  cents above 100,000 could be refused, and a very large number that is no multiple could pass.
 - dbt no longer gets `HF_TOKEN`, unless a file of the dbt project asks for it.
 - Where a contract says `keepNoCopy` or a source has `access: private`, dbt's own words go to `logs/` in the build's folder and no
   longer to the screen, as with `private: true`. The refusal names the model, the column and the kind of error.

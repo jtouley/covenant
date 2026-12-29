@@ -28,6 +28,17 @@ def broken_by(doc: dict, kind: str, value) -> list[str]:
         ("number", "DOUBLE", {"exclusiveMaximum": 1}, 0.99, 1),
         ("number", "DOUBLE", {"multipleOf": 0.1}, 0.3, 0.25),
         ("integer", "BIGINT", {"multipleOf": 5}, -15, 7),
+        ("integer", "BIGINT", {"multipleOf": 5}, 100000000000000000, 100000000000000001),
+        ("integer", "UHUGEINT", {"multipleOf": 5}, 10**38, 10**38 + 1),
+        ("integer", "INTEGER", {"multipleOf": 2.5}, 5, 2),
+        ("number", "DECIMAL(18, 2)", {"multipleOf": 0.01}, "1000000.19", None),
+        ("number", "DECIMAL(18, 2)", {"multipleOf": 0.05}, "1000000.15", "1000000.19"),
+        ("number", "DECIMAL(18, 2)", {"multipleOf": 0.125}, "-0.50", "0.10"),
+        ("number", "DECIMAL(38, 2)", {"multipleOf": 0.004}, f"{'9' * 36}.98", f"{'9' * 36}.99"),
+        ("number", "DECIMAL(4, 1)", {"multipleOf": 100000}, 0, "1.5"),
+        ("number", "DOUBLE", {"multipleOf": 0.01}, 1000000.19, 1000000.195),
+        ("number", "DOUBLE", {"multipleOf": 0.01}, 0.1 + 0.2, float("nan")),
+        ("number", "FLOAT", {"multipleOf": 0.1}, 0.3, 0.35),
         ("string", "VARCHAR", {"minLength": 2}, "ab", "a"),
         ("string", "VARCHAR", {"maxLength": 2}, "é!", "abc"),
         ("string", "VARCHAR", {"pattern": "^[a-z]+$"}, "ab", "aB"),
@@ -57,8 +68,24 @@ def test_each_limit_of_the_standard_is_asked_of_a_value(
 ) -> None:
     doc = {"logicalType": logical, "logicalTypeOptions": options}
     assert broken_by(doc, kind, kept) == []
-    assert broken_by(doc, kind, breaks) == list(options)
+    assert breaks is None or broken_by(doc, kind, breaks) == list(options)
     assert broken_by(doc, kind, None) == [], "a missing value is for `required` to judge"
+
+
+def test_every_cent_is_a_multiple_of_a_cent() -> None:
+    doc = {"logicalType": "number", "logicalTypeOptions": {"multipleOf": 0.01}}
+    amounts = "select cast(i / 100 as {}) as c from range(999950000, 1000050000) as t(i)"
+    for kind in ("DECIMAL(18, 2)", "DOUBLE"):
+        (limit,) = limits(doc, "c", kind)
+        found = f"select count(*) from ({amounts.format(kind)}) where {limit.broken}"
+        assert duckdb.sql(found).fetchall() == [(0,)]
+
+
+def test_a_multiple_inside_a_list_or_an_object_is_asked_exactly() -> None:
+    each = {"logicalType": "integer", "logicalTypeOptions": {"multipleOf": 5}}
+    doc = {"name": "c", "logicalType": "array", "items": each}
+    (part,) = (p for p in parts(doc, "c", "BIGINT[]") if p.limits)
+    assert part.limits[0].broken == "part % 5 <> 0"
 
 
 def test_what_only_describes_a_value_asks_nothing() -> None:

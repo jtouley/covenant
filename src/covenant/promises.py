@@ -7,8 +7,10 @@ names it, so a contract never promises what no build looks at.
 """
 
 import datetime as dt
+import math
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
+from fractions import Fraction
 from typing import Any
 
 import duckdb
@@ -113,6 +115,24 @@ def _size(option: str, value: str, kind: str) -> str:
     return f"json_array_length({value})" if kind == "JSON" else f"len({value})"
 
 
+def _off_multiple(value: str, given: Any, kind: str) -> str:
+    """That a value is no multiple: exact where its type is, near as the type can tell otherwise."""
+    step, held = Fraction(str(given)), "DOUBLE" if kind == "JSON" else str(duckdb.type(kind))
+    if held.endswith("INT") or held == "INTEGER" or held.startswith("DECIMAL"):
+        # The multiples that this many decimals can hold are those of the least one. A step with
+        # more decimals than the column would have DuckDB divide wide columns as DOUBLE.
+        decimals = int(held.partition(",")[2].strip(" )") or 0)
+        ones = 10**decimals
+        least = math.lcm(step.numerator * ones, step.denominator) // step.denominator
+        whole, part = divmod(least, ones)
+        said = f"{whole}.{part:0{decimals}}".rstrip("0") if part else str(whole)
+        return f"{value} % {said} <> 0"
+    read, near = (f"CAST({value} AS DOUBLE)", "1.2e-7") if held == "FLOAT" else (value, "1e-15")
+    share = f"{read} / {float(given)!r}"
+    # A share of the error allowed, so that a NaN breaks it too.
+    return f"abs({share} - round({share})) / (1e-9 + abs({share}) * {near}) > 1"
+
+
 def _limit(option: str, given: Any, logical: str, value: str, kind: str) -> Limit:
     if option in _BOUNDS:
         sign, said = _BOUNDS[option]
@@ -122,8 +142,7 @@ def _limit(option: str, given: Any, logical: str, value: str, kind: str) -> Limi
         broken = f"{_size(option, value, kind)} {sign} {int(given)}"
         return Limit(option, broken, f"has {said} {int(given)} {counted}")
     if option == "multipleOf":
-        share = f"{value} / {float(given)!r}"
-        return Limit(option, f"abs({share} - round({share})) > 1e-9", f"is a multiple of {given}")
+        return Limit(option, _off_multiple(value, given, kind), f"is a multiple of {given}")
     if option == "pattern":
         return Limit(option, f"NOT regexp_matches({value}, {literal(given)})", f"matches {given}")
     if option == "uniqueItems":
