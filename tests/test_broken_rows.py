@@ -108,6 +108,14 @@ def test_only_the_first_rows_are_listed_and_all_are_counted(bad_cups, tmp_path) 
     assert [row["cup"] for row in held["first"]] == list(range(1, 21))
 
 
+def test_a_rule_of_a_column_names_it_in_what_it_lists_too(bad_cups, tmp_path) -> None:
+    query = "select cup from {object} where {property} <= 0"
+    ruled(bad_cups)
+    bad_cups.edit(CUPS, lambda d: columns(d)["price"].update(quality=[OWN | {"query": query}]))
+    bad_cups.generate()
+    assert written(bad_cups, tmp_path)["int_cups.price_above_zero"]["first"] == [{"cup": 2}]
+
+
 @pytest.mark.parametrize("hidden", ["private", "derivedOutput"])
 def test_a_private_project_and_derived_output_list_nothing(bad_cups, tmp_path, hidden) -> None:
     if hidden == "private":

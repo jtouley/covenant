@@ -233,13 +233,19 @@ def _count(rule: Rule, column: Column | None) -> str:
     return _invalid(args, str(col), tuple(e.value for e in column.enum) if column else ())
 
 
+def _written(rule: Rule, column: Column | None) -> str:
+    """The query of a rule of type sql, over the column that it stands on."""
+    text = str(rule.doc["query"]).strip().rstrip(";")
+    if "{property}" not in text:
+        return text
+    if column is None:
+        raise ContractError(f"{rule.name}: {{property}} in a table rule")
+    return text.replace("{property}", quote(column.name))
+
+
 def rule_query(rule: Rule, column: Column | None) -> str:
     if rule.kind == "sql":
-        text = str(rule.doc["query"]).strip().rstrip(";")
-        if "{property}" in text:
-            if column is None:
-                raise ContractError(f"{rule.name}: {{property}} in a table rule")
-            text = text.replace("{property}", quote(column.name))
+        text = _written(rule, column)
         return f"select count(*) from ({text})" if rule.lists_broken else text
     count = _count(rule, column)
     if rule.doc.get("unit") == "percent":
@@ -266,7 +272,7 @@ def _rows_of(rule: Rule, column: Column | None, table: Table) -> str | None:
     """The key of each row that breaks a rule, where covenant can tell."""
     args = rule.arguments
     if rule.kind == "sql" and rule.lists_broken:
-        return str(rule.doc["query"]).strip().rstrip(";")
+        return _written(rule, column)
     if rule.metric == "duplicateValues":
         return _twice(table, args.get("properties") or ([column.name] if column else []))
     if column is None or rule.metric not in ("nullValues", "missingValues", "invalidValues"):

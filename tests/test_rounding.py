@@ -1,11 +1,15 @@
 """A half cent goes the same way on every DuckDB version."""
 
+import random
 import re
+from decimal import Context
+from fractions import Fraction
 from pathlib import Path
 
 import duckdb
 import pytest
 from conftest import custom
+from models import built, made, run, table
 
 from covenant.cli import main
 from covenant.contracts import ContractError
@@ -49,6 +53,120 @@ def test_the_macro_keeps_the_type_and_takes_any_places(value, places, is_) -> No
     what, _, source = value.partition(" from ")
     relation = duckdb.sql(f"select {rounded(what, places)}" + (f" from {source}" if source else ""))
     assert relation.fetchall() == [(is_,)] and [str(t) for t in relation.types] == ["DOUBLE"]
+
+
+WIDE = Context(prec=60)
+FIGURES = {"a": {"average": "x"}, "m": {"median": "x"}}
+FIGURES |= {
+    "q9": {"quantile": "x", "at": 0.9},
+    "q25": {"quantile": "x", "at": 0.25},
+    "q333": {"quantile": "x", "at": 0.333},
+}
+
+
+def by_hand(raw: list[int], figure: dict) -> Fraction:
+    """The figure of whole numbers, with nothing rounded."""
+    if "average" in figure:
+        return Fraction(sum(raw), len(raw))
+    placed = sorted(raw)
+    at = (len(raw) - 1) * Fraction(str(figure.get("at", 0.5)))
+    low, above = placed[int(at)], placed[min(int(at) + 1, len(raw) - 1)]
+    return low + (above - low) * (at - int(at))
+
+
+def half_up(number: Fraction) -> int:
+    whole = (2 * abs(number) + 1) // 2
+    return -int(whole) if number < 0 else int(whole)
+
+
+def groups(rng: random.Random, digits: int, apart: int) -> dict[int, list[int]]:
+    """Values close to each other, somewhere in all that a type holds. Many end in a half."""
+    most = 10**digits - 1 - apart
+    middles = [rng.randint(-most, most) if n % 3 else 0 for n in range(400)]
+    return {
+        n: [middle + rng.randint(-apart, apart) for _ in range(rng.randint(1, 9))]
+        for n, middle in enumerate(middles)
+    }
+
+
+def figures_of(shop, kind: str, into: str, **figures: dict) -> str:
+    """The SQL of a model that has these figures of x for each g."""
+    table(shop, "int_cups", {"cup": "INTEGER!", "g": "INTEGER*", "x": kind})
+    fields = {"g": "INTEGER!"} | {n: (into, {"measure": one}) for n, one in figures.items()}
+    table(shop, "int_made", fields, source="int_cups", grain=["g"])
+    return built(shop, "int_made")
+
+
+@pytest.mark.parametrize(
+    ("kind", "digits", "into"),
+    [
+        ("DECIMAL(9,2)", 9, "DECIMAL(9,2)"),
+        ("DECIMAL(9,2)", 9, "DECIMAL(9,1)"),
+        ("DECIMAL(5,3)", 5, "DECIMAL(9,2)"),
+        ("DECIMAL(18,2)", 18, "DECIMAL(18,2)"),
+        ("DECIMAL(38,0)", 30, "DECIMAL(38,0)"),
+        ("DECIMAL(38,10)", 28, "DECIMAL(38,10)"),
+        ("DECIMAL(38,18)", 32, "DECIMAL(38,18)"),
+        ("BIGINT", 18, "DECIMAL(28,4)"),
+    ],
+)
+def test_a_figure_between_values_is_rounded_as_by_hand(shop, kind, digits, into) -> None:
+    held, places = (int(name.rstrip(")").partition(",")[2] or 0) for name in (kind, into))
+    given = groups(random.Random(39), digits, 30)  # noqa: S311
+    rows = ", ".join(
+        f"({n}, '{WIDE.scaleb(value, -held):f}'::{kind})"
+        for n, values in given.items()
+        for value in values
+    )
+    sql = figures_of(shop, kind, into, **FIGURES)
+    scale = Fraction(10) ** (places - held)
+    asked = {
+        n: [half_up(by_hand(values, one) * scale) for one in FIGURES.values()]
+        for n, values in given.items()
+    }
+    found = {n: rest for n, *rest in run(sql, {"int_cups": f"{rows}) t(g, x)"})}
+    assert {n: [int(WIDE.scaleb(v, places)) for v in rest] for n, rest in found.items()} == asked
+
+
+@pytest.mark.parametrize(
+    ("kind", "into", "figure", "values", "is_"),
+    [
+        ("DECIMAL(9,2)", "DECIMAL(9,2)", {"median": "x"}, "6.79 6.80", "6.80"),
+        ("DECIMAL(9,2)", "DOUBLE", {"median": "x"}, "6.79 6.80", "6.795"),
+        ("DECIMAL(9,2)", "DECIMAL(9,2)", {"average": "x"}, "-1.00 -1.01", "-1.01"),
+        # The half cent that a DOUBLE of this size has no digit for.
+        ("DECIMAL(18,2)", "DECIMAL(18,2)", {"average": "x"}, "90071992547409.93 90071992547409.94",
+         "90071992547409.94"),
+        # A little below a half stays below it, and is not made a half on the way.
+        ("DECIMAL(18,10)", "DECIMAL(9,2)", {"average": "x"}, "0.0049999999 0.0049999999", "0.00"),
+        ("DOUBLE", "DECIMAL(18,2)", {"average": "x"}, "71758881.615 71758881.615", "71758881.62"),
+        ("DOUBLE", "DECIMAL(9,2)", {"median": "x"}, "6.79 6.80", "6.80"),
+        ("DOUBLE", "DECIMAL(9,2)", {"quantile": "x", "at": 0.5}, "1.00 1.01", "1.01"),
+    ],
+)  # fmt: skip
+def test_a_half_cent_of_a_figure_goes_up(shop, kind, into, figure, values, is_) -> None:
+    rows = ", ".join(f"(1, {value}::{kind})" for value in values.split())
+    sql = figures_of(shop, kind, into, n=figure)
+    ((_, found),) = run(sql, {"int_cups": f"{rows}) t(g, x)"})
+    assert str(found) == is_
+
+
+def test_a_group_without_a_value_has_no_figure_beside_those_that_have(cups) -> None:
+    fields = {"shop": "VARCHAR!"} | {
+        name: ("DECIMAL(9, 2)", {"measure": {name: "price", "where": ["is_hot"]}})
+        for name in ("average", "median")
+    }
+    assert [(shop, *map(str, found)) for shop, *found in made(cups, fields, grain=["shop"])] == [
+        ("a", "2.50", "2.50"),
+        ("b", "None", "None"),
+    ]
+
+
+@pytest.mark.parametrize("figure", [{"average": "x"}, {"median": "x"}])
+def test_a_figure_that_no_decimal_can_round_is_refused(shop, figure) -> None:
+    said = "n: measure: to round this figure of x, a DECIMAL.38,38., takes 39 decimals"
+    with pytest.raises(ContractError, match=said):
+        figures_of(shop, "DECIMAL(38,38)", "DECIMAL(38,38)", n=figure)
 
 
 def rounds(shop, sql: str) -> None:

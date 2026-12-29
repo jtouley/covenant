@@ -53,6 +53,7 @@ from fnmatch import fnmatch
 from functools import partial
 from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
+from types import MappingProxyType
 from typing import IO, Any, Protocol
 
 from covenant import broken_rows
@@ -66,6 +67,8 @@ from covenant.lake.store import atomic_write, raw_problem
 from covenant.project import Dataset, Export, NotSecret, Project, Remote, SecretShape, load_named
 
 PER_COMMIT = 500
+# What a run leaves in its folder: the first where it passed.
+_RECORDS = ("manifest.json", "failure.json")
 # The folders a source's files are in. They go to the dataset that lists the source.
 OF_SOURCES = ("raw", "landing", "manifests", "rejected")
 # How long a push or a pull waits before each further try, in seconds.
@@ -207,7 +210,8 @@ def kept(lake: Path, dataset: Dataset) -> tuple[set[str], set[str]]:
     return fixed, {*kept_build.names_there(lake, more)} if dataset.served else more
 
 
-def _listed(name: str, patterns: Iterable[str]) -> bool:
+def listed(name: str, patterns: Iterable[str]) -> bool:
+    """Whether a file of a dataset fits one of these patterns."""
     # fnmatch's * also crosses folders, as ** does for Path.glob.
     return any(fnmatch(name, pattern.replace("**/", "")) for pattern in patterns)
 
@@ -220,7 +224,7 @@ def _belongs(name: str, dataset: Dataset) -> bool:
     if dataset.served and (kept_build.is_name(name) or name in (kept_build.LOG, kept_build.RUNS)):
         return True
     if not dataset.sources:
-        return _listed(name, [*dataset.files, *dataset.fixed]) and folder not in OF_SOURCES
+        return listed(name, [*dataset.files, *dataset.fixed]) and folder not in OF_SOURCES
     if folder == "raw":
         return len(rest) == 64 and rest.isalnum()
     owned = rest.removesuffix(".jsonl") if folder == "rejected" else rest.split("/")[0]
@@ -309,7 +313,7 @@ def _refuse_another_ledger(store: Store, lake: Path, name: str, state: str, held
     if not held.fixed:
         return
     there = {file: given for file, given in store.ids(name, state).items() if _belongs(file, held)}
-    ledger = [file for file in there if _listed(file, held.fixed)]
+    ledger = [file for file in there if listed(file, held.fixed)]
     if other := [file for file in ledger if not is_the_file(lake / file, there[file])]:
         raise AnotherLedger(
             f"{name} holds {len(other)} file(s) under fixed: that this lake lacks or has with "
@@ -377,6 +381,7 @@ def _exported(
     folder: Path,
     memory_limit: str,
     never: Collection[str],
+    barred: Collection[str],
 ) -> dict[str, Path]:
     """The files that go with what happened here since the last push."""
     if not dataset.exports:
@@ -392,6 +397,7 @@ def _exported(
         own_folders=OF_SOURCES,
         memory_limit=memory_limit,
         never=never,
+        barred=barred,
     )
 
 
@@ -418,17 +424,21 @@ def push(
     *,
     memory_limit: str = "6GB",
     never: Collection[str] = (),
+    barred: Mapping[str, str] = MappingProxyType({}),
     not_secret: Iterable[NotSecret] = (),
     secret_shapes: Iterable[SecretShape] = (),
 ) -> int:
     """Send what the dataset lacks; how many files were sent. A missing dataset is made even when
     this lake has nothing for it yet, so that a pull finds one. `never` names the tables that are
-    not copied, nor written by an export, beside those that each build says so of. `not_secret` are
-    the places that may hold what looks like a key, and `secret_shapes` what else looks like one."""
+    not copied, nor written by an export, beside those that each build says so of, and `barred` the
+    builds of which nothing is, each with why. `not_secret` are the places that may hold what looks
+    like a key, and `secret_shapes` what else looks like one."""
     if dataset.served:
         for tables in (lake / "builds").glob(f"*/{kept_build.TABLES}"):
             kept_build.leave_out(tables.parent, never)
     fixed, growing = kept(lake, dataset)
+    kept_back = {f: b for f in fixed | growing if (b := _build_under(f)) in barred}
+    fixed, growing = fixed - kept_back.keys(), growing - kept_back.keys()
     if not store.exists(name):
         store.create_private(name)
     state = private_state(store, name)
@@ -447,7 +457,7 @@ def push(
             _refuse_strangers(name, there)
             _refuse_unseen_builds(lake, name, there, fetch)
         # Before the logs are merged in place of the copies they are told from.
-        sending = _exported(lake, dataset, there, fetch, Path(folder), memory_limit, never)
+        sending = _exported(lake, dataset, there, fetch, Path(folder), memory_limit, never, barred)
         sending |= {f: lake / kept_build.name_here(f) for f in (fixed | growing) - there}
         for file in sorted(growing & there):
             if path := _changed(lake, file, there, fetch):
@@ -463,6 +473,7 @@ def push(
             sent += len(batch)
         if sent:
             _still_private(store, name, sent, "the push")
+    _say_kept_back({str(build) for build in kept_back.values()}, barred, name, there)
     if still := kept_build.holding(there, never):
         print(
             f"{name} has {len(still)} file(s) from before that hold or may hold "
@@ -471,6 +482,27 @@ def push(
             file=sys.stderr,
         )
     return len(sending)
+
+
+def _build_under(file: str) -> str | None:
+    """The build that a file is of, also one that `files:` lists from its folder."""
+    if build_id := kept_build.build_of(file):
+        return build_id
+    root, _, rest = file.partition("/")
+    return rest.partition("/")[0] if root == "builds" else None
+
+
+def _say_kept_back(
+    builds: Collection[str], barred: Mapping[str, str], name: str, there: Collection[str]
+) -> None:
+    before = {_build_under(file) for file in there}
+    for build_id in sorted(builds):
+        more = (
+            f". {name} has files of it from before, and covenant deletes nothing in a dataset: "
+            "where the terms allow no copy, delete them there, and from its history"
+        )
+        said = f"{build_id} was not sent: {barred[build_id]}{more if build_id in before else ''}"
+        print(said, file=sys.stderr)
 
 
 @contextmanager
@@ -911,10 +943,37 @@ def _refuse_barred_build(project: Project, lake: Path) -> None:
     from covenant.build.run import latest_build  # which reads the lake through this package
 
     if found := latest_build(lake):
-        catalog = load_catalog(project) if project.config.catalog else {}
-        read = {*found[0].inputs, *found[0].sources}
-        who = f"{found[0].build_id} was made from"
-        refuse_barred(catalog[source] for source in sorted(_known(read, catalog, who)))
+        _refuse_barred_of(lake / "builds" / found[0].build_id, _terms(project))
+
+
+def _barred_builds(project: Project, lake: Path) -> dict[str, str]:
+    """Why no copy may be kept of a build here that is not in use, such as a draft, by its id. One
+    that failed counts too, as an export writes the tables it made."""
+    catalog, found = _terms(project), {}
+    records = {p.parent for name in _RECORDS for p in (lake / "builds").glob(f"*/{name}")}
+    for directory in sorted(records):
+        try:
+            _refuse_barred_of(directory, catalog)
+        except ValueError as exc:
+            found[directory.name] = str(exc)
+    return found
+
+
+def _terms(project: Project) -> dict[str, Any]:
+    return load_catalog(project) if project.config.catalog else {}
+
+
+def _refuse_barred_of(directory: Path, catalog: Mapping[str, Any]) -> None:
+    """Refuse a build made from a source whose terms allow no copy, or can't be asked."""
+    path = next(path for name in _RECORDS if (path := directory / name).is_file())
+    record = json.loads(path.read_text(encoding="utf-8"))
+    if path.name == "manifest.json":
+        inputs = record["inputs"]
+    else:  # which has the files that a repository staged itself among them, by table
+        inputs = {} if "staged" in record["pinned"] else record["pinned"]["inputs"]
+    who = f"{directory.name} was made from"
+    read = _known({*inputs, *record.get("sources", ())}, catalog, who)
+    refuse_barred(catalog[source] for source in sorted(read))
 
 
 def _reaches(pattern: str, folders: Iterable[str]) -> bool:
@@ -940,11 +999,13 @@ def _moved(project: Project, lake: Path, store: Store, action: str, name: str, t
     config, limit = configured(project), project.config.build.memory_limit
     held = config.datasets[name]
     never = never_copied_now(load_tables(project)) if held.served else set()
+    barred: dict[str, str] = {}
     if action == "pull":
         return pull(store, lake, there, held, memory_limit=limit, never=never)
     if held.served:
         _refuse_barred_build(project, lake)
         _refuse_unproven(lake)
+        barred = _barred_builds(project, lake)
         keep_served(project, lake)
     return push(
         store,
@@ -953,6 +1014,7 @@ def _moved(project: Project, lake: Path, store: Store, action: str, name: str, t
         held,
         memory_limit=limit,
         never=never,
+        barred=barred,
         not_secret=config.not_secret,
         secret_shapes=config.secret_shapes,
     )

@@ -29,7 +29,8 @@ and neither is an `exists` that only follows a key.
 
 **A rule** decides something: a comparison with a limit or a set of values, `x is not true`, conditions that hold together
 (also among others), `case`, `or`, `coalesce` with a value of its own, the row that wins, an aggregate with a `filter` or a
-parameter, and a calculation of three steps or more. `x between 1 and 9` is `x >= 1 and x <= 9`, and `10.0` is `10`. No rule
+parameter, and a calculation of three steps or more. `x between 1 and 9` is `x >= 1 and x <= 9`, `10.0` is `10`, and the values
+of `x in ('a', 'b')` may stand in any order. No rule
 are how two tables are joined, `x is null`, a column compared with one value or with 0 or 1, `coalesce(x, 0)` and
 `coalesce(x, '')`, a bare aggregate, and text put together. A macro is one place, whoever calls it.
 
@@ -168,7 +169,7 @@ The ratios below are of 8 million rows with 2 million keys, on DuckDB 2.0.1 with
 `sum(x) filter (where …)`, `count(*) filter (where …)`
 
 - Why: The condition is apart from what is added up, and rows left out are not counted as empty.
-- Refused: `sum(case when … then x end)`, `sum(if(…))`, `count_if(…)`.
+- Refused: `sum(case when … then x end)`, `sum(if(…, x, null))`, `count_if(…)`; `sum(case when … then x else 0 end)`, which is `coalesce(sum(x) filter (where …), 0)`, as a sum of no row is empty. `avg(case when … then x else 0 end)` is another figure, since each 0 counts, and may stay.
 - What would change it: `filter` slower than the `case` on the rows of a real build. It takes 0.8 of its time.
 - Found by: covenant's own check.
 
@@ -268,7 +269,8 @@ asked of whatever takes a row, or a number, by its place:
 
 An order leaves no ties if it holds, together with what the rows are partitioned or grouped by, a key of the rows it reads.
 That is the primary key or a `unique` and required column in the contract of the model it reads, what a query below groups by, all the
-columns of a `select distinct`, or what that query keeps one row for. A join that adds no row changes nothing in this. The
+columns of a `select distinct`, or what that query keeps one row for. A join that adds no row changes nothing in this, but a
+`select` with `unnest` gives a row several times, and no key holds after it. The
 value itself will do where only that is taken: `first_value(x) over (partition by k order by x)`.
 
 Where nothing says what is unique, an order is believed. Only one that has a single term and picks a row, in `qualify`,

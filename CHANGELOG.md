@@ -36,8 +36,8 @@ and the same for the kinds that `covenant lint sql` prints.
   by hand, or give the layer a folder.
 - `covenant check` refuses an `expression` that only says what a word says, such as `sum(price)`, and a column of a `grain` that is
   worked out on the way. `covenant lint --fix contracts` writes most of them, and none that changes a figure. It leaves `avg(x)`
-  in a `DECIMAL` column, and a median or a quantile of a `DOUBLE` there, and names the column: the word rounds from the exact mean, so
-  the last digit can change. Put it by hand when you can say so to your readers.
+  in a `DECIMAL` column, a median or a quantile of a `DOUBLE` there, and one of a `DECIMAL` anywhere, and names the column: the word
+  rounds from the exact figure, so the last digit can change. It leaves an `arg_max` too where two rows of a group may tie. Put it by hand when you can say so to your readers.
 - The order of `latest` has to hold the source's whole primary key, or the contract is refused with the column to add. The test
   `latest_is_one_row` is gone from those tables, since no two rows can tie.
 - `asofJoin` with `on_or_after` has to say `unmatched`. It left rows out without saying so. `covenant lint --fix contracts` writes
@@ -46,7 +46,7 @@ and the same for the kinds that `covenant lint sql` prints.
   `covenant lint --fix contracts` takes that out, and the generated SQL stays the same. A column that said no `enum` where the one
   below has one now gets its check too.
 - An `expression` that depends on how the rows of its source lie is refused: a window or a `string_agg` whose order leaves ties, or a
-  list without an order. End the order with the source's key, as the message says. So is a quality rule that does so, or that
+  list without an order. A key settles no order where the query's `select` takes a list apart. End the order with the source's key, as the message says. So is a quality rule that does so, or that
   takes `any_value` or a `limit` without an order. Two builds of the same files could differ by it
   ([docs](docs/contracts.md#sql-in-a-contract)).
 - `views`, `views_dir` and `views_layer` are gone from `covenant.yaml`, and with them the second language that they were written in.
@@ -55,7 +55,9 @@ and the same for the kinds that `covenant lint sql` prints.
 - `keep` of one column that says `row_number() … = 1` is refused where `latest` keeps the same rows.
 - If `custom_properties` lists one of the new words, a model's column can't use it: give your own another name. On a raw table it stays yours.
 - **A column that is taken over as it is keeps its kind.** A number declared as a text, a time as a date, or a `DOUBLE` as a whole
-  number is refused, unless an `expression` says the change. Before, it was made without a word.
+  number is refused, unless an `expression` says the change. Before, it was made without a word. A `DOUBLE` holds 15 digits, so
+  a `BIGINT` or a `DECIMAL` of 16 digits or more is refused there too, and in a `FLOAT` what has more than 6 or an `INTEGER`. Declare
+  the type it has, or say `cast(n as double)`.
 - **A name in an `expression` that could be the source's column or another value of this table is refused**: write `src.price`.
   DuckDB takes the source's, and whoever wrote it may have meant the column above.
 - **A product has to name what its models by hand read** with `ref()` too, and what stands below that. It is told every input it
@@ -71,6 +73,8 @@ and the same for the kinds that `covenant lint sql` prints.
 
 **What changes by itself**
 
+- `covenant push` leaves out a draft, a held or an earlier build that was made from a source with `may_store: false`, or from one
+  that the catalog no longer has, and names it. Before, only the build in use was asked.
 - `covenant push` looks through every row and file for keys and tokens first, and refuses where it finds what looks like one
   ([docs](docs/copies.md#no-key-goes-along)). A false hit is excused under `remote: not_secret:`, and `secret_shapes:` adds
   what a key of your own looks like. If your own code uploads, have it call `covenant.lake.secrets.refuse`.
@@ -101,6 +105,11 @@ and the same for the kinds that `covenant lint sql` prints.
   longer to the screen, as with `private: true`. The refusal names the model, the column and the kind of error.
 - In those projects, and with `private: true`, the number that a rule's own SQL measures is on no screen and in no record either, since
   it can be a row's value ([#65](https://github.com/jtouley/covenant/issues/65)). The rule still says whether it held.
+- Where you took `measure` from a commit of `main`: an `average` in a `DECIMAL` column, and a `median` or a `quantile` of a `DECIMAL` one, are
+  now rounded from the exact figure ([docs](docs/contracts.md#rounding)). `covenant generate` writes other SQL for those tables alone, and
+  their last digit can move in the first build: DuckDB cut the median of 6.79 and 6.80 to 6.79, and an average of large amounts
+  missed half cents. It still cuts in your own SQL and in an `expression`, `covenant_round('median(price)', 2)` too, where
+  `round(median(cast(price as decimal(38, 3))), 2)` keeps the half cent of a price with two decimals.
 - Where you took `incremental` from a commit of `main`, the first build with this version works each such table out in full once, as
   it does after any change of covenant itself. The next build keeps the rows again.
 
@@ -139,7 +148,7 @@ and the same for the kinds that `covenant lint sql` prints.
   model contract reads them as its `source`, for raw rows that may stand in no table.
 - **`Staged(attached=...)`** keeps the documents that decided a build in its manifest, and `build(notes=...)` what you want
   remembered of it.
-- **`covenant.lake.fixed.fetch`** brings a dataset's files as they were at one moment.
+- **`covenant.lake.fixed.fetch`** brings a dataset's files as they were at one moment, and refuses a pattern that no file fits.
 - **`covenant.build.adopt.adopt`** takes in a release from before covenant, to compare with and go back to.
 - A push or a pull tries again when the store is busy, and a push also when somebody else wrote to the dataset meanwhile.
 - Less of a build's time goes to anything but the queries: dbt reads the project whole once a build and not once a step
@@ -149,6 +158,7 @@ and the same for the kinds that `covenant lint sql` prints.
   only warns. The digest of a table is the one it was, and takes about a sixth less time to work out.
 - **[An app asks with the build's own SQL](docs/builds.md#an-app-that-asks-with-the-builds-own-sql)**: `queries:` in `covenant.yaml`
   names a model and where the rows of its inputs come from, and `covenant.ask` answers over rows that are in no table.
+  It refuses a value that its column's type would change, by table, column and row, and doesn't repeat the value.
 - **[A build that takes longer than usual](docs/builds.md#a-build-that-takes-longer-than-usual) warns** and names the models that slowed
   down. Each run's time, processor time, memory and models stand in `builds/runs.jsonl`. No build is refused for it.
 - **[`covenant.build.unchanged`](docs/builds.md#a-dbt-run-while-somebody-waits)** says what a program that runs dbt itself, into
@@ -237,7 +247,7 @@ and the same for the kinds that `covenant lint sql` prints.
 - **An element that `elements` gives, or its place, is a key**: `via`, `joins` and `matching` may name it.
 - **`settings:`** in `covenant.yaml` declares a value that the project keeps as a dbt variable, and `$name` stands for it in a contract
   ([docs](docs/models.md#settings)). It is one value or a list, `VARCHAR[]`,
-  and with `may_be_empty: true` a null where a build is given none.
+  and with `may_be_empty: true` a null where a build is given none. A value that its type would round, or a `DATE` with a time, stops the build.
 - **`$build_id`** in the `expression` of a column says which build made its row, as it does in the `values` of a part
   of a source. No comparison of two builds counts the column.
 - **`keyMayBeEmpty`**: a part of the key that may be empty, with the reason

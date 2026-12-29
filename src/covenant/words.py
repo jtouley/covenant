@@ -26,6 +26,7 @@ from typing import Any
 
 import duckdb
 
+from covenant.column_types import places
 from covenant.contracts import Column, ContractError, Table, one_row_per_key
 from covenant.joined import every as read_of_joins
 from covenant.settings import Settings, as_type, named
@@ -34,7 +35,9 @@ from covenant.sqltext import literal, quote
 PLAIN = ("count_distinct", "sum", "min", "max", "average", "median", "any", "every")
 FIGURES = ("count", *PLAIN, "quantile", "last", "first")
 _CALLS = {"count_distinct": "count", "average": "avg", "any": "bool_or", "every": "bool_and"}
-MADE_EXACT = ("average", "median", "quantile")  # which DuckDB may work out as a DOUBLE
+# Between two values, where DuckDB gives a DOUBLE, or cuts off what the column's own decimals lack.
+MADE_EXACT = ("average", "median", "quantile")
+_DIGITS = 38  # that a DECIMAL has at most
 ROWS = "rows"  # in {count: rows}
 HAS = "has "  # before a column in `where`: it is not empty
 _ASKED = re.compile(f"(not |{HAS})?(.*)", re.DOTALL)
@@ -142,10 +145,11 @@ def _measure(name: str, given: Any) -> str:
     of = given[figure]
     if not isinstance(of, str):
         raise ContractError(f"{name}: measure: {figure} names one column")
-    return _figure(figure, of, given) + _only(name, given)
+    return _figure(figure, of, given, src(of)) + _only(name, given)
 
 
-def _figure(figure: str, of: str, given: Mapping[str, Any]) -> str:
+def _figure(figure: str, of: str, given: Mapping[str, Any], taken: str) -> str:
+    """The aggregate. `taken` is the SQL of the values it is of."""
     if figure == "count" and of == ROWS:
         return "count(*)"
     if figure in ("last", "first"):
@@ -156,9 +160,9 @@ def _figure(figure: str, of: str, given: Mapping[str, Any]) -> str:
         return f"{figure}({src(of)} order by {by})"
     if figure == "quantile":
         at = given["at"]
-        return f"quantile_cont({src(of)}, {at if named(at) else repr(at)})"
+        return f"quantile_cont({taken}, {at if named(at) else repr(at)})"
     distinct = "distinct " if figure == "count_distinct" else ""
-    return f"{_CALLS.get(figure, figure)}({distinct}{src(of)})"
+    return f"{_CALLS.get(figure, figure)}({distinct}{taken})"
 
 
 def rules(given: Mapping[str, Any]) -> list[tuple[str, str]]:
@@ -213,7 +217,7 @@ def value(column: Column, source: Table, table: Table | None = None) -> str | No
     if (given := column.custom("measure")) is not None:
         made = _measure(column.name, given)
         _check_measure(column, given, source)
-        return _to_the_decimal(column, given, made)
+        return _between(column, given, source) or made
     for word in ("previous", "next"):
         if (given := column.custom(word)) is not None:
             _check_neighbour(column, word, source)
@@ -221,13 +225,59 @@ def value(column: Column, source: Table, table: Table | None = None) -> str | No
     return _mapped(column, source, table) if column.custom("mapped") is not None else None
 
 
-def _to_the_decimal(column: Column, given: Mapping[str, Any], made: str) -> str:
-    """An average is a DOUBLE, which can't hold most halves: which way one goes would depend on
-    its last bit (macros/round.sql)."""
-    if column.kind.startswith("DECIMAL") and {*given} & {*MADE_EXACT}:
-        places = max(8, int(column.kind.rstrip(")").rpartition(",")[2]))
-        return f"CAST({made} AS DECIMAL(38, {places}))"
-    return made
+def _between(column: Column, given: Mapping[str, Any], source: Table) -> str | None:
+    """An average, a median or a quantile with every digit that decides how it is rounded, where
+    the plain aggregate lacks some (docs/contracts.md, Rounding)."""
+    figure = next((word for word in MADE_EXACT if word in given), None)
+    if figure is None:
+        return None
+    of, only = source.column(given[figure]), _only(column.name, given)
+    into, held = column.kind.startswith("DECIMAL"), _exact_places(of.kind)
+    if into and held is None:
+        # As covenant_round does: written out, a DOUBLE is the number that it stands for.
+        wide = min(_DIGITS, (_exact_places(column.kind) or 0) + 6)
+        made = _figure(figure, of.name, given, src(of.name))
+        return f"CAST(CAST({made}{only} AS VARCHAR) AS DECIMAL({_DIGITS}, {wide}))"
+    if held is None or not (into or (of.kind.startswith("DECIMAL") and figure != "average")):
+        return None
+    if figure == "average":
+        return _mean(column, of, held, only)
+    # A quantile lies between two values by the decimals of `at`, a median by a half. DuckDB can
+    # end one step below a quantile, so that has a decimal more, which is then rounded away.
+    lies = held + (_places_of(given["at"]) if figure == "quantile" else 1)
+    wide = _fits(column, of, lies + (figure == "quantile"))
+    taken = f"CAST({src(of.name)} AS DECIMAL({_DIGITS}, {wide}))"
+    made = f"{_figure(figure, of.name, given, taken)}{only}"
+    return made if wide == lies else f"CAST({made} AS DECIMAL({_DIGITS}, {lies}))"
+
+
+def _exact_places(kind: str) -> int | None:
+    """The decimals of a type that a DECIMAL can hold."""
+    held = places(kind)
+    return None if held is None or held > _DIGITS or kind == "UHUGEINT" else int(held)
+
+
+def _mean(column: Column, of: Column, held: int, only: str) -> str:
+    """The sum is exact, and so is a division of whole numbers. What it cuts off stands behind the
+    digit by which the column rounds, and never turns that one."""
+    wide = _fits(column, of, max(held, (_exact_places(column.kind) or 0) + 1))
+    total = f"CAST(sum({src(of.name)}){only} AS DECIMAL({_DIGITS}, {wide}))"
+    whole = f"CAST(replace(CAST({total} AS VARCHAR), '.', '') AS HUGEINT)"
+    return f"{whole} // count({src(of.name)}){only} * {Decimal(1).scaleb(-wide):f}"
+
+
+def _places_of(at: Any) -> int:
+    """The decimals of an `at`: of a setting, which only the build knows, the first six count."""
+    return 6 if named(at) else -int(Decimal(repr(at)).as_tuple().exponent)
+
+
+def _fits(column: Column, of: Column, wide: int) -> int:
+    if wide <= _DIGITS:
+        return wide
+    raise ContractError(
+        f"{column.name}: measure: to round this figure of {of.name}, a {of.kind}, takes {wide} "
+        f"decimals, and a DECIMAL has {_DIGITS} at most. Give {of.name}, {column.name} or at fewer"
+    )
 
 
 def _check_measure(column: Column, given: Mapping[str, Any], source: Table) -> None:

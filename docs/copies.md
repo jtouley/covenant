@@ -119,6 +119,8 @@ to know:
 - A served view is run anew for the copy. If its sum of a `DOUBLE` then ends in another digit, the push of this dataset is
   refused, after the others went: serve it as a table.
 - Staging and intermediate tables are not kept, so they are not compared there.
+- A draft, a held or an earlier build that was made from a source whose [terms](sources.md#publishers-terms) allow no copy is left out, and the push
+  names it. If the build in use is one, nothing of this dataset is sent.
 - A push is refused if another machine served or took back a build that this lake's log lacks. Pull into a new lake, and
   build there. The same goes for a build that was served here without being compared with the one in use there, by itself or by
   way of another, unless you served it by name.

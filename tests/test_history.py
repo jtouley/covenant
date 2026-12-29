@@ -11,6 +11,7 @@ from tempfile import mkdtemp
 import duckdb
 import httpx2
 import pytest
+import yaml
 from builds import HEADER, KEPT, SERVED, ask, land, pushed, row, served, tables_there
 from conftest import Api, Shop, custom
 
@@ -520,6 +521,65 @@ def test_a_draft_that_no_copy_can_be_kept_of_stops_no_push(
     monkeypatch.setattr(kept, "write", refuse)
     assert covenant(built, "push") == 0
     assert f"{draft} can be served on this machine alone" in capsys.readouterr().err
+
+
+def another_source(shop: Shop, name: str) -> None:
+    """Have the shop's orders come from `name`, a source like shop-orders."""
+    entry = yaml.safe_load((shop.root / "catalog/shop-orders.yaml").read_text())
+    shop.write(f"catalog/{name}.yaml", yaml.safe_dump(entry | {"id": name}))
+
+    def change(contract) -> None:
+        (named,) = (p for p in contract["customProperties"] if p["property"] == "catalogSource")
+        named["value"] = name
+
+    shop.edit("contracts/orders.odcs.yaml", change).sync()
+
+
+def barred(shop: Shop, name: str) -> None:
+    terms = {"read_on": "2026-01-01", "may_store": False, "basis": ["https://example.com: no."]}
+    shop.edit(f"catalog/{name}.yaml", lambda d: d.update(terms=terms))
+
+
+@pytest.mark.parametrize("sent_before", [False, True])
+def test_a_draft_of_a_source_that_may_not_be_copied_is_not_sent(
+    built, kept_store, capsys, sent_before
+) -> None:
+    current = served(built)
+    another_source(built, "shop-v2")
+    land(built, built.sample, source="shop-v2")
+    draft = build(built.project, draft="another shop").build_id
+    if sent_before:
+        assert covenant(built, "push") == 0
+    another_source(built, "shop-orders")
+    barred(built, "shop-v2")
+    before = len(tables_there(kept_store.api.repos.get(KEPT, {}), draft))
+    capsys.readouterr()
+    assert covenant(built, "push") == 0
+    held, said = kept_store.api.repos[KEPT], capsys.readouterr().err
+    assert len(tables_there(held, draft)) == before == int(sent_before)
+    assert any(f"/{draft}/" in name for name in held) is sent_before
+    assert tables_there(held, current)
+    assert f"{draft} was not sent: shop-v2: its publisher's terms" in said
+    assert ("files of it from before" in said) is sent_before
+
+
+def test_a_failed_run_of_a_source_that_may_not_be_copied_is_not_exported(
+    built, kept_store, tmp_path
+) -> None:
+    exporting(built, EACH_RUN)
+    another_source(built, "shop-v2")
+    land(built, HEADER + row("B1", amount="-5.00"), source="shop-v2")
+    with pytest.raises(BuildFailed):
+        build(built.project)
+    another_source(built, "shop-orders")
+    barred(built, "shop-v2")
+    assert covenant(built, "push") == 0
+    (own := tmp_path / "own.parquet").write_bytes(
+        kept_store.api.repos[KEPT]["own/stg_orders.parquet"]
+    )
+    sql = f"select count(*), count(*) filter (order_id = 'B1') from '{own}'"
+    rows, of_the_failed = duckdb.sql(sql).fetchall()[0]
+    assert rows > 0 and of_the_failed == 0
 
 
 # What each run leaves -------------------------------------------------------------

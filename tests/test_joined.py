@@ -173,3 +173,15 @@ def test_a_table_that_keeps_its_rows_reads_no_join(shop, word) -> None:
     shop.edit(path, lambda d: custom(d["schema"][0]["properties"][1], "expression", asked))
     with pytest.raises(ValueError, match=f"incremental: {word} reads another model than the so"):
         shop.generate()
+
+
+@pytest.mark.parametrize("asked", ["of_said.is_sure", "not of_said.is_sure", "has of_said.act"])
+def test_the_where_of_a_measure_reads_the_model_of_the_join(said, asked) -> None:
+    said.edit("covenant.yaml", lambda d: d.update(layering="enforce"))
+    path = "contracts/models/int_said.odcs.yaml"
+    said.edit(path, lambda d: d["customProperties"][0].update(value="marts"))
+    count = ("BIGINT", {"measure": {"count": "rows", "where": [asked]}})
+    fields = {"shop": "VARCHAR!", "n": count}
+    table(said, "int_made", fields, source="int_cups", joins=OF_SAID, grain=["shop"])
+    assert set(words.models(said.tables["int_made"])) == {"int_said"}
+    assert any("int_said" in problem for problem in Medallion(said.project, said.tables).problems())

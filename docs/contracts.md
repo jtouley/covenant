@@ -293,13 +293,26 @@ source promises no key. A quality rule is refused where it is known that [its or
 
 ## Rounding
 
-A `DOUBLE` can't hold most half cents: 6.795, the median of 6.79 and 6.80, is stored as 6.79499999… DuckDB 2.0.0 rounded it to
-6.80 and 2.0.1 to 6.79, so an upgrade moved published prices by a cent. Rounded as a decimal it is 6.80 on both.
+A `DOUBLE` can't hold most half cents: 6.795 is stored as 6.79499999… DuckDB 2.0.0 rounded it to 6.80 and 2.0.1 to 6.79, so an
+upgrade moved published prices by a cent. Rounded as a decimal it is 6.80 on both.
 
-- **In SQL you write yourself**, `{{ covenant_round('median(price)', 2) }}` does that. The result is a `DOUBLE` again, so the
-  column keeps its type. `covenant check` names each line that calls `round(value, places)` without a decimal in it.
-- **In a contract**, `measure: {median: price}` does it in a `DECIMAL` column. In an `expression`, write `round(cast(median(price) as decimal(38, 8)), 2)`. A `DOUBLE` there is refused, and so
-  is a value whose type can't be told. For amounts over 60 million, cast to `varchar` first, as the macro does: the cast from a
-  `DOUBLE` alone then misses some half cents.
+And DuckDB cuts off the median or the quantile of a `DECIMAL` column at that column's own decimals: the median of 6.79 and 6.80 is 6.79, and
+no rounding after it can bring the half cent back.
+
+- **In a contract**, say the figure as a `measure`. In a `DECIMAL` column `average`, `median` and `quantile` are rounded half away from zero from
+  the exact figure. An `average` is right for every value. So is a `median` while the two values it lies between are less than 10^15
+  of the source's last digits apart, and a `quantile` while that distance, times the rows of the group, times ten for each decimal
+  of `at`, stays below 10^15. DuckDB works out what lies between two values in a `DOUBLE`, which has no more. A `DECIMAL(9,2)` never comes
+  near that.
+- A median takes one decimal more than its source while it is worked out, and a quantile one more for each decimal of `at` too. A `DECIMAL` has 38
+  digits. The contract is refused where the decimals alone are more, and the build stops at a value whose digits before the
+  point no longer fit. Give the source fewer decimals then.
+- **In an `expression`**, a `DOUBLE` that is rounded is refused, and so is a value whose type can't be told. Write
+  `round(cast(cast(x as varchar) as decimal(38, 8)), 2)`, with the cast to text: straight from the `DOUBLE`, amounts of millions miss some half
+  cents. For the median of a `DECIMAL(9,2)` write `round(median(cast(price as decimal(38, 3))), 2)`, with a decimal more than the
+  column has. `round(median(price), 2)` is let through, and gives the median that was cut off.
+- **In SQL you write yourself**, `{{ covenant_round('avg(price)', 2) }}` rounds a `DOUBLE` as the number it is written as, which is right up
+  to 15 digits. The result is a `DOUBLE` again, so the column keeps its type. It can't mend a median of a `DECIMAL` column: write the
+  line above. `covenant check` names each line that calls `round(value, places)` without a decimal in it.
 
 Rounding to a whole number is left alone, since a `DOUBLE` holds every half that matters there.

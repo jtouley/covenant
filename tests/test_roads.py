@@ -42,9 +42,9 @@ ALONG = {"per": ["shop"], "by": ["day", "cup"]}
         ),
         (
             "DOUBLE",
-            "quantile_cont(price, 0.9)",
+            "quantile_cont(cup, 0.9)",
             GROUP,
-            {"measure": {"quantile": "price", "at": 0.9}},
+            {"measure": {"quantile": "cup", "at": 0.9}},
         ),
         # arg_max passes over the last cup of shop a, which has no price.
         (
@@ -292,15 +292,18 @@ def test_a_projects_own_word_stays_its_own_on_raw_and_is_refused_in_a_model(shop
 HALVES = {
     "int_cups": "(1, 'a', 1.00, 1.00::double), (2, 'a', 1.01, 1.01::double)) t(cup, shop, price, d)"
 }
+NEAREST = "and the expression from the nearest DOUBLE"
+CUT = "and the expression cuts off what a DECIMAL(9,2) can't hold"
 
 
 @pytest.mark.parametrize(
     ("expression", "said"),
     [
-        ("avg(price)", "average rounds from the exact mean"),
-        ("coalesce(avg(price), 0)", "average rounds from the exact mean"),
-        ("median(d)", "median rounds from the exact median"),
-        ("quantile_cont(d, 0.5)", "quantile rounds from the exact quantile"),
+        ("avg(price)", f"average rounds from the exact mean, {NEAREST}"),
+        ("coalesce(avg(price), 0)", f"average rounds from the exact mean, {NEAREST}"),
+        ("median(d)", f"median rounds from the exact median, {NEAREST}"),
+        ("quantile_cont(d, 0.5)", f"quantile rounds from the exact quantile, {NEAREST}"),
+        ("median(price)", f"median keeps every digit between two values, {CUT}"),
     ],
 )
 def test_lint_fix_leaves_a_figure_that_a_word_rounds_another_way(
@@ -316,9 +319,7 @@ def test_lint_fix_leaves_a_figure_that_a_word_rounds_another_way(
 
     before = x()
     (road,) = roads.found(shop.tables)
-    assert f"{said}, and the expression from the nearest DOUBLE, so the last digit of x" in str(
-        road
-    )
+    assert f"{said}, so the last digit of x can change" in str(road)
     assert run(built(shop, "int_made"), HALVES) == [("a", Decimal("1.00"))]
     roads.fix(shop.root)
     assert x() == before
@@ -332,7 +333,9 @@ def test_lint_fix_leaves_a_figure_that_a_word_rounds_another_way(
     ("kind", "expression", "customs", "changes"),
     [
         ("DOUBLE", "avg(price)", GROUP, False),
-        ("DECIMAL(9, 2)", "median(price)", GROUP, False),
+        ("DECIMAL(9, 2)", "median(price)", GROUP, True),
+        ("DOUBLE", "median(price)", GROUP, True),
+        ("DOUBLE", "median(cup)", GROUP, False),
         ("DECIMAL(9, 1)", "coalesce(price, 0)", {}, False),
         ("VARCHAR", "coalesce(shop, 'none')", {}, False),
         ("DOUBLE", "coalesce(cup * 2, 0.5)", {}, False),
@@ -353,6 +356,27 @@ def test_an_order_that_ties_is_told_and_left(cups) -> None:
     (road,) = roads.found(cups.tables)
     assert road.instead == {"measure": {"last": "price", "by": ["day"], "where": ["has price"]}}
     assert "Where rows tie the expression takes any of them" in road.changes
+
+
+@pytest.mark.parametrize(
+    ("name", "customs", "ties"),
+    [
+        ("cup", {"sourceField": "shop"}, True),  # its name is the key's, and its values are not
+        ("cup", {"expression": "cup % 2"}, True),
+        ("cup", {}, False),
+        ("n", {"sourceField": "cup"}, False),
+    ],
+)
+def test_the_key_of_a_group_is_the_column_it_takes(cups, name, customs, ties) -> None:
+    kind = "VARCHAR!" if customs.get("sourceField") == "shop" else "INTEGER!"
+    newest = ("DOUBLE", {"expression": "arg_max(price, day)"})
+    fields = {name: (kind, customs), "v": newest}
+    table(cups, "int_made", fields, source="int_cups", grain=[name])
+    (road,) = (road for road in roads.found(cups.tables) if "measure" in (road.instead or {}))
+    assert ("Where rows tie" in road.changes) is ties
+    if ties:
+        with pytest.raises(ValueError, match="arg_max can differ"):
+            cups.generate()
 
 
 def test_a_contract_that_takes_any_of_several_rows_hears_the_word_for_it(cups) -> None:
