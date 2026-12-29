@@ -11,6 +11,7 @@ move to a new version, change the file, its name and its hash together.
 
 import hashlib
 import json
+from collections.abc import Iterator
 from functools import cache
 from pathlib import Path
 from typing import Any, Literal
@@ -43,8 +44,58 @@ def load_schema(kind: Kind, path: Path) -> dict[str, Any]:
 @cache
 def _validator(kind: Kind) -> Any:
     from jsonschema import Draft201909Validator
+    from jsonschema.validators import extend
 
-    return Draft201909Validator(load_schema(kind, FOLDER / SCHEMAS[kind]))
+    return _once_each(extend(Draft201909Validator))(load_schema(kind, FOLDER / SCHEMAS[kind]))
+
+
+def _once_each(validators: Any) -> Any:
+    """These validators, with one made for each part of a schema and not for each time that a
+    document meets it, which took most of the time. What they find is the same.
+
+    A schema that marks `unevaluatedProperties` asks the same part about the same value over and
+    over, so a value that a part found nothing wrong with is not judged by it again. Both go by
+    which object it is: the parts are those of one schema, whose `$ref` all lead to itself, and a
+    value is kept for as long as it is known."""
+    made: dict[int, Any] = {}
+    sound: dict[tuple[int, int], Any] = {}
+    one_more = validators.evolve
+
+    def evolve(self: Any, **changes: Any) -> Any:
+        schema = changes.get("schema", self.schema)
+        if (found := made.get(id(schema))) is None:
+            found = made[id(schema)] = one_more(self, **changes)
+        return found
+
+    def descend(
+        self: Any,
+        instance: Any,
+        schema: Any,
+        path: Any = None,
+        schema_path: Any = None,
+        resolver: Any = None,
+    ) -> Iterator[Any]:
+        pair = id(schema), id(instance)
+        if pair in sound:
+            return
+        fault = None
+        part = evolve(self, schema=schema, _resolver=resolver or self._resolver)
+        for fault in part.iter_errors(instance):
+            yield _placed(fault, path, schema_path)
+        if fault is None:
+            sound[pair] = instance
+
+    validators.evolve, validators.descend, validators.forget = evolve, descend, sound.clear
+    return validators
+
+
+def _placed(fault: Any, path: Any, schema_path: Any) -> Any:
+    """The fault, with the step that led to it in the document and in the schema."""
+    if path is not None:
+        fault.path.appendleft(path)
+    if schema_path is not None:
+        fault.schema_path.appendleft(schema_path)
+    return fault
 
 
 def problems(kind: Kind, document: Any) -> list[str]:
@@ -59,7 +110,9 @@ def _problems(kind: Kind, text: str) -> tuple[str, ...]:
     times, and this takes nearly all the time of a reading."""
     from jsonschema.exceptions import best_match
 
-    errors = list(_validator(kind).iter_errors(json.loads(text)))
+    validator = _validator(kind)
+    errors = list(validator.iter_errors(json.loads(text)))
+    validator.forget()  # the document's values, which are of no use for another
     # One wrong value also makes the schema call its neighbours "unevaluated", though they are
     # fine: said only where nothing else is wrong there.
     real = [list(e.absolute_path) for e in errors if e.validator != "unevaluatedProperties"]

@@ -98,8 +98,10 @@ Merged from QuantFlux's contracts.py (itself after health-data-registry), wine-r
 types and hand-written marts, and coffee-data-tracker's contracts of several tables.
 """
 
+import hashlib
 import re
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Hashable, Iterable, Iterator, Mapping
+from copy import deepcopy
 from dataclasses import dataclass
 from functools import cached_property
 from pathlib import Path
@@ -1478,8 +1480,45 @@ def _unread(project: Project, paths: Iterable[Path]) -> list[str]:
     ]
 
 
+# What the tables of a few projects were made of, by all that decided them (_decides).
+_Parts = list[tuple[Mapping[str, Any], Mapping[str, Any], Path, str]]
+_KNOWN: dict[Hashable, _Parts] = {}
+_MOST_KNOWN = 4
+
+
 def load_tables(project: Project) -> Tables:
-    """Every table of every contract by name, raw ones first. Every fault is named at once."""
+    """Every table of every contract by name, raw ones first. Every fault is named at once.
+
+    Contracts that were read and held before in this process are not judged again while every byte
+    that decides them is the same. Each caller has tables of its own, to change as it likes."""
+    decides = _decides(project)
+    if (parts := _KNOWN.get(decides)) is None:
+        tables = _read_tables(project)
+        parts = [(t.doc, t.contract, t.path, t.relative_path) for t in tables.values()]
+        # Not if a file was saved between the two: what was read may be neither.
+        if _decides(project) == decides:
+            for oldest in list(_KNOWN)[: -(_MOST_KNOWN - 1)]:
+                _KNOWN.pop(oldest, None)
+            _KNOWN[decides] = deepcopy(parts)
+        return tables
+    made = (Table(*part, project) for part in deepcopy(parts))
+    return {table.id: table for table in made}
+
+
+def _decides(project: Project) -> Hashable:
+    """All that the tables of a project follow from: covenant.yaml as it was read, each contract
+    file by its content, those that no pattern takes in, and the macros of its rules."""
+    paths = project.contract_paths()
+    return (
+        project.root,
+        repr(project.config),
+        tuple((p, project.relative(p), hashlib.sha256(p.read_bytes()).digest()) for p in paths),
+        tuple(_unread(project, paths)),
+        project.rules.macros() if project.config.rules else None,
+    )
+
+
+def _read_tables(project: Project) -> Tables:
     found: Tables = {}
     faults: list[str] = []
     paths = project.contract_paths()
