@@ -2,3 +2,8 @@
 rules:
   self-repository:
     disable: true # it asks for `$/...`, which actionlint 1.7.12 refuses
+  unpinned-uses:
+    config:
+      policies:
+        "jtouley/shared-ci/*": ref-pin # the owner's own checks, followed live so that a rule changes in one place
+        "*": hash-pin
