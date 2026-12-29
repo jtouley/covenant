@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 from builds import HEADER, ask, land, row, served
 from conftest import Shop, custom
+from models import table
 
 from covenant.build import release, run, steps
 from covenant.build.run import BuildFailed, BuildHeld, build
@@ -232,6 +233,27 @@ def checked(landed: Shop) -> Shop:
     tagged(landed, "int_checks", ["report"])
     landed.sync()
     return landed
+
+
+def test_pairs_that_only_report_and_were_not_built_stop_no_build(landed, monkeypatch) -> None:
+    """dbt can't start the step that reports, so the table is not there to be counted."""
+    settings(landed, report_only="report")
+    key = {"order_id": "VARCHAR!", "other_id": ("VARCHAR!", {"from": "other.order_id"})}
+    other = {"other": {"model": "int_orders", "on": {"status": "status"}}}
+    asked = {"filter": "order_id <> other.order_id", "reportOnly": "a person reads it"}
+    table(landed, "int_alike", key, source="int_orders", pairs=other, **asked)
+    tagged(landed, "int_alike", ["report"])
+    landed.sync()
+    real = steps.subprocess.run
+
+    def broken(command, **given):
+        reports = "tag:report+" in command and "--select" in command
+        return real([*command, "--vars", "{"] if reports else command, **given)
+
+    monkeypatch.setattr(steps.subprocess, "run", broken)
+    made = build(landed.project)
+    assert served(landed) == made.build_id
+    assert (made.report["status"], made.pairs) == ("did not run", {})
 
 
 @pytest.mark.parametrize("tests", ["with", "after"])

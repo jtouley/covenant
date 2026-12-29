@@ -244,6 +244,32 @@ def test_a_list_is_a_setting_that_sql_a_rule_and_a_default_take(shop, capfd) -> 
         assert why in "".join(capfd.readouterr())
 
 
+@pytest.mark.parametrize(
+    ("kind", "wrong"), [("DECIMAL(9, 2)", "none at all"), ("VARCHAR[]", "no list")]
+)
+def test_a_wrong_setting_stops_a_report_and_no_build_that_does_not_read_it(
+    shop, capfd, kind, wrong
+) -> None:
+    """dbt reads the report's model in every step, also in the one that is judged."""
+    one = {"build": {"report_only": "report"}, "settings": {"limit": {"type": kind}}}
+    shop.edit("covenant.yaml", lambda d: d.update(one))
+    asked = {"expression": "$limit"}
+    fields = {"order_id": "VARCHAR!", "told": (kind, asked)}
+    table(shop, "int_told", fields, source="int_orders", reportOnly="a person reads it")
+
+    def given(d) -> None:
+        d["vars"] = {"limit": wrong}
+        layer = d["models"].setdefault(d["name"], {}).setdefault("intermediate", {})
+        layer["int_told"] = {"+tags": ["report"]}
+
+    shop.edit("transform/dbt_project.yml", given)
+    shop.sync()
+    land(shop, shop.sample)
+    made = build(shop.project)
+    assert made.report["status"] == "failed"
+    assert "the setting $limit" in "".join(capfd.readouterr())
+
+
 def test_the_macro_of_lists_is_written_where_a_setting_is_one(kept) -> None:
     assert not [name for name in kept.generate() if "setting_list" in name]
 

@@ -604,7 +604,7 @@ def _run(directory: Path, given: _Inputs) -> BuildManifest:
         settings=_settings(given.project),
         carried={name: carried.record() for name, carried in found.items()},
         decided_by={name: carried.decided_by for name, carried in found.items()},
-        pairs=pairs.counted(tables, warehouse),
+        pairs=pairs.counted(tables, warehouse, {*verdict.reported} - kept.held(warehouse)),
     )
     warehouse.chmod(0o444)
     _log_run(directory, given, verdict)
