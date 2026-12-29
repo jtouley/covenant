@@ -1093,7 +1093,7 @@ def test_a_part_that_is_cut_short_or_another_builds_is_not_taken(
     built, elsewhere, tmp_path, part
 ) -> None:
     held, build_id = elsewhere.api.repos[KEPT], served(built)
-    name = kept.name_there(f"builds/{build_id}/{part}")
+    (name,) = kept.names_there(built.project.lake(), [f"builds/{build_id}/{part}"])
     other = json.dumps({"outputs": json.loads(held[f"builds/{build_id}/manifest.json"])["outputs"]})
     for n, body in enumerate((held[name][: len(held[name]) // 2], b"", other.encode())):
         held[name], lake = body, tmp_path / f"third{n}"
