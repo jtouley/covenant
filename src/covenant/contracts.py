@@ -272,7 +272,7 @@ def refuse_calls(names: Iterable[str]) -> None:
         raise ContractError(f"dbt would call the column name {called[0]!r}; rename it")
 
 
-def _customs(holder: Mapping[str, Any]) -> dict[str, Any]:
+def customs_of(holder: Mapping[str, Any]) -> dict[str, Any]:
     listed = holder.get("customProperties") or []
     found = {c["property"]: c.get("value") for c in listed}
     if len(found) != len(listed):
@@ -382,7 +382,7 @@ class Rule:
     @property
     def lists_broken(self) -> bool:
         """Whether the query selects the key of each row that breaks the rule."""
-        return "listsBroken" in _customs(self.doc)
+        return "listsBroken" in customs_of(self.doc)
 
     @property
     def severity(self) -> Severity:
@@ -412,7 +412,7 @@ class Rule:
         if self.kind == "sql" and "{object}" not in str(self.doc.get("query") or ""):
             raise ContractError(f"{self.name}: the query reads {{object}}")
         if self.lists_broken and (
-            self.kind != "sql" or _customs(self.doc)["listsBroken"] is not True
+            self.kind != "sql" or customs_of(self.doc)["listsBroken"] is not True
         ):
             raise ContractError(
                 f"{self.name}: listsBroken is true, on a rule of type sql whose query selects the "
@@ -592,7 +592,7 @@ class Column:
 
     @cached_property
     def customs(self) -> dict[str, Any]:
-        return _customs(self.doc)
+        return customs_of(self.doc)
 
     def custom(self, key: str) -> Any:
         return self.customs.get(key)
@@ -796,7 +796,7 @@ class Table:
 
     @cached_property
     def customs(self) -> dict[str, Any]:
-        return _customs(self.contract) | _customs(self.doc)
+        return customs_of(self.contract) | customs_of(self.doc)
 
     def custom(self, key: str) -> Any:
         return self.customs.get(key)
@@ -1073,7 +1073,7 @@ class Table:
             # covenant reads none of its own inside a column.
             unknown |= {name for part in column.parts for name in part.customs} - declared
         for _, rule in self.rules():
-            unknown |= set(_customs(rule.doc)) - {"listsBroken"} - declared
+            unknown |= set(customs_of(rule.doc)) - {"listsBroken"} - declared
         if unknown:
             raise ContractError(
                 f"unknown customProperties {', '.join(sorted(unknown))}; list the ones your own "

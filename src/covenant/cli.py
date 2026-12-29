@@ -22,7 +22,7 @@ import os
 import sys
 from collections import Counter
 from collections.abc import Callable
-from datetime import date
+from datetime import UTC, date, datetime
 from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -34,6 +34,7 @@ from covenant.project import Project
 DESCRIPTION = "Data contracts in, a tested DuckDB warehouse out."
 
 if TYPE_CHECKING:
+    from covenant.build.run import BuildManifest
     from covenant.contracts import Tables
     from covenant.lake.sources import Context
 
@@ -73,6 +74,7 @@ def _draft(args: argparse.Namespace) -> int:
 
 
 def _generate(args: argparse.Namespace) -> int:
+    from covenant import latency
     from covenant.contracts import load_tables, not_run
     from covenant.generate import generate, sync
 
@@ -84,6 +86,8 @@ def _generate(args: argparse.Namespace) -> int:
     _say([f"  {name}" for name in drift])
     if skipped := not_run(tables):
         print(f"{len(skipped)} rules of type custom or text are not run by covenant")
+    if told := latency.for_people(tables):
+        print(f"No check holds these levels of service (slaProperties): {', '.join(told)}")
     return int(args.check and bool(drift))
 
 
@@ -251,6 +255,7 @@ def _build(args: argparse.Namespace) -> int:
         if path.is_file():
             print("\n".join(release.describe(json.loads(path.read_text()))))
 
+    started = datetime.now(UTC)
     try:
         accept = args.reason if args.accept_shrink else None
         manifest = build(
@@ -286,7 +291,20 @@ def _build(args: argparse.Namespace) -> int:
         print(f"{len(told)} more only report, {sum(r.broken for r in told)} of them broken")
     if units := manifest.unit_tests_left_out:
         print(f"{len(units)} unit tests of dbt were left out (build.unit_tests)")
-    return 0
+    return _late(project, manifest, started)
+
+
+def _late(project: Project, made: "BuildManifest", started: datetime) -> int:
+    """A build of the same files is not made again, and grows older all the same."""
+    from covenant.build.kept import tables_file
+    from covenant.contracts import load_tables
+    from covenant.quality import late
+
+    if made.built_at >= started:
+        return 0  # its own checks have just asked
+    found = late(tables_file(project.lake() / "builds" / made.build_id), load_tables(project))
+    _say([f"LATE {line}" for _, line in found])
+    return int(any(severity == "error" for severity, _ in found))
 
 
 def _diff(args: argparse.Namespace) -> int:

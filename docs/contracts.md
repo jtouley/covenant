@@ -207,6 +207,7 @@ The rest, each with what it is when you don't name it:
 | nothing; the table reads files | `has_rows`, `rows_raw_to_staging`, `columns_have_values`, and `values_are_read`: no value was lost on the way in |
 | `primaryKey`, `unique`, `required` | one row per key, no repeats, no gaps |
 | `grain` | `one_row` for `grain: []`, or none where `keep` may take it out, and `one_row_per_grain` where the key is not of the grain |
+| a `latency` under `slaProperties` | the newest value of a column is [no older](#how-fresh-a-table-has-to-be) than it says |
 | `relationships`, on a column or on the table | each row's parent is there |
 | `logicalTypeOptions` | lengths, bounds, patterns, sizes, `multipleOf`, `uniqueItems` |
 | the same, or an `enum`, on a field inside a list or an object | each of its values, at any depth |
@@ -232,6 +233,26 @@ customProperties:
 Until a day, this can be a warning, in `covenant.yaml`: `sql: {levels: {untested: {warn_until: <date>}}}`.
 
 ### How fresh a table has to be
+
+The standard has a place for it, at the top of the contract:
+
+```yaml
+slaProperties:
+- property: latency
+  element: orders.ordered_on    # a date or a time of a table in this contract
+  value: 3
+  unit: d                       # or h
+```
+
+A build warns where the newest value is older, by the clock in UTC. A value still to come counts for nothing, and a table without
+any was not evaluated. To hold the build, add `customProperties: [{property: severity, value: error}]` to the entry.
+
+A source that stopped sends no file, and covenant makes no second build of the same files, so a rule of your own with
+`current_date` is not asked when it matters. `covenant build` and `covenant status` therefore ask a latency of the build in use
+too, and `covenant build` ends with an error where one of severity `error` is over.
+
+`covenant generate` names the other entries of `slaProperties`, which no check holds.
+
 ### How full a column has to be
 
 A column of the key or with `required` has a value in every row, or the build fails. Where some may be missing, say how many, with

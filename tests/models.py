@@ -11,6 +11,7 @@ from covenant.joins import Resolver
 
 LOGICAL = {"DATE": "date", "BOOLEAN": "boolean", "VARCHAR": "string", "DOUBLE": "number"}
 LOGICAL |= {"INTEGER": "integer", "BIGINT": "integer", "TIMESTAMP": "timestamp"}
+LOGICAL["TIMESTAMP WITH TIME ZONE"] = "timestamp"
 
 
 def _column(name: str, given: str | tuple) -> dict:

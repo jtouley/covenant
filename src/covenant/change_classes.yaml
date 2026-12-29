@@ -34,7 +34,8 @@ classes:
     bumps: [minor, major]
     compatible: false
     description: >-
-      What is computed or checked from the same raw rows: quality rules (query, metric, threshold, severity) and
+      What is computed or checked from the same raw rows: quality rules (query, metric, threshold, severity), how old a table may
+      be and the other levels of service, and
       how a model derives its rows and columns (layer, source, filter, matching, keep, elements, grain, latest, history, incremental, asofJoin, joins, pairs, derivedOutput, from,
       expression, measure, previous, next, mapped, default), which columns the release gate expects to change (expectedToChange), which part of a key may be
       empty, why a promise only warns, whether a table only reports, and which model a table is a copy of. The raw
@@ -121,6 +122,7 @@ rules:
   - class: rules
     paths:
       - "**.quality[*].**"
+      - "slaProperties[*].**"
       - "**customProperties[layer].**"
       - "**customProperties[source].**"
       - "**customProperties[filter].**"

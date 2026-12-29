@@ -1,0 +1,122 @@
+"""`slaProperties` says how old the newest row may be, and every build holds it to that."""
+
+from datetime import UTC, datetime, timedelta
+
+import duckdb
+import pytest
+from builds import land
+from models import table
+
+from covenant import cli, latency
+from covenant.build.run import latest_build
+from covenant.cli import main
+from covenant.contracts import ContractError
+from covenant.quality import checks
+
+RAW = "contracts/orders.odcs.yaml"
+FIELDS = {
+    "cup": "INTEGER!",
+    "day": "DATE",
+    "at": ("TIMESTAMP", {"expression": "cast(src.day as timestamp)"}),
+    "said": ("TIMESTAMP WITH TIME ZONE", {"expression": "cast(src.day as timestamptz)"}),
+}
+
+
+def promise(column: str = "day", value: object = 3, unit: str | None = "d", **more) -> dict:
+    entry = {"property": "latency", "element": f"int_made.{column}", "value": value, **more}
+    return entry | ({"unit": unit} if unit else {})
+
+
+def with_latency(shop, *entries: dict) -> list:
+    table(shop, "int_made", FIELDS, source="int_cups")
+    shop.edit("contracts/models/int_made.odcs.yaml", lambda d: d.update(slaProperties=[*entries]))
+    tables = shop.tables
+    return [c for c in checks(tables["int_made"], tables) if c.name.startswith("latency_")]
+
+
+def age(check, kind: str, *values: timedelta | None):
+    """What a check measures on rows of that age."""
+    con, now = duckdb.connect(), datetime.now(UTC)
+    con.execute(f"create table made ({check.column} {kind})")
+    for value in values:
+        at = None if value is None else now - value
+        con.execute("insert into made values (?)", [at if kind != "DATE" else at and at.date()])
+    return con.execute(check.query.replace("{object}", "made")).fetchone()[0]
+
+
+def test_the_age_of_the_newest_row_is_measured(cups) -> None:
+    (check,) = with_latency(cups, promise())
+    assert (check.name, check.severity, check.condition) == (
+        "latency_day",
+        "warning",
+        "value <= 3.0",
+    )
+    days = [timedelta(days=n) for n in (0, 3, 4, 90, -1)]
+    assert [age(check, "DATE", day, days[3]) for day in days[:3]] == [0, 3, 4]
+    assert [check.judged(n) for n in (0, 3, 4)] == ["pass", "pass", "warn"]
+    # A date that is still to come makes nothing fresh.
+    assert age(check, "DATE", days[-1], days[3]) == 90
+    # No row has a date: nothing was judged, which is no pass.
+    assert check.judged(age(check, "DATE", None)) == "not_evaluated"
+
+
+@pytest.mark.parametrize(("column", "kind"), [("at", "TIMESTAMP"), ("said", "TIMESTAMPTZ")])
+@pytest.mark.parametrize("zone", ["UTC", "America/Los_Angeles"])
+def test_a_time_is_read_in_utc_wherever_the_build_runs(cups, column, kind, zone) -> None:
+    (check,) = with_latency(cups, promise(column, 6, "h"))
+    con = duckdb.connect()
+    con.execute(f"set timezone = '{zone}'")
+    utc = "cast((now() - interval 5 hour) at time zone 'UTC' as timestamp)"
+    held = utc if kind == "TIMESTAMP" else f"({utc}) at time zone 'UTC'"
+    con.execute(f'create table made as select {held} as "{column}"')
+    found = con.execute(check.query.replace("{object}", "made")).fetchone()[0]
+    assert found == pytest.approx(5, abs=0.01)
+
+
+@pytest.mark.parametrize(
+    ("entry", "said"),
+    [
+        (promise("cup"), "a INTEGER has no age"),
+        (promise(unit="h"), "a date has no hours"),
+        (promise(unit="fortnight"), "unit d for days or h for hours"),
+        (promise(value="soon"), "value is a number"),
+        (promise(value=-1), "value is a number"),
+        (promise("dy"), "int_made has no column dy"),
+        (promise(customProperties=[{"property": "severity", "value": "fatal"}]), "severity is"),
+    ],
+)
+def test_a_latency_that_cannot_be_measured_is_refused(cups, entry, said) -> None:
+    with pytest.raises(ContractError, match=said):
+        with_latency(cups, entry)
+
+
+def test_what_no_check_holds_is_told(cups, capsys) -> None:
+    others = [{"property": "retention", "value": 4}, {"property": "latency", "value": 1}]
+    assert len(with_latency(cups, promise(unit=None), *others)) == 1
+    assert latency.for_people(cups.tables) == ["int_made: retention", "int_made: latency"]
+    main(["--root", str(cups.root), "generate"])
+    said = "No check holds these levels of service (slaProperties): int_made: retention, int_made: "
+    assert said in capsys.readouterr().out
+
+
+def test_a_source_that_stopped_is_told_though_nothing_is_built_again(shop, capsys) -> None:
+    entry = {"property": "latency", "element": "orders.ordered_on", "value": 36500, "unit": "d"}
+    shop.edit(RAW, lambda d: d.update(slaProperties=[entry])).sync()
+    land(shop, shop.sample)
+    build = ["--root", str(shop.root), "build"]
+    assert main(build) == 0
+    assert "LATE" not in capsys.readouterr().err
+    # The files stay as they are and the clock goes on, which a shorter limit stands for here.
+    hours = [{"property": "severity", "value": "error"}]
+    shop.edit(RAW, lambda d: d["slaProperties"][0].update(value=1, customProperties=hours))
+    made, _ = latest_build(shop.project.lake())
+    assert cli._late(shop.project, made, made.built_at) == 0  # it has just been asked
+    assert cli._late(shop.project, made, made.built_at + timedelta(seconds=1)) == 1
+    said = "LATE orders: The newest ordered_on is at most 1 day old. It is "
+    assert said in capsys.readouterr().err
+    main(["--root", str(shop.root), "status"])
+    assert said in capsys.readouterr().out
+    # A build that is made holds it to the same, and is not served.
+    shop.sync()
+    assert main(build) == 1
+    assert "latency_ordered_on" in capsys.readouterr().err

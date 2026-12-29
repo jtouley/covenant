@@ -278,6 +278,9 @@ and the same for the kinds that `covenant lint sql` prints.
 - **`constraints: true`** on a layer has DuckDB check required columns as dbt writes a table.
 - **Data products** may follow ODPS v1.1.0 and name inputs that no contract describes.
 - `covenant check` finds an Arrow schema in your code that differs from its contract, and a test or a macro that reads the lake by itself.
+- **A `latency` under `slaProperties`** is checked: the newest value of the column it names may be so many days or hours old. It warns, or holds
+  the build with `severity: error`, and `covenant build` and `covenant status` ask the build in use too, since a source that stopped
+  sends nothing to build ([docs](docs/contracts.md#how-fresh-a-table-has-to-be)). It was read by nobody before.
 - **Every `grain` is checked**: `grain: []` has one row, and one that the key doesn't hold has one row for each of its values.
 - The contracts can be written out as JSON, for code that runs without covenant
   ([#32](https://github.com/jtouley/covenant/issues/32)).

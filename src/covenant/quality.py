@@ -43,6 +43,7 @@ from typing import Any, Literal, get_args
 
 from pydantic import BaseModel, ConfigDict
 
+from covenant import latency
 from covenant.build.manifest import node_name
 from covenant.column_types import differences
 from covenant.contracts import (
@@ -527,6 +528,42 @@ def _grain_check(table: Table) -> list[Check]:
     return [replace(asked, of_each_row=True)]
 
 
+def _latency_checks(table: Table) -> list[Check]:
+    """The age that slaProperties allows a column's newest value. A table without one is not fresh,
+    and was not judged."""
+    return [
+        Check(
+            table=table.id,
+            name=f"latency_{one.column.name}",
+            column=one.column.name,
+            query=one.query,
+            operator="mustBeLessOrEqualTo",
+            threshold=(one.limit,),
+            severity=one.severity,
+            dimension="timeliness",
+            description=one.said,
+            judges_values=True,
+            measures=True,
+        )
+        for one in latency.of(table)
+    ]
+
+
+def late(warehouse: Path, tables: Tables) -> list[tuple[Severity, str]]:
+    """What is older by now than a contract allows, in tables that were built before."""
+    asked = [(table, check) for table in built(tables) for check in _latency_checks(table)]
+    values, hidden = _measured(warehouse, tables, asked), hides_values(tables)
+    return [
+        (
+            check.severity,
+            f"{table.id}: {check.description} It is "
+            + ("older." if hidden else f"{value:.4g} by now."),
+        )
+        for table, check in asked
+        if (value := values.get(check.test_name)) is not None and check.judged(value) != "pass"
+    ]
+
+
 def _promises(table: Table, tables: Tables) -> list[Check]:
     """The key, and each column's nulls, bounds and references: what dbt's generic tests ask."""
     found = []
@@ -669,6 +706,7 @@ def checks(table: Table, tables: Tables, promises: bool | None = None) -> list[C
     found += _latest_check(table)
     found += _history_check(table, tables)
     found += _grain_check(table)
+    found += _latency_checks(table)
     every = table.project.config.tests_per == "table" if promises is None else promises
     found += [c for c in _promises(table, tables) if every or c.severity == "warning"]
     found += own_checks(table, tables)
