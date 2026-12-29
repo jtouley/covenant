@@ -477,7 +477,8 @@ The types come from the contract, so they are written down once. A function has 
 
 - **Whole tables beside its rows**: `beside: {names: {model: int_names, columns: [id, name]}}`. The function is then called once with each as
   a `pyarrow.Table`, by its name, and gives the function of the form: `def grade(names): ... return lambda row: ...`. One of the form
-  `source` is given them and gives its rows. They are held in memory, so they should be small.
+  `source` is given them and gives its rows. They are held in memory, so they should be small. Where a row looks up one row of
+  another table by its key, `joins` in the model that it reads does better: only the rows that find another one are worked out again.
 - **A group** needs `by`, columns of the table's key, and `order`, which with `by` holds the whole key of the input, so that no two
   rows tie: `transform: {adapter: python, callable: visits, by: [shop], order: [visited_at desc, visit_id]}`. A row for each
   group is a plain sum or a `latest` in most cases: write a `grain` then.
