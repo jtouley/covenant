@@ -584,6 +584,36 @@ def test_a_private_build_prints_no_value(built, capfd) -> None:
     assert "secret-7" not in said and "amount" in said
 
 
+@pytest.mark.parametrize("severity", ["warning", "error"])
+def test_a_private_build_hides_what_a_rules_own_sql_measures(built, capfd, severity) -> None:
+    largest = {"type": "sql", "name": "largest", "severity": severity, "mustBeLessThan": 1000}
+    largest["query"] = "select coalesce(max(amount), 0) from {object}"
+    counted = {"type": "sql", "name": "dear", "severity": "warning", "mustBe": 0}
+    counted["customProperties"] = [{"property": "listsBroken", "value": True}]
+    counted["query"] = "select order_id, updated_at from {object} where amount > 1000"
+    built.edit("covenant.yaml", lambda d: d["build"].update(private=True))
+    built.edit(
+        "contracts/orders.odcs.yaml",
+        lambda d: d["schema"][0].setdefault("quality", []).extend([largest, counted]),
+    )
+    assert covenant(built, "generate") == 0
+    land(built, HEADER + row("B1", amount="918273645"), "2026-02")
+    assert covenant(built, "build") == (severity == "error")
+    assert covenant(built, "status") == 0
+    said = "".join(capfd.readouterr())
+    assert "orders.largest" in said and "a number that is not shown" in said
+    builds = built.project.lake() / "builds"
+    records = {
+        path: path.read_text() for path in builds.rglob("*.json") if "logs" not in path.parts
+    }
+    for text in (said, *records.values()):
+        assert "91827" not in text and "9.18274" not in text
+    told = [json.loads(text) for path, text in records.items() if path.name == "quality.json"]
+    (rules,) = [found for t in told if "largest" in (found := {r["rule"]: r for r in t})]
+    assert rules["largest"]["value"] is None and rules["largest"]["value_hidden"]
+    assert rules["dear"]["value"] == 1 and not rules["dear"]["value_hidden"]
+
+
 def test_a_manifest_of_a_newer_covenant_is_named_as_that(built) -> None:
     lake, build_id = built.project.lake(), served(built)
     path = lake / f"builds/{build_id}/manifest.json"

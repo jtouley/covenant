@@ -89,6 +89,8 @@ and the same for the kinds that `covenant lint sql` prints.
 - dbt no longer gets `HF_TOKEN`, unless a file of the dbt project asks for it.
 - Where a contract says `keepNoCopy` or a source has `access: private`, dbt's own words go to `logs/` in the build's folder and no
   longer to the screen, as with `private: true`. The refusal names the model, the column and the kind of error.
+- In those projects, and with `private: true`, the number that a rule's own SQL measures is on no screen and in no record either, since
+  it can be a row's value ([#65](https://github.com/jtouley/covenant/issues/65)). The rule still says whether it held.
 - Where you took `incremental` from a commit of `main`, the first build with this version works each such table out in full once, as
   it does after any change of covenant itself. The next build keeps the rows again.
 

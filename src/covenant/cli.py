@@ -273,7 +273,7 @@ def _build(args: argparse.Namespace) -> int:
     judged = [r for r in manifest.quality if not r.reported]
     warned = [r for r in judged if r.status == "warn"]
     print(f"{len(judged)} quality rules, {len(warned)} warned")
-    print("\n".join(f"  {r.contract}.{r.rule}: {r.value} ({r.condition})" for r in warned))
+    print("\n".join(f"  {r.contract}.{r.rule}: {r.shown} ({r.condition})" for r in warned))
     if (listed := project.lake() / "builds" / manifest.build_id / broken_rows.FILE).is_file():
         print(f"  The keys of the first rows that break them: {listed}")
     unread = Counter(r.contract for r in judged if r.status == "no_data")

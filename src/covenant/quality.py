@@ -99,6 +99,8 @@ class Check:
     description: str
     # A value rule: a missing number means its column holds nothing to judge.
     judges_values: bool = False
+    # A rule's own SQL gives the number, so it can be a row's value: a private project hides it.
+    measures: bool = False
     # The rows that break the check, for a dbt test that lists them.
     listing: str | None = None
     # The key of each row that breaks it (broken_rows.py).
@@ -315,6 +317,7 @@ def own_checks(table: Table, tables: Tables) -> list[Check]:
                 dimension=str(rule.doc.get("dimension") or "conformity"),
                 description=str(rule.doc.get("description") or rule.name),
                 judges_values=rule.metric == "invalidValues",
+                measures=rule.kind == "sql" and not rule.lists_broken,
                 reads=reads,
                 rows=rows,
             )
@@ -689,6 +692,12 @@ class QualityResult(BaseModel):
     value: float | None
     # Of a table that says reportOnly: it was written down, and decided nothing.
     reported: bool = False
+    # It has a value that is not written down, since it can be a row's own (hides_values).
+    value_hidden: bool = False
+
+    @property
+    def shown(self) -> str:
+        return "a number that is not shown" if self.value_hidden else str(self.value)
 
     @property
     def broken(self) -> bool:
@@ -765,6 +774,12 @@ def _outcome(table: Table, check: Check, said: Status, value: float | None) -> S
     return said if alone else check.judged(value)
 
 
+def _recorded(check: Check, value: float | None, private: bool) -> dict[str, Any]:
+    """The value as a record may hold it, where the project's values are private."""
+    hidden = private and check.measures and value is not None
+    return {"value": None if hidden else value, "value_hidden": hidden}
+
+
 def results(
     tables: Tables,
     statuses: Mapping[str, Status],
@@ -772,7 +787,7 @@ def results(
     without: Collection[str] = (),
 ) -> list[QualityResult]:
     """Every rule's outcome. `without` names the sources the build had no file of."""
-    out = []
+    out, private = [], hides_values(tables)
     for table in built(tables):
         # Files that the repository stages itself go by their table's name.
         given = table.custom("catalogSource") if table.reads_text else table.is_raw and table.id
@@ -791,8 +806,8 @@ def results(
                         severity=check.severity,
                         condition=check.condition,
                         status="no_data" if unread and status in SERVED else status,
-                        value=value,
                         reported=table.reports_only,
+                        **_recorded(check, value, private),
                     )
                 )
     return out
@@ -895,6 +910,8 @@ def _why(r: QualityResult, check: Check, tables: Tables, warehouse: Path, hidden
         sent = tables[r.contract]
         sent = sent if sent.is_raw else model_named(tables, sent.source)
         return "; ".join(unreadable(warehouse, sent, check.listing))
+    if r.value_hidden:
+        return f"{check.description} Measured {r.shown}; needs {check.condition}."
     return check.description if r.value is None else _broken(check, r.value)
 
 
