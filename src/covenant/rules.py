@@ -439,7 +439,7 @@ def _check_name(rules: Rules, name: str) -> None:
 _ROUND = (
     " In place of round(<value>, 2) write {{ covenant_round('<value>', 2) }} in the macro, which "
     "rounds the number as it is written out and gives a DOUBLE; or round a decimal: "
-    "round(cast(<value> as decimal(38, 8)), 2)"
+    "round(cast(cast(<value> as varchar) as decimal(38, 8)), 2)"
 )
 
 

@@ -1,7 +1,11 @@
 """A value of the project's own that a contract names, such as a tolerance or the day of a build."""
 
 import datetime as dt
+from decimal import Decimal
+from types import SimpleNamespace
 
+import duckdb
+import jinja2
 import pytest
 from builds import ask, land
 from conftest import Shop, custom
@@ -12,6 +16,7 @@ from covenant import roads
 from covenant.build import release
 from covenant.build.run import BuildFailed, build
 from covenant.contracts import ContractError
+from covenant.generate import MACROS
 from covenant.settings import asked_of_dbt, named
 
 KINDS = {
@@ -192,6 +197,52 @@ def test_another_value_works_out_again_the_models_that_name_it_and_no_other(shop
             with pytest.raises(BuildFailed):
                 built_with(**value)
             assert why in "".join(capfd.readouterr())
+
+
+def as_dbt_writes(kind: str, value: object) -> str:
+    """What the macro makes of a value, or the refusal, as dbt gives it."""
+
+    def refuse(said: str) -> None:
+        raise ValueError(said)
+
+    env = jinja2.Environment()  # noqa: S701  # it writes SQL
+    env.globals |= {"execute": True, "exceptions": SimpleNamespace(raise_compiler_error=refuse)}
+    env.globals |= {"value": value, "kind": kind}
+    macro = (MACROS / "setting.sql").read_text()
+    return env.from_string(macro + "{{ covenant_setting(value, 'x', kind) }}").render().strip()
+
+
+WHOLE = [f"{sign}{size}" for sign in ("", "U") for size in ("TINYINT", "SMALLINT", "INTEGER",
+         "BIGINT", "HUGEINT")]  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    ("kind", "value", "said"),
+    [
+        *((kind, 1.5, f"the setting \\$x is 1.5, which {kind} would round") for kind in WHOLE),
+        ("DATE", "2026-01-01 10:00:00", "DATE would cut off the time; give the day alone"),
+        ("DATE", dt.datetime(2026, 1, 1, 10), "DATE would cut off the time"),
+        ("DATE", "2026-01-01T10:00", "DATE would cut off the time"),
+    ],
+)
+def test_a_value_that_its_type_would_change_stops_the_build(kind, value, said) -> None:
+    with pytest.raises(ValueError, match=said):
+        as_dbt_writes(kind, value)
+
+
+@pytest.mark.parametrize(
+    ("kind", "value", "held"),
+    [
+        *((kind, 7, 7) for kind in WHOLE),
+        ("UINTEGER", 2.0, 2),
+        ("DATE", "2026-01-01", dt.date(2026, 1, 1)),
+        ("DATE", dt.date(2026, 1, 1), dt.date(2026, 1, 1)),
+        ("TIMESTAMP", "2026-01-01 10:00:00", dt.datetime(2026, 1, 1, 10)),
+        ("DECIMAL(9,2)", 1.05, Decimal("1.05")),
+    ],
+)
+def test_a_value_that_its_type_holds_is_that_value(kind, value, held) -> None:
+    assert duckdb.sql(f"select {as_dbt_writes(kind, value)}").fetchall() == [(held,)]
 
 
 LISTS = {

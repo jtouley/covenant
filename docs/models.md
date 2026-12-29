@@ -91,9 +91,11 @@ empty, of any type. It takes no SQL, so a rule is worked out once, in a column w
 - **What a column takes over keeps its kind.** By `sourceField`, `from`, `default`, `previous`, `next`, or as the `last`, `first`, `min`
   or `max` of a `measure`, a number that becomes a text (where 10 stands before 2), a time that becomes a date, a `DOUBLE` that becomes a
   whole number or fewer decimals are refused. Declare the type it has, or say the change: `{property: expression, value: cast(n as
-  varchar)}`. A wider number is fine, and in a narrower one a value that doesn't fit stops the build.
-- **An average, a median or a quantile in a `DECIMAL` column** is made a decimal first and then rounded, so no half cent goes
-  [the wrong way](contracts.md#rounding).
+  varchar)}`. A wider number is fine, and in a narrower one a value that doesn't fit stops the build. A `DOUBLE` is not wider than
+  every number: it holds 15 digits, so a `BIGINT`, or a `DECIMAL` of 16 digits or more, may come out as its neighbour and is refused. An
+  `INTEGER` is fine. A `FLOAT` holds 6: a `SMALLINT` is fine. Where that is what you want, say `cast(n as double)`.
+- **An average, a median or a quantile in a `DECIMAL` column** is rounded from the exact figure, so no half cent goes
+  [the wrong way](contracts.md#rounding). A median or a quantile of a `DECIMAL` column keeps its half cents in a `DOUBLE` too.
 
 A new word is added only when a real model needs it and no word here says it.
 
@@ -115,7 +117,7 @@ settings:
 
 - **Only a whole `$name` is one.** `'$5 off'` and a pattern such as `'foo$'` stay as they are.
 - **A name that is not declared is refused**, and so is one whose type does not fit the column. A build stops where the setting
-  has no value, or one that its type would round.
+  has no value, or one that its type would round. A `DATE` with a time of day stops it too.
 - **Another value is a change of the tables that name it.** An [`incremental`](#rows-that-stay-while-their-input-does) one is worked out
   again, and one that does not name it keeps its rows.
 - **It is one value, or a list of some**, as in `not list_contains($too_common, word)`. A list whose values have more to them than
@@ -249,7 +251,8 @@ column's name. It also refuses a column of a `grain` that is worked out on the w
 version. A figure with `filter (where x is not null)` may stay as it is.
 
 It never changes a figure. Where a word may give another one, the message says so and leaves the line to you: `avg(price)` in a
-`DECIMAL` column rounds the nearest `DOUBLE`, and `average` [the exact mean](contracts.md#rounding), so the last digit can differ. Put it by hand,
+`DECIMAL` column rounds the nearest `DOUBLE`, and `average` [the exact mean](contracts.md#rounding), so the last digit can differ. So can
+that of `median(price)` where `price` is a `DECIMAL`, since DuckDB cuts it off. Put it by hand,
 build, and look at what `covenant diff` says moved.
 
 For warnings first, write down until when:

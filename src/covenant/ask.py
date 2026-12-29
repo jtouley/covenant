@@ -16,10 +16,13 @@ its own: `portrait.ask(rows, con=con, relations={"marts.mart_reviews": "reviews"
 This module needs neither the project's contracts nor its dbt.
 """
 
+import datetime as dt
 import hashlib
 import json
+import struct
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any, Self
 
@@ -189,8 +192,30 @@ class Query:
         relations: Mapping[str, str],
     ) -> list[dict[str, Any]]:
         self._check_tables(con, relations)
+        with con.cursor() as apart:  # an error here ends no transaction of the app's
+            apart.execute("SET TimeZone = 'UTC'")
+            for name, rows in given.items():
+                self._check_values(apart, name, rows)
         found = con.execute(self.sql(relations), dict(given)) if given else con
         return [dict(zip(self.gives, row, strict=True)) for row in found.fetchall()]
+
+    def _check_values(self, con: duckdb.DuckDBPyConnection, name: str, rows: Rows) -> None:
+        """Refuse a value that is another one, or none, in the type of its column. The message
+        names its place alone, since a value can be private."""
+        one = self.inputs[name]
+        try:
+            held = con.execute(self._rows(name, one, {}, {}), {name: rows}).fetchall()
+        except duckdb.Error:
+            held = [
+                tuple(_cast(con, row[c], kind) for c, kind in one.columns.items()) for row in rows
+            ]
+        for at, (row, kept) in enumerate(zip(rows, held, strict=True), 1):
+            for (column, kind), value in zip(one.columns.items(), kept, strict=True):
+                if not _is_same(row[column], value):
+                    raise AskError(
+                        f"{self.name}: {name}.{column} is {kind}, which does not hold the value "
+                        f"of row {at} as it was given. Round or convert it before you ask"
+                    )
 
     def _check_tables(self, con: duckdb.DuckDBPyConnection, relations: Mapping[str, str]) -> None:
         """Refuse tables of another build, as far as their columns tell."""
@@ -209,6 +234,69 @@ class Query:
                     f"{one.source}.{wrong[0]} is {there}, and {self.name} of {self.build_id} "
                     f"reads it for {name} as {one.columns[wrong[0]]}. They are of two builds"
                 )
+
+
+def _cast(con: duckdb.DuckDBPyConnection, value: Any, kind: str) -> Any:
+    """The value in that type, or None where it can't be one."""
+    try:
+        return (con.execute(f"select cast($1 as {kind})", [value]).fetchone() or [None])[0]
+    except duckdb.Error:
+        return None
+
+
+def _is_same(given: Any, held: Any) -> bool:
+    """Whether what a column holds is still the value that was given for it."""
+    if hasattr(given, "tolist"):
+        given = given.tolist()  # of numpy
+    if given is None or held is None:
+        return given is held
+    if isinstance(held, dict):
+        return isinstance(given, Mapping) and _are_same(given, held)
+    if isinstance(held, list | tuple):
+        alike = isinstance(given, list | tuple) and len(given) == len(held)
+        return alike and all(map(_is_same, given, held))
+    if isinstance(held, str) or (isinstance(held, bool) and isinstance(given, str)):
+        return True  # a text holds whatever it is made from
+    try:
+        return bool(given == held) or _reads_as(given, held)
+    except (ValueError, TypeError, OverflowError, InvalidOperation):
+        return False
+
+
+def _are_same(given: Mapping[Any, Any], held: Mapping[Any, Any]) -> bool:
+    """The fields of a struct, whose names have no case, or the pairs of a map."""
+    if given.keys() == {"key", "value"} != held.keys():
+        given = dict(zip(given["key"], given["value"], strict=True))
+    if not given.keys() <= held.keys():
+        given = {str(name).lower(): value for name, value in given.items()}
+        held = {str(name).lower(): value for name, value in held.items()}
+    return given.keys() <= held.keys() and all(
+        _is_same(given.get(name), value) for name, value in held.items()
+    )
+
+
+def _reads_as(given: Any, held: Any) -> bool:
+    """Whether two that Python calls unequal are one value, written another way."""
+    if isinstance(held, dt.date):
+        return _moment(given) == _moment(held)
+    if isinstance(held, dt.time):
+        return isinstance(given, str) and dt.time.fromisoformat(given) == held
+    if isinstance(held, float) and not isinstance(given, int):
+        # The nearest that a DOUBLE has, or a FLOAT, is what such a number means there.
+        near = float(given)
+        return near == held or struct.pack("f", near) == struct.pack("f", held)
+    if isinstance(held, int | float | Decimal):
+        return Decimal(str(given)) == Decimal(str(held))
+    return str(given).lower() == str(held)
+
+
+def _moment(value: Any) -> dt.datetime:
+    """A day as its first moment, and a time with a zone as UTC says it."""
+    if isinstance(value, str):
+        value = dt.datetime.fromisoformat(value.strip())
+    if not isinstance(value, dt.datetime):
+        return dt.datetime.combine(value, dt.time())
+    return value.astimezone(dt.UTC).replace(tzinfo=None) if value.tzinfo else value
 
 
 def _listed(names: Iterable[str]) -> str:

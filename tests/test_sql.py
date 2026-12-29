@@ -5,13 +5,14 @@ import datetime as dt
 import re
 from pathlib import Path
 
+import duckdb
 import pytest
 import yaml
 from incremental_shop import contract, furnish
 from pydantic import ValidationError
 from sqlfluff.core import Linter
 
-from covenant import sqlforms
+from covenant import sqlforms, sqlties
 from covenant.cli import main
 from covenant.guard import ContractSqlRefused
 from covenant.lint import FIXES
@@ -179,6 +180,8 @@ def test_a_rule_follows_a_column_to_where_it_comes_from(shop) -> None:
     [
         ("select a from STG where a > 100", "select 1 as x from STG as o where 100<o.A"),
         ("select a from STG where a in ('x', 'y')", "select b from STG where a in ('x','y') and b"),
+        ("select a from STG where a in ('x', 'y', 1)", "select 1 from t where a in (1,'y','x')"),
+        ("select a from STG where a not in (1, 2)", "select b from STG where a not in (2, 1.0, 2)"),
         ("select a from STG where flag is not true", "select b from STG where flag is not true"),
         (
             "select case when a > 1 then 'x' else 'y' end as c from STG",
@@ -207,6 +210,12 @@ def test_a_rule_follows_a_column_to_where_it_comes_from(shop) -> None:
 def test_a_rule_that_stands_in_two_models_is_found(shop, one, other) -> None:
     (said,) = found(shop, "repeated_rule", int_a=one, int_b=other)
     assert "int_a" in said and "int_b" in said and "Make it a column" in said
+
+
+@pytest.mark.parametrize("other", ["a in ('x', 'z')", "a in ('x', b)", "'x' in (a, 'y')"])
+def test_two_sets_that_differ_are_two_rules(shop, other) -> None:
+    one = "select a from STG where a in ('x', 'y')"
+    assert not found(shop, "repeated_rule", int_a=one, int_b=f"select b from STG where {other}")
 
 
 @pytest.mark.parametrize(
@@ -414,6 +423,39 @@ def test_what_is_written_another_way_is_found(shop, form, sql) -> None:
     assert said and all(f"({form})" in text for text in said)
 
 
+ONLY = "filter (where a > 5)"
+GROUPS = "(values (1, 3), (1, 8), (1, 9), (2, 4), (3, 7), (4, null)) as t (k, a)"
+
+
+@pytest.mark.parametrize(
+    ("figure", "instead", "advice"),
+    [
+        ("sum(case when a > 5 then a end)", f"sum(a) {ONLY}", "`sum(…) filter (where …)`"),
+        ("sum(if(a > 5, a))", f"sum(a) {ONLY}", "`sum(…) filter (where …)`"),
+        ("avg(if(a > 5, a, null))", f"avg(a) {ONLY}", "`avg(…) filter (where …)`"),
+        ("count(iff(a > 5, 1, null))", f"count(1) {ONLY}", "`count(…) filter (where …)`"),
+        ("sum(case when a > 5 then a else 0 end)", f"coalesce(sum(a) {ONLY}, 0)",
+         "`coalesce(sum(…) filter (where …), 0)`"),
+        ("sum(if(a > 5, 1, 0))", f"coalesce(sum(1) {ONLY}, 0)",
+         "`coalesce(sum(…) filter (where …), 0)`"),
+        ("avg(if(a > 5, a, 0))", f"avg(a) {ONLY}", None),
+        ("count(if(a > 5, 1, 0))", f"count(1) {ONLY}", None),
+        ("min(if(a > 5, a, 0))", f"min(a) {ONLY}", None),
+        ("sum(if(a > 5, a, k))", f"sum(a) {ONLY}", None),
+    ],
+)  # fmt: skip
+def test_the_form_that_is_named_gives_the_same_figure(shop, figure, instead, advice) -> None:
+    said = found(shop, "form", int_a=f"select k, {figure} as x from STG group by k")
+    said = [text for text in said if "(conditional_aggregate)" in text]
+    assert [f" is {advice}" in text for text in said] == ([True] if advice else [])
+    runs = figure.replace("iff(", "if(").replace("a > 5, a)", "a > 5, a, null)")
+    one, other = (
+        duckdb.sql(f"select k, {x} from {GROUPS} group by k order by k").fetchall()
+        for x in (runs, instead)
+    )
+    assert (one == other) is bool(advice)
+
+
 @pytest.mark.parametrize("sql", COMMITTED)
 def test_the_committed_form_passes(shop, sql) -> None:
     assert not found(shop, "form", int_a=sql)
@@ -513,6 +555,39 @@ def test_what_settles_an_order(shop, sql, ties) -> None:
 def test_an_asof_join_takes_the_nearest_row_of_those_that_are_unique(shop, on, ties) -> None:
     sql = f"select s.order_id, o.amount from STG as s asof left join STG as o on {on}"
     assert bool(found(shop, "form", int_a=sql)) is ties
+
+
+ONE_ROW = "select order_id from e qualify row_number() over (partition by order_id order by x) = 1"
+
+
+@pytest.mark.parametrize(
+    ("given", "ties"),
+    [
+        ("status as x", False),
+        ("list_value(status) as x", False),
+        ("(select max(x) from (select unnest([1, 2]) as x)) as x", False),
+        ("unnest([status, 'x']) as x", True),
+        ("unlist([1, 2]) + 1 as x", True),
+        ("generate_subscripts([status], 1) as x", True),
+        ("regexp_split_to_table(status, ' ') as x", True),
+    ],
+)
+def test_a_list_taken_apart_in_a_select_leaves_no_key(shop, given, ties) -> None:
+    """int_orders holds one row for each order_id, and each element of the list repeats it."""
+    chosen = f"select order_id, {given} from {{{{ ref('int_orders') }}}}"
+    assert bool(found(shop, "form", int_a=f"with e as ({chosen}) {ONE_ROW}")) is ties
+    assert bool(found(shop, "form", int_a=f"{chosen} order by order_id limit 3")) is ties
+
+
+def test_the_functions_that_give_several_rows_in_a_select_are_all_known() -> None:
+    """A macro of DuckDB's own that takes a list apart, by its text, or by that of another."""
+    asked = "select function_name, macro_definition from duckdb_functions() where "
+    asked += "function_type = 'macro' and macro_definition is not null"
+    macros = duckdb.sql(asked).fetchall()
+    known = {"unnest", "unlist"}
+    for _ in range(3):
+        known |= {n for n, text in macros if any(f"{one}(" in text for one in known)}
+    assert known == sqlties._MULTIPLIES
 
 
 def test_an_order_in_a_contract_is_held_to_the_same(shop) -> None:

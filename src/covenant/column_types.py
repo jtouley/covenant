@@ -88,7 +88,8 @@ def is_nested(kind: str) -> bool:
     return kind.endswith("]") or kind.startswith(("STRUCT", "MAP"))
 
 
-_WHOLE = ("TINYINT", "SMALLINT", "INTEGER", "BIGINT", "HUGEINT")
+_DIGITS_OF = {"TINYINT": 3, "SMALLINT": 5, "INTEGER": 10, "BIGINT": 20, "HUGEINT": 39}
+_WHOLE = tuple(_DIGITS_OF)
 
 
 def holds_every(given: str, asked: str) -> bool:
@@ -116,11 +117,25 @@ def carries(given: str, asked: str) -> bool:
         return given == "UUID" or given.startswith("ENUM")
     if asked == "TIMESTAMP":
         return given in ("TIMESTAMP_S", "TIMESTAMP_MS")
-    before, after = _places(given), _places(asked)
-    return before is not None and after is not None and before <= after
+    before, after = places(given), places(asked)
+    if before is None or after is None or before > after:
+        return False
+    return asked not in _EXACT or _digits(given) <= _EXACT[asked]
 
 
-def _places(kind: str) -> float | None:
+# How many digits a number may have and still be the same one when it is read back.
+_EXACT = {"FLOAT": 6, "DOUBLE": 15}
+
+
+def _digits(kind: str) -> int:
+    """How many digits a value of a type of whole numbers or DECIMAL may have; none of a type that
+    is itself a binary fraction, as a wider one holds each of its values."""
+    if of := re.fullmatch(r"DECIMAL\((\d+), ?\d+\)", kind):
+        return int(of[1])
+    return _DIGITS_OF.get(kind.removeprefix("U"), 0)
+
+
+def places(kind: str) -> float | None:
     """How much a type of numbers holds behind the point: a DOUBLE anything, a FLOAT less."""
     if kind.lstrip("U") in _WHOLE:
         return 0

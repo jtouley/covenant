@@ -10,8 +10,8 @@ An expression is read as DuckDB reads it, and is left alone if a word would say 
 is one whose word would be refused, such as a figure `where` a condition that no column holds.
 
 `covenant lint --fix contracts` writes the words only where no figure can change. A word that is
-worked out another way, such as an average that is made a decimal before it is rounded, is told and
-left for a person to put.
+worked out another way, such as an average or a median that is rounded from the exact figure, is
+told and left for a person to put.
 """
 
 import datetime as dt
@@ -225,6 +225,19 @@ def _bare(node: Any) -> Any:
     }
 
 
+def _rounds(figure: str, of: Column, column: Column) -> str:
+    """How a word and the plain aggregate come to another last digit, if they can."""
+    if figure != "average" and of.kind.startswith("DECIMAL"):
+        return (
+            f"{figure} keeps every digit between two values, and the expression cuts off what "
+            f"a {of.kind} can't hold"
+        )
+    if not column.kind.startswith("DECIMAL"):
+        return ""
+    exact = "mean" if figure == "average" else figure
+    return f"{figure} rounds from the exact {exact}, and the expression from the nearest DOUBLE"
+
+
 class _Reader:
     """Reads an expression over one source as the words that say it."""
 
@@ -272,15 +285,8 @@ class _Reader:
                 f"for last and the smallest for first, so {column.name} can change"
             )
         figure = next((word for word in words.MADE_EXACT if word in measure), None)
-        if figure and column.kind.startswith("DECIMAL"):
-            of = self.source.column(measure[figure])
-            # Between two decimals DuckDB takes a decimal, and an average is always a DOUBLE.
-            if figure == "average" or not of.kind.startswith("DECIMAL"):
-                exact = "mean" if figure == "average" else figure
-                return (
-                    f"{figure} rounds from the exact {exact}, and the expression from the nearest "
-                    f"DOUBLE, so the last digit of {column.name} can change"
-                )
+        if figure and (why := _rounds(figure, self.source.column(measure[figure]), column)):
+            return f"{why}, so the last digit of {column.name} can change"
         if "default" in said and not self._keeps_types(column):
             return (
                 "The expression gives all its parts one type first, which may round them, and "
@@ -290,12 +296,18 @@ class _Reader:
 
     def _settled(self, measure: Mapping[str, Any], column: Column) -> bool:
         """Whether an arg_max has one answer: its order holds the key of the rows, or the value."""
-        key = {c.name for c in self.source.key}
-        if key and key <= {*measure["by"], *(self.table.custom("grain") or [])}:
+        key = {c.name.lower() for c in self.source.key}
+        if key and key <= {name.lower() for name in measure["by"]} | self._of_the_group():
             return True
         tree = _tree(str(column.custom("expression"))) or {}
         taken = tree["children"][0] if tree.get("children") else tree
         return self._column(_order_of(taken)[-1]) == self._column(_arguments(taken)[0])
+
+    def _of_the_group(self) -> set[str]:
+        """The source's columns that hold one value in all rows of a group."""
+        grain = self.table.custom("grain") or []
+        own = [column for column in self.table.columns if column.name in grain]
+        return {c.source_field.lower() for c in own if is_taken_whole(c, self.source)}
 
     def _keeps_types(self, column: Column) -> bool:
         """Whether no part of a coalesce is another value once DuckDB gave them all one type."""

@@ -90,7 +90,7 @@ A catalog entry may say, beside `max_bytes`:
 | Setting | For |
 | --- | --- |
 | `requests_per_second: 1` | at most 10 |
-| `min_interval_seconds: 0` | a pause between requests on top of that, for a limit that counts by the minute |
+| `min_interval_seconds: 0` | at least this long from the start of one request to the next, for a limit that counts by the minute. The slower of the two holds |
 | `max_seconds: 60` | how long one request may take |
 | `refresh_days:` | how often it is to be loaded again. `covenant status` says LATE after that |
 | `license_url:`, `caveats: []` | what a reader of the data should know |
@@ -119,8 +119,10 @@ terms:
   basis: ["https://example.com/terms: no part may be stored or archived."]
 ```
 
-With `may_store: false` covenant fetches nothing, takes in no file and backs none up. `covenant status` names the source and
-says so if a copy is still in the lake.
+With `may_store: false` covenant fetches nothing, takes in no file and backs none up. `covenant push` sends no table of a build
+that was made from the source either, and names the build: a draft or an earlier one is left out, and where it is the one in use
+the whole dataset is refused. A build whose source the catalog no longer has is treated the same, since its terms can't be asked.
+`covenant status` names the source and says so if a copy is still in the lake.
 
 ## When a file is bad
 

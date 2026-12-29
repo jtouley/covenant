@@ -57,17 +57,6 @@ def test_a_measure_is_one_figure_of_a_group(cups, figure, kind, a, b) -> None:
     assert made(cups, fields, grain=["shop"]) == [("a", a), ("b", b)]
 
 
-def test_an_average_is_a_decimal_before_it_is_rounded(cups) -> None:
-    """1.005 is no DOUBLE: the nearest is a little less, and would give 1.00."""
-    fields = {"shop": "VARCHAR!", "n": ("DECIMAL(9, 2)", {"measure": {"average": "price"}})}
-    rows = "(1, 'a', 1.00), (2, 'a', 1.01)) t(cup, shop, price)"
-    ((_, found),) = made(cups, fields, {"int_cups": rows}, grain=["shop"])
-    assert str(found) == "1.01"
-    assert 'CAST(CAST(avg(src."price") AS DECIMAL(38, 8)) AS DECIMAL(9, 2))' in built(
-        cups, "int_made"
-    )
-
-
 @pytest.mark.parametrize(
     ("figure", "said"),
     [

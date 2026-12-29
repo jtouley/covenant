@@ -539,6 +539,7 @@ def _failed(
         "build_id": build_manifest.build_id_of(given.pinned),
         "failed_at": given.built_at.isoformat(),
         "pinned": given.pinned,
+        "sources": sorted(named_sources(given.tables)),
         "verdict": verdict.record(),
         "quality": [r.model_dump(mode="json") for r in quality],
         "report": report,

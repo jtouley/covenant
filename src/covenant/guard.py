@@ -317,7 +317,7 @@ class _Sandbox:
             value, *places = (given["expression"] for given in node["arguments"])
             if not places or _whole(places[0]) or _is_decimal(value):
                 continue
-            instead = "Round a decimal: round(cast(... as decimal(38, 8)), 2)"
+            instead = "Round a decimal: round(cast(cast(... as varchar) as decimal(38, 8)), 2)"
             if (kind := self._type(value, sql)) in ("DOUBLE", "FLOAT"):
                 raise ContractSqlRefused(
                     "it rounds a DOUBLE, where a half goes up or down by its last bit and by "

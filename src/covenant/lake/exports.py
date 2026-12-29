@@ -26,6 +26,7 @@ served without a test that `build.servable_if` asks for, nor of the second run o
 `with: release` writes served tables only, since a machine that goes back to a build it pulled has
 no others of it; `with: run` is for the rest. A table that its contract says `keepNoCopy` of is
 never written. One of either kind that is named by hand is refused, and a pattern passes it over.
+Nor is any table of a build that was made from a source whose terms allow no copy.
 A function reads the build by itself, so what it leaves out is up to it.
 
 They are written over and never read back: a reader's own process may change one, as when a person
@@ -181,9 +182,11 @@ def files(
     own_folders: Collection[str],
     memory_limit: str,
     never: Collection[str] = (),
+    barred: Collection[str] = (),
 ) -> dict[str, Path]:
     """What to send for what happened. Of several runs the last one's tables stand, where they are
-    written to one path. `never` names the tables that are never copied."""
+    written to one path. `never` names the tables that are never copied, and `barred` the builds
+    that no table is written of."""
     found: dict[str, Path] = {}
     for n, event in enumerate(happened):
         for m, export in enumerate(e for e in exports if e.when == event.kind):
@@ -192,6 +195,8 @@ def files(
                 into.mkdir(parents=True, exist_ok=True)
                 made = load_named(export.files, "remote")(event, into)
                 found |= {str(name): Path(path) for name, path in made.items()}
+            elif event.build_id in barred:
+                continue
             elif event.in_use if event.kind == "release" else not event.entry.get("draft"):
                 found |= _written(event, export, into, memory_limit, never)
     _refuse_others(found, own_folders)

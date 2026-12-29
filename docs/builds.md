@@ -268,7 +268,9 @@ rows = portrait.ask({"int_portrait_subjects": [{"subject_id": "a", "grape": "rie
 - **Each build proves it.** It asks the query over the build's own rows, and compares the answer with the table that the same SQL
   made. The build is refused if a row differs. An `empty` input has its rows for that, since the table was made with them.
 - **One question reads one build.** The query lies in the build's folder with the types that it takes and gives, and goes wherever the
-  served tables go. Rows that don't fit, and tables of another build, stop it with a message that says which.
+  served tables go. Rows that don't fit, and tables of another build, stop it with a message that says which. A value that the
+  column's type would change, such as 2.7 for a whole number or a time for a `DATE`, is refused by its table, column and row. The
+  message doesn't repeat the value, which may be private.
 - **A program that runs dbt itself** calls `covenant.build.questions.write`, and names its own tables to `ask` as `relations`.
 
 ## A draft
@@ -402,7 +404,8 @@ The files are linked there only while dbt runs, so whatever reads them, or a fol
 looked up once, can be an ephemeral model: dbt writes it into what reads it. Keys inside `vars` have to be text.
 
 Where the lake is at a store, `covenant.lake.fixed.fetch` brings its files as they were at one moment, checks each against the
-store's list and keeps them for the next build. `build(..., notes={...})` writes what you want remembered into the manifest
+store's list and keeps them for the next build. It reads a pattern as `fixed:` under `remote:` does, and refuses one that no
+file fits. `build(..., notes={...})` writes what you want remembered into the manifest
 and the log of runs; it is no part of the id, and has to be what JSON can hold. dbt is not given the store's key unless one of your dbt files asks for it.
 
 Name your command under `build.command`, so that messages point to it. A bad file is taken out by your own code: the next
