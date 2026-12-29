@@ -468,6 +468,45 @@ Only the columns that the model has are kept. No rule of the raw contract is run
 Its `latest` has to have the model's own primary key as its `key`, which stops a build in which two rows tie. A join, a history
 or `incremental` can't read files: put a model between.
 
+### Models that are never stored
+
+Some rows are needed once, on the way to others, and may not be kept: an address that is looked up for its city, say. Give them a
+layer of their own that dbt makes no table of:
+
+```yaml
+raw: {dir: null, read: typed}
+layers:
+  passing: {dir: passing, schema: passing, materialized: ephemeral, reads_lake: true}
+  staging: {dir: staging, schema: staging, prefix: stg_, materialized: table}
+```
+
+dbt then writes the SQL of such a model into each one that reads it, where it is worked out again each time. Its contract holds as
+any other's: covenant writes each column as a cast to its type, and dbt asks each rule of its SQL, in a test of its own. A rule
+that breaks keeps the build out.
+
+Nothing of its rows is left by `covenant build`, `covenant.build.run.build` or `covenant.build.part.run`:
+
+- No table or view, and no copy in a later build.
+- No failing rows. A test that reads such a model writes none into a table, whatever `--store-failures`, `store_failures:` or
+  `store_failures_as:` say. Your other tests do as they are told. covenant puts a macro of dbt's name,
+  `should_store_failures`, in `macros/covenant/` for this.
+- No value in dbt's words. DuckDB quotes a text that it can't read. covenant takes that out before dbt has it, so the screen,
+  `logs/` and `run_results.json` say `Conversion Error in the column minutes` and no more. That goes for every model of the project.
+- No value in `quality.json` or `failure.json`, and no `broken_rows.json`, as with `private: true`.
+
+Refused, each with what to do instead: such a layer that is served or asks for `constraints`, a model in it that is written by hand
+(dbt checks no types of what it doesn't build) or is a `history` or `incremental`, one of these two that reads it (they
+keep a hash of each row), a model in Python that reads it, and a `queries` whose way goes through it.
+
+What it doesn't do:
+
+- **What another model takes of it is stored there.** Read that contract: it names each column. Put
+  [`leavesOut`](models.md) on it, and a column that is to stay behind is named, and refused where one is made from it.
+- The staged files are yours. covenant only links them, and takes the links away.
+- DuckDB may put rows on the disk while it sorts more than fits in memory, in a folder beside the build's file. It takes them away
+  at the end. A machine that loses its power leaves them there until that build runs again.
+- A `dbt` that you start yourself stores nothing of it either, but its log has DuckDB's own words.
+
 Four more things can be given to a build:
 
 - `vars`: dbt variables. They are part of the build's id.
@@ -478,8 +517,8 @@ Four more things can be given to a build:
   that a contract's rule reads.
 
 The files are linked there only while dbt runs, so whatever reads them, or a folder under `paths`, has to be a table:
-`materialized: table` under `raw:`. A view of them is refused. What should leave no table, such as an address that is
-looked up once, can be an ephemeral model: dbt writes it into what reads it. Keys inside `vars` have to be text.
+`materialized: table` under `raw:`. A view of them is refused. What should leave no table can be a
+[model that is never stored](#models-that-are-never-stored). Keys inside `vars` have to be text.
 
 Where the lake is at a store, `covenant.lake.fixed.fetch` brings its files as they were at one moment, checks each against the
 store's list and keeps them for the next build. It reads a pattern as `fixed:` under `remote:` does, and refuses one that no

@@ -43,7 +43,7 @@ import duckdb
 import yaml
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError
 
-from covenant import bands, broken_rows, incremental, only_into, pairs, seeds
+from covenant import bands, broken_rows, ephemeral, incremental, only_into, pairs, seeds
 from covenant.build import (
     carry,
     earlier,
@@ -319,6 +319,7 @@ def _run_dbt(given: "_Inputs", directory: Path, build_id: str) -> int:
             given=staged.arguments() if staged else (),
             leave_out=sorted(staged.given.leave_out) if staged else (),
             hidden=hides_values(given.tables),
+            wordless=bool(ephemeral.every(given.tables)),
         )
     finally:
         # Links into this machine's lake, which say nothing once dbt has read them.
@@ -424,6 +425,7 @@ def _judged(directory: Path, given: _Inputs, build_id: str, status: int) -> rele
         before=before,
         report_only=given.project.config.build.report_only,
         reports=reports,
+        never_stored=[t.model_name for t in ephemeral.every(tables)],
         unit_tests=given.project.config.build.unit_tests,
         asked=given.project.config.build.servable_if,
         hidden=hides_values(tables),
@@ -617,7 +619,7 @@ def _run(directory: Path, given: _Inputs) -> BuildManifest:
             *broken,
             *_unevaluated(verdict),
             f"dbt: {verdict.reason()}",
-            *(_unsaid(directory, verdict) if hides_values(tables) else []),
+            *(_unsaid(directory, verdict, tables) if hides_values(tables) else []),
         ]
         raise _failed(directory, given, verdict, why, quality, report)
     manifest = BuildManifest(
@@ -673,13 +675,14 @@ def _unevaluated(verdict: release.Verdict) -> list[str]:
     ]
 
 
-def _unsaid(directory: Path, verdict: release.Verdict) -> list[str]:
+def _unsaid(directory: Path, verdict: release.Verdict, tables: Tables) -> list[str]:
     """What dbt would have said on the screen of what did not run, less the values."""
     lines = [
         f"{item['node']}: {next(iter(item['message'].splitlines()), item['status'])}"
         for item in (*verdict.model_errors, *verdict.rule_errors, *verdict.not_evaluated)
     ]
-    return [*lines, f"dbt's own words, which may repeat a value, are in {directory / 'logs'}"]
+    less = "less what" if ephemeral.every(tables) else "which"
+    return [*lines, f"dbt's own words, {less} may repeat a value, are in {directory / 'logs'}"]
 
 
 def _log_run(directory: Path, given: _Inputs, verdict: release.Verdict) -> None:

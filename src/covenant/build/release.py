@@ -64,9 +64,9 @@ TEST_TYPES = ("test", "unit_test")
 # dbt's flags that build the models without their rows, and what the tests then judged.
 PARTIAL = {"empty": "no rows", "sample": "a part of the rows"}
 # The packages dbt brings, and what a project may replace of them though a test reads it: where a
-# table goes.
+# table goes, and whether the rows that a test finds go into one.
 DBTS_OWN = ("dbt", "dbt_duckdb")
-OWN_NAMES = re.compile("generate_(schema|alias|database)_name")
+OWN_NAMES = re.compile("generate_(schema|alias|database)_name|should_store_failures")
 # What dbt's settings of a test are where nothing changes what it judges. Those of a test
 # covenant wrote are these, and the severity its contract gives it.
 UNTOUCHED: Mapping[str, Any] = {
@@ -318,14 +318,32 @@ def _asked(verdict: Verdict, rows: Collection[Any], nodes: Mapping[str, Any], na
     verdict.asked = {name: ended.get(name, "never ran") for name in names}
 
 
-def _written_in(nodes: Mapping[str, Any], contracted: Contracted) -> set[str]:
+def _written_in(
+    verdict: Verdict,
+    nodes: Mapping[str, Any],
+    contracted: Contracted,
+    never_stored: Collection[str],
+) -> set[str]:
     """The ephemeral models, whose SQL dbt writes into what reads them: no run has a result for
-    one. A contract promises a table, so its model can't be one of them."""
-    return {
+    one. A contract promises a table, so its model is one of them only where its layer says so too
+    (`never_stored`), and then it has to be one."""
+    found = {
         uid
         for uid, node in nodes.items()
         if (node.get("config") or {}).get("materialized") == "ephemeral"
-        and not contracted(uid, node)
+    }
+    stored = {
+        _name(u, n) for u, n in nodes.items() if _kind(u, n) in BUILT_TYPES and u not in found
+    }
+    if wrong := sorted(stored & {*never_stored}):
+        verdict.incomplete.append(
+            f"{', '.join(wrong)}: covenant.yaml says that it is never stored (materialized: "
+            "ephemeral), and the dbt project stored it. Take out what says otherwise there"
+        )
+    return {
+        uid
+        for uid in found
+        if not contracted(uid, nodes[uid]) or _name(uid, nodes[uid]) in never_stored
     }
 
 
@@ -459,6 +477,7 @@ def judge(
     before: Sequence[Path] = (),
     report_only: str | None = None,
     reports: Collection[str] = (),
+    never_stored: Collection[str] = (),
     asked: Collection[str] = (),
     unit_tests: bool = True,
     hidden: bool = False,
@@ -472,7 +491,8 @@ def judge(
     `left_out` names the models that dbt was told to do without. `before` are the targets of dbt
     runs that belong to the same build and came first, as where the models ran apart from the tests.
     `report_only` is the tag of nodes that decide nothing, and `reports` names the models of the
-    contracts that say so of themselves. `asked` names the tests whose outcome is wanted. Without
+    contracts that say so of themselves; `never_stored` those of the models that covenant.yaml has
+    dbt make no table of. `asked` names the tests whose outcome is wanted. Without
     `unit_tests` dbt's own decide nothing either. `hidden` says that no value of a row may be told.
     `asking` says where to look whether a test that passed had judged anything, and which may not.
     """
@@ -518,7 +538,8 @@ def judge(
         uid = str(row.get("unique_id", ""))
         _sort_result(verdict, row, nodes.get(uid) or {}, failed, hidden, unjudged.get(uid))
 
-    seen = {str(row.get("unique_id", "")) for row in rows} | idle | _written_in(nodes, contracted)
+    seen = {str(row.get("unique_id", "")) for row in rows} | idle
+    seen |= _written_in(verdict, nodes, contracted, never_stored)
     _unreached(verdict, nodes, seen, left_out, contracted)
     _undeclared(verdict, manifest, models, expected)
     verdict.incomplete += _changed(nodes, models, expected) + _replaced(manifest)

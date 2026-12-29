@@ -114,7 +114,16 @@ from typing import Any, Literal
 from covenant import handed_on, promises, served
 from covenant.changes import flatten
 from covenant.column_types import dbt_spelling, differences, duckdb_type, is_nested
-from covenant.project import EARLIER, NAME, ModelLayer, Project, RawLayer, Seeds, read_yaml
+from covenant.project import (
+    EARLIER,
+    EPHEMERAL,
+    NAME,
+    ModelLayer,
+    Project,
+    RawLayer,
+    Seeds,
+    read_yaml,
+)
 from covenant.sqltext import exact, quote
 from covenant.standards import conform
 
@@ -896,6 +905,17 @@ class Table:
     @property
     def materialized(self) -> str | None:
         return "table" if isinstance(self._home, Seeds) else self._home.materialized
+
+    @property
+    def is_ephemeral(self) -> bool:
+        """Whether it is never stored: dbt writes its SQL into what reads it (ephemeral.py)."""
+        return self.materialized == EPHEMERAL
+
+    @property
+    def one_test_per_rule(self) -> bool:
+        """Whether each rule has a dbt test of its own. One that is never stored has: only dbt can
+        say which of its rules broke."""
+        return self.project.config.tests_per == "rule" or self.is_ephemeral
 
     @property
     def constraints(self) -> bool:

@@ -167,6 +167,8 @@ no model reads a later layer, only the first reads the lake (`reads_lake: true` 
 layer's folder. SQL reads another table with `ref()`, never by its schema. An exception goes under `layer_exceptions:` with its
 reason, and is refused once it excuses nothing.
 
+`materialized` is `table`, `view`, or `ephemeral` for a layer of [models that are never stored](builds.md#models-that-are-never-stored).
+
 Settings that are off until you name them:
 
 ```yaml

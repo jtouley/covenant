@@ -402,6 +402,7 @@ def _gate(args: argparse.Namespace) -> int:
         project=name,
         report_only=build.report_only,
         reports=[t.model_name for t in built(tables) if t.reports_only],
+        never_stored=[t.model_name for t in built(tables) if t.is_ephemeral],
         unit_tests=build.unit_tests,
         hidden=hides_values(tables),
         asking=looked.Asking(_warehouse(args.warehouse), build.may_skip),

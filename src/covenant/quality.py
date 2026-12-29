@@ -726,7 +726,7 @@ def checks(table: Table, tables: Tables, promises: bool | None = None) -> list[C
     found += _grain_check(table)
     found += _latency_checks(table)
     found += _band_checks(table)
-    every = table.project.config.tests_per == "table" if promises is None else promises
+    every = not table.one_test_per_rule if promises is None else promises
     found += [c for c in _promises(table, tables) if every or c.severity == "warning"]
     found += own_checks(table, tables)
     for column in table.columns:
@@ -742,14 +742,26 @@ def checks(table: Table, tables: Tables, promises: bool | None = None) -> list[C
     return found
 
 
+def _unseen(table: Table, tables: Tables) -> Callable[[Check], bool]:
+    """Whether a check reads a model that is never stored (ephemeral.py). Nothing of it is in the
+    finished warehouse, so what dbt says of its test is all there is."""
+    never = {t.model_name for t in tables.values() if t.is_ephemeral}
+    return lambda check: table.is_ephemeral or not never.isdisjoint(check.reads.values())
+
+
 def dbt_tests(table: Table, tables: Tables) -> dict[str, list[Check]]:
     """The dbt tests that run a table's checks, by name: one each, or one for those that fail a
-    build and one for those that only warn."""
+    build and one for those that only warn. With the latter, a check that the warehouse can't be
+    asked again has a test of its own too."""
     found = checks(table, tables)
-    if table.project.config.tests_per == "rule":
+    if table.one_test_per_rule:
         return {check.test_name: [check] for check in found}
     bundles: dict[str, list[Check]] = {}
+    unseen = _unseen(table, tables)
     for check in found:
+        if unseen(check):
+            bundles[check.test_name] = [check]
+            continue
         name = f"odcs__{table.id}" + ("" if check.severity == "error" else "__warnings")
         bundles.setdefault(name, []).append(check)
     return bundles
@@ -829,7 +841,7 @@ def measure(
             for check in bundle:
                 if (value := check.told(statuses.get(name))) is not None:
                     told[check.test_name] = value
-                else:
+                elif not _unseen(table, tables)(check):
                     asked.append((table, check))
     return told | _measured(warehouse, tables, asked)
 
@@ -890,14 +902,13 @@ def without_a_past(warehouse: Path, tables: Tables) -> set[str]:
     return found
 
 
-def _outcome(table: Table, check: Check, said: Status, value: float | None) -> Status:
+def _outcome(alone: bool, check: Check, said: Status, value: float | None) -> Status:
     """One check's outcome: what dbt said of its test, or what its value says where that test held
     all the table's checks. An error rule the warehouse breaks has failed, whatever dbt said."""
     measured = check.judged(value) if value is not None else "pass"
     if check.severity == "error" and measured in HELD and said in SERVED:
         return measured
-    alone = table.project.config.tests_per == "rule" or said in TOLD_AS_ONE
-    return said if alone else check.judged(value)
+    return said if alone or said in TOLD_AS_ONE else check.judged(value)
 
 
 def _recorded(check: Check, value: float | None, private: bool) -> dict[str, Any]:
@@ -928,7 +939,7 @@ def results(
             said = statuses.get(name, "not_run")
             for check in bundle:
                 value = values.get(check.test_name)
-                status = _outcome(table, check, said, value)
+                status = _outcome(name == check.test_name, check, said, value)
                 idle = unread and status in SERVED
                 idle |= status == "pass" and _judged_nothing(table, check, empty)
                 out.append(
@@ -957,12 +968,12 @@ def _is_private(table: Table) -> bool:
 
 def hides_values(tables: Tables) -> bool:
     """Whether no value of a row may be printed or written into a record: the project is `private`,
-    a table is never copied, or a source is private. What a model says of its rows it may say of
-    those of the tables that it reads, so this holds for all of them."""
+    a table is never copied, a model is never stored, or a source is private. What a model says of
+    its rows it may say of those of the tables that it reads, so this holds for all of them."""
     project = next(iter(tables.values())).project
     return (
         project.config.build.private
-        or any(table.custom("keepNoCopy") is not None for table in tables.values())
+        or any(t.custom("keepNoCopy") is not None or t.is_ephemeral for t in tables.values())
         or (
             project.config.catalog is not None
             and any(_is_private(table) for table in tables.values() if table.is_raw)
@@ -1008,7 +1019,7 @@ def broken_promises(tables: Tables, warehouse: Path) -> list[tuple[Table, Check,
     """The columns' promises a refused build breaks. dbt's own generic tests ask them, and name
     them in dbt's words; these are the contract's."""
     asked = []
-    for table in (t for t in built(tables) if not t.reports_only):
+    for table in (t for t in built(tables) if not (t.reports_only or t.is_ephemeral)):
         told = {check.name for check in checks(table, tables)}
         every = checks(table, tables, promises=True)
         asked += [(table, check) for check in every if check.name not in told]

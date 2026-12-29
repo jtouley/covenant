@@ -32,6 +32,7 @@ if TYPE_CHECKING:
 
 NAME = r"^[a-z][a-z0-9_]*$"
 Materialized = Literal["view", "table"]
+EPHEMERAL = "ephemeral"
 Share = Annotated[float, Field(gt=0, lt=1)]
 # A folder under models/: names with one slash between them, so none is written in two ways and
 # none leads out of the dbt project.
@@ -115,7 +116,8 @@ class ModelLayer(Strict):
     dir: Folder | None
     schema_: str | None = Field(default=None, alias="schema")
     prefix: str = ""
-    materialized: Materialized | None = None
+    # ephemeral: never stored (ephemeral.py).
+    materialized: Literal["view", "table", "ephemeral"] | None = None
     # Whether hand-written models here may read the lake, as a second staging layer does.
     reads_lake: bool = False
     # As under raw.
@@ -141,8 +143,9 @@ EARLIER = Seeds(dir="covenant_served", schema="covenant_served")
 
 
 def _tables_only(layer: RawLayer | ModelLayer) -> None:
-    if layer.constraints and layer.materialized == "view":
-        raise ValueError("a view holds no constraints; set materialized: table, or leave them out")
+    if layer.constraints and layer.materialized in ("view", EPHEMERAL):
+        said = "a view" if layer.materialized == "view" else "a model that is never stored"
+        raise ValueError(f"{said} holds no constraints; set materialized: table, or leave them out")
 
 
 class Reference(Strict):

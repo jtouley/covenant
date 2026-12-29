@@ -14,6 +14,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from covenant import ephemeral
 from covenant.build import looked, steps
 from covenant.build.manifest import BUILD_ID_ENV, BuildManifestError
 from covenant.build.run import STORE_KEYS
@@ -65,15 +66,22 @@ def run(
     }
     for key in STORE_KEYS:
         env.pop(key, None)
-    status = steps.run(
-        project,
-        folder,
-        env,
-        given=[*ready.arguments(), *flags],
-        leave_out=sorted(staged.leave_out),
-        select=select,
-        hidden=hides_values(tables),
-    )
+    passing = bool(ephemeral.every(tables))
+    try:
+        status = steps.run(
+            project,
+            folder,
+            env,
+            given=[*ready.arguments(), *flags],
+            leave_out=sorted(staged.leave_out),
+            select=select,
+            hidden=hides_values(tables),
+            wordless=passing,
+        )
+    finally:
+        # A view here may still read the files. What is never stored stands in no folder either.
+        if passing:
+            shutil.rmtree(folder / FOLDER, ignore_errors=True)
     found: dict[str, str] = {}
     apart: dict[str, looked.Unjudged] = {}
     asking = looked.Asking(warehouse, project.config.build.may_skip)

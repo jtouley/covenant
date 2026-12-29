@@ -174,6 +174,8 @@ def counted(
     with duckdb.connect(str(warehouse), read_only=True) as con:
         for table in paired:
             source = model_named(tables, table.source)
+            if table.is_ephemeral or source.is_ephemeral:  # there are no rows to count
+                continue
             if any(f"{t.schema}.{t.model_name}" in absent for t in (table, source)):
                 continue
             by = ", ".join(map(quote, of_the_source(table, source)))

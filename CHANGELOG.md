@@ -202,6 +202,12 @@ and the same for the kinds that `covenant lint sql` prints.
   changed, removed or came back, and in which columns ([#4](https://github.com/jtouley/covenant/issues/4)). Worked out from
   the dated files, so a rebuild gives the same rows. A build then reads every load of that source, not only the newest.
 
+**Rows that are never stored** ([docs](docs/builds.md#models-that-are-never-stored))
+
+- **`materialized: ephemeral` on a layer.** Its models have contracts and no table, as for an address that is looked up once. Their
+  types and rules hold, and a build leaves nothing of their rows: no failing rows with `--store-failures`, and no value in a log, in
+  `run_results.json` or in a record. In a project with such a layer DuckDB's errors say only their kind and the column.
+
 **Silver that is not worked out again** ([docs](docs/builds.md#rows-that-are-not-worked-out-again))
 
 - **`incremental`** has a table keep the rows of the build in use whose input is as it was: a model you write in SQL or Python, a

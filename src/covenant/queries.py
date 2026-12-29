@@ -78,6 +78,11 @@ def _read_by(name: str, table: Table | None, way: tuple[str, ...]) -> list[str]:
             f"{named} is a table that an app has not. Name it, or a model after it, under inputs: "
             "{served: <a served table with its columns>}, given or empty"
         )
+    if table.is_ephemeral:
+        raise ContractError(
+            f"{named} is never stored ({table.layer} is `materialized: ephemeral`), so dbt has no "
+            "query of its own for it. Name it under inputs"
+        )
     for word in ("incremental", "history"):
         if table.custom(word):
             raise ContractError(

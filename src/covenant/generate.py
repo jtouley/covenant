@@ -25,6 +25,7 @@ import yaml
 
 from covenant import (
     bands,
+    ephemeral,
     facts,
     incremental,
     incremental_files,
@@ -58,7 +59,8 @@ from covenant.history_steps import history_sql
 from covenant.incremental import Incremental, incremental_of
 from covenant.joins import Joins, Resolver
 from covenant.layers import Medallion, reads
-from covenant.project import EARLIER, Project, Setting
+from covenant.products import refs
+from covenant.project import EARLIER, EPHEMERAL, Project, Setting
 from covenant.readable import Beside, Query, may_stop, selected
 from covenant.settings import asked_of_dbt
 from covenant.sqllayout import laid_out
@@ -426,7 +428,7 @@ def _column(table: Table, column: Column, resolver: Resolver) -> dict[str, Any]:
         entry["quote"] = True
     if column.never_empty and table.constraints:
         entry["constraints"] = [{"type": "not_null"}]
-    if tests and table.project.config.tests_per == "rule":
+    if tests and table.one_test_per_rule:
         entry["data_tests"] = tests
     return entry
 
@@ -517,6 +519,13 @@ def _model_config(table: Table) -> dict[str, Any]:
     return config
 
 
+def _never_stored(table: Table) -> dict[str, Any]:
+    """dbt enforces a contract on what it builds, and refuses one here. The SQL casts each column to
+    its type instead (ephemeral.py)."""
+    named = {"schema": table.named_schema} if table.named_schema else {}
+    return named | {"materialized": EPHEMERAL}
+
+
 def schema_yaml(table: Table, resolver: Resolver) -> str:
     columns = [_column(table, column, resolver) for column in table.columns]
     if table.reads_text:
@@ -527,14 +536,18 @@ def schema_yaml(table: Table, resolver: Resolver) -> str:
     model: dict[str, Any] = {
         "name": table.model_name,
         "description": table.description,
-        "config": _model_config(table),
+        "config": _never_stored(table) if table.is_ephemeral else _model_config(table),
         "meta": {"contract": table.id, "contract_version": table.version},
         "columns": columns,
     }
     tests: list[dict[str, Any]] = []
     asked = quality.dbt_tests(table, resolver.tables)
-    if table.project.config.tests_per == "table":
-        tests += [_table_test(name, checks) for name, checks in asked.items()]
+    if not table.one_test_per_rule:
+        tests += [
+            # One that reads a model that is never stored has a test of its own (quality.dbt_tests).
+            _check_test(checks[0]) if name == checks[0].test_name else _table_test(name, checks)
+            for name, checks in asked.items()
+        ]
     else:
         tests += _key_test(table)
         tests += [_check_test(check) for (check,) in asked.values()]
@@ -546,6 +559,17 @@ def schema_yaml(table: Table, resolver: Resolver) -> str:
 
 
 # ----------------------------------------------------------- the whole project
+
+
+# The macros that a project has only where something in it needs them (_asked_for).
+_WHERE_ASKED = {
+    "files",
+    "not_evaluated",
+    "only_into",
+    "seed_file",
+    "served_file",
+    "store_failures",
+}
 
 
 def macro_files(
@@ -571,7 +595,7 @@ def macro_files(
         del texts["setting_or_null"]
     if not of_the_build:
         del texts["build_id"]
-    for name in {"seed_file", "served_file", "files", "not_evaluated", "only_into"} - {*own}:
+    for name in _WHERE_ASKED - {*own}:
         del texts[name]
     if empty_parts:  # the test of the same name that takes may_be_empty stands in for this one
         texts["generic_tests"] = _KEY_TEST.sub("", texts["generic_tests"])
@@ -603,24 +627,11 @@ def _says_what_it_lacks(project: Project) -> bool:
     return any(said.search(path.read_text(encoding="utf-8")) for path in by_hand)
 
 
-def _own_macros(project: Project, tables: Tables) -> list[str]:
-    """The macros that this project needs beside those that every one has."""
-    raw = project.config.raw
-    own = ["files"] if raw.read == "typed" and raw.macro is None else []
-    own += ["not_evaluated"] if _says_what_it_lacks(project) else []
-    if seeds.every(tables):
-        seeds.check_folder(project)
-        own.append("seed_file")
-    if served.readers(tables):
-        served.check(tables)
-        own.append("served_file")
-    return own + (["only_into"] if project.config.build.only_into else [])
-
-
 def _table_files(table: Table, tables: Tables, resolver: Resolver) -> dict[str, str]:
     guard(table, tables, resolver.model(table.source) if table.source else None)
     if table.folder is None:
         return {}
+    ephemeral.check(table, tables, refs(table) if table.hand_written else reads(table))
     base = f"models/{table.folder}/{table.model_name}"
     files = {f"{base}.yml": schema_yaml(table, resolver)}
     if table.is_raw:
@@ -685,6 +696,22 @@ def _check_built(table: Table, tables: Tables, files: Mapping[str, str]) -> None
             )
 
 
+def _asked_for(project: Project, tables: Tables) -> list[str]:
+    """The macros that a project has only where something in it needs them."""
+    raw = project.config.raw
+    found = ["files"] if raw.read == "typed" and raw.macro is None else []
+    if seeds.every(tables):
+        seeds.check_folder(project)
+        found.append("seed_file")
+    if served.readers(tables):
+        served.check(tables)
+        found.append("served_file")
+    if ephemeral.every(tables):
+        found.append("store_failures")
+    found += ["not_evaluated"] if _says_what_it_lacks(project) else []
+    return found + (["only_into"] if project.config.build.only_into else [])
+
+
 def generate(project: Project, tables: Tables) -> dict[str, str]:
     """Path under the dbt project to file content."""
     layered = project.config.layering == "enforce"
@@ -717,7 +744,7 @@ def generate(project: Project, tables: Tables) -> dict[str, str]:
     queries.every(tables, project.config.queries)
     parts, settings = _empty_parts(project, files), project.config.settings.values()
     of_the_build = any(column.is_of_the_build for t in tables.values() for column in t.columns)
-    own = _own_macros(project, tables)
+    own = _asked_for(project, tables)
     macros = macro_files(bool(read), parts, bool(steps), settings, of_the_build, own)
     beside = {at.partition(".")[2] for one in steps for at in one.everywhere}
     return only_into.filled(macros, project, beside) | {
