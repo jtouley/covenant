@@ -205,7 +205,10 @@ def as_dbt_writes(kind: str, value: object) -> str:
     def refuse(said: str) -> None:
         raise ValueError(said)
 
-    env = jinja2.Environment()  # noqa: S701  # it writes SQL
+    # An HTML file would be escaped. This is SQL from a string, in which a quote has to stay one.
+    env = jinja2.Environment(
+        autoescape=jinja2.select_autoescape(default_for_string=False, default=False)
+    )
     env.globals |= {"execute": True, "exceptions": SimpleNamespace(raise_compiler_error=refuse)}
     env.globals |= {"value": value, "kind": kind}
     macro = (MACROS / "setting.sql").read_text()
