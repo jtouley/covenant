@@ -43,7 +43,7 @@ import duckdb
 import yaml
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError
 
-from covenant import broken_rows, incremental, only_into, pairs, seeds
+from covenant import bands, broken_rows, incremental, only_into, pairs, seeds
 from covenant.build import (
     carry,
     earlier,
@@ -88,6 +88,7 @@ from covenant.quality import (
     measure,
     read_run_results,
     results,
+    without_a_past,
     without_rows,
 )
 from covenant.sqltext import file_literal, literal
@@ -597,7 +598,8 @@ def _run(directory: Path, given: _Inputs) -> BuildManifest:
         for name, status in read_run_results(directory / target / "run_results.json").items()
     }
     unread = [source for source, entries in given.inputs.items() if not entries]
-    values, empty = measure(warehouse, tables, statuses), without_rows(warehouse, tables)
+    values = measure(warehouse, tables, statuses)
+    empty = without_rows(warehouse, tables) | without_a_past(warehouse, tables)
     quality = results(tables, statuses, values, unread, empty)
     judged = [r for r in quality if not r.reported]
     for said, statuses_held in (
@@ -684,6 +686,7 @@ def _log_run(directory: Path, given: _Inputs, verdict: release.Verdict) -> None:
     """One line for each run of dbt, passed or not; a failed build's folder is replaced when the
     same inputs run again. Names and numbers only: no value of any row. `rebuild` marks a run
     beside a build that is there or was, by --rebuild or to make a pulled one whole."""
+    banded = verdict.passed and bands.every(given.tables, over_builds=True)
     record = {
         "at": given.built_at.isoformat(timespec="seconds"),
         "who": who(),
@@ -697,6 +700,7 @@ def _log_run(directory: Path, given: _Inputs, verdict: release.Verdict) -> None:
         "commit": given.pinned["code"]["commit"],
         **({"not_judged": apart} if (apart := looked.outcomes(verdict.not_judged)) else {}),
         **({"unit_tests_left_out": len(units)} if (units := verdict.unit_tests_left_out) else {}),
+        **({"bands": bands.measured(given.tables, directory / kept.WAREHOUSE)} if banded else {}),
         **({"draft": True} if given.draft else {}),
         **({"rebuild": True} if directory.suffix == REBUILD else {}),
         **({"notes": dict(given.notes)} if given.notes else {}),
@@ -987,7 +991,8 @@ def _promote(
     held, changes, lost = _untested(project, manifest, current), None, ""
     if held is None:
         changes = _since(project, tables, lake, current, build_id)
-        lost = "; ".join(release.shrunk(changes, limit, served)) if changes else ""
+        off = _off(tables, builds, build_id)
+        lost = "; ".join([*(release.shrunk(changes, limit, served) if changes else ()), *off])
         held = _taken_back(project, tables, lake, manifest, current, lost)
     if held is None and current and changes is None:
         gone = f"LATEST names {current}, which is gone, so nothing could be compared"
@@ -1018,6 +1023,14 @@ def _promote(
         raise BuildHeld(build_id, held[1])
     action, reason = _how_served(changes, limit, served, (lost, accept_shrink, draft))
     release.serve(builds, build_id, action=action, reason=reason)
+
+
+def _off(tables: Tables, builds: Path, build_id: str) -> list[str]:
+    """What a band over builds holds this one for. What only warns is told here."""
+    found = bands.judged(tables, builds, build_id)
+    held = [one.line for one in found if one.severity == "error"]
+    sys.stderr.writelines(f"WARN {one.line}\n" for one in found if one.severity != "error")
+    return held
 
 
 def _leave(changes: Mapping[str, Any] | None) -> str:

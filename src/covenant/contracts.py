@@ -367,6 +367,11 @@ class Rule:
         return self.kind in ("library", "sql")
 
     @property
+    def is_covenants(self) -> bool:
+        """A `custom` rule that covenant runs itself (bands.py)."""
+        return self.kind == "custom" and self.doc.get("engine") == "covenant"
+
+    @property
     def metric(self) -> str | None:
         return self.doc.get("metric")
 
@@ -1723,4 +1728,9 @@ def raw_sources(tables: Tables) -> list[str]:
 
 def not_run(tables: Tables) -> list[str]:
     """Rules a contract holds that this library does not run (types custom and text)."""
-    return [f"{t.id}.{r.name}" for t in tables.values() for _, r in t.rules() if not r.runs_here]
+    return [
+        f"{table.id}.{rule.name}"
+        for table in tables.values()
+        for _, rule in table.rules()
+        if not (rule.runs_here or rule.is_covenants)
+    ]

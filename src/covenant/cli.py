@@ -286,7 +286,8 @@ def _build(args: argparse.Namespace) -> int:
     if (listed := project.lake() / "builds" / manifest.build_id / broken_rows.FILE).is_file():
         print(f"  The keys of the first rows that break them: {listed}")
     unread = Counter(r.contract for r in judged if r.status == "no_data")
-    _say([f"{name}: no row, so {n} rules judged nothing" for name, n in unread.items()])
+    nothing = "for want of rows, or of enough steps before the newest"
+    _say([f"{name}: {n} rules judged nothing, {nothing}" for name, n in unread.items()])
     if told := [r for r in manifest.quality if r.reported]:
         print(f"{len(told)} more only report, {sum(r.broken for r in told)} of them broken")
     if units := manifest.unit_tests_left_out:

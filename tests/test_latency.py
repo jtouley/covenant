@@ -94,6 +94,8 @@ def test_what_no_check_holds_is_told(cups, capsys) -> None:
     others = [{"property": "retention", "value": 4}, {"property": "latency", "value": 1}]
     assert len(with_latency(cups, promise(unit=None), *others)) == 1
     assert latency.for_people(cups.tables) == ["int_made: retention", "int_made: latency"]
+    cups.write("transform/models/intermediate/int_cups.sql", "select 1")
+    cups.edit("covenant.yaml", lambda d: d.update(handwritten="allow"))
     main(["--root", str(cups.root), "generate"])
     said = "No check holds these levels of service (slaProperties): int_made: retention, int_made: "
     assert said in capsys.readouterr().out

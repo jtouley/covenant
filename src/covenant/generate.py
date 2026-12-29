@@ -24,6 +24,7 @@ from typing import Any
 import yaml
 
 from covenant import (
+    bands,
     facts,
     incremental,
     incremental_files,
@@ -692,6 +693,7 @@ def generate(project: Project, tables: Tables) -> dict[str, str]:
     if unasked := only_into.fault(project):
         raise ContractError(unasked)
     rules.check(project.rules)
+    bands.check(tables)
     resolver = Resolver(tables)
     files: dict[str, str] = {}
     faults: list[ValueError] = []

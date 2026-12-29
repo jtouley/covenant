@@ -37,13 +37,14 @@ import math
 import operator
 import re
 from collections.abc import Callable, Collection, Iterable, Mapping
+from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Literal, get_args
 
 from pydantic import BaseModel, ConfigDict
 
-from covenant import latency
+from covenant import bands, latency
 from covenant.build.manifest import node_name
 from covenant.column_types import differences
 from covenant.contracts import (
@@ -64,7 +65,8 @@ from covenant.sqltext import exact, literal, number, quote
 from covenant.staging import problem_select, raw_relation, typed
 
 TABLE = "{object}"
-# no_data: it held on a table without a row, or whose source has no file, so it judged nothing.
+# no_data: it held on a table without a row, or whose source has no file, or no step of its band has
+# enough of a past yet, so it judged nothing.
 Status = Literal["pass", "warn", "fail", "error", "not_evaluated", "skipped", "not_run", "no_data"]
 STATUS: dict[str, Status] = {status: status for status in get_args(Status)}
 HELD = ("fail", "error", "not_evaluated")
@@ -104,6 +106,8 @@ class Check:
     of_each_row: bool = False
     # A rule's own SQL gives the number, so it can be a row's value: a private project hides it.
     measures: bool = False
+    # Gives a row where there is anything to judge, of a check that can hold for want of it.
+    asks: str | None = None
     # The rows that break the check, for a dbt test that lists them.
     listing: str | None = None
     # The key of each row that breaks it (broken_rows.py).
@@ -549,6 +553,20 @@ def _latency_checks(table: Table) -> list[Check]:
     ]
 
 
+def _band_checks(table: Table) -> list[Check]:
+    """The rules that hold a number against the steps before it in its own table. What it was in
+    earlier builds only covenant can ask (bands.judged)."""
+    return [
+        replace(
+            _none(table, one.rule.name, one.query, "accuracy", one.said, severity=one.severity),
+            dimension=str(one.rule.doc.get("dimension") or "accuracy"),
+            asks=one.any_judged,
+        )
+        for one in bands.of(table)
+        if one.band.over != bands.BUILDS
+    ]
+
+
 def late(warehouse: Path, tables: Tables) -> list[tuple[Severity, str]]:
     """What is older by now than a contract allows, in tables that were built before."""
     asked = [(table, check) for table in built(tables) for check in _latency_checks(table)]
@@ -707,6 +725,7 @@ def checks(table: Table, tables: Tables, promises: bool | None = None) -> list[C
     found += _history_check(table, tables)
     found += _grain_check(table)
     found += _latency_checks(table)
+    found += _band_checks(table)
     every = table.project.config.tests_per == "table" if promises is None else promises
     found += [c for c in _promises(table, tables) if every or c.severity == "warning"]
     found += own_checks(table, tables)
@@ -854,6 +873,23 @@ def without_rows(warehouse: Path, tables: Tables) -> set[str]:
     return found
 
 
+def without_a_past(warehouse: Path, tables: Tables) -> set[str]:
+    """The tests of the bands in which no step has enough steps before it to be judged."""
+    found: set[str] = set()
+    banded = [(table, check) for table in built(tables) for check in _band_checks(table)]
+    if not banded or not warehouse.exists():
+        return found
+    import duckdb
+
+    with duckdb.connect(str(warehouse), read_only=True) as connection:
+        for table, check in banded:
+            asked = str(check.asks).replace(TABLE, relation(table))
+            with suppress(duckdb.Error):
+                if not connection.execute(f"{asked} limit 1").fetchall():
+                    found.add(check.test_name)
+    return found
+
+
 def _outcome(table: Table, check: Check, said: Status, value: float | None) -> Status:
     """One check's outcome: what dbt said of its test, or what its value says where that test held
     all the table's checks. An error rule the warehouse breaks has failed, whatever dbt said."""
@@ -870,6 +906,10 @@ def _recorded(check: Check, value: float | None, private: bool) -> dict[str, Any
     return {"value": None if hidden else value, "value_hidden": hidden}
 
 
+def _judged_nothing(table: Table, check: Check, empty: Collection[str]) -> bool:
+    return (table.id in empty and check.of_each_row) or check.test_name in empty
+
+
 def results(
     tables: Tables,
     statuses: Mapping[str, Status],
@@ -878,7 +918,7 @@ def results(
     empty: Collection[str] = (),
 ) -> list[QualityResult]:
     """Every rule's outcome. `without` names the sources the build had no file of, and `empty` the
-    tables that hold no row."""
+    tables that hold no row and the tests of the bands without a past."""
     out, private = [], hides_values(tables)
     for table in built(tables):
         # Files that the repository stages itself go by their table's name.
@@ -890,7 +930,7 @@ def results(
                 value = values.get(check.test_name)
                 status = _outcome(table, check, said, value)
                 idle = unread and status in SERVED
-                idle |= table.id in empty and check.of_each_row and status == "pass"
+                idle |= status == "pass" and _judged_nothing(table, check, empty)
                 out.append(
                     QualityResult(
                         contract=table.id,

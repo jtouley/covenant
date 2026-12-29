@@ -253,6 +253,40 @@ too, and `covenant build` ends with an error where one of severity `error` is ov
 
 `covenant generate` names the other entries of `slaProperties`, which no check holds.
 
+### A number held against its own past
+
+Some numbers have no fixed limit: a week has about as many events as the weeks before it, a file about as many rows as the others.
+Such a rule is of type `custom` with the engine `covenant`, the standard's place for what one tool runs:
+
+```yaml
+quality:
+- name: events_in_band
+  description: A week has about as many events as the eight before it.
+  type: custom
+  engine: covenant
+  implementation:
+    band: {of: events, over: week, last: 8, atLeast: 4, times: 3}
+  severity: warning
+```
+
+| Word | What it says |
+| --- | --- |
+| `of` | a numeric column, or `rows`; summed for each step |
+| `over` | the steps: a column that orders them, such as a week or `_period`, or `builds` |
+| `per` | the columns that name one series, each with a past of its own |
+| `last`, `atLeast` | how many steps before it a number is held against, and how few are too few. Without `last`, all steps |
+| `times` | up to so many times the median, and down to the median divided by it |
+| `mads`, `share`, `least` | or so many standard deviations, by the median deviation; so large a share of the median, as in `10%`; so large an amount. The widest counts |
+| `side`, `filter` | `below` or `above` for one side only; which rows count, as SQL |
+| `asOf` | with `builds`: a column whose newest value says which run a build is of. Of several builds of one run the last counts |
+
+`over: builds` holds the numbers of a build against those of the builds that were in use before it, which stand in `builds/runs.jsonl`. No
+rule in SQL can ask that. With severity `error` such a build is not served until somebody accepts it, as after
+[lost rows](builds.md#what-covenant-build-promises), and the past begins anew with it. Too few builds before it, and a number that is no longer
+there, are told. A project that hides the values of its rows can only count `rows` so.
+
+A band over a column in which no step has enough steps before it is `no_data` in `quality.json`, not `pass`.
+
 ### How full a column has to be
 
 A column of the key or with `required` has a value in every row, or the build fails. Where some may be missing, say how many, with

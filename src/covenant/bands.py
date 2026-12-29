@@ -1,0 +1,313 @@
+"""Numbers held against their own past: a rule of a contract that no fixed limit can say.
+
+    quality:
+    - name: events_in_band
+      description: A week has about as many events as the eight before it.
+      type: custom
+      engine: covenant
+      implementation:
+        band: {of: events, over: week, last: 8, atLeast: 4, times: 3}
+      severity: warning
+
+`type: custom` with an `engine` is ODCS's own place for a check that one tool runs, so this is no
+word of covenant's own beside the standard.
+
+`of` is a numeric column, or `rows`. It is summed for each value of `per` (columns that name one
+series, such as a shop) and each step of `over`: a column that orders the rows, such as a week or
+`_period`, or `builds`. Each step is held against the median of the `last` steps before it, or of
+all steps where `last` is left out, once there are `atLeast` of them. How far it may be off:
+
+    times: 3        up to three times the median, and down to a third of it
+    mads: 3         3 x 1.4826 x the median absolute deviation, which is 3 standard deviations of
+                    values that spread evenly around their middle
+    share: 10%      a share of the median. With mads, whichever is wider
+    least: 0.02     an amount. With mads, whichever is wider
+
+`asOf`, with builds, names a column whose newest value says which run a build is of: of several
+builds of one run, as after a change of the code, the last one counts. `side: below` or
+`side: above` judges one side only, and `filter` takes some of the rows.
+
+Over a column the rule is a dbt test like any other (quality.py). Over builds only covenant can ask
+it, as no SQL of a build reads the ones before. The numbers of each build stand in
+builds/runs.jsonl, which every machine has, and those of the builds that were in use are the past.
+Where the owner accepted what a band held, the past begins again with that build, so one real
+change is accepted once. An error holds the build as a table that lost its rows does (build/run.py).
+"""
+
+import json
+from collections.abc import Mapping
+from dataclasses import dataclass
+from functools import cached_property
+from pathlib import Path
+from typing import Annotated, Any, Literal
+
+import duckdb
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+
+from covenant.build import release
+from covenant.contracts import ContractError, Rule, Severity, Table, Tables
+from covenant.files import read_records
+from covenant.sqltext import literal, quote
+
+BUILDS = "builds"
+ROWS = "rows"
+# A standard deviation of evenly spread values is this many median absolute deviations.
+SIGMA = 1.4826
+_Positive = Annotated[float, Field(gt=0)]
+
+
+class Band(BaseModel):
+    """What a contract says of one, under `implementation: band`."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, populate_by_name=True)
+
+    of: str
+    over: str
+    per: tuple[str, ...] = ()
+    last: int | None = Field(default=None, gt=0)
+    at_least: int = Field(default=1, gt=0, alias="atLeast")
+    times: Annotated[float, Field(gt=1)] | None = None
+    mads: _Positive | None = None
+    share: str | None = Field(default=None, pattern=r"^\d+(\.\d+)?%$")
+    least: _Positive | None = None
+    as_of: str | None = Field(default=None, alias="asOf")
+    side: Literal["both", "below", "above"] = "both"
+    filter: str | None = Field(default=None, min_length=1)
+
+    @model_validator(mode="after")
+    def says_how_far(self) -> "Band":
+        room = (self.mads, self.share, self.least)
+        if (self.times is None) == (room == (None, None, None)):
+            raise ValueError("say how far a value may be off: times, or some of mads, share, least")
+        if self.last is not None and self.last < self.at_least:
+            raise ValueError("atLeast asks for more steps than last takes")
+        if self.as_of is not None and self.over != BUILDS:
+            raise ValueError("asOf goes with builds")
+        return self
+
+    @property
+    def _out(self) -> str:
+        """The condition of a step that is off, over `value`, `middle` and `spread`."""
+        if self.times is not None:
+            below, above = f"value * {self.times} < middle", f"value > middle * {self.times}"
+        else:
+            share = float(self.share.rstrip("%")) / 100 if self.share else None
+            room = [
+                f"{factor} * {of}"
+                for factor, of in (
+                    (self.mads and self.mads * SIGMA, "spread"),
+                    (share, "abs(middle)"),
+                    (self.least, "1"),
+                )
+                if factor
+            ]
+            wide = f"greatest({', '.join(room)})"
+            below, above = f"value < middle - {wide}", f"value > middle + {wide}"
+        return {"below": below, "above": above, "both": f"({below} or {above})"}[self.side]
+
+    def points(self) -> str:
+        """The number of each step, as `series` (a list), `step` and `value`."""
+        names = ", ".join(f"cast({quote(name)} as varchar)" for name in self.per)
+        step = "null" if self.over == BUILDS else quote(self.over)
+        value = "count(*)" if self.of == ROWS else f"sum({quote(self.of)})"
+        where = f" where {self.filter}" if self.filter else ""
+        series = f"[{names}]" if names else "cast([] as varchar[])"
+        return (
+            f"select {series} as series, {step} as step, cast({value} as double) as value "
+            f"from {{object}}{where} group by all"
+        )
+
+    def judged(self, points: str) -> str:
+        """Each step of `points` that has enough of a past, with `off` where it is out of its
+        band."""
+        frame = "unbounded preceding and unbounded following"
+        if self.last is not None:
+            frame = f"{self.last} preceding and 1 preceding"
+        return (
+            f"select series, step, value, middle, {self._out} as off from ("
+            "select *, count(value) over past as n, median(value) over past as middle, "
+            f"mad(value) over past as spread from ({points}) window past as "
+            f"(partition by series order by step rows between {frame})) "
+            f"where value is not null and n >= {self.at_least}"
+        )
+
+
+@dataclass(frozen=True)
+class Banded:
+    """A rule of a table that is a band."""
+
+    table: Table
+    rule: Rule
+    band: Band
+
+    @property
+    def name(self) -> str:
+        return f"{self.table.id}.{self.rule.name}"
+
+    @property
+    def said(self) -> str:
+        return str(self.rule.doc.get("description") or self.rule.name)
+
+    @property
+    def severity(self) -> Severity:
+        return self.rule.severity
+
+    @cached_property
+    def query(self) -> str:
+        """How many steps are out of their band, for one that stands over a column."""
+        return f"select count(*) from ({self.band.judged(self.band.points())}) where off"
+
+    @property
+    def any_judged(self) -> str:
+        """A row for each step that has enough of a past to be judged."""
+        return f"select 1 from ({self.band.judged(self.band.points())})"
+
+
+def of(table: Table) -> list[Banded]:
+    return [_read(table, rule) for rule in table.table_rules if rule.is_covenants]
+
+
+def every(tables: Tables, *, over_builds: bool) -> list[Banded]:
+    found = [one for table in tables.values() for one in of(table)]
+    return [one for one in found if (one.band.over == BUILDS) == over_builds]
+
+
+def check(tables: Tables) -> None:
+    """Refuse what a project may not write down: the builds' log holds the numbers."""
+    from covenant.quality import hides_values  # which writes the checks of a band over a column
+
+    for one in every(tables, over_builds=True):
+        shown = one.band.of == ROWS and not one.band.per and one.band.as_of is None
+        if not shown and hides_values(tables):
+            raise ContractError(
+                f"{one.name}: this project hides every value of a row, and its log would hold "
+                "those of a band over builds. Only `of: rows` without per and asOf may stand there"
+            )
+
+
+def _read(table: Table, rule: Rule) -> Banded:
+    given = rule.doc.get("implementation")
+    if not isinstance(given, Mapping) or given.keys() != {"band"}:
+        raise ContractError(f"{rule.name}: engine covenant runs `implementation: {{band: ...}}`")
+    try:
+        band = Band.model_validate(given["band"])
+    except ValidationError as exc:
+        said = "; ".join(f"{'.'.join(map(str, e['loc']))} {e['msg']}".strip() for e in exc.errors())
+        raise ContractError(f"{rule.name}: band: {said}") from None
+    if band.over == BUILDS and band.last is None:
+        raise ContractError(f"{rule.name}: over builds, say how many of them under last")
+    columns = {column.name for column in table.columns}
+    columns |= {"_period", "_dataset_version"} if table.reads_text else set()
+    named = {*band.per, band.of, band.over, band.as_of} - {ROWS, BUILDS, None}
+    if absent := sorted(str(name) for name in named - columns):
+        raise ContractError(f"{rule.name}: band names {', '.join(absent)}, which is no column")
+    return Banded(table, rule, band)
+
+
+# Over builds ---------------------------------------------------------------------
+
+
+def measured(tables: Tables, warehouse: Path) -> dict[str, dict[str, Any]]:
+    """The numbers of this build for each band over builds, by the series' names as JSON."""
+    asked = every(tables, over_builds=True)
+    if not asked or not warehouse.exists():
+        return {}
+    found: dict[str, dict[str, Any]] = {}
+    with duckdb.connect(str(warehouse), read_only=True) as con:
+        for one in asked:
+            at = f"{one.table.schema}.{quote(one.table.model_name)}"
+            rows = con.execute(one.band.points().replace("{object}", at)).fetchall()
+            values = {json.dumps(series): v for series, _, v in rows if v is not None}
+            found[one.name] = {"values": values}
+            if one.band.as_of is not None:
+                newest = f"select cast(max({quote(one.band.as_of)}) as varchar) from {at}"
+                found[one.name]["as_of"] = con.execute(newest).fetchall()[0][0]
+    return found
+
+
+def _past(builds: Path, build_id: str) -> list[Mapping[str, Any]]:
+    """What the builds that were in use measured, oldest first, from the last one on whose change
+    the owner accepted."""
+    runs = {
+        run["build_id"]: run.get("bands", {})
+        for run in read_records(builds / release.RUNS)
+        if run.get("outcome") == "passed" and not run.get("rebuild")
+    }
+    served: dict[str, None] = {}
+    for entry in release.serving_log(builds):
+        if entry["action"] not in ("serve", "serve_draft", "accept_shrink"):
+            continue
+        if entry["action"] == "accept_shrink":
+            served.clear()
+        served.pop(entry["to"], None)
+        served[entry["to"]] = None
+    return [runs[one] for one in served if one != build_id and one in runs]
+
+
+def _steps(one: Banded, past: list[Mapping[str, Any]]) -> list[Mapping[str, float]]:
+    """The numbers of one rule in each build before, or in the last one of each run."""
+    found: dict[Any, Mapping[str, float]] = {}
+    for place, bands in enumerate(past):
+        if (given := bands.get(one.name)) is not None:
+            run = given.get("as_of", place)
+            found.pop(run, None)
+            found[run] = given["values"]
+    return [*found.values()]
+
+
+@dataclass(frozen=True)
+class Off:
+    """What a band over builds says of this one."""
+
+    severity: Severity
+    line: str
+    # Whether it could judge anything at all.
+    asked: bool = True
+
+
+def judged(tables: Tables, builds: Path, build_id: str) -> list[Off]:
+    """Every number of a build that is out of its band, and every band that had nothing to compare
+    with, or lacks a number that it had before."""
+    if not (asked := every(tables, over_builds=True)):
+        return []
+    runs = [run for run in read_records(builds / release.RUNS) if run["build_id"] == build_id]
+    now = runs[-1].get("bands", {}) if runs else {}
+    past = _past(builds, build_id)
+    return [
+        off
+        for one in asked
+        for off in _judge(one, _steps(one, past), now.get(one.name, {}).get("values", {}))
+    ]
+
+
+def _judge(one: Banded, past: list[Mapping[str, float]], now: Mapping[str, float]) -> list[Off]:
+    steps = [*past, now]
+    rows = ", ".join(
+        f"({literal(series)}, {step}, {float(value)!r}::double)"
+        for step, run in enumerate(steps)
+        for series, value in run.items()
+    )
+    if not now:
+        return [Off(one.severity, f"{one.name} found no number to judge", asked=False)]
+    with duckdb.connect() as con:
+        points = f"from (values {rows}) as given(series, step, value)"
+        said = con.execute(
+            f"select series, value, middle, off from ({one.band.judged(points)}) "
+            f"where step = {len(past)} order by series"
+        ).fetchall()
+    lines = [
+        Off(one.severity, f"{one.name}: {_called(series)}{value:.6g}, where {middle:.6g} is usual")
+        for series, value, middle, off in said
+        if off
+    ]
+    if past and (gone := sorted(past[-1].keys() - now.keys())):
+        named = ", ".join(_called(series, "") for series in gone)
+        lines.append(Off("warning", f"{one.name}: no number any more for {named}", asked=False))
+    if not said:
+        needs = f"{one.name}: {len(past)} builds came before, and it needs {one.band.at_least}"
+        lines.append(Off("warning", needs, asked=False))
+    return lines
+
+
+def _called(series: str, end: str = " is ") -> str:
+    return f"{', '.join(json.loads(series))}{end}" if json.loads(series) else ""
