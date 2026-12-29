@@ -140,9 +140,9 @@ def test_a_mistake_in_a_raw_contract_is_refused_by_name(shop, change, said) -> N
 
 
 def test_a_contract_is_held_to_the_schema_once_and_again_when_it_changes(shop, monkeypatch) -> None:
-    judged, validator = [], standards._validator
+    judged, sound = [], standards.is_sound
     monkeypatch.setattr(
-        standards, "_validator", lambda kind: judged.append(kind) or validator(kind)
+        standards, "is_sound", lambda kind, text: judged.append(kind) or sound(kind, text)
     )
     shop.edit("contracts/orders.odcs.yaml", lambda d: d.update(tags=["never read before"]))
     assert shop.tables and judged == ["odcs"]

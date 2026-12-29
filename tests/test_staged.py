@@ -8,12 +8,13 @@ from pathlib import Path
 import duckdb
 import pytest
 import yaml
-from conftest import Shop, columns, custom
+from conftest import Edit, Shop, columns, custom
 from incremental_shop import KEY, MARK, contract, keep_latest
 
 from covenant.build import part, release, run, steps
 from covenant.build.run import BuildFailed, BuildHeld, build
 from covenant.build.staged import Staged, prepare
+from covenant.cli import main
 
 MACRO = """
 {% macro lake(table) %}
@@ -24,6 +25,18 @@ RATES = """
 select ordered_on, {{ covenant_round(var('rate') ~ '.005::double', 2) }} as rate
 from {{ ref('int_orders') }}
 """
+
+
+RAW = ("macro", "schema", "prefix", "materialized")
+
+
+def raw(*without: str, **given: object) -> Edit:
+    """A change of the settings of the raw layer."""
+
+    def change(d):
+        d["raw"] = {name: v for name, v in (d["raw"] | given).items() if name not in without}
+
+    return change
 
 
 @pytest.fixture
@@ -97,6 +110,114 @@ def test_files_a_project_staged_are_built_judged_and_served_as_any_other(typed, 
             typed.project, staged=Staged({"orders": {n: p for n, p in there.items() if n != day}})
         )
     assert release.latest_id(lake / "builds") == first.build_id
+
+
+def test_a_model_reads_the_files_itself_and_no_table_holds_them(typed) -> None:
+    """What a raw table holds and no model after it may, such as an address, is in none then."""
+
+    def reads_lake(d):
+        d["layers"]["intermediate"] |= {"reads_lake": True, "materialized": "table"}
+
+    typed.edit("covenant.yaml", raw(*RAW, dir=None)).edit("covenant.yaml", reads_lake)
+    typed.edit("contracts/orders.odcs.yaml", lambda d: d["customProperties"].clear())
+    typed.edit(
+        "contracts/models/int_orders.odcs.yaml",
+        lambda d: d["customProperties"][1].update(value="orders"),
+    )
+    for old in (typed.root / "transform/models/base").glob("*"):
+        old.unlink()
+    typed.sync()
+    assert main(["--root", str(typed.root), "lint", "sql"]) == 0
+    given = files(typed)
+    made = build(typed.project, staged=Staged(given))
+    assert {*made.outputs["tables"]} == {"intermediate.int_orders", "marts.fct_daily_sales"}
+    _, warehouse = run.latest_build(typed.project.lake())
+    with duckdb.connect(str(warehouse), read_only=True) as con:
+        ((rows, orders),) = con.sql(
+            "select count(*), count(distinct order_id) from intermediate.int_orders"
+        ).fetchall()
+        assert rows == orders > 0
+    # A value that its type would change stops the build, as in a table of its own.
+    odd = typed.root / "odd.parquet"
+    duckdb.sql(
+        f"""copy (select 'Z' as order_id, timestamp '2026-01-01 12:00' as ordered_on, 'x' as status,
+        1::decimal(18, 2) as amount, timestamp '2026-01-01' as updated_at) to '{odd}'"""
+    )
+    with pytest.raises(BuildFailed, match=r"not built \(int_orders\)"):
+        build(typed.project, staged=Staged({"orders": given["orders"] | {"odd.parquet": odd}}))
+    logs = "".join(p.read_text() for p in typed.root.rglob("*.log"))
+    assert "ordered_on: the file holds a value that is no DATE" in logs
+
+
+def written(shop: Shop, name: str, sql: str) -> Path:
+    path = shop.root / "more" / name
+    path.parent.mkdir(exist_ok=True)
+    duckdb.sql(f"copy ({sql}) to '{path}' (format parquet)")
+    return path
+
+
+def held(shop: Shop, sql: str) -> list[tuple]:
+    _, warehouse = run.latest_build(shop.project.lake())
+    with duckdb.connect(str(warehouse), read_only=True) as con:
+        return con.sql(sql).fetchall()
+
+
+def test_covenant_reads_the_files_where_the_project_names_no_macro(typed) -> None:
+    """One file more has a column that the others lack and its columns in another order, in a
+    folder that is named as if it said what the column holds."""
+    channel = {"name": "channel", "physicalType": "VARCHAR", "description": "Where it was sold."}
+    channel["customProperties"] = [{"property": "mayBeAbsent", "value": True}]
+    typed.edit("covenant.yaml", raw("macro"))
+    typed.edit("contracts/orders.odcs.yaml", lambda d: d["schema"][0]["properties"].append(channel))
+    (typed.root / "transform/macros/lake.sql").unlink()
+    typed.sync()
+    given = files(typed)
+    build(typed.project, staged=Staged(given))
+    assert held(typed, "select distinct channel from base.base_orders") == [(None,)]
+    figures = "select count(*), sum(amount)::double from base.base_orders"
+    ((count, amount),) = held(typed, figures)
+    given["orders"]["channel=shop/more.parquet"] = written(
+        typed,
+        "more.parquet",
+        """select 1.5::decimal(18, 2) as amount, 'web' as channel, timestamp '2026-01-09' as
+        updated_at, 'paid' as status, date '2026-01-09' as ordered_on, 'Z' as order_id""",
+    )
+    found = part.run(typed.project, Staged(given), ["base_orders"], typed.root / "part")
+    with duckdb.connect(str(found.warehouse), read_only=True) as con:
+        assert con.sql(figures).fetchall() == [(count + 1, pytest.approx(amount + 1.5))]
+        said = con.sql("select channel, count(*) from base.base_orders group by 1 order by 1")
+        said = said.fetchall()
+    assert said == [("web", 1), (None, count)]
+
+
+def test_a_table_without_files_has_its_columns_and_a_missing_one_stops_the_build(typed) -> None:
+    typed.edit("covenant.yaml", raw("macro")).sync()
+    text = (typed.root / "transform/models/base/base_orders.sql").read_text()
+    assert "covenant_files('orders', {" in text
+    none = part.run(typed.project, Staged({"orders": {}}), ["base_orders"], typed.root / "part")
+    with duckdb.connect(str(none.warehouse), read_only=True) as con:
+        made = con.sql("select column_name, column_type from (describe base.base_orders)")
+        assert dict(made.fetchall())["amount"] == "DECIMAL(18,2)"
+        assert con.sql("select count(*) from base.base_orders").fetchall() == [(0,)]
+    short = written(typed, "short.parquet", "select 'A' as order_id")
+    with pytest.raises(BuildFailed, match="base_orders"):
+        build(typed.project, staged=Staged({"orders": {"short.parquet": short}}))
+    with pytest.raises(BuildFailed, match=r"orders/a\.csv: covenant reads Parquet"):
+        build(typed.project, staged=Staged({"orders": {"a.csv": short}}))
+
+
+@pytest.mark.parametrize("call", ["read_parquet('/x')", "read_text('x')", "glob('*')", "'/x.csv'"])
+def test_no_expression_of_a_contract_reads_a_file(typed, call) -> None:
+    typed.edit("covenant.yaml", raw("macro"))
+    column = {"name": "secret", "physicalType": "VARCHAR", "description": "x"}
+    text = f"(select max(content) from {call})"
+    column["customProperties"] = [{"property": "expression", "value": text}]
+    typed.edit(
+        "contracts/models/int_orders.odcs.yaml",
+        lambda d: d["schema"][0]["properties"].append(column),
+    )
+    with pytest.raises(ValueError, match="contract SQL is one read-only expression"):
+        typed.generate()
 
 
 def test_what_dbt_is_told_beside_its_project_is_part_of_the_build(typed, tmp_path) -> None:

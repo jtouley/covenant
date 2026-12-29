@@ -23,6 +23,8 @@ dependencies = [
     "duckdb==2.0.1",
     "httpx>=0.28,<1",
     "jsonschema>=4.23,<5",
+    # Pinned: tests/test_standards.py holds it to accept nothing that jsonschema refuses.
+    "jsonschema-rs==0.68.0",
     "pyarrow==27.0.0",
     "pydantic>=2.12,<3",
     "pyyaml>=6,<7",

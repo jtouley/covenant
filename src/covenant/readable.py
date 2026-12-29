@@ -217,13 +217,18 @@ def _columns(tables: Tables, table: Table) -> dict[str, dict[str, str]]:
 def check(table: Table, tables: Tables, query: Query, unkept: Query) -> None:
     """Refuse a model that DuckDB would refuse in a build. `unkept` is the same without `keep`."""
     held = _columns(tables, table)
+    files = {t.files_sql: t.model_name for t in tables.values() if t.is_read_from_files}
+    whole = query.sql(query.selects)
+    read = [*_REF.findall(whole), *(name for call, name in files.items() if call in whole)]
     with cursor() as connection:
-        for name in dict.fromkeys(_REF.findall(query.sql(query.selects))):
+        for name in dict.fromkeys(read):
             listed = ", ".join(f"{quote(c)} {kind}" for c, kind in held[name].items())
             connection.execute(f"create temp table {quote(name)} ({listed})")
 
         def refused(asked: Query, columns: Iterable[str]) -> str:
             text = asked_of_dbt(asked.sql(columns), table.project.config.settings)
+            for call, name in files.items():
+                text = text.replace(call, quote(name))
             try:
                 connection.execute(f"describe {table.project.rules.rendered(text)}")
             except duckdb.Error as exc:
@@ -239,8 +244,8 @@ def check(table: Table, tables: Tables, query: Query, unkept: Query) -> None:
                 break
     if not whose:
         raise ContractError(f"keep: {said}. Keep the rows in a model after this one")
-    read = read_by(table.column(whose), table, model_named(tables, table.source))
-    instead = f"Read {' and '.join(read)} in a model after this one"
+    above = read_by(table.column(whose), table, model_named(tables, table.source))
+    instead = f"Read {' and '.join(above)} in a model after this one"
     raise ContractError(
-        f"{whose}: {said}. {instead if read else 'Work part of it out in a model before'}"
+        f"{whose}: {said}. {instead if above else 'Work part of it out in a model before'}"
     )

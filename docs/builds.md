@@ -353,8 +353,37 @@ build(project, staged=Staged(files, vars={"as_of": "2026-01-01"}))
 ```
 
 All that this page promises then holds for it. covenant hashes the files, and links them in one folder,
-`$COVENANT_STAGED/<table>/<name>`, which is there while dbt runs. Read that folder in the macro that `raw.macro` names, and
-nothing else of the lake is in reach. Four more things can be given:
+`$COVENANT_STAGED/<table>/<name>`, which is there while dbt runs. That folder is what the models over the raw tables read, and
+nothing else of the lake.
+
+```yaml
+raw: {dir: staging, schema: staging, prefix: stg_, read: typed}
+```
+
+covenant reads the Parquet files there by the raw contract, so a contract names a table and never a path:
+
+- Columns go by their names. One that only some of the files have is empty in the rows of the others.
+- A column that no file has stops the build. With `mayBeAbsent` it is empty.
+- A table that was given `{}` has its columns and no rows.
+- The name of a folder, such as `day=2026-01-01`, is no column. What a table needs of it has to stand in the file.
+- A value that the contract's type would change stops the build, also where files differ in the type.
+- A file of another kind is refused. Read those in a macro of your own that takes the table's name, `macro: lake_rows`, which then
+  has to see to all of this itself.
+
+**Raw rows that may stand in no table**, such as an address that is looked up once: with `dir: null` dbt builds none for the raw
+tables, and a model contract that names one as its `source` reads the files itself. Its layer says that it may:
+
+```yaml
+raw: {dir: null, read: typed}
+layers:
+  staging: {dir: staging, schema: staging, prefix: stg_, materialized: table, reads_lake: true}
+```
+
+Only the columns that the model has are kept. No rule of the raw contract is run then, its key included, so put them on the model.
+Its `latest` has to have the model's own primary key as its `key`, which stops a build in which two rows tie. A join, a history
+or `incremental` can't read files: put a model between.
+
+Four more things can be given to a build:
 
 - `vars`: dbt variables. They are part of the build's id.
 - `paths`: variables that name a file or a folder of this machine. What is in it is part of the id, and where it lies is not.

@@ -146,18 +146,35 @@ def member_sizes(raw: bytes) -> dict[str, int]:
 # ------------------------------------------------------------------------- json
 
 
+class _Number(str):
+    """A number of a JSON page, with the digits that the publisher wrote."""
+
+
+def _json(value: Any) -> str:
+    """A list or an object as JSON again, its keys in order and each number as it was sent."""
+    if isinstance(value, _Number):
+        return str(value)
+    if isinstance(value, dict):
+        kept = (f"{_json(key)}: {_json(value[key])}" for key in sorted(value))
+        return f"{{{', '.join(kept)}}}"
+    if isinstance(value, list):
+        return f"[{', '.join(map(_json, value))}]"
+    return json.dumps(value, ensure_ascii=False)
+
+
 def _text(value: Any) -> str | None:
     """A JSON value as the publisher wrote it (numbers were parsed as their text)."""
     if value is None or isinstance(value, str):
         return value
-    if isinstance(value, bool):
-        return "true" if value else "false"
-    return json.dumps(value, sort_keys=True, ensure_ascii=False)
+    try:
+        return _json(value)
+    except RecursionError:
+        raise Unreadable("the page is nested too deep to be read") from None
 
 
 def parse_json(raw: bytes | str) -> Any:
     try:
-        return json.loads(raw, parse_float=str, parse_int=str)
+        return json.loads(raw, parse_float=_Number, parse_int=_Number)
     except (json.JSONDecodeError, UnicodeDecodeError):
         raise Unreadable("the page is not JSON") from None
     except RecursionError:

@@ -679,6 +679,30 @@ wheels = [
 ]
 
 [[package]]
+name = "jsonschema-rs"
+version = "0.68.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/ed/c4/bc8373638e984019f2e1d7ce8b9a7c7628ca6e22acd727f2e18b57140500/jsonschema_rs-0.68.0.tar.gz", hash = "sha256:a1e7f54a1b0a27ec45a07e778864566393a0fea2bcbd95594a4fbfd8364d373b", size = 1335644, upload-time = "2026-12-27T22:37:10.254Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/00/13/36b9749c20acdded6647c899056c4771d34cab297e07dc2f0686a284fc06/jsonschema_rs-0.68.0-cp310-abi3-macosx_10_12_x86_64.whl", hash = "sha256:8d78a0b2992703ee2866fa0061be199f0d926593732dc0bb322cce507423b086", size = 7821120, upload-time = "2026-12-27T22:34:58.963Z" },
+    { url = "https://files.pythonhosted.org/packages/eb/2d/abca498499e03535a6679b0d314ccddfbf498e94c1e063e298bdf6ec8dc6/jsonschema_rs-0.68.0-cp310-abi3-macosx_11_0_arm64.whl", hash = "sha256:f60b8d0c68d791fc028b3eb6085543443e034a0d24edf0b9701ebe42bc39d368", size = 7232801, upload-time = "2026-12-27T22:35:01.622Z" },
+    { url = "https://files.pythonhosted.org/packages/7c/95/48b6ee98ffdbbc382ddb4c85de671decd581c107f5b75f56d98ee46db4b7/jsonschema_rs-0.68.0-cp310-abi3-manylinux2014_armv7l.manylinux_2_17_armv7l.whl", hash = "sha256:ea12c428c3181ab11a0b77167e04c1e6f7248f3da7423fc194a79a41d4f9ca19", size = 6987814, upload-time = "2026-12-27T22:35:03.702Z" },
+    { url = "https://files.pythonhosted.org/packages/9b/8d/41835d6d33110cf172438ccbb636befa0097669fb6d7e682be474779d678/jsonschema_rs-0.68.0-cp310-abi3-manylinux2014_i686.manylinux_2_17_i686.whl", hash = "sha256:3849a42b3c756ac94b7d2984957cb5f23f6f2ad7b49338f9766e0be47d88a6e1", size = 7781076, upload-time = "2026-12-27T22:35:05.419Z" },
+    { url = "https://files.pythonhosted.org/packages/06/2d/2ae6f8b92f1ce99531903bc7840be06c4db0753ff0df7fbb70da7eb5045c/jsonschema_rs-0.68.0-cp310-abi3-manylinux2014_ppc64le.manylinux_2_17_ppc64le.whl", hash = "sha256:da54416f0182446f91387b7009d76714eac2ef20625bffac70d6481494ab07df", size = 8179944, upload-time = "2026-12-27T22:35:07.055Z" },
+    { url = "https://files.pythonhosted.org/packages/86/d5/a4ecfbd940fb4a15754fd3cda4adf9ffe5753c8d5ff2004950cbbd387c4d/jsonschema_rs-0.68.0-cp310-abi3-manylinux2014_s390x.manylinux_2_17_s390x.whl", hash = "sha256:76a596042b2887459bd7d71f2f25feee725d44eddb4bff061a26dcacda043cc4", size = 8564364, upload-time = "2026-12-27T22:35:08.655Z" },
+    { url = "https://files.pythonhosted.org/packages/e4/ad/3e64c11cd391ece212c23fa0bdbe9eaae1505b38ed12b1bfa99ec4ca471b/jsonschema_rs-0.68.0-cp310-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:f8a6707c2496dbfdd15c0f05d22997e65bf9d31f282a699a4e652788fadf0925", size = 8026374, upload-time = "2026-12-27T22:35:10.556Z" },
+    { url = "https://files.pythonhosted.org/packages/d7/fd/c5e909d55e1c32fb177d6a486bf37c3641084967a1fe36606aba2117593f/jsonschema_rs-0.68.0-cp310-abi3-manylinux_2_28_aarch64.whl", hash = "sha256:b536c70992a3a62a0363190ac6a3d430cfee6302fc04112eaa2d3f3f7188441e", size = 7408397, upload-time = "2026-12-27T22:35:12.13Z" },
+    { url = "https://files.pythonhosted.org/packages/11/b4/bfedbd28ffa9178a525a079269656b12df5a9753612384bc0ce55bc44f45/jsonschema_rs-0.68.0-cp310-abi3-manylinux_2_31_riscv64.whl", hash = "sha256:03921d0f8c460a14060918aec94a27bffca87d3f8f98f41008726322f810561d", size = 7272269, upload-time = "2026-12-27T22:35:13.752Z" },
+    { url = "https://files.pythonhosted.org/packages/fd/96/cf4ba8794e4195349e6730c0f237d647c92c36bce0876a1637686ddf4e48/jsonschema_rs-0.68.0-cp310-abi3-musllinux_1_2_aarch64.whl", hash = "sha256:387236fbc774f43d53c239b5db787c822ef9b7de1926ebe799eed1781961ed46", size = 7598721, upload-time = "2026-12-27T22:35:15.342Z" },
+    { url = "https://files.pythonhosted.org/packages/6d/0b/cd51e60319a94106573f18417c804c1c02c7c82e31d833e9fbb182c2f433/jsonschema_rs-0.68.0-cp310-abi3-musllinux_1_2_armv7l.whl", hash = "sha256:859761b25284b22047bab866285d7cad6468df634b6a841c586666462cfba0c1", size = 7217375, upload-time = "2026-12-27T22:35:16.983Z" },
+    { url = "https://files.pythonhosted.org/packages/96/52/bc9fd4d6758711b44a180bb8d403c5fe08aa02fa9a3459bb9f76e164577c/jsonschema_rs-0.68.0-cp310-abi3-musllinux_1_2_i686.whl", hash = "sha256:12a87c3a4a0b43fb20fbcb467bbb06698df27150dbe8aa9f9578fb71c122e04e", size = 7726805, upload-time = "2026-12-27T22:35:18.747Z" },
+    { url = "https://files.pythonhosted.org/packages/07/98/ebe5ee9d934c7a93d3cb998457383404256e325fc08a5548d070632d188b/jsonschema_rs-0.68.0-cp310-abi3-musllinux_1_2_x86_64.whl", hash = "sha256:bc3d09536c1ddd227a4b658bbb1df9609bad0bfa095e6273814f07667ea43871", size = 8266828, upload-time = "2026-12-27T22:35:20.545Z" },
+    { url = "https://files.pythonhosted.org/packages/d9/dd/383bcee3194516ce66787f97fc5a0d1933175a7b11bce7a14101e6126344/jsonschema_rs-0.68.0-cp310-abi3-win32.whl", hash = "sha256:a77ae2f383e1a12900ae8d49bd2e839ac1c3ac35cda909ba7d611cc56947c189", size = 7038659, upload-time = "2026-12-27T22:35:22.501Z" },
+    { url = "https://files.pythonhosted.org/packages/6c/c4/105b2652fb496b5109fb7ebfe5c889a3a76f7be0be7ccdf5bb060077a38c/jsonschema_rs-0.68.0-cp310-abi3-win_amd64.whl", hash = "sha256:b793885ada26864d2fbe90f77f3d0c54c8253582ee9ab377c933cc7c05173fc8", size = 8213690, upload-time = "2026-12-27T22:35:24.135Z" },
+    { url = "https://files.pythonhosted.org/packages/a5/66/c70963a23214f0314526ff237b44ed37845e1a9d347db45da165d7ab800f/jsonschema_rs-0.68.0-cp310-abi3-win_arm64.whl", hash = "sha256:1013820b45980fc3aa61f6a46b87b30d5eb175238a09c6583965df223a0dd249", size = 7746387, upload-time = "2026-12-27T22:35:26.351Z" },
+]
+
+[[package]]
 name = "jsonschema-specifications"
 version = "2025.9.1"
 source = { registry = "https://pypi.org/simple" }
@@ -891,6 +915,7 @@ dependencies = [
     { name = "duckdb" },
     { name = "httpx" },
     { name = "jsonschema" },
+    { name = "jsonschema-rs" },
     { name = "pyarrow" },
     { name = "pydantic" },
     { name = "pyyaml" },
@@ -934,6 +959,7 @@ requires-dist = [
     { name = "httpx2", marker = "extra == 'huggingface'", specifier = "==2.18.2" },
     { name = "huggingface-hub", marker = "extra == 'huggingface'", specifier = "==2.8.0" },
     { name = "jsonschema", specifier = ">=4.23,<5" },
+    { name = "jsonschema-rs", specifier = "==0.68.0" },
     { name = "mypy", marker = "extra == 'dev'", specifier = "==2.5.0" },
     { name = "pre-commit", marker = "extra == 'dev'", specifier = "==4.7.0" },
     { name = "pyarrow", specifier = "==27.0.0" },

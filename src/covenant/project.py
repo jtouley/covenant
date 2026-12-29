@@ -89,7 +89,8 @@ class RawLayer(Strict):
     # text: every field arrives as the publisher's text and is typed here, with TRY_CAST.
     # typed: the files already carry types (Parquet written by the project itself).
     read: Literal["text", "typed"] = "text"
-    # With `typed`, the dbt macro that gives a table's relation: {{ <macro>('<table>') }}.
+    # With `typed`, a dbt macro of your own that gives a table's relation: {{ <macro>('<table>') }}.
+    # Without one, covenant reads the Parquet files that the build was given for the table.
     macro: str | None = None
     # Set, the generated schema file gives each model this and its schema. Unset, dbt_project.yml
     # decides both, and its schema must be the one named here.
@@ -102,7 +103,7 @@ class RawLayer(Strict):
 
     @model_validator(mode="after")
     def reader(self) -> "RawLayer":
-        if (self.read == "typed") != (self.macro is not None):
+        if self.read != "typed" and self.macro is not None:
             raise ValueError("raw.macro goes with read: typed, and only with it")
         _tables_only(self)
         return self

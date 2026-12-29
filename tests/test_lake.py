@@ -786,6 +786,36 @@ def test_every_format_gives_the_same_rows(shop, no_pause, tmp_path, kind) -> Non
     )
 
 
+def test_a_number_inside_json_keeps_its_digits_and_stays_a_number(shop, no_pause) -> None:
+    """From the page through staging: what a nested value holds is JSON, with each number as the
+    publisher wrote it, and a text of digits still a text."""
+    as_format(shop, member=".", format="json")
+    shop.edit(
+        "contracts/orders.odcs.yaml",
+        lambda d: columns(d)["status"].update(logicalType="string", physicalType="VARCHAR"),
+    )
+    nested = (
+        '{"price": 1.50, "id": 12345678901234567890, "tiny": 1e-7, "code": "007", "caf\u00e9": '
+        '[2, true, null, {"b": -0.0, "a": "say \\"1\\""}], "none": {}}'
+    )
+    rest = '"order_date": "2026-01-02", "updated_at": "2026-01-02 10:00:00"'
+    raw = f'[{{"order_id": 7, "amount": 1.10, "status": {nested}, {rest}}}]'.encode()
+    ctx = given(shop)
+    entry = ingest.load(ctx, SCOPE, client({PATH: raw}))
+    with typed(ctx, entry) as con:
+        ((order, amount, held),) = con.execute(
+            "select order_id, amount, status from staging.stg_orders"
+        ).fetchall()
+        kinds = "select json_type(?, '$.price'), json_type(?, '$.code')"
+        assert con.execute(kinds, [held, held]).fetchall() == [("DOUBLE", "VARCHAR")]
+    assert (order, amount) == ("7", Decimal("1.10"))
+    assert held == (
+        '{"caf\u00e9": [2, true, null, {"a": "say \\"1\\"", "b": -0.0}], "code": "007", '
+        '"id": 12345678901234567890, "none": {}, "price": 1.50, "tiny": 1e-7}'
+    )
+    assert json.loads(held) == json.loads(nested)
+
+
 def test_a_file_that_is_not_quite_a_table_is_put_in_order(shop, no_pause) -> None:
     settings = {"delimiter": "|", "quoted": False, "encoding": "latin-1", "skip_lines": 1}
     settings |= {"row_count_line": "Rows ([0-9]+)?", "text_field": "status"}

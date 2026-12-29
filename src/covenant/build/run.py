@@ -270,6 +270,15 @@ def _check_staged(tables: Tables, staged: Staged) -> None:
         )
     if unknown := staged.files.keys() - raw:
         raise BuildFailed(f"no raw contract is named {', '.join(sorted(unknown))}")
+    raw_layer = next(iter(tables.values())).project.config.raw
+    names = (f"{table}/{name}" for table, files in staged.files.items() for name in files)
+    if raw_layer.macro is None and (
+        other := sorted(n for n in names if not n.endswith(".parquet"))
+    ):
+        raise BuildFailed(
+            f"{', '.join(other)}: covenant reads Parquet, by the ending .parquet. Read another "
+            "kind of file by a macro of your own, under raw.macro"
+        )
     if promised := {t.model_name for t in built(tables)} & {*staged.leave_out}:
         raise BuildFailed(
             f"{', '.join(sorted(promised))} can't be left out: a contract promises each of them"

@@ -90,6 +90,12 @@ and the same for the kinds that `covenant lint sql` prints.
   cents above 100,000 could be refused, and a very large number that is no multiple could pass.
 - `minimum`, `maximum` and the exclusive two are asked exactly of whole numbers and decimals too, and so is the limit of a rule of yours
   ([#69](https://github.com/jtouley/covenant/issues/69)). Before, a limit above 9,007,199,254,740,992 could be off by a little.
+- A number inside a list or an object of a JSON source stays a number, with the publisher's digits
+  ([#80](https://github.com/jtouley/covenant/issues/80)). It became a text: `{"price": 1.50}` was kept as `{"price": "1.50"}`. A
+  column that holds such JSON changes in the first build, and SQL that took the number out as a text gets the same digits.
+- The contracts and products are held to their schemas in about half the time: `jsonschema-rs`, in Rust, is asked first, and
+  `jsonschema` judges whatever it doesn't pass, in the words it always had
+  ([#73](https://github.com/jtouley/covenant/issues/73)). It comes with covenant, at one exact version.
 - dbt no longer gets `HF_TOKEN`, unless a file of the dbt project asks for it.
 - Where a contract says `keepNoCopy` or a source has `access: private`, dbt's own words go to `logs/` in the build's folder and no
   longer to the screen, as with `private: true`. The refusal names the model, the column and the kind of error.
@@ -128,6 +134,9 @@ and the same for the kinds that `covenant lint sql` prints.
   dbt's unit tests to your CI, and the manifest says so.
 - **`mayLose`** and **`mayChange`** give one table its own limit, with the reason. **`keepNoCopy`** keeps one out of every copy,
   also of the builds from before the contract said so. A push names the files that a dataset still has of it.
+- **`raw.read: typed` needs no macro of yours**: covenant reads the Parquet files that a build was given, by the contract, with a
+  rule for each case that a macro had to think of ([docs](docs/builds.md#a-project-that-loads-its-own-data)). With `raw.dir: null` a
+  model contract reads them as its `source`, for raw rows that may stand in no table.
 - **`Staged(attached=...)`** keeps the documents that decided a build in its manifest, and `build(notes=...)` what you want
   remembered of it.
 - **`covenant.lake.fixed.fetch`** brings a dataset's files as they were at one moment.

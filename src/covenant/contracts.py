@@ -141,6 +141,8 @@ NO_TABLES = frozenset(
     "api_response collection dashboard document event file index message object queue "
     "stream topic".split()
 )
+# What reads the files of a typed raw table, where the project names no macro of its own.
+FILES_MACRO = "covenant_files"
 RAW_ONLY = ("catalogSource", "member", "latestBy")
 _FILE = re.compile(r"\w[\w.-]*\.csv")
 # What a table may lose, or hold with other values, from one build to the next.
@@ -903,6 +905,21 @@ class Table:
         return self.custom("reportOnly") is not None
 
     @property
+    def is_read_from_files(self) -> bool:
+        """A raw table that dbt builds nothing for: a model reads its typed files itself."""
+        return self.is_raw and self.folder is None and self.project.config.raw.read == "typed"
+
+    @property
+    def files_sql(self) -> str:
+        """The rows of a raw table's typed files, by the project's own macro or by covenant's."""
+        if own := self.project.config.raw.macro:
+            return f"{{{{ {own}('{self.id}') }}}}"
+        kinds = ", ".join(f"{c.name!r}: {c.type!r}" for c in self.columns)
+        absent = [repr(c.name) for c in self.columns if c.custom("mayBeAbsent")]
+        last = f", may_be_absent=[{', '.join(absent)}]" if absent else ""
+        return f"{{{{ {FILES_MACRO}('{self.id}', {{{kinds}}}{last}) }}}}"
+
+    @property
     def reads_text(self) -> bool:
         raw = self.project.config.raw
         return self.is_raw and raw.read == "text" and raw.dir is not None
@@ -1252,8 +1269,10 @@ class Table:
         for column in self.columns:
             for name in ("sourceField", *READING):
                 # What a list or an object holds is still judged, so leniency means something.
-                judged = name == "tolerateUnreadable" and column.parts
-                if column.custom(name) is not None and not judged:
+                kept = name == "tolerateUnreadable" and bool(column.parts)
+                # covenant's own reader makes it empty, and a project's macro may not.
+                kept = kept or (name == "mayBeAbsent" and self.project.config.raw.macro is None)
+                if column.custom(name) is not None and not kept:
                     raise ContractError(
                         f"{column.name}: {name} reads a publisher's text, and with raw.read: typed "
                         "the files carry their own names and types"
@@ -1371,6 +1390,11 @@ def _check_figure(column: Column, in_grain: bool) -> None:
 def one_row_per_key(target: Table) -> None:
     """Refuse a table in which a key may be there twice: its build only warns of that, and nothing
     in the way it is made rules it out."""
+    if target.is_read_from_files:
+        raise ContractError(
+            f"{target.id} is read from its files and stands in no table, so nothing tests its key: "
+            "two rows could share it. Read it in a model of its own first"
+        )
     if target.key and not is_sure_of_its_key(target):
         raise ContractError(
             f"{target.id} promises its primary key as a warning, so a key may be there twice: a "
@@ -1381,6 +1405,8 @@ def one_row_per_key(target: Table) -> None:
 
 def is_sure_of_its_key(table: Table) -> bool:
     """Whether a table has a primary key, and no build is served in which one is there twice."""
+    if table.is_read_from_files:  # no table holds its rows, so no test asks for the key
+        return False
     return bool(table.key) and (table.severity("primaryKey") == "error" or _made_unique(table))
 
 

@@ -17,7 +17,7 @@ latest-row base models and coffee-data-tracker's models over typed Parquet.
 """
 
 import re
-from collections.abc import Collection
+from collections.abc import Collection, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -109,12 +109,12 @@ def raw_sql(table: Table) -> str:
     if table.reads_text:
         taken = [f"{typed(c)} AS {quote(c.name)}" for c in table.columns]
         taken += [quote(name) for name, _ in META_COLUMNS]
-        relation = f"source('raw', '{table.id}')"
+        relation = f"{{{{ source('raw', '{table.id}') }}}}"
     else:
         taken = [_taken(c, raw.cast) for c in table.columns]
-        relation = f"{raw.macro}('{table.id}')"
+        relation = table.files_sql
     listed = [f"  {each}," for each in taken[:-1]] + [f"  {taken[-1]}"]
-    query = ["select", *listed, f"from {{{{ {relation} }}}}"]
+    query = ["select", *listed, f"from {relation}"]
     if newest is None:
         lines += query
     else:
@@ -275,6 +275,15 @@ def _check_readable(table: Table, resolver: Resolver) -> None:
         readable.check_left_out(table, resolver.model(str(table.source)), query)
 
 
+def _from(source: Table) -> str:
+    """The rows of a model's source: another model, or the files of a raw table that has none."""
+    if not source.is_read_from_files:
+        return f"from {{{{ ref('{source.model_name}') }}}} AS src"
+    cast = source.project.config.raw.cast
+    taken = ",\n".join(f"    {_taken(column, cast)}" for column in source.columns)
+    return f"from (\n  select\n{taken}\n  from {source.files_sql}\n) AS src"
+
+
 def _query(table: Table, resolver: Resolver, kept: bool = True) -> Query:
     one = incremental_of(table, resolver.tables)
     source = resolver.model(str(table.source))
@@ -292,7 +301,7 @@ def _query(table: Table, resolver: Resolver, kept: bool = True) -> Query:
         table, str(table.custom("filter") or ""), lambda name: joins.take(name, None)
     )
     lines = [
-        f"from {{{{ ref('{source.model_name}') }}}} AS src",
+        _from(source),
         *beside.sql(),
         *joins.sql(spread),
     ]
@@ -314,7 +323,7 @@ def _query(table: Table, resolver: Resolver, kept: bool = True) -> Query:
 def _stacked(table: Table, resolver: Resolver) -> list[str]:
     """The rows of several models, one below the other."""
     parts = [
-        f"select\n{selected(part.columns)}\nfrom {{{{ ref('{part.source.model_name}') }}}} AS src"
+        f"select\n{selected(part.columns)}\n{_from(part.source)}"
         + (f"\nwhere {' and '.join(part.conditions)}" if part.conditions else "")
         for part in stacked.parts(table, resolver.model)
     ]
@@ -545,7 +554,7 @@ def macro_files(
         del texts["setting_or_null"]
     if not of_the_build:
         del texts["build_id"]
-    for name in {"seed_file", "served_file"} - {*own}:
+    for name in {"seed_file", "served_file", "files"} - {*own}:
         del texts[name]
     if empty_parts:  # the test of the same name that takes may_be_empty stands in for this one
         texts["generic_tests"] = _KEY_TEST.sub("", texts["generic_tests"])
@@ -587,7 +596,23 @@ def _table_files(table: Table, tables: Tables, resolver: Resolver) -> dict[str, 
     return files
 
 
-def _check_built(table: Table, tables: Tables) -> None:
+def _check_read_from_files(table: Table, source: Table, files: Mapping[str, str]) -> None:
+    """The files of a raw table without a model are read as a model's rows, and nowhere else: in
+    any other place the SQL asks dbt for a model that there is not."""
+    if source.custom("latestBy"):
+        raise ContractError(
+            f"{source.id} says latestBy, and dbt builds no model that would take the latest: say "
+            f"`latest` in {table.id}, which reads its files"
+        )
+    if any(f"ref('{source.model_name}')" in text for text in files.values()):
+        raise ContractError(
+            f"{table.id}: {source.id} has `dir: null` under `raw:` in covenant.yaml, so its files "
+            "are read by the `source` of a model, or a part of `stacked`, that is built in full. "
+            "For a join, a rule, a history or incremental, read them in a model of their own first"
+        )
+
+
+def _check_built(table: Table, tables: Tables, files: Mapping[str, str]) -> None:
     """A layer with `dir: null` has contracts and no models, so nothing written here can read one,
     unless the project has a model of that name itself."""
     if table.folder is None:
@@ -600,7 +625,15 @@ def _check_built(table: Table, tables: Tables) -> None:
             continue
         name, its_own = source.model_name, table.project.models_dir
         made = [*its_own.rglob(f"{name}.sql"), *its_own.rglob(f"{name}.py")]
-        if all(map(is_generated, made)):  # one that is left of an earlier covenant.yaml goes
+        by_hand = not all(map(is_generated, made))  # one left of an earlier covenant.yaml goes
+        if source.is_read_from_files:
+            if by_hand:
+                raise ContractError(
+                    f"it reads the files of {source.id}, and there is a model {name} by hand, "
+                    "which it would pass by. Take that one away, or give it a contract and name it"
+                )
+            _check_read_from_files(table, source, files)
+        elif not by_hand:
             raise ContractError(
                 f"it reads {source.id}, and dbt builds no model {name}: {source.layer} has `dir: "
                 "null` in covenant.yaml. Give that layer a folder, or write that model by hand"
@@ -618,24 +651,25 @@ def generate(project: Project, tables: Tables) -> dict[str, str]:
     faults: list[ValueError] = []
     for table in tables.values():
         try:
-            files |= _table_files(table, tables, resolver)
-            _check_built(table, tables)
+            made = _table_files(table, tables, resolver)
+            _check_built(table, tables, made)
+            files |= made
         except ValueError as exc:
             kind = ContractSqlRefused if isinstance(exc, ContractSqlRefused) else ContractError
             faults.append(kind(f"{table.relative_path}, {table.id}: {exc}"))
     if faults:
         raise type(faults[0])("\n".join(map(str, faults)))
     rules.check_called(project.rules, tables)
-    steps = incremental.every(tables)
+    steps, raw = incremental.every(tables), project.config.raw
     if read := [t for t in tables.values() if t.reads_text]:
         listed = raw_sources_yaml(
             read, every_load(tables), [one for one in steps if one.from_files]
         )
-        files[f"models/{project.config.raw.dir}/_raw_sources.yml"] = listed
+        files[f"models/{raw.dir}/_raw_sources.yml"] = listed
     queries.every(tables, project.config.queries)
     parts, settings = _empty_parts(project, files), project.config.settings.values()
     of_the_build = any(column.is_of_the_build for t in tables.values() for column in t.columns)
-    own = []
+    own = ["files"] if raw.read == "typed" and raw.macro is None else []
     if seeds.every(tables):
         seeds.check_folder(project)
         own.append("seed_file")

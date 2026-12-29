@@ -257,7 +257,7 @@ quality:
 `broken_rows.json`, in the folder of the build on the machine that built it: never in a log or the manifest, and never pushed. A project
 that is private, reads a private source or has a table with `keepNoCopy` lists none, and neither does a table with `derivedOutput`.
 
-Two gaps. With `read: typed` your own macro reads the files, so ties in `latestBy` are decided alike in every build but not
+Two gaps. With `read: typed` the files carry their types, so ties in `latestBy` are decided alike in every build but not
 reported. And `unique`, a foreign key or a rule on a field inside an object is refused, since nothing would check it.
 
 Each rule is a dbt test of its own. dbt is slow to start one, so `tests_per: table` runs a table's rules in one query and
