@@ -59,7 +59,7 @@ from covenant.history import history_of
 from covenant.history_steps import ended_at_once
 from covenant.incremental import incremental_of
 from covenant.latest import may_tie
-from covenant.sqltext import literal, quote
+from covenant.sqltext import exact, literal, number, quote
 from covenant.staging import problem_select, raw_relation, typed
 
 TABLE = "{object}"
@@ -111,10 +111,10 @@ class Check:
     @property
     def condition(self) -> str:
         if len(self.threshold) == 2:
-            low, high = self.threshold
-            inside = f"value > {low!r} AND value < {high!r}"
+            low, high = map(number, self.threshold)
+            inside = f"value > {low} AND value < {high}"
             return inside if self.operator == "mustBeBetween" else f"NOT ({inside})"
-        return f"value {OPERATORS[self.operator]} {self.threshold[0]!r}"
+        return f"value {OPERATORS[self.operator]} {number(self.threshold[0])}"
 
     @property
     def test_name(self) -> str:
@@ -760,7 +760,7 @@ def _measured(
                 values[check.test_name] = None
                 continue
             value = row[0] if row else None
-            values[check.test_name] = None if value is None else float(value)
+            values[check.test_name] = None if value is None else exact(value)
     return values
 
 

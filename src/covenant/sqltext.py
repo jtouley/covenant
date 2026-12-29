@@ -2,6 +2,7 @@
 
 import re
 from collections.abc import Iterable
+from decimal import Decimal
 from functools import cache
 from typing import Any
 
@@ -64,6 +65,25 @@ def literal(value: Any) -> str:
     if isinstance(value, int | float):
         return repr(value)
     return "'" + str(value).replace("'", "''") + "'"
+
+
+def exact(value: Any) -> float | int:
+    """A number as a float, or as it is where it is a whole one that a float can't hold."""
+    near = float(value)
+    held = isinstance(value, float) or near == value or value != int(value)
+    return near if held else int(value)
+
+
+def number(value: Any, decimals: int = 0) -> str:
+    """A number as SQL that DuckDB reads as that very number, to compare with an exact column of
+    that many decimals. A float's own words are kept where they say the same."""
+    near, said = repr(float(value)), Decimal(str(value))
+    if not said.is_finite() or ("e" not in near and Decimal(near) == said):
+        return near
+    whole, _, part = f"{said:f}".partition(".")
+    # Past 38 digits DuckDB has no exact number to compare.
+    fits = len(whole.lstrip("-")) + max(len(part), decimals) <= 38
+    return f"{said:f}" if fits else near
 
 
 def directed(how: str) -> str:

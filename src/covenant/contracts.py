@@ -113,7 +113,7 @@ from covenant import handed_on, promises, served
 from covenant.changes import flatten
 from covenant.column_types import dbt_spelling, differences, duckdb_type, is_nested
 from covenant.project import EARLIER, NAME, ModelLayer, Project, RawLayer, Seeds, read_yaml
-from covenant.sqltext import quote
+from covenant.sqltext import exact, quote
 from covenant.standards import conform
 
 OPERATORS = {
@@ -390,7 +390,7 @@ class Rule:
     @property
     def threshold(self) -> tuple[float, ...]:
         bound = self.doc[self.operator]
-        return tuple(map(float, bound if isinstance(bound, list | tuple) else (bound,)))
+        return tuple(map(exact, bound if isinstance(bound, list | tuple) else (bound,)))
 
     def check(self) -> None:
         if not re.fullmatch(r"[a-z][a-z0-9_]{0,80}", self.name):
@@ -440,6 +440,20 @@ class Rule:
                 f"{self.name}: invalidValues takes validValues or pattern, or reads the "
                 "column's enum"
             )
+        self._check_codes_on(column)
+
+    def _check_codes_on(self, column: "Column") -> None:
+        """To compare it, DuckDB reads the text as a number: '00' as 0, and 'abc' not at all."""
+        listed = (
+            (said, self.arguments.get(said) or ()) for said in ("missingValues", "validValues")
+        )
+        for said, values in listed:
+            wrong = [v for v in values if v is not None and not isinstance(v, str)]
+            if wrong and column.kind == "VARCHAR":
+                raise ContractError(
+                    f"{self.name}: {column.name} holds text, and {said} lists {wrong[0]!r} without "
+                    "quotes. Write it as the text it is in the data, in quotes"
+                )
 
 
 @dataclass(frozen=True)

@@ -31,6 +31,12 @@ def ruled(d, **rule):
     d["schema"][0]["quality"] = [{"dimension": "accuracy", "severity": "error", **rule}]
 
 
+def coded(d, metric, arguments):
+    """A rule of the text column `status` with those codes."""
+    ruled(d, metric=metric, arguments=arguments)
+    columns(d)["status"]["quality"] = d["schema"][0].pop("quality")
+
+
 BROKEN_RAW = [
     (lambda d: columns(d)["amount"].update(physicalType="MONEY"), "'MONEY' is not a DuckDB type"),
     (lambda d: columns(d)["status"].update(logicalType="date"), "does not match physicalType"),
@@ -77,6 +83,14 @@ BROKEN_RAW = [
     (
         lambda d: ruled(d, metric="rowCount", arguments={"validValues": ["a"]}),
         "rowCount reads no validValues",
+    ),
+    (
+        lambda d: coded(d, "missingValues", {"missingValues": [None, "", 0]}),
+        "asked: status holds text, and missingValues lists 0 without quotes",
+    ),
+    (
+        lambda d: coded(d, "invalidValues", {"validValues": ["1", True]}),
+        "asked: status holds text, and validValues lists True without quotes",
     ),
     (
         lambda d: d["schema"][0].update(quality=[{"metric": "rowCount", "mustBe": 0}]),

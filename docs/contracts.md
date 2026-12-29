@@ -233,7 +233,7 @@ quality:
 ```
 
 More than 20% without a value fails the build. `missingValues` does the same with codes that count as missing beside NULL:
-`arguments: {missingValues: [null, '', n/a]}`. With `unit: rows` the limit is a number of rows. A column whose contract says nothing is
+`arguments: {missingValues: [null, '', n/a]}`. Of a text column, put a number in quotes, as `'0'`. With `unit: rows` the limit is a number of rows. A column whose contract says nothing is
 [compared with the build in use](builds.md#a-column-that-empties): a quarter gone warns, and all of it gone holds the build.
 
 ### Which rows broke a rule

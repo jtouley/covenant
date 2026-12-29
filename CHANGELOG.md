@@ -62,6 +62,8 @@ and the same for the kinds that `covenant lint sql` prints.
   lacks at once, each with the way to it.
 - A table is no longer joined to itself by its own key, where each row found itself. Name the join under `joins`, by the column that
   holds the other row's key.
+- A number or a yes/no without quotes under `missingValues` or `validValues` of a text column
+  ([#70](https://github.com/jtouley/covenant/issues/70)). `0` counted `00` too, and stopped at a text that is no number. Write `'0'`.
 - A property of a quality rule that covenant doesn't know, and a `dbt` or `pytest` rule whose test is not there.
 - `covenant build` refuses where the serving log names a build in use and `builds/LATEST` is gone, if a dataset has `served: true`,
   and after a pull that failed. Before, it was compared with nothing and served. The refusal says how to go on.
@@ -86,6 +88,8 @@ and the same for the kinds that `covenant lint sql` prints.
   holds for a lake that v0.4.0 built. A dataset that v0.3.0 or older filled needs one build and one push with v0.4.0 first.
 - `multipleOf` is asked exactly of whole numbers and decimals ([#60](https://github.com/jtouley/covenant/issues/60)). Before, exact
   cents above 100,000 could be refused, and a very large number that is no multiple could pass.
+- `minimum`, `maximum` and the exclusive two are asked exactly of whole numbers and decimals too, and so is the limit of a rule of yours
+  ([#69](https://github.com/jtouley/covenant/issues/69)). Before, a limit above 9,007,199,254,740,992 could be off by a little.
 - dbt no longer gets `HF_TOKEN`, unless a file of the dbt project asks for it.
 - Where a contract says `keepNoCopy` or a source has `access: private`, dbt's own words go to `logs/` in the build's folder and no
   longer to the screen, as with `private: true`. The refusal names the model, the column and the kind of error.

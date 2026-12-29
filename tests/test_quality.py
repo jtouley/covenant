@@ -142,6 +142,15 @@ def test_valid_values_and_a_pattern_are_both_held(shop) -> None:
     assert ruled(shop, metric="invalidValues", arguments=both)["asked"] == 2
 
 
+def test_a_number_that_is_a_code_of_a_text_is_that_text_alone(shop) -> None:
+    rows = "('a', '0'), ('b', '00'), ('c', 'abc'), ('d', null)) t(order_id, status)"
+    for metric, codes in (("missingValues", ["0"]), ("invalidValues", ["00", "abc"])):
+        said = "missingValues" if metric == "missingValues" else "validValues"
+        ruled(shop, metric=metric, arguments={said: codes})
+        found = measured(shop, "int_orders", rows)["asked"]
+        assert found == {"missingValues": 2, "invalidValues": 1}[metric]
+
+
 @pytest.mark.parametrize(
     "query",
     [

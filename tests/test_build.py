@@ -131,6 +131,40 @@ def test_a_reserved_name_builds_and_a_limit_holds_whichever_way_it_is_asked(
         run.build(shop.project)
 
 
+@pytest.mark.parametrize("tests_per", ["rule", "table"])
+@pytest.mark.parametrize("asked_by", ["limit", "rule"])
+def test_a_limit_past_what_a_float_holds_is_exact_in_a_build(shop, tests_per, asked_by) -> None:
+    # The float next to 2**53 + 3 is one more. As a limit it let itself through, and as a rule's
+    # measure, below a limit of one more, it was refused.
+    limit = 2**53 + 3 if asked_by == "limit" else 2**53 + 4
+
+    def limited(d):
+        amount = columns(d)["amount"]
+        if asked_by == "limit":
+            amount["logicalTypeOptions"] = {"exclusiveMaximum": limit}
+            return
+        rule = {
+            "name": "most",
+            "type": "sql",
+            "query": "select coalesce(max({property}), 0) from {object}",
+        }
+        rule |= {"description": "Most.", "dimension": "accuracy", "severity": "error"}
+        amount["quality"] = [rule | {"mustBeLessThan": limit}]
+
+    for name in ("models/int_orders", "models/fct_daily_sales"):
+        (shop.root / f"contracts/{name}.odcs.yaml").unlink()
+    (shop.root / "products/sales.odps.yaml").unlink()
+    shop.edit("contracts/orders.odcs.yaml", limited)
+    shop.edit("covenant.yaml", lambda d: d.update(tests_per=tests_per)).sync()
+    land(shop, HEADER + row("Z1", amount=f"{limit - 1}.00"), "2026-02")
+    good = run.build(shop.project)
+    assert {r.status for r in good.quality} == {"pass"}
+    land(shop, HEADER + row("Z1", amount=f"{limit}.00"), "2026-02")
+    with pytest.raises(BuildFailed, match=f"below {limit}" if asked_by == "limit" else "Most"):
+        run.build(shop.project)
+    assert run.latest_build(shop.project.lake())[0].build_id == good.build_id
+
+
 def test_two_rows_equally_late_that_differ_hold_the_build(built) -> None:
     built.edit("contracts/orders.odcs.yaml", keyed("order_id"))
     built.edit("contracts/orders.odcs.yaml", lambda d: custom(d, "latestBy", "ordered_on"))

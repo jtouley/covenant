@@ -6,6 +6,7 @@ import duckdb
 import pytest
 
 from covenant.promises import Part, limits, parts
+from covenant.sqltext import number
 
 
 def broken_by(doc: dict, kind: str, value) -> list[str]:
@@ -70,6 +71,28 @@ def test_each_limit_of_the_standard_is_asked_of_a_value(
     assert broken_by(doc, kind, kept) == []
     assert breaks is None or broken_by(doc, kind, breaks) == list(options)
     assert broken_by(doc, kind, None) == [], "a missing value is for `required` to judge"
+
+
+@pytest.mark.parametrize("kind", ["BIGINT", "HUGEINT", "DECIMAL(18, 2)", "DECIMAL(38, 0)"])
+@pytest.mark.parametrize("bound", [2**53 + 1, 2**53 + 3, -(2**53) - 1, 1e15, 400, 0])
+def test_a_bound_is_exact_where_its_column_is(kind, bound) -> None:
+    """Above 2**53 a float skips whole numbers, so a limit written as one was off by a little."""
+    around = {name: int(bound) + step for name, step in (("below", -1), ("on", 0), ("above", 1))}
+    for option, breaks in (
+        ("minimum", {"below"}),
+        ("maximum", {"above"}),
+        ("exclusiveMinimum", {"below", "on"}),
+        ("exclusiveMaximum", {"on", "above"}),
+    ):
+        doc = {"logicalType": "integer", "logicalTypeOptions": {option: bound}}
+        assert {name for name, value in around.items() if broken_by(doc, kind, value)} == breaks
+
+
+def test_a_bound_keeps_its_words_where_a_float_says_the_same() -> None:
+    doc = {"logicalType": "number", "logicalTypeOptions": {"maximum": 400}}
+    assert limits(doc, "c", "BIGINT")[0].broken == "c > 400.0"
+    assert number(1e17) == "100000000000000000" and number(10**40) == "1e+40"
+    assert number(float("inf")) == "inf"
 
 
 def test_every_cent_is_a_multiple_of_a_cent() -> None:

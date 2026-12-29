@@ -17,7 +17,7 @@ import duckdb
 from duckdb.sqltypes import DuckDBPyType
 
 from covenant.column_types import agrees, is_nested
-from covenant.sqltext import literal, quote
+from covenant.sqltext import literal, number, quote
 
 Doc = Mapping[str, Any]
 
@@ -96,10 +96,19 @@ def logical_type(doc: Doc, kind: str) -> str:
 # ------------------------------------------------------------------ one value's limits
 
 
+def _decimals(kind: str) -> int | None:
+    """How many decimals a type holds exactly. None: it holds a number only nearly."""
+    held = "DOUBLE" if kind == "JSON" else str(duckdb.type(kind))
+    if held.endswith("INT") or held == "INTEGER" or held.startswith("DECIMAL"):
+        return int(held.partition(",")[2].strip(" )") or 0)
+    return None
+
+
 def _at(given: Any, logical: str, kind: str) -> str:
     """A bound as SQL of the column's own type."""
     if logical in _NUMBERS:
-        return repr(float(given))
+        decimals = _decimals(kind)
+        return repr(float(given)) if decimals is None else number(given, decimals)
     read: Any = {"date": dt.date, "timestamp": dt.datetime, "time": dt.time}[logical]
     read.fromisoformat(str(given))
     return f"CAST({literal(str(given))} AS {logical.upper() if kind == 'JSON' else kind})"
@@ -117,17 +126,17 @@ def _size(option: str, value: str, kind: str) -> str:
 
 def _off_multiple(value: str, given: Any, kind: str) -> str:
     """That a value is no multiple: exact where its type is, near as the type can tell otherwise."""
-    step, held = Fraction(str(given)), "DOUBLE" if kind == "JSON" else str(duckdb.type(kind))
-    if held.endswith("INT") or held == "INTEGER" or held.startswith("DECIMAL"):
+    step, decimals = Fraction(str(given)), _decimals(kind)
+    if decimals is not None:
         # The multiples that this many decimals can hold are those of the least one. A step with
         # more decimals than the column would have DuckDB divide wide columns as DOUBLE.
-        decimals = int(held.partition(",")[2].strip(" )") or 0)
         ones = 10**decimals
         least = math.lcm(step.numerator * ones, step.denominator) // step.denominator
         whole, part = divmod(least, ones)
         said = f"{whole}.{part:0{decimals}}".rstrip("0") if part else str(whole)
         return f"{value} % {said} <> 0"
-    read, near = (f"CAST({value} AS DOUBLE)", "1.2e-7") if held == "FLOAT" else (value, "1e-15")
+    small = kind != "JSON" and str(duckdb.type(kind)) == "FLOAT"
+    read, near = (f"CAST({value} AS DOUBLE)", "1.2e-7") if small else (value, "1e-15")
     share = f"{read} / {float(given)!r}"
     # A share of the error allowed, so that a NaN breaks it too.
     return f"abs({share} - round({share})) / (1e-9 + abs({share}) * {near}) > 1"
