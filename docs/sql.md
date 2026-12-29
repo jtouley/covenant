@@ -90,8 +90,10 @@ sql:
 | `sqlfluff` | the rule's code |
 | `repeated_query`, `stacked` | nothing |
 
-The reason for a model by hand is checked where that can be done: `recursive` has a recursive query, `files` a `read_…` call
-and `package` is a model in Python. `parsing` also lets the longer expressions of a table's contract through.
+The reason for a model by hand has to be true of it, or of a macro it calls: `recursive` has a recursive query, `files` a `read_…`
+call, and `parsing` calls what takes a text, a list or JSON apart, such as `regexp_extract`, `string_split`, `unnest` or `strptime`.
+`package` is a model in Python that imports one of `build.packages`. Whether a contract could say it as well is for a reviewer.
+`parsing` also lets those longer expressions of a table's contract through that take a value apart.
 
 A `noqa` comment does nothing, a `.sqlfluff` of the repository is not read, and a `-- sqlfluff:` line in a model is refused.
 For more of sqlfluff's rules, list their codes under `more_rules`.

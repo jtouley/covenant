@@ -311,10 +311,13 @@ def test_a_model_by_hand_is_a_finding_unless_it_is_an_algorithm(shop) -> None:
         "with recursive x as (select 1 as a union all select a + 1 as a from x where a < 9)"
         "\nselect a from x"
     )
-    write(shop, int_a="select a from STG", int_walk=recursive, int_text="select a from STG")
+    text = "select regexp_extract(a, '[0-9]+') as a from STG"
+    write(shop, int_a="select a from STG", int_walk=recursive, int_text=text)
     write(shop, int_files="select a from {{ from_files() }}")
     shop.write("transform/macros/f.sql", "{% macro from_files() %}read_csv('x'){% endmacro %}")
-    shop.write(f"{MODELS}/int_python.py", "def model(dbt, session):\n    return None\n")
+    code = "def model(dbt, session):\n    from shop.rules import tidy\n\n    return tidy(session)\n"
+    shop.write(f"{MODELS}/int_python.py", code)
+    shop.edit("covenant.yaml", lambda d: d["build"].update(packages=["shop"]))
     whys = {"walk": "recursive", "text": "parsing", "files": "files", "python": "package"}
     assert len(found(shop, "by_hand")) == 5
     excused(shop, *({"kind": "by_hand", "model": f"int_{n}", "what": w} for n, w in whys.items()))
@@ -322,11 +325,47 @@ def test_a_model_by_hand_is_a_finding_unless_it_is_an_algorithm(shop) -> None:
     assert "int_a.sql is written by hand" in said
 
 
-@pytest.mark.parametrize("what", ["recursive", "files", "package"])
+@pytest.mark.parametrize("what", ["recursive", "parsing", "files", "package"])
 def test_a_reason_the_model_does_not_bear_is_a_finding(shop, what) -> None:
     excused(shop, {"kind": "by_hand", "model": "int_a", "what": what})
-    (said,) = found(shop, "by_hand", int_a="select a from STG")
-    assert f"excused as {what}" in said
+    (said,) = found(shop, "by_hand", int_a="select a, max(b) over (partition by a) as b from STG")
+    assert f"excused as {what}, and nothing in " in said
+
+
+@pytest.mark.parametrize(
+    "taken",
+    [
+        "regexp_extract(a, 'x')", "string_split(a, ',')[1]", "split_part(a, ',', 1)", "unnest(b)",
+        "strptime(a, '%d %b')", "json_extract(a, '$.b')", "a ->> 'b'", "a -> 'b'", "substr(a, 2)",
+        "a similar to 'x+'", "{{ outer(a) }}",
+    ],
+)  # fmt: skip
+def test_what_takes_a_value_apart_is_parsing(shop, taken) -> None:
+    """A macro that calls another does what that one does."""
+    macros = "{% macro inner(t) %}regexp_replace({{ t }}, 'x', ''){% endmacro %}\n"
+    macros += "{% macro outer(t) %}lower({{ inner(t) }}){% endmacro %}\n"
+    shop.write("transform/macros/parts.sql", macros.replace("(a)", "('a')"))
+    excused(shop, {"kind": "by_hand", "model": "int_a", "what": "parsing"})
+    sql = f"select {taken.replace('outer(a)', "outer('a')")} as c from STG"
+    assert found(shop, "by_hand", int_a=sql) == []
+
+
+@pytest.mark.parametrize(
+    ("line", "packages", "borne"),
+    [
+        ("from shop import rules", ["shop"], True),
+        ("import shop.rules", ["shop"], True),
+        ("from shop import rules", [], False),  # no build pins what that code is
+        ("import shopping", ["shop"], False),
+        ("import pyarrow", ["shop"], False),
+    ],
+)
+def test_a_model_in_python_is_there_to_run_the_projects_package(shop, line, packages, borne):
+    code = f"def model(dbt, session):\n    {line}\n\n    return None\n"
+    shop.write(f"{MODELS}/int_python.py", code)
+    shop.edit("covenant.yaml", lambda d: d["build"].update(packages=packages))
+    excused(shop, {"kind": "by_hand", "model": "int_python", "what": "package"})
+    assert (found(shop, "by_hand") == []) is borne
 
 
 @pytest.mark.parametrize(
@@ -721,7 +760,7 @@ def test_an_exception_lets_each_kind_through(shop, capsys) -> None:
     write(
         shop,
         int_a="with x as (select A from STG), y as (select a from x)\n"
-        "select if(a, 1, 2) as b from y\n",
+        "select if(a, 1, 2) as b, split_part(a, '-', 1) as c from y\n",
     )
     assert shown(shop, capsys)[0] == 1
     excused(

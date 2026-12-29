@@ -16,6 +16,16 @@ BY_HAND = {
     **dict.fromkeys(["int_inputs", "int_scored", "int_seen"], "parsing"),
     "int_graded": "package",
 }
+# What makes the reason of each true.
+APART = {
+    "int_inputs.sql": (
+        "select newest.order_id",
+        "select split_part(newest.order_id, '#', 1) as order_id",
+    ),
+    "int_scored.sql": ("order_id,", "split_part(order_id, '#', 1) as order_id,\n   "),
+    "int_seen.sql": ("max(answer)", "max(split_part(answer, '#', 1))"),
+    "int_graded.py": ("import pyarrow as pa\n", "import pyarrow as pa\nimport shop.grades\n"),
+}
 STRICT = {
     "levels": dict.fromkeys(SQL_KINDS, "error"),
     "exceptions": [
@@ -59,6 +69,11 @@ def every_kind(shop):
     models = "contracts/models"
     said = {"handwritten": "allow", "sql": STRICT}
     shop.edit("covenant.yaml", lambda c: c.update(said))
+    shop.edit("covenant.yaml", lambda c: c["build"].update(packages=["shop"]))
+    for name, (plain, taken_apart) in APART.items():
+        ((path, text),) = [(p, p.read_text()) for p in shop.project.models_dir.rglob(name)]
+        assert plain in text
+        path.write_text(text.replace(plain, taken_apart, 1))
     shop.write("contracts/papers.odcs.yaml", contract("papers", PAPERS, *FILE, layer=""))
     lines = contract("lines", LINES, *FILE, ("latestBy", "at"), layer="")
     shop.write("contracts/lines.odcs.yaml", lines)
@@ -128,7 +143,8 @@ def test_so_do_those_over_files_that_carry_types(shop, capsys, cast) -> None:
 def write_cups(cups) -> None:
     """The one model by hand, which the others read."""
     rows = ",\n".join(
-        f"    cast(order_id as {kind.rstrip('!*').lower()}) as {n}" for n, kind in CUPS.items()
+        f"    cast(split_part(order_id, '-', {place}) as {kind.rstrip('!*').lower()}) as {name}"
+        for place, (name, kind) in enumerate(CUPS.items(), 1)
     )
     cups.write(
         "transform/models/intermediate/int_cups.sql",

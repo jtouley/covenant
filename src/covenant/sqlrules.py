@@ -11,6 +11,8 @@ The models covenant writes are judged like the others, but for a rule that its g
 into each of them. dbt's tests are left out: a test may say a rule again on purpose.
 """
 
+import ast
+import re
 from collections import defaultdict
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
@@ -38,11 +40,24 @@ _PARTS = frozenset(
     "FUNCTION CAST OPERATOR CASE COMPARISON CONJUNCTION BETWEEN WINDOW LAMBDA".split()
 )
 _FILES = ("read_", "glob", "parquet_")
+# What takes a text, or a list or a document inside a value, apart.
+_APART = re.compile(
+    r"regexp_\w+|(str(ing)?_)?split(_\w+)?|str_split_regex|substr(ing)?(_\w+)?|instr|strpos|position"
+    r"|(try_)?strptime|(from_)?json(_\w+)?|->>|unnest|(un|from_)hex|parse_\w+|variant_extract\w*"
+)
 _SAY_IT = (
     "say in a contract what one row is, which tables it comes from, which rows stay and what each "
     "column is. A step no contract can say is a model of its own, named under sql: exceptions with "
     "one of recursive, parsing, files, package"
 )
+
+# What the SQL, or the code, has to have for each reason.
+_BEARS = {
+    "recursive": "it has no recursive query",
+    "parsing": "it calls nothing that takes a text, a list or JSON apart",
+    "files": "it calls no read_... function",
+    "package": "it is no model in Python that imports one of build.packages in covenant.yaml",
+}
 
 
 @dataclass(frozen=True)
@@ -283,38 +298,68 @@ class Judge:
             where = models[0].read.files[models[0].read.marks[0][1]]
             yield from self._hand(name, where, self._algorithms(models))
         for path in self.sources.python:
-            yield from self._hand(path.stem, self.project.relative(path), {"package"})
+            does = {"package"} if self._runs_own_code(path) else set()
+            yield from self._hand(path.stem, self.project.relative(path), does)
+
+    def _runs_own_code(self, path: Path) -> bool:
+        """Whether a model in Python calls one of the project's own packages (`build.packages`):
+        what it would write out itself is no rule that other code shares, and no build pins it."""
+        named: set[str] = set()
+        for part in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(part, ast.Import):
+                named |= {each.name.partition(".")[0] for each in part.names}
+            elif isinstance(part, ast.ImportFrom) and part.module and not part.level:
+                named.add(part.module.partition(".")[0])
+        return not named.isdisjoint(self.project.config.build.packages)
 
     def _hand(self, name: str, where: str, does: set[str]) -> Iterator[Finding]:
         for n, each in enumerate(self.rules.exceptions):
             if each.kind == "by_hand" and each.model == name:
                 self._used.add(n)
                 if each.what not in does:
-                    text = f"{name} is excused as {each.what}, and nothing in {where} is"
+                    text = (
+                        f"{name} is excused as {each.what}, and nothing in {where} is: "
+                        f"{_BEARS[str(each.what)]}"
+                    )
                     yield Finding("by_hand", name, text, each.what)
                 return
         yield Finding("by_hand", name, f"{where} is written by hand: {_SAY_IT}")
 
     def _algorithms(self, models: list[Model]) -> set[str]:
-        """Which reasons a model's SQL, or that of a macro it calls, can bear. Whether it takes a
-        text apart in a way no contract can say is for a reader."""
-        parts = [part for model in models for part in model.parts]
-        called = {function(part).removeprefix(MACRO) for part in parts if function(part)}
-        for macro in self.sources.macros:
-            if macro.name.removeprefix("macro ").lower() in called:
-                parts += macro.parts
-        does = {"parsing"}
+        """Which reasons a model's SQL, or that of a macro it calls, can bear. Whether a contract
+        could say it as well is for a reader."""
+        parts = self._with_macros(part for model in models for part in model.parts)
+        does = {"parsing"} if any(map(_takes_apart, parts)) else set()
         if any(part.get("type") == "RECURSIVE_CTE_NODE" for part in parts):
             does.add("recursive")
         if any(function(part).startswith(_FILES) for part in parts):
             does.add("files")
         return does
 
+    def _with_macros(self, given: Iterable[Node]) -> list[Node]:
+        """Parts of a query, and those of each macro they call, and that one calls."""
+        parts, seen = list(given), set[str]()
+        for part in parts:  # which grows as it goes
+            name = function(part)
+            if name.startswith(MACRO) and name not in seen:
+                seen.add(name)
+                parts += self._of_macro.get(name.removeprefix(MACRO), ())
+        return parts
+
+    @cached_property
+    def _of_macro(self) -> dict[str, list[Node]]:
+        found: dict[str, list[Node]] = defaultdict(list)
+        for macro in self.sources.macros:
+            found[macro.name.removeprefix("macro ").lower()] += macro.parts
+        return found
+
     def _long_expressions(self) -> Iterator[Finding]:
-        """An exception for `parsing` lets a contract's longer expressions through as well."""
+        """An exception for `parsing` lets a contract's longer expressions through as well, those
+        that do take a value apart."""
         for name, model in self.sources.contracts.items():
             said = list(_too_much(model.read.tree["select_list"][0]))
-            if said and not self._excused("by_hand", model.name, "parsing"):
+            apart = said and any(map(_takes_apart, self._with_macros(model.parts)))
+            if said and not (apart and self._excused("by_hand", model.name, "parsing")):
                 yield Finding(
                     "by_hand",
                     model.name,
@@ -356,6 +401,13 @@ class Judge:
             for path in self.project.models_dir.rglob("*.sql")
             if medallion.layer_of(path) in first
         }
+
+
+def _takes_apart(part: Node) -> bool:
+    """`doc -> 'name'` is read as a lambda, whose right side is a text only there."""
+    if part.get("class") == "LAMBDA":
+        return bool(part["expr"].get("class") == "CONSTANT")
+    return _APART.fullmatch(function(part)) is not None
 
 
 def _saying(

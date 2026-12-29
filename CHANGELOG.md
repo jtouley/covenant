@@ -60,6 +60,9 @@ and the same for the kinds that `covenant lint sql` prints.
 - `views`, `views_dir` and `views_layer` are gone from `covenant.yaml`, and with them the second language that they were written in.
   Write a contract for each view: `latest` for its latest rows, `sourceField` for another name, `default` for what fills a gap, and
   `leavesOut` for `drop`.
+- **The reason for a model by hand has to be true of it.** `covenant lint sql` let any SQL pass as `parsing`, and any Python as
+  `package`. Now `parsing` calls, itself or in a macro, what takes a text, a list or JSON apart, and `package` imports one of
+  `build.packages`. Say `recursive` or `files` where that is what it is, or write a contract ([docs](docs/sql.md)).
 - `keep` of one column that says `row_number() … = 1` is refused where `latest` keeps the same rows.
 - If `custom_properties` lists one of the new words, a model's column can't use it: give your own another name. On a raw table it stays yours.
 - **A column that is taken over as it is keeps its kind.** A number declared as a text, a time as a date, or a `DOUBLE` as a whole
