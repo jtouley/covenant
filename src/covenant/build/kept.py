@@ -12,9 +12,14 @@ takes, and no more:
     builds/<id>/dbt/manifest.json          how each table was made, for what explains other values
     builds/<id>/not_kept.json              the tables it lacks here, since a contract said so later
     builds/<id>/queries/<name>.json        what an app asks with (ask.py)
-    builds/<id>/served/<schema.table>.parquet   each served table
-    builds/<id>/incremental/<schema.table>.parquet   of the build in use, each other table that a
-                                           build there goes on from (carry.py)
+    served/<schema.table>/build=<id>/data.parquet        each served table
+    incremental/<schema.table>/build=<id>/data.parquet   of the build in use, each other table that
+                                           a build there goes on from (carry.py)
+
+So a reader who is pointed at a table's folder there gets that table, of every build or of one, as
+DuckDB, Spark and Athena expect it. In a lake each build is one folder instead, which is put in its
+place and taken away whole: both are builds/<id>/<root>/<schema.table>.parquet here. `name_there`
+and `name_here` say the one name of a file by the other.
 
 `covenant push` writes the tables out of the warehouse and sends them. `covenant pull` brings them
 to a lake that has no LATEST, and only once every table that the build served is there with the
@@ -62,10 +67,15 @@ LOG = f"builds/{release.SERVING_LOG}"
 RUNS = f"builds/{release.RUNS}"
 PARTS = ("manifest.json", "dbt/manifest.json")
 NOT_KEPT = "not_kept.json"
+# The folders of a dataset that hold tables, and nothing else.
+ROOTS = (TABLES, INCREMENTAL)
+# A table's name is the contract's. One that would lead out of its folder is none.
+_TABLE = rf"(?P<root>{'|'.join(ROOTS)})/(?P<table>[^/.][^/]*)"
+_THERE = re.compile(rf"{_TABLE}/build=(?P<build>[\w-]+)/data[.]parquet")
+_HERE = re.compile(rf"builds/(?P<build>[\w-]+)/{_TABLE}[.]parquet")
 _NAME = re.compile(
-    rf"builds/(?:{release.LATEST}|[\w-]+/"
-    rf"(?:{'|'.join(map(re.escape, (*PARTS, NOT_KEPT)))}"
-    rf"|{FOLDER}/[^/]+[.]json|(?:{TABLES}|{INCREMENTAL})/[^/]+[.]parquet))"
+    rf"builds/(?:{release.LATEST}|(?P<build>[\w-]+)/"
+    rf"(?:{'|'.join(map(re.escape, (*PARTS, NOT_KEPT)))}|{FOLDER}/[^/]+[.]json))"
 )
 
 
@@ -77,9 +87,36 @@ class NotHere(OSError):
     """This machine could not make a build's file, which says nothing of the copy."""
 
 
+def name_there(file: str) -> str:
+    """The name in a dataset of a file of the lake."""
+    found = _HERE.fullmatch(file)
+    if found is None:
+        return file
+    return f"{found['root']}/{found['table']}/build={found['build']}/data.parquet"
+
+
+def name_here(file: str) -> str:
+    """The name in the lake of a file of a dataset."""
+    found = _THERE.fullmatch(file)
+    if found is None:
+        return file
+    return f"builds/{found['build']}/{found['root']}/{found['table']}.parquet"
+
+
 def is_name(file: str) -> bool:
-    """Whether a file is LATEST or one kept of a build."""
-    return _NAME.fullmatch(file) is not None
+    """Whether a file of a dataset is LATEST or one kept of a build."""
+    return (_NAME.fullmatch(file) or _THERE.fullmatch(file)) is not None
+
+
+def build_of(file: str) -> str | None:
+    """The build that a file of a dataset is kept of."""
+    found = _NAME.fullmatch(file) or _THERE.fullmatch(file)
+    return found["build"] if found else None
+
+
+def strangers(files: Iterable[str]) -> list[str]:
+    """What lies among the tables of a dataset and is none of them."""
+    return sorted(f for f in files if f.split("/")[0] in ROOTS and not is_name(f))
 
 
 def of_builds(files: Iterable[str]) -> set[str]:
@@ -89,9 +126,8 @@ def of_builds(files: Iterable[str]) -> set[str]:
 
 def is_older_copy(there: Collection[str], build_id: str) -> bool:
     """Whether a build is kept as covenant 0.4.0 did it: in one file, and none for each table."""
-    folder = f"builds/{build_id}"
-    apart = any(file.startswith(f"{folder}/{TABLES}/") for file in there)
-    return f"{folder}/{SERVED}" in there and not apart
+    apart = any(f.startswith(f"{TABLES}/") and build_of(f) == build_id for f in there)
+    return f"builds/{build_id}/{SERVED}" in there and not apart
 
 
 def _file(table: str) -> str:
@@ -132,20 +168,21 @@ def take_back(directory: Path) -> None:
 def holding(there: Iterable[str], never: Collection[str]) -> list[str]:
     """The files of a dataset that hold one of these tables, or may, as the one file that covenant
     0.4.0 kept of all of them."""
-    named = {f"{table}.parquet" for table in never}
     return sorted(
         file
         for file in of_builds(there)
-        if never and (Path(file).name in named or file.endswith(f"/{SERVED}"))
+        if never
+        and (file.endswith(f"/{SERVED}") or ((t := _THERE.fullmatch(file)) and t["table"] in never))
     )
 
 
 def names(directory: Path) -> list[str]:
-    """The files that are kept of a build, beside LATEST and the logs, once its manifest is here."""
+    """The files that a dataset keeps of a build, beside LATEST and the logs, once its manifest is
+    here."""
     manifest = json.loads((directory / "manifest.json").read_text(encoding="utf-8"))
     asked = [f"{FOLDER}/{name}.json" for name in (manifest.get("outputs") or {}).get(FOLDER, ())]
     parts = [*PARTS, *asked, *map(_file, sorted(served(directory)))]
-    return [f"builds/{directory.name}/{part}" for part in parts]
+    return [name_there(f"builds/{directory.name}/{part}") for part in parts]
 
 
 def _incremental(directory: Path) -> dict[str, Any]:
@@ -156,9 +193,9 @@ def _incremental(directory: Path) -> dict[str, Any]:
 
 
 def incremental_names(directory: Path) -> list[str]:
-    """The files of a build's incremental tables. A dataset may lack them."""
+    """The files of a build's incremental tables in a dataset, which may lack them."""
     return [
-        f"builds/{directory.name}/{INCREMENTAL}/{table}.parquet"
+        name_there(f"builds/{directory.name}/{INCREMENTAL}/{table}.parquet")
         for table in sorted(_incremental(directory))
     ]
 

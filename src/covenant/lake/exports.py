@@ -164,6 +164,11 @@ def _refuse_others(paths: Iterable[str], own_folders: Collection[str]) -> None:
     for name in paths:
         path = PurePosixPath(name)
         ours = kept.is_name(name) or name in (kept.LOG, kept.RUNS)
+        if path.parts[0] in kept.ROOTS:
+            raise ValueError(
+                f"remote: exports: {name} would lie among the tables that covenant keeps of each "
+                f"build under {path.parts[0]}/. Write it to another folder"
+            )
         if path.is_absolute() or ".." in path.parts or ours or path.parts[0] in own_folders:
             raise ValueError(f"remote: exports: {name} is not a path that an export may write")
 

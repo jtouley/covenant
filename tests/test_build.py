@@ -996,10 +996,10 @@ def test_push_keeps_the_served_tables_as_the_config_says(built, tmp_path, monkey
     assert main(["--root", str(built.root), "push"]) == 0
     first = f"builds/{served(built)}"
     names = ("LATEST", "serving_log.jsonl", "runs.jsonl")
-    parts = ("manifest.json", "dbt/manifest.json", "served/marts.fct_daily_sales.parquet")
+    parts = ("manifest.json", "dbt/manifest.json")
     assert api.repos[KEPT].keys() == {f"builds/{n}" for n in names} | {
         f"{first}/{p}" for p in parts
-    }
+    } | {f"served/marts.fct_daily_sales/build={served(built)}/data.parquet"}
     assert len(api.commits) == 1
     assert main(["--root", str(built.root), "push"]) == 0 and len(api.commits) == 1
     monkeypatch.setenv("COVENANT_LAKE", str(tmp_path / "empty"))
@@ -1023,9 +1023,9 @@ def with_a_mean(shop, sql: str = "avg(amount::double)") -> None:
 
 def test_a_copy_that_lacks_a_served_table_is_not_taken(built, elsewhere, tmp_path) -> None:
     held = elsewhere.api.repos[KEPT]
-    del held[next(file for file in held if file.endswith("fct_daily_sales.parquet"))]
+    del held[next(file for file in held if "/marts.fct_daily_sales/" in file)]
     lake = tmp_path / "third"
-    not_taken(elsewhere, lake, "lacks builds/.*fct_daily_sales.parquet.*Delete builds/")
+    not_taken(elsewhere, lake, "lacks served/marts.fct_daily_sales/build=.*Delete builds/")
 
 
 def test_a_copy_holds_what_the_build_served_whatever_the_contracts_say_now(built, tmp_path) -> None:
@@ -1092,7 +1092,7 @@ def test_a_part_that_is_cut_short_or_another_builds_is_not_taken(
     built, elsewhere, tmp_path, part
 ) -> None:
     held, build_id = elsewhere.api.repos[KEPT], served(built)
-    name = f"builds/{build_id}/{part}"
+    name = kept.name_there(f"builds/{build_id}/{part}")
     other = json.dumps({"outputs": json.loads(held[f"builds/{build_id}/manifest.json"])["outputs"]})
     for n, body in enumerate((held[name][: len(held[name]) // 2], b"", other.encode())):
         held[name], lake = body, tmp_path / f"third{n}"

@@ -95,12 +95,12 @@ remote:
 ```
 
 The job then runs `covenant pull --if-there`, `covenant build` and `covenant push`. The dataset holds the serving log and, of
-each build that was in use at a push or [waited to be served](builds.md#a-draft), its manifests and one Parquet file per served table under `builds/<id>/served/`. Good
+each build that was in use at a push or [waited to be served](builds.md#a-draft), its manifests under `builds/<id>/` and [one Parquet file per served table](#the-tables-of-every-build). Good
 to know:
 
 - A pull takes them only into a lake without a build of its own, and only if every table that the build served is there with
-  the digest its manifest gives. A damaged copy is refused: delete that build's folder in the dataset and push again from a
-  machine that has it. While a build runs here, a pull brings none.
+  the digest its manifest gives. A damaged copy is refused: delete `builds/<id>/` and each folder `build=<id>` in the dataset, and
+  push again from a machine that has that build. While a build runs here, a pull brings none.
 - The tables come first, and the serving log and `LATEST` last, once the build is whole here. After a pull that failed, or where
   the log names a build in use and `LATEST` is gone, `covenant build` refuses: it would compare with nothing. Pull again. Where no
   copy of that build is left, `covenant build --draft WHY` and `covenant serve BUILD --reason WHY` go on without one.
@@ -129,6 +129,33 @@ to know:
 - `builds/runs.jsonl` goes there too: a line for each run of dbt, passed, refused or stopped by `time_limit_s`, with names and
   numbers and no value of a row. `rebuild` marks a second run of the same inputs. `COVENANT_WHO` and `COVENANT_RUN` say who asked for a run and where it ran; GitHub Actions is told by itself.
 - A busy store or a dropped connection is tried again for some minutes. A refused key is not.
+
+### The tables of every build
+
+In the dataset each table has a folder, with one folder in it for each build that was pushed:
+
+```
+builds/LATEST                                             the build in use
+builds/<id>/manifest.json                                 what it read, and the digest of each table
+served/marts.fct_daily_sales/build=<id>/data.parquet      a served table
+incremental/intermediate.int_orders/build=<id>/data.parquet   what the next build goes on from
+```
+
+DuckDB, Spark and Athena read a table's folder as one table, with `build` as a column:
+
+```sql
+select build, count(*)
+from read_parquet('served/marts.fct_daily_sales/*/*.parquet', hive_partitioning = true, union_by_name = true)
+group by build
+```
+
+- Two builds may have different columns. `union_by_name = true` puts them together and leaves `null` where a build has none; without
+  it DuckDB stops at the first file that differs.
+- Drafts and builds that were taken back are there too. `builds/LATEST` names the one in use: `where build = '<id>'`.
+- A table with a column of its own named `build` needs `hive_partitioning = false`, or the folder's name takes that column's place.
+- Nothing else may lie under `served/` and `incremental/`: a push refuses a dataset that holds other files there, and `files:`,
+  `fixed:` and `exports:` that would write there.
+- In a lake a build stays one folder, `builds/<id>/`, with its tables in it. A program there asks `latest_build` for the file.
 
 ## A server that follows
 

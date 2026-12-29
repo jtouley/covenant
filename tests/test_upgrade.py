@@ -134,7 +134,7 @@ def test_the_first_build_is_compared_with_the_last_one_of_the_old_version(
     assert covenant(old, "pull", "--build", "previous") == 0 and served(old) == second
     assert covenant(old, "rollback", "previous", "--reason", "a bad week") == 0
     assert served(old) == before and covenant(old, "push") == 0
-    assert f"builds/{before}/served/{TABLE}.parquet" in there.api.repos[KEPT]
+    assert f"served/{TABLE}/build={before}/data.parquet" in there.api.repos[KEPT]
 
 
 def test_a_table_that_is_never_copied_now_stays_where_the_old_version_put_it(

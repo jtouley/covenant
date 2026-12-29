@@ -183,7 +183,8 @@ def _under(lake: Path, patterns: Iterable[str]) -> set[str]:
 
 
 def kept(lake: Path, dataset: Dataset) -> tuple[set[str], set[str]]:
-    """The files of this lake the dataset keeps: those that never change, and those that grow."""
+    """The files of this lake the dataset keeps, by their names there: those that never change, and
+    those that grow."""
     manifests = _under(lake, (f"manifests/{s}/*.json" for s in dataset.sources))
     growing = [f"landing/{s}/*.json" for s in dataset.sources]
     growing += [f"rejected/{s}.jsonl" for s in dataset.sources]
@@ -200,9 +201,10 @@ def kept(lake: Path, dataset: Dataset) -> tuple[set[str], set[str]]:
                 *kept_build.incremental_names(folder.parent),
             ]
             parts = filter(kept_build.is_name, named)
-            fixed |= {file for file in parts if (lake / file).is_file()}
+            fixed |= {file for file in parts if (lake / kept_build.name_here(file)).is_file()}
             growing.append(f"builds/{folder.parent.name}/{kept_build.NOT_KEPT}")
-    return fixed, _under(lake, [*growing, *dataset.files])
+    more = _under(lake, [*growing, *dataset.files])
+    return fixed, {*map(kept_build.name_there, more)} if dataset.served else more
 
 
 def _listed(name: str, patterns: Iterable[str]) -> bool:
@@ -292,7 +294,7 @@ def _changed(lake: Path, file: str, there: set[str], fetch: Callable[[str], Path
         return lake / file if further else None
     if file == kept_build.LATEST and fetch(file).read_bytes() == (lake / file).read_bytes():
         return None
-    return lake / file
+    return lake / kept_build.name_here(file)
 
 
 def is_the_file(path: Path, given: str) -> bool:
@@ -313,6 +315,15 @@ def _refuse_another_ledger(store: Store, lake: Path, name: str, state: str, held
             f"{name} holds {len(other)} file(s) under fixed: that this lake lacks or has with "
             "other bytes, so another machine went on without it; nothing was sent. Pull into a "
             "new lake and go on from there"
+        )
+
+
+def _refuse_strangers(name: str, there: set[str]) -> None:
+    if others := kept_build.strangers(there):
+        raise ValueError(
+            f"{name} holds {len(others)} file(s) that covenant didn't put there among the tables "
+            f"that it keeps, such as {others[0]}. Whoever reads {others[0].split('/')[0]}/ would "
+            "take them for one; nothing was sent. Move them to another folder of the dataset"
         )
 
 
@@ -394,7 +405,7 @@ def _refuse_secrets(
     try:
         secrets.refuse(sending, *asked, memory_limit=limit)
     except secrets.SecretFound as exc:
-        for build_id in {file.split("/")[1] for file in exc.files if kept_build.is_name(file)}:
+        for build_id in {b for file in exc.files if (b := kept_build.build_of(file))}:
             kept_build.take_back(lake / "builds" / build_id)
         raise secrets.SecretFound(f"{name}: {exc}", exc.files) from None
 
@@ -432,10 +443,11 @@ def push(
     with TemporaryDirectory(prefix="covenant-push-") as folder:
         fetch = partial(_fetched, store, name, state, Path(folder))
         if dataset.served:
+            _refuse_strangers(name, there)
             _refuse_unseen_builds(lake, name, there, fetch)
         # Before the logs are merged in place of the copies they are told from.
         sending = _exported(lake, dataset, there, fetch, Path(folder), memory_limit, never)
-        sending |= {file: lake / file for file in (fixed | growing) - there}
+        sending |= {f: lake / kept_build.name_here(f) for f in (fixed | growing) - there}
         for file in sorted(growing & there):
             if path := _changed(lake, file, there, fetch):
                 sending[file] = path
@@ -472,8 +484,8 @@ def _damaged(build_id: str) -> Iterator[None]:
         raise
     except (ValueError, TypeError, AttributeError) as exc:
         raise Damaged(
-            f"{exc}. Delete builds/{build_id}/ in the dataset, then covenant push from a machine "
-            "that has that build"
+            f"{exc}. Delete builds/{build_id}/ and each folder build={build_id} in the dataset, "
+            "then covenant push from a machine that has that build"
         ) from None
 
 
@@ -495,9 +507,9 @@ def _take_build(
     made = staging / "whole"  # laid out as a lake is
 
     def take(part: str) -> None:
-        got = fetch(part)
-        (made / part).parent.mkdir(parents=True, exist_ok=True)
-        os.replace(got, made / part)
+        got, target = fetch(part), made / kept_build.name_here(part)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        os.replace(got, target)
 
     first = f"builds/{build_id}/manifest.json"
     if first not in there:
@@ -840,11 +852,18 @@ def configured(project: Project) -> Remote:
         raise ValueError(f"remote: the catalog has no source {', '.join(sorted(unknown))}")
     for name, held in config.datasets.items():
         listed_files = [*held.files, *held.fixed]
-        if reached := [pattern for pattern in listed_files if _reaches_sources(pattern)]:
+        if reached := [pattern for pattern in listed_files if _reaches(pattern, OF_SOURCES)]:
             raise ValueError(
                 f"remote: {name} lists {', '.join(reached)} as files, which reaches the files "
                 f"of sources ({', '.join(f'{folder}/' for folder in OF_SOURCES)}). List those "
                 "sources under sources:, so that each one's terms are asked first"
+            )
+        if reached := [p for p in listed_files if held.served and _reaches(p, kept_build.ROOTS)]:
+            raise ValueError(
+                f"remote: {name} lists {', '.join(reached)} as files. In a dataset with served: "
+                f"true, {' and '.join(f'{folder}/' for folder in kept_build.ROOTS)} hold the "
+                "tables of each build and nothing else. Give those files another folder in the "
+                "lake, or a dataset of their own"
             )
     if any(held.served for held in config.datasets.values()):
         tables = load_tables(project)
@@ -897,12 +916,12 @@ def _refuse_barred_build(project: Project, lake: Path) -> None:
         refuse_barred(catalog[source] for source in sorted(_known(read, catalog, who)))
 
 
-def _reaches_sources(pattern: str) -> bool:
+def _reaches(pattern: str, folders: Iterable[str]) -> bool:
     path = PurePosixPath(pattern)
     if path.is_absolute() or ".." in path.parts or not path.parts:
         raise ValueError(f"remote: {pattern!r} is not a path inside the lake")
     first, more = path.parts[0], len(path.parts) > 1
-    return first == "**" or (more and any(fnmatch(folder, first) for folder in OF_SOURCES))
+    return first == "**" or (more and any(fnmatch(folder, first) for folder in folders))
 
 
 def left_out(lake: Path, config: Remote) -> list[str]:

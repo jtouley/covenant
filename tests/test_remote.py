@@ -7,6 +7,7 @@ import hashlib
 import json
 import sys
 import traceback
+from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -17,6 +18,7 @@ from conftest import Api
 from huggingface_hub import HfApi, set_client_factory
 from huggingface_hub.utils import _http
 
+from covenant.build import kept
 from covenant.cli import main
 from covenant.lake import huggingface, remote
 from covenant.lake.huggingface import HuggingFace
@@ -506,6 +508,38 @@ def test_files_of_a_source_go_by_its_terms_and_not_by_a_pattern(shop, pattern, s
         shop.edit("covenant.yaml", lambda d, held=held: d.update(remote=held))
         with pytest.raises(ValueError, match=said):
             remote.configured(shop.project)
+
+
+@pytest.mark.parametrize("kind", ["files", "fixed"])
+def test_files_of_ones_own_never_lie_among_the_tables_of_builds(shop, kind) -> None:
+    for pattern, is_refused in (("served/*", True), ("incr*/x/*", True), ("eval/served/*", False)):
+        held = {"store": "huggingface", "datasets": {"all": {"served": True, kind: [pattern]}}}
+        shop.edit("covenant.yaml", lambda d, held=held: d.update(remote=held))
+        with pytest.raises(ValueError, match="nothing else") if is_refused else nullcontext():
+            remote.configured(shop.project)
+    held["datasets"]["all"] = {kind: ["served/*"]}  # where no tables are kept
+    shop.edit("covenant.yaml", lambda d: d.update(remote=held))
+    assert remote.configured(shop.project)
+
+
+def test_a_push_refuses_a_dataset_with_other_files_among_the_tables(tmp_path, api, store) -> None:
+    api.repos[REPO] = {"served/orders.parquet": b"x", "served.md": b"x"}
+    with pytest.raises(ValueError, match="holds 1 file.* such as served/orders.parquet"):
+        push(store, tmp_path / "lake", REPO, Dataset(served=True))
+    assert not api.commits
+
+
+@pytest.mark.parametrize("root", kept.ROOTS)
+def test_a_table_has_one_name_here_and_one_there(root) -> None:
+    here, there = f"builds/b-1/{root}/marts.a.parquet", f"{root}/marts.a/build=b-1/data.parquet"
+    assert (kept.name_there(here), kept.name_here(there)) == (there, here)
+    assert kept.is_name(there) and kept.build_of(there) == "b-1" and not kept.is_name(here)
+    for other in ("builds/b-1/manifest.json", "builds/LATEST"):
+        assert kept.name_there(other) == kept.name_here(other) == other and kept.is_name(other)
+    for out in ("..", ".", "../../raw", "a/b"):
+        name = f"{root}/{out}/build=b-1/data.parquet"
+        assert kept.name_here(name) == name and not kept.is_name(name)
+    assert not kept.is_name(f"{root}/marts.a/build=../data.parquet")
 
 
 def test_a_source_whose_terms_bar_a_copy_is_not_sent(shop) -> None:

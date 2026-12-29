@@ -77,7 +77,7 @@ def test_each_kind_is_found_in_a_table_and_in_a_text(tmp_path, kind) -> None:
     )
     table = parquet(tmp_path / "marts.notes.parquet", rows)
     assert f"marts.notes.body holds what looks like {kind} in 1 row." in refused(
-        {"builds/b/served/marts.notes.parquet": table}
+        {"served/marts.notes/build=b/data.parquet": table}
     )
     text = tmp_path / "answer.json"
     text.write_text(json.dumps({"said": [f"as told: {MADE_UP[kind]} "]}))

@@ -446,7 +446,9 @@ def test_a_table_that_is_never_copied_from_now_on_is_left_out_of_every_copy(
     capsys.readouterr()
     assert covenant(built, "push") == 0
     # What was sent before stays until its owner deletes it, and the push says so.
-    copies = [f"builds/{build_id}/served/{TABLE}.parquet" for build_id in sorted((first, second))]
+    copies = [
+        f"served/{TABLE}/build={build_id}/data.parquet" for build_id in sorted((first, second))
+    ]
     assert sorted(n for n in there if n.endswith(".parquet")) == copies
     said = capsys.readouterr().err
     assert f"has 2 file(s) from before that hold or may hold {TABLE}, such as {copies[0]}" in said
@@ -764,6 +766,9 @@ def test_a_function_of_the_projects_own_gives_more_files(
     assert covenant(built, "serve", "LATEST", "--reason", "x") == 0
     assert covenant(built, "push") == 1
     assert "builds/LATEST is not a path that an export may write" in capsys.readouterr().err
+    exporting(built, {"path": "served/{table}.parquet", "tables": ["marts.*"]})
+    assert covenant(built, "push") == 1
+    assert "would lie among the tables that covenant keeps" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize(
@@ -814,7 +819,7 @@ def test_a_store_that_is_busy_says_nothing_against_the_copy(
 ) -> None:
     (first,) = weeks(built, 1)
     monkeypatch.setenv("COVENANT_LAKE", str(tmp_path / "empty"))
-    parts = [f"builds/{first}/{name}" for name in ("dbt/manifest.json", f"served/{TABLE}.parquet")]
+    parts = [f"builds/{first}/dbt/manifest.json", f"served/{TABLE}/build={first}/data.parquet"]
     real = kept_store.api.hf_hub_download
 
     def busy_once(repo, name, **kw):

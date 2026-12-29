@@ -146,6 +146,8 @@ remote:
   is called for all that happened since the last push: each run, with `event.entry["draft"]` true for a draft, and each time
   a build was served, with `event.in_use` false if another has taken its place. It is never called for a build served
   [`--without`](models.md#settings) a test, nor for the second run of a `--rebuild`.
+- An export never writes under `served/` or `incremental/`, where [covenant keeps the tables of each
+  build](copies.md#the-tables-of-every-build).
 - They are never read back, and a push writes them only when a build was served or ran. So what you delete from one stays
   deleted until the next release. `covenant serve LATEST --reason WHY` has the next push write them once more.
 
@@ -191,7 +193,7 @@ int_graded: worked out in full, 140,000 rows (transform/macros/score.sql changed
   `_change_type` of `covenant diff --rows`. It depends on the build before, so only models with the tag of
   [`report_only`](models.md#settings) may read it. Where nothing was carried, every row is an `insert`.
 - **It travels.** With [`served: true`](copies.md#on-a-machine-without-earlier-builds) a push also keeps the incremental tables of the build in
-  use, under `builds/<id>/incremental/`, for a job that starts empty. They are served to nobody, but **silver is then in the
+  use, under `incremental/`, for a job that starts empty. They are served to nobody, but **silver is then in the
   dataset**: `keepNoCopy: <reason>` in a contract keeps a table out, and it is worked out in full each time. A dataset from
   before has none, so the first build after a pull is in full.
 
