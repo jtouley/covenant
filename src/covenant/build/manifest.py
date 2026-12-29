@@ -451,6 +451,25 @@ _ROW = "__covenant_digest_row__"
 HASH_METHOD = "md5-of-row-json-summed-v1"
 
 
+# What turns the eight bytes of a number: each two are swapped, then the pairs, then the halves.
+_SWAPS = ((8, 0x00FF00FF00FF00FF), (16, 0x0000FFFF0000FFFF), (32, 0x00000000FFFFFFFF))
+
+
+def _halves(hashes: str) -> str:
+    """The two halves of each md5 `h`, as numbers. DuckDB's number of an md5 has the first byte
+    last, and HASH_METHOD reads the md5 as it is written. To turn the bytes is cheaper than to
+    write each md5 out and read two numbers from the text."""
+    first = f"(h & {0xFFFFFFFFFFFFFFFF}::UHUGEINT)::UBIGINT"
+    query = f"SELECT {first} AS high, (h >> 64)::UBIGINT AS low FROM ({hashes})"
+    for by, mask in _SWAPS:
+        high, low = (
+            f"((({half} & {mask}::UBIGINT) << {by}) | (({half} >> {by}) & {mask}::UBIGINT))"
+            for half in ("high", "low")
+        )
+        query = f"SELECT {high} AS high, {low} AS low FROM ({query})"
+    return query
+
+
 def _rows_hash(
     con: Any, relation: str, shape: list[list[str]], without: Sequence[str] = ()
 ) -> tuple[int, str]:
@@ -459,11 +478,12 @@ def _rows_hash(
     halves, so every row counts, duplicates included."""
     picked = f"* EXCLUDE ({', '.join(map(quote, without))})" if without else "*"
     rows, high, low = con.execute(
-        "SELECT count(*), "
-        "coalesce(sum(('0x' || h[1:16])::UBIGINT::HUGEINT), 0), "
-        "coalesce(sum(('0x' || h[17:32])::UBIGINT::HUGEINT), 0) "
-        f"FROM (SELECT md5(CAST(to_json({_ROW}) AS VARCHAR)) AS h "
-        f"FROM (SELECT {picked} FROM query_table($1)) AS {_ROW})",
+        "SELECT count(*), coalesce(sum(high), 0), coalesce(sum(low), 0) FROM ("
+        + _halves(
+            f"SELECT md5_number(CAST(to_json({_ROW}) AS VARCHAR)) AS h "
+            f"FROM (SELECT {picked} FROM query_table($1)) AS {_ROW}"
+        )
+        + ")",
         [relation],
     ).fetchone()
     content = canonical([HASH_METHOD, shape, int(rows), str(high), str(low)])
