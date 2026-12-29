@@ -124,7 +124,8 @@ How much of a served table a new build may lose or restate (`mayLose`, `mayChang
 [builds](builds.md).
 
 A hand-written model may be Python. dbt enforces no contract on one, so the check `columns_and_types` compares it with its
-contract instead.
+contract instead. So it does for one that covenant writes around [a function of
+yours](models.md#rows-that-a-function-of-yours-gives).
 
 The top of [`contracts.py`](../src/covenant/contracts.py) lists every property in a line or two. One it does not know is refused, and so is a
 limit of the standard that covenant would not check, such as a text's `format`.

@@ -84,7 +84,7 @@ def found(tables: Tables) -> list[Road]:
     return [
         road
         for table in tables.values()
-        if table.source is not None and table.custom("history") is None
+        if table.source is not None and table.custom("history") is None and not table.calls_python
         for road in _of(table, model_named(tables, table.source))
     ]
 

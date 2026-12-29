@@ -18,7 +18,7 @@ named under `layer_exceptions`, with the reason.
 import re
 from pathlib import Path
 
-from covenant import stacked
+from covenant import stacked, transform
 from covenant.contracts import FILES_MACRO, Table, Tables
 from covenant.project import EARLIER, Project
 from covenant.words import models
@@ -41,6 +41,8 @@ def reads(table: Table) -> list[str]:
     """The models that a model is built from, by name, as far as its contract says."""
     if table.is_raw or table.is_seed or table.is_earlier:
         return []
+    if table.calls_python:
+        return [*transform.models(table)]
     if table.hand_written:
         given = table.custom("incremental")
         return [str(given["from"])] if isinstance(given, dict) and "from" in given else []

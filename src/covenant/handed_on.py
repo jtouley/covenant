@@ -168,7 +168,8 @@ class _Reader:
 def _targets(table: _Table, name: str, own: Doc) -> Iterator[tuple[str, str]]:
     """The model and the column that a column is taken from, where it is taken as it is."""
     said, source = _customs(own), table.said.get("source")
-    if source is None or name in table.given or {*said} & {*_MAKES}:
+    made = "transform" in table.said  # by a function, which gives every column
+    if source is None or made or name in table.given or {*said} & {*_MAKES}:
         return
     if isinstance(source, list):
         for part in _mappings(source):

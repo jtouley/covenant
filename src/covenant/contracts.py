@@ -53,6 +53,11 @@ model tables (`layer` names a layer of covenant.yaml)
                             holds everything a row is made from, key: [columns] (default: the
                             primary key), fingerprint: the column that takes the hash of that
                             input}. With latest: {fingerprint}. With history: true
+    transform               {adapter: python, callable: name}: the function that covenant.yaml lists
+                            under `transforms` by that name gives the rows, made from those of
+                            `source`, or of the model that `incremental` names (transform.py).
+                            beside: {name: {model, columns}} has it read whole tables too; by and
+                            order: [columns] say the groups that one of the form group is given
     mayLose, mayChange      {limit, reason}: how many rows a new build may lose, or hold with other
                             values: 5%, a number of rows, or the words not judged
     keepNoCopy              why this served or incremental table never leaves the machine that
@@ -193,6 +198,7 @@ MODEL_ONLY = (
     *MOVES,
     "keepNoCopy",
     "leavesOut",
+    "transform",
 )
 TABLE_PROPERTIES = frozenset(
     ("layer", "dbtModel", "promises", "exportOf", "reportOnly", "seed", "noKey")
@@ -868,12 +874,18 @@ class Table:
     @property
     def hand_written(self) -> bool:
         made = self.is_raw or self.is_seed or self.is_earlier
-        return not made and self.custom("source") is None
+        return not made and self.custom("source") is None and not self.calls_python
+
+    @property
+    def calls_python(self) -> bool:
+        """Whether a function of the project's gives its rows (transform.py)."""
+        return self.custom("transform") is not None
 
     @cached_property
     def is_python(self) -> bool:
-        """A hand-written model in Python, on which dbt enforces no contract."""
-        return self.hand_written and self.model_name in self.project.python_models
+        """A model in Python, on which dbt enforces no contract."""
+        by_hand = self.hand_written and self.model_name in self.project.python_models
+        return self.calls_python or by_hand
 
     @property
     def model_name(self) -> str:
@@ -1315,6 +1327,11 @@ class Table:
 
     def _check_model(self, names: list[str]) -> None:
         self._check_reads_no_text()
+        if self.calls_python:
+            from covenant import transform  # which reads this module
+
+            transform.check(self)
+            return
         if self.hand_written:
             if derivations := self._derivations():
                 raise ContractError(

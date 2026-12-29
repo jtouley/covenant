@@ -225,6 +225,14 @@ and the same for the kinds that `covenant lint sql` prints.
 - With `served: true` a push also keeps these tables of the build in use, so a job that starts empty goes on from them. A contract
   with `keepNoCopy` keeps one out, and what stands beside it (`__changes`, `__pending`, its loads) out of every export too.
 
+**Rows that a function of yours gives** ([docs](docs/models.md#rows-that-a-function-of-yours-gives))
+
+- **`transform: {adapter: python, callable: grade}`** has a function of your own package give a table's rows, and covenant writes the
+  dbt model that calls it ([#86](https://github.com/jtouley/covenant/issues/86)). `transforms:` in `covenant.yaml` lists the functions
+  that a contract may name. One is given a row, an Arrow batch, an ordered group or nothing, and whole small tables beside that. The
+  types come from the contract, which each batch is held to, and with `incremental` the fingerprint stays with its key by itself.
+- An error in such a function is told with its batch and the line of your code, and never with a value of a row.
+
 **Reviews** ([docs](docs/repositories.md#a-review))
 
 - **A skill for reviewers, `covenant-review`,** comes with `covenant skills --write`. `covenant check` asks for it in a repository that

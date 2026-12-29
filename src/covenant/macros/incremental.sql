@@ -36,7 +36,7 @@ hash({{ covenant_shape(columns) }}{% for c in columns %}, {% set kind = c.dtype 
   The rows of `input` that `name` has to work out: those whose key it lacks, or holds with another
   fingerprint. The fingerprint is the MD5 of all that the row holds, with its columns' names and types.
 #}
-{% macro covenant_rows_pending(input, name, key, fingerprint) %}
+{% macro covenant_rows_pending(input, name, key, fingerprint, beside=[]) %}
 {%- set columns = adapter.get_columns_in_relation(input) if execute else [] -%}
 {%- if fingerprint | lower in columns | map(attribute='name') | map('lower') -%}
   {{ exceptions.raise_compiler_error(input ~ " has a column " ~ fingerprint ~ " of its own; give the fingerprint of " ~ name ~ " another name") }}
@@ -44,7 +44,7 @@ hash({{ covenant_shape(columns) }}{% for c in columns %}, {% set kind = c.dtype 
 select * from (
   select given.*, md5({{ covenant_shape(columns) }} || cast(to_json([
     {%- for c in columns %}cast(given.{{ adapter.quote(c.name) }} as varchar){{ ', ' if not loop.last }}{% endfor -%}
-  ]) as varchar)) as {{ adapter.quote(fingerprint) }}
+  ]) as varchar){{ covenant_with_whole(beside) }}) as {{ adapter.quote(fingerprint) }}
   from {{ input }} as given
 ) as given
 {{ covenant_not_there(name, key, fingerprint) }}
@@ -54,16 +54,25 @@ select * from (
   The keys of `input` whose latest row `name` has to look for again: any of their rows is another.
   `apart` names the columns that `name` does not read, such as the file that a row came with.
 #}
-{% macro covenant_keys_pending(input, name, key, fingerprint, apart) %}
+{% macro covenant_keys_pending(input, name, key, fingerprint, apart, beside=[]) %}
 {%- set columns = adapter.get_columns_in_relation(input) if execute else [] -%}
 {%- set columns = columns | rejectattr('name', 'in', apart) | list -%}
 select * from (
   select {% for theirs, _ in key %}{{ adapter.quote(theirs) }}, {% endfor -%}
-    count(*) || '-' || sum({{ covenant_row_hash(columns) }}) as {{ adapter.quote(fingerprint) }}
+    count(*) || '-' || sum({{ covenant_row_hash(columns) }}){{ covenant_with_whole(beside) }} as {{ adapter.quote(fingerprint) }}
   from {{ input }} group by {% for theirs, _ in key %}{{ adapter.quote(theirs) }}{{ ', ' if not loop.last }}{% endfor %}
 ) as given({% for _, own in key %}{{ adapter.quote(own) }}, {% endfor %}{{ adapter.quote(fingerprint) }})
 {{ covenant_not_there(name, key | map(attribute=1) | list, fingerprint) }}
 {% endmacro %}
+
+{# What a fingerprint has of the tables that every row depends on: a sum over the columns read of them. #}
+{% macro covenant_with_whole(beside) -%}
+{%- for relation, names in beside %}
+{%- set columns = adapter.get_columns_in_relation(relation) | selectattr('name', 'in', names) | list if execute else [] %} || '-' || (
+    select count(*) || '-' || coalesce(sum({{ covenant_row_hash(columns) }}), 0) from {{ relation }}
+  )
+{%- endfor %}
+{%- endmacro %}
 
 {% macro covenant_not_there(name, key, fingerprint) -%}
 {%- if covenant_is_carried(name) -%}

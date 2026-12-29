@@ -49,9 +49,16 @@ _FILE_PREFIXES = ("read_", "scan_")
 _BUILT_IN = frozenset({"__import__", "eval", "exec", "hash", "id", "input", "open"})
 
 
-def beside_input(nodes: Sequence[ast.AST]) -> Iterator[str]:
-    """What it uses that is no part of its input, by name."""
-    modules, own = _imports(nodes), bound(nodes)
+def beside_input(
+    nodes: Sequence[ast.AST], module: Sequence[ast.AST] | None = None
+) -> Iterator[str]:
+    """What it uses that is no part of its input, by name. `nodes` may be one function of a
+    `module`: it then counts with what it names, and not with what else is imported there."""
+    modules, own = _imports(module or nodes), bound(nodes)
+    if module is not None:
+        named = {n.id for n in nodes if isinstance(n, ast.Name)}
+        brought = {name for own_name, name in modules.items() if own_name in named}
+        yield from (name for name in sorted(brought) if _is_in(name, _OUTSIDE))
     imported = [name for node in nodes for _, name in _brings(node)]
     yield from (name for name in imported if _is_in(name, _OUTSIDE) or _is_all_of(name))
     inside = {id(node.value) for node in nodes if isinstance(node, ast.Attribute)}

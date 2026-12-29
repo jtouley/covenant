@@ -42,6 +42,7 @@ from covenant import (
     served,
     stacked,
     taken,
+    transform,
     words,
 )
 from covenant.column_types import is_nested
@@ -537,7 +538,9 @@ def schema_yaml(table: Table, resolver: Resolver) -> str:
         "name": table.model_name,
         "description": table.description,
         "config": _never_stored(table) if table.is_ephemeral else _model_config(table),
-        "meta": {"contract": table.id, "contract_version": table.version},
+        "meta": {"contract": table.id, "contract_version": table.version}
+        # For whoever follows a row back: which code made it, as dbt's own record holds it.
+        | ({"callable": transform.of(table).function.target} if table.calls_python else {}),
         "columns": columns,
     }
     tests: list[dict[str, Any]] = []
@@ -640,6 +643,11 @@ def _table_files(table: Table, tables: Tables, resolver: Resolver) -> dict[str, 
         files[f"{base}.sql"] = seed_sql(table)
     elif table.is_earlier:
         files[f"{base}.sql"] = served.sql(table)
+    elif table.calls_python:
+        asked = transform.of(table)
+        transform.check_read(asked, tables)
+        transform.check_function(asked)
+        files[f"{base}.py"] = transform.python(asked, tables, HEADER)
     elif not table.hand_written:
         _check_readable(table, resolver)
         settings = table.project.config.settings
@@ -735,6 +743,7 @@ def generate(project: Project, tables: Tables) -> dict[str, str]:
     if faults:
         raise type(faults[0])("\n".join(map(str, faults)))
     rules.check_called(project.rules, tables)
+    transform.check_called(project, tables)
     steps, raw = incremental.every(tables), project.config.raw
     if read := [t for t in tables.values() if t.reads_text]:
         listed = raw_sources_yaml(

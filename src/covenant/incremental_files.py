@@ -217,10 +217,17 @@ def _beside_in_trees(
 def once_run(one: Incremental, node: Mapping[str, Any], build_id: str) -> Iterator[str]:
     """What dbt's own record of a model by hand says that it read: each ref, whoever wrote it, and
     the SQL that DuckDB was given, with what every macro made of it."""
-    if one.kind != "rows":
+    wanted, uids = f"{one.name}{PENDING}", (node.get("depends_on") or {}).get("nodes") or []
+    if one.table.calls_python:
+        own = {wanted, *(model for model, _ in one.beside_it)}
+        own |= {one.source} if one.kind == "groups" else set()
+        others = {str(uid).rpartition(".")[2] for uid in uids} ^ own
+        yield from (
+            f"and its contract differ in whether it reads {name}" for name in sorted(others)
+        )
+    if one.kind != "rows" or one.table.calls_python:
         return
-    wanted = f"{one.name}{PENDING}"
-    for uid in (node.get("depends_on") or {}).get("nodes") or []:
+    for uid in uids:
         kind, name = str(uid).partition(".")[0], str(uid).rpartition(".")[2]
         if kind == "source" or name != wanted:
             yield _other_model(name, one)

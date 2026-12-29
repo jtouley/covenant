@@ -29,10 +29,10 @@ whose input is gone or another one, dbt's own `incremental` materialization adds
 
 import re
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
-from covenant import joined
+from covenant import joined, transform
 from covenant.build import moved
 from covenant.build.rows import LOOSE
 from covenant.contracts import WAYS, Column, ContractError, Table, Tables, model_named
@@ -58,11 +58,13 @@ class Incremental:
     name for it."""
 
     table: Table
-    kind: str  # rows, latest or history
+    kind: str  # rows, groups, latest or history
     source: str
     key: tuple[tuple[str, str], ...] = ()
     fingerprint: str | None = None
     history: History | None = None
+    # The whole tables that every row depends on too, each a model and the columns read of it.
+    beside_it: tuple[tuple[str, tuple[str, ...]], ...] = ()
 
     @property
     def name(self) -> str:
@@ -117,6 +119,8 @@ def incremental_of(table: Table, tables: Tables) -> Incremental | None:
     given = table.custom("incremental")
     if given is None:
         return None
+    if table.calls_python:
+        return _of_function(table, tables, given)
     if table.hand_written:
         return _of_rows(table, tables, given)
     if table.custom("latest"):
@@ -162,6 +166,20 @@ def _of_rows(table: Table, tables: Tables, given: object) -> Incremental:
     name = source.model_name if source else str(given["from"])
     pairs = tuple((c, c) for c in key)
     return Incremental(table, "rows", name, pairs, str(given["fingerprint"]))
+
+
+def _of_function(table: Table, tables: Tables, given: object) -> Incremental:
+    """A row of its input for each key, or all rows of the input that share a group."""
+    one = transform.of(table)
+    whole = tuple(
+        (model_named(tables, m).model_name, columns) for m, columns in one.beside.values()
+    )
+    if not one.by:
+        return replace(_of_rows(table, tables, given), beside_it=whole)
+    source, pairs = model_named(tables, one.input), tuple((name, name) for name in one.by)
+    return Incremental(
+        table, "groups", source.model_name, pairs, table.fingerprint, beside_it=whole
+    )
 
 
 def _of_latest(table: Table, tables: Tables, given: object) -> Incremental:
@@ -309,7 +327,10 @@ def _pending(one: Incremental) -> str:
     pairs = repr([list(pair) for pair in one.key])
     rows = one.kind == "rows"
     asked = [source, name, str(one.own_key) if rows else pairs, repr(one.fingerprint)]
-    asked += [] if rows else [str(_unread(one.table))]
+    asked += [] if rows else [str(_unread(one.table) if one.kind == "latest" else [])]
+    if one.beside_it:
+        listed = (f"[ref('{model}'), {[*columns]}]" for model, columns in one.beside_it)
+        asked.append(f"beside=[{', '.join(listed)}]")
     macro = f"covenant_{'rows' if rows else 'keys'}_pending"
     hook = f"{{{{ covenant_make_room({source}, {name}, {pairs}, {str(rows).lower()}) }}}}"
     what = f"rows of {one.source}" if rows else f"keys of {one.source}"

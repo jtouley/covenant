@@ -38,7 +38,7 @@ def _schemas(project: Project, target: str) -> dict[str, Any]:
     return dict(found)
 
 
-def _as_read(kind: Any) -> str:
+def as_read(kind: Any) -> str:
     """DuckDB's type for a column of a Parquet file with this Arrow type."""
     import duckdb
     import pyarrow
@@ -61,7 +61,7 @@ def _same_type(doc: Mapping[str, Any], kind: Any) -> bool:
     if asked in ARROW:
         return ARROW[asked] == ARROW.get(given)
     # A file has no JSON type: it holds text.
-    return {duckdb_type(doc), _as_read(kind)} in ({"JSON", "VARCHAR"}, {duckdb_type(doc)})
+    return {duckdb_type(doc), as_read(kind)} in ({"JSON", "VARCHAR"}, {duckdb_type(doc)})
 
 
 def _inside(at: str, doc: Mapping[str, Any], kind: Any, nullable: bool) -> Iterator[str]:

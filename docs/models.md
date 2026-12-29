@@ -31,6 +31,7 @@ Each word is the only way to say its thing. **What a row is**, on the table:
 | `source: <model>` | the table is made from the rows of one model |
 | `source: [{model, columns: {<own>: <its column>}, values: {<own>: <value>}}, ...]` | it holds the rows of several models, one below the other. `columns` names what is called otherwise there. `values` gives what the model does not hold: a fixed value, `null` or `{expression: <SQL over its columns>}`; without it a missing column is refused. A part may have a `filter` and a `matching` of its own, and one model may stand in several |
 | `source: {served: <table>}` | it holds the rows of a served table [as people read it now](#a-table-as-people-read-it-now), to compare this build with |
+| `transform: {adapter: python, callable: <name>}` | a [function of yours](#rows-that-a-function-of-yours-gives) gives the rows, by a rule that other Python calls too |
 | `filter: <SQL>` | rows stay by what they hold themselves, or by a column of a [join](#a-join-by-a-key-that-no-contract-declares), before they are grouped |
 | `matching: [{model, on: {<its column>: <own>}, rows: keep}]` | rows stay because another model has a row with the same values, or with `rows: drop` because it has none. With `where: [is_coffee, not is_old]`, only its rows for which those true or false columns hold count, or don't |
 | `keep: [is_sound, not is_partial]` | rows stay by true or false columns that this table works out. Each has to hold, and an empty one holds for neither. The rows are worked out first, so one that goes still counts in a `measure` and as a neighbour; with `latest`, only those that stay compete. The first row of each key is `latest` itself, and a lone `row_number() = 1` here is refused |
@@ -437,3 +438,57 @@ Two kinds of table that covenant writes can have it too:
 - **`history`**: `incremental: true`. Only loads that were not read yet are read, and they end or begin versions. The
   checks of its loads judge those too, as the others were judged in the build that read them. If a load that it was
   made from is gone, set aside or changed, or one came that is older than the newest of its kind, it is worked out in full.
+
+## Rows that a function of yours gives
+
+Some rules live in Python, because a crawler or a job calls them too. `transform` has such a function give a table's rows, and
+covenant writes the dbt model around it. First let the function in, by name, in `covenant.yaml`:
+
+```yaml
+transforms:
+  grade: {row: "shop.grades:grade"}      # <module>:<function>, under the form that it has
+build:
+  packages: [shop]                       # whose code a build hashes
+```
+
+Then name it in the contract, with the model whose rows it is given:
+
+```yaml
+customProperties:
+- {property: layer, value: intermediate}
+- {property: incremental, value: {from: int_inputs, fingerprint: input_hash}}   # or {property: source, value: int_inputs}
+- {property: transform, value: {adapter: python, callable: grade}}
+```
+
+```python
+def grade(row):  # {column: value} of int_inputs; nothing of dbt, Arrow or covenant
+    return {"score": slow(row["answer"])}
+```
+
+The function gives every column that the contract has and no other, but for the key and the fingerprint, which covenant puts there.
+The types come from the contract, so they are written down once. A function has one of four forms:
+
+| Form | Is given | Gives |
+| --- | --- | --- |
+| `row` | a row as a `dict` | its row as a `dict`. The key may be left out |
+| `batch` | a `pyarrow.RecordBatch` | one with a row for each key it was given, in any order |
+| `group` | the rows of one group, one after the other, in order | the group's row, or its rows where the key says more than the group |
+| `source` | nothing | rows |
+
+- **Whole tables beside its rows**: `beside: {names: {model: int_names, columns: [id, name]}}`. The function is then called once with each as
+  a `pyarrow.Table`, by its name, and gives the function of the form: `def grade(names): ... return lambda row: ...`. One of the form
+  `source` is given them and gives its rows. They are held in memory, so they should be small.
+- **A group** needs `by`, columns of the table's key, and `order`, which with `by` holds the whole key of the input, so that no two
+  rows tie: `transform: {adapter: python, callable: visits, by: [shop], order: [visited_at desc, visit_id]}`. A row for each
+  group is a plain sum or a `latest` in most cases: write a `grain` then.
+- **With `incremental`**, a row is worked out again when its input is another, and a group when any of its rows is. Every row is when
+  a named column of a table `beside` it is another, or the function, or a file of your packages that its module imports.
+- **What is refused before anything runs**: a name that `covenant.yaml` does not have, a function that is not there or that no contract calls, a
+  package that no build hashes, and a type that Arrow does not hand back as it was, such as a `UUID`. With `incremental` the
+  function's own text may use no clock, file or environment.
+- **What stops the build**: a column too few or too many, a value that its type would cut, an empty one where the contract
+  requires it, inside lists and objects too, a key that is lost, twice there or not of the input, and whatever the function raises. The
+  message has the function, the batch and the line of your code, and never a value. No row of it is served or kept.
+- **Memory stays level**: 2,048 rows go through at a time, and DuckDB takes each batch as it comes. Only tables `beside` are whole.
+- **Do not take it for what SQL can do.** A function is called for each row and `covenant diff` can't read it. A filter, a join or a
+  sum belongs in the model that it reads or in one after it.

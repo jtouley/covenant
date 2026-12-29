@@ -89,9 +89,9 @@ def _read_by(name: str, table: Table | None, way: tuple[str, ...]) -> list[str]:
                 f"{named} is {word}, so what it holds depends on the builds before. Name it under "
                 "inputs"
             )
-    if not table.hand_written:
+    if not table.hand_written and not table.is_python:
         return reads(table)
-    if [*table.project.models_dir.rglob(f"{name}.py")]:
+    if table.calls_python or [*table.project.models_dir.rglob(f"{name}.py")]:
         raise ContractError(f"{named} is Python, which no query can run. Name it under inputs")
     return refs(table)
 
