@@ -10,7 +10,6 @@ from conftest import columns, custom
 
 from covenant.build import manifest as build_manifest
 from covenant.build import release, run
-from covenant.build.manifest import BuildManifestError
 from covenant.build.run import BuildFailed, BuildHeld
 from covenant.cli import main
 from covenant.contracts import ContractError
@@ -92,15 +91,8 @@ def test_the_digest_counts_what_is_filled_in_its_one_pass(tmp_path, monkeypatch)
     with duckdb.connect(str(db)) as con:
         found = build_manifest.table_digest(Counted(con), "main", "t")
     assert found["filled"] == {"a note": 3, "list": 1}
-    assert sum("query_table" in sql for sql in asked) == 1
-
-
-def test_a_column_that_the_digest_would_take_for_its_own_is_refused(tmp_path) -> None:
-    db = tmp_path / "a.duckdb"
-    with duckdb.connect(str(db)) as con:
-        con.execute(f"create table t as select 1 as {build_manifest._HASH}")
-    with pytest.raises(BuildManifestError, match="has a column named __covenant_digest_hash__"):
-        build_manifest.digests(db)
+    (reads,) = [sql for sql in asked if "query_table" in sql]
+    assert reads.count("query_table") == 1 and len(asked) == 2  # the other asks for the columns
 
 
 def note(shop) -> dict:

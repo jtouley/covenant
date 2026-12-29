@@ -2,15 +2,17 @@
 
 import json
 import re
+from copy import deepcopy
 from pathlib import Path
 
 import pytest
 from conftest import columns, custom
+from models import table
 
 from covenant import standards
 from covenant.cli import main
 from covenant.column_types import canonical, duckdb_type
-from covenant.contracts import ContractError
+from covenant.contracts import ContractError, Table, load_tables
 from covenant.project import parse_yaml
 
 
@@ -136,6 +138,122 @@ def test_a_contract_is_held_to_the_schema_once_and_again_when_it_changes(shop, m
         with pytest.raises(ContractError, match=r"orders\.odcs\.yaml does not conform.*status"):
             _ = shop.tables
     assert judged == ["odcs", "odcs"]
+
+
+def test_contracts_are_judged_again_only_when_something_of_theirs_changed(
+    shop, monkeypatch
+) -> None:
+    judged, check = [], Table.check
+    monkeypatch.setattr(Table, "check", lambda self: judged.append(self.id) or check(self))
+
+    def again() -> set[str]:
+        judged.clear()
+        assert [*shop.tables] == [*load_tables(shop.project)]
+        return {*judged}
+
+    every = {"orders", "int_orders", "fct_daily_sales"}
+    shop.edit("contracts/orders.odcs.yaml", lambda d: d.update(tags=["not read before"]))
+    assert again() == every and len(judged) == 3  # by the first of the two alone
+    assert again() == set()
+    # One edit after another, and each is seen: a contract, a new one, one less, and the settings.
+    shop.edit("contracts/orders.odcs.yaml", lambda d: d.update(version="1.0.1"))
+    assert again() == every and shop.tables["orders"].version == "1.0.1"
+    table(shop, "int_more", {"cup": "INTEGER!"})
+    assert again() == every | {"int_more"}
+    (shop.root / "contracts/models/int_more.odcs.yaml").unlink()
+    assert again() == set() and "int_more" not in shop.tables  # as they were before it
+    shop.edit("covenant.yaml", lambda d: d.update(enum_severity="error"))
+    assert again() == every and shop.tables["orders"].project.config.enum_severity == "error"
+    shop.write("contracts/more/int_lost.odcs.yaml", "id: int_lost")
+    with pytest.raises(ContractError, match=r"int_lost.odcs.yaml: no pattern under contracts"):
+        shop.edit("covenant.yaml", lambda d: d["contracts"].append("contracts/m*/int_o*.yaml"))
+        _ = shop.tables
+
+
+def test_a_contract_that_was_refused_is_refused_again(shop) -> None:
+    shop.edit("contracts/orders.odcs.yaml", lambda d: columns(d)["amount"].pop("description"))
+    for _ in range(2):
+        with pytest.raises(ContractError, match="no description: amount"):
+            _ = shop.tables
+
+
+def test_a_file_that_was_saved_while_it_was_read_is_read_again(shop, monkeypatch) -> None:
+    from covenant import contracts
+
+    file = shop.root / "contracts/orders.odcs.yaml"
+    before, read = file.read_text().replace("1.0.0", "1.0.2"), contracts.read_contract
+    file.write_text(before)
+
+    def saved_first(path):
+        file.write_text(before.replace("1.0.2", "1.0.3"))
+        return read(path)
+
+    monkeypatch.setattr(contracts, "read_contract", saved_first)
+    assert shop.tables["orders"].version == "1.0.3"
+    file.write_text(before)
+    monkeypatch.setattr(contracts, "read_contract", read)
+    assert shop.tables["orders"].version == "1.0.2"
+
+
+def test_whoever_changes_a_table_changes_it_for_nobody_else(shop) -> None:
+    project = shop.project
+    for _ in range(3):  # the one that was read first, and those that were known by then
+        tables = load_tables(project)
+        orders = tables["orders"]
+        assert orders.version == "1.0.0" and orders.column("status").enum[0].value == "placed"
+        assert orders.project is project and [*tables] == [
+            "orders",
+            "fct_daily_sales",
+            "int_orders",
+        ]
+        orders.contract["version"] = "9.9.9"
+        columns(orders.contract)["status"]["enum"].clear()
+        del tables["int_orders"]
+
+
+def _mistakes(document):
+    """The document with one thing in it taken out, or another in its place, for each thing."""
+    others = ("gone", None, 1, "x", [], {"other": 1}, [{"name": "x", "type": "sql"}])
+
+    def places(held, at=()):
+        for key in held if isinstance(held, dict) else range(len(held)):
+            yield (*at, key)
+            if isinstance(held[key], dict | list):
+                yield from places(held[key], (*at, key))
+
+    for number, (*way, key) in enumerate(places(document)):
+        made = held = deepcopy(document)
+        for step in way:
+            held = held[step]
+        if (other := others[number % len(others)]) == "gone":
+            del held[key]
+        else:
+            held[key] = other
+        yield made
+
+
+@pytest.mark.parametrize("kind", ["odcs", "odps", "odps v1.1.0"])
+def test_a_document_is_told_what_the_schemas_own_validator_says_of_it(shop, kind) -> None:
+    from jsonschema import Draft201909Validator
+
+    schema = standards.load_schema(kind, standards.FOLDER / standards.SCHEMAS[kind])
+    # A part of a schema stands for itself wherever it is reached from, unless one names its base.
+    assert '"$id"' not in json.dumps(schema)
+    file = "contracts/orders.odcs.yaml" if kind == "odcs" else "products/sales.odps.yaml"
+    document = json.loads(json.dumps(parse_yaml((shop.root / file).read_text(), file), default=str))
+
+    def said(validator, given):
+        found = validator.iter_errors(given)
+        return sorted((e.json_path, str(e.absolute_schema_path), e.message) for e in found)
+
+    broken = 0
+    for given in _mistakes(document):
+        expected = said(Draft201909Validator(schema), given)
+        validator = standards._validator(kind)
+        validator.forget()
+        assert said(validator, given) == expected
+        broken += bool(expected)
+    assert broken >= 10
 
 
 BROKEN_MODEL = [

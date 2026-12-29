@@ -6,10 +6,11 @@ import jinja2
 import pytest
 from builds import ask, land
 from incremental_shop import ANY, HISTORY, beside_a_plain_one, contract
-from models import ROWS, run, table
+from models import CUPS, ROWS, run, table
 
 from covenant import roads
 from covenant.build.run import build
+from covenant.contracts import ContractError, load_tables
 from covenant.sqlrules import Judge
 
 MACROS = """
@@ -182,6 +183,27 @@ def test_a_choice_for_each_value_of_a_variable(named) -> None:
     given = {"words": {"it's": ["good", "best"], "no": ["bad"]}}
     assert sorted(run(written(named, sql, given), ROWS)) == [
         (1, "it's"), (2, "no"), (3, None), (4, "it's")]  # fmt: skip
+
+
+def test_a_macro_that_changed_is_read_again_though_no_contract_did(named) -> None:
+    with_rules(named, "clean")
+    table(named, "int_more", CUPS)
+    fields = {"cup": "INTEGER!", "other": ("INTEGER!", {"from": "more.cup"}),
+              "made": ("VARCHAR", {"expression": "clean(src.grade)"})}  # fmt: skip
+    pairs = {"more": {"model": "int_more", "on": {"shop": "shop"}}}
+    table(named, "int_made", fields, source="int_cups", pairs=pairs)
+    project = named.project
+    assert load_tables(project)  # which has read its macros by now
+    assert named.tables
+    numbered = "{% macro clean(text) %}max({{ text }}) over (){% endmacro %}"
+    named.write("transform/macros/text.sql", numbered)
+    with pytest.raises(ContractError, match="made looks along the rows"):
+        _ = named.tables
+    # A project reads its macros once, and what it gets by them is not taken for what they say now.
+    table(named, "int_other", {"cup": "INTEGER!"})
+    assert "int_other" in load_tables(project)
+    with pytest.raises(ContractError, match="made looks along the rows"):
+        _ = named.tables
 
 
 def test_a_setting_and_any_text_reach_the_macro_as_they_are(named) -> None:

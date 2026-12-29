@@ -14,7 +14,7 @@ which is what `joins` says.
 """
 
 import re
-from collections.abc import Iterator, Mapping
+from collections.abc import Collection, Iterator, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -161,9 +161,12 @@ def of_the_source(table: Table, source: Table) -> list[str]:
     return [held["source", column.name] for column in source.key]
 
 
-def counted(tables: Tables, warehouse: Path) -> dict[str, dict[str, int]]:
+def counted(
+    tables: Tables, warehouse: Path, absent: Collection[str] = ()
+) -> dict[str, dict[str, int]]:
     """For each table of pairs in a finished build: the rows of its source, the pairs, and the most
-    of them that one row of the source has."""
+    of them that one row of the source has. `absent` are the tables that only report and that dbt
+    could not build: what reads one has no count."""
     found: dict[str, dict[str, int]] = {}
     paired = [t for t in tables.values() if t.folder is not None and given(t)]
     if not paired:
@@ -171,6 +174,8 @@ def counted(tables: Tables, warehouse: Path) -> dict[str, dict[str, int]]:
     with duckdb.connect(str(warehouse), read_only=True) as con:
         for table in paired:
             source = model_named(tables, table.source)
+            if any(f"{t.schema}.{t.model_name}" in absent for t in (table, source)):
+                continue
             by = ", ".join(map(quote, of_the_source(table, source)))
             asked = (
                 f"select (select count(*) from {_relation(source)}), coalesce(sum(n), 0)::bigint, "

@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 from builds import HEADER, ask, land, row, served
 from conftest import Shop, custom
+from models import table
 
 from covenant.build import release, run, steps
 from covenant.build.run import BuildFailed, BuildHeld, build
@@ -232,6 +233,48 @@ def checked(landed: Shop) -> Shop:
     tagged(landed, "int_checks", ["report"])
     landed.sync()
     return landed
+
+
+def test_pairs_that_only_report_and_were_not_built_stop_no_build(landed, monkeypatch) -> None:
+    """dbt can't start the step that reports, so the table is not there to be counted."""
+    settings(landed, report_only="report")
+    key = {"order_id": "VARCHAR!", "other_id": ("VARCHAR!", {"from": "other.order_id"})}
+    other = {"other": {"model": "int_orders", "on": {"status": "status"}}}
+    asked = {"filter": "order_id <> other.order_id", "reportOnly": "a person reads it"}
+    table(landed, "int_alike", key, source="int_orders", pairs=other, **asked)
+    tagged(landed, "int_alike", ["report"])
+    landed.sync()
+    real = steps.subprocess.run
+
+    def broken(command, **given):
+        reports = "tag:report+" in command and "--select" in command
+        return real([*command, "--vars", "{"] if reports else command, **given)
+
+    monkeypatch.setattr(steps.subprocess, "run", broken)
+    made = build(landed.project)
+    assert served(landed) == made.build_id
+    assert (made.report["status"], made.pairs) == ("did not run", {})
+
+
+@pytest.mark.parametrize("source", ["int_orders", "int_known"])
+def test_pairs_with_a_report_that_failed_stop_no_build(landed, source) -> None:
+    """dbt skips what reads a table that was not made, also where the pairs begin with it."""
+    limit = {"limit": {"type": "DOUBLE"}}
+    settings(landed, report_only="report")
+    landed.edit("covenant.yaml", lambda d: d.update(settings=limit))
+    landed.edit("transform/dbt_project.yml", lambda d: d.update(vars={"limit": ""}))
+    told = {"told": ("DOUBLE", {"expression": "$limit"})}
+    fields = {"order_id": "VARCHAR!", "status": "VARCHAR", **told}
+    table(landed, "int_known", fields, source="int_orders", reportOnly="a person reads it")
+    other = {"other": {"model": "int_known", "on": {"status": "status"}}}
+    key = {"order_id": "VARCHAR!", "other_id": ("VARCHAR!", {"from": "other.order_id"})}
+    table(landed, "int_alike", key, source=source, pairs=other, reportOnly="a person reads it")
+    for model in ("int_known", "int_alike"):
+        tagged(landed, model, ["report"])
+    landed.sync()
+    made = build(landed.project)
+    assert served(landed) == made.build_id
+    assert (made.report["status"], made.pairs) == ("failed", {})
 
 
 @pytest.mark.parametrize("tests", ["with", "after"])

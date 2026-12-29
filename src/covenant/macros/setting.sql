@@ -1,9 +1,13 @@
 {#
   A value that the project keeps, as SQL of its type (`settings:` in covenant.yaml). It stops the
   build where there is no such value, an empty text, or more than one, and where the type would
-  round it.
+  round it. dbt reads every model before it runs any, and says nothing then: a value that only a
+  report reads stops that report, and not the models before it.
 #}
 {% macro covenant_setting(value, name, type) -%}
+{%- if not execute -%}
+  {{ return("cast(null as " ~ type ~ ")") }}
+{%- endif -%}
 {%- if value is undefined or value is none or (value is iterable and value is not string) or value | string | trim == "" -%}
   {{ exceptions.raise_compiler_error("the setting $" ~ name ~ " needs one value; give it as the dbt variable that covenant.yaml names for it, or say may_be_empty: true there") }}
 {%- endif -%}

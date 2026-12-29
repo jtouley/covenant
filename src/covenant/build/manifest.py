@@ -52,7 +52,7 @@ from typing import Any
 
 from covenant.contracts import read_contract
 from covenant.project import Project, read_yaml
-from covenant.sqltext import quote
+from covenant.sqltext import literal, quote
 
 MANIFEST_VERSION = 3
 OUTPUTS_VERSION = 1
@@ -448,9 +448,27 @@ def not_as_read(target: Path, files: Mapping[str, str]) -> list[str]:
 # refused, since DuckDB would read the column instead of the row.
 _ROW = "__covenant_digest_row__"
 # And the one its hash is read under.
-_HASH = "__covenant_digest_hash__"
 # Named in every table hash, so a change of method is never read as other data.
 HASH_METHOD = "md5-of-row-json-summed-v1"
+
+
+# What turns the eight bytes of a number: each two are swapped, then the pairs, then the halves.
+_SWAPS = ((8, 0x00FF00FF00FF00FF), (16, 0x0000FFFF0000FFFF), (32, 0x00000000FFFFFFFF))
+
+
+def _halves(hashes: str) -> str:
+    """The two halves of each md5 `h`, as numbers, beside its row `r`. DuckDB's number of an md5
+    has the first byte last, and HASH_METHOD reads the md5 as it is written. To turn the bytes is
+    cheaper than to write each md5 out and read two numbers from the text."""
+    first = f"(h & {0xFFFFFFFFFFFFFFFF}::UHUGEINT)::UBIGINT"
+    query = f"SELECT {first} AS high, (h >> 64)::UBIGINT AS low, r FROM ({hashes})"
+    for by, mask in _SWAPS:
+        high, low = (
+            f"((({half} & {mask}::UBIGINT) << {by}) | (({half} >> {by}) & {mask}::UBIGINT))"
+            for half in ("high", "low")
+        )
+        query = f"SELECT {high} AS high, {low} AS low, r FROM ({query})"
+    return query
 
 
 def _rows_hash(
@@ -461,13 +479,14 @@ def _rows_hash(
     differ) and the hashes are summed, as two 64-bit halves, so every row counts, duplicates
     included."""
     picked = f"* EXCLUDE ({', '.join(map(quote, without))})" if without else "*"
+    values = "".join(f", count(struct_extract(r, {literal(name)}))" for name, _ in shape)
     rows, high, low, *filled = con.execute(
-        "SELECT count(*), "
-        f"coalesce(sum(('0x' || {_HASH}[1:16])::UBIGINT::HUGEINT), 0), "
-        f"coalesce(sum(('0x' || {_HASH}[17:32])::UBIGINT::HUGEINT), 0)"
-        f"{''.join(f', count({quote(name)})' for name, _ in shape)} "
-        f"FROM (SELECT md5(CAST(to_json({_ROW}) AS VARCHAR)) AS {_HASH}, {_ROW}.* "
-        f"FROM (SELECT {picked} FROM query_table($1)) AS {_ROW})",
+        f"SELECT count(*), coalesce(sum(high), 0), coalesce(sum(low), 0){values} FROM ("
+        + _halves(
+            f"SELECT md5_number(CAST(to_json({_ROW}) AS VARCHAR)) AS h, {_ROW} AS r "
+            f"FROM (SELECT {picked} FROM query_table($1)) AS {_ROW}"
+        )
+        + ")",
         [relation],
     ).fetchone()
     content = canonical([HASH_METHOD, shape, int(rows), str(high), str(low)])
@@ -486,9 +505,9 @@ def table_digest(
         "AND schema_name = $1 AND table_name = $2 ORDER BY column_index",
         [schema, table],
     ).fetchall()
-    if taken := {_ROW, _HASH} & {name for name, _ in columns}:
+    if any(name == _ROW for name, _ in columns):
         raise BuildManifestError(
-            f"the build's table {schema}.{table} has a column named {', '.join(sorted(taken))}, "
+            f"the build's table {schema}.{table} has a column named {_ROW}, "
             "which the digest reads rows by"
         )
     relation = f"{quote(schema)}.{quote(table)}"

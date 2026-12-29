@@ -581,7 +581,7 @@ def _run(directory: Path, given: _Inputs) -> BuildManifest:
         for name, status in read_run_results(directory / target / "run_results.json").items()
     }
     unread = [source for source, entries in given.inputs.items() if not entries]
-    quality = results(tables, statuses, measure(warehouse, tables), unread)
+    quality = results(tables, statuses, measure(warehouse, tables, statuses), unread)
     judged = [r for r in quality if not r.reported]
     for said, statuses_held in (
         ("dbt passed rules that the warehouse breaks", HELD),
@@ -620,7 +620,7 @@ def _run(directory: Path, given: _Inputs) -> BuildManifest:
         settings=_settings(given.project),
         carried={name: carried.record() for name, carried in found.items()},
         decided_by={name: carried.decided_by for name, carried in found.items()},
-        pairs=pairs.counted(tables, warehouse),
+        pairs=pairs.counted(tables, warehouse, {*verdict.reported} - kept.held(warehouse)),
     )
     warehouse.chmod(0o444)
     _log_run(directory, given, verdict)
@@ -737,7 +737,8 @@ def _broken(
     if verdict.passed and not verdict.warnings:
         return []
     warehouse = directory / "warehouse.duckdb"
-    promises = broken_promises(tables, warehouse)
+    # Of a run that passed there are none: dbt asked each, and one that only warns is a check.
+    promises = [] if verdict.passed else broken_promises(tables, warehouse)
     broken = [*broken_checks(quality, tables), *((table, check) for table, check, _ in promises)]
     listed = broken_rows.write(directory, tables, broken, warehouse)
     said = failures(quality, tables, warehouse, promises)

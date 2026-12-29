@@ -16,7 +16,7 @@ import itertools
 import json
 import re
 from collections import defaultdict
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, replace
 from functools import cache
 from pathlib import Path
@@ -333,6 +333,12 @@ def _with_sql(tokens: list[tuple[int, str, str]]) -> Iterator[int]:
         before = before if kind == "whitespace" else kind
 
 
+def macro_files(dbt_dir: Path, said: Mapping[str, Any]) -> list[Path]:
+    """The project's macros, where its dbt_project.yml, which says `said`, has them."""
+    folders = said.get("macro-paths") or ["macros"]
+    return sorted({p for folder in folders for p in (dbt_dir / folder).rglob("*.sql")})
+
+
 class Reader:
     """Renders the templates of one project. `name` says what a file is called."""
 
@@ -359,12 +365,7 @@ class Reader:
             keep_trailing_newline=True,
         )
         self.env.globals.update(self._context())
-        folders = said.get("macro-paths") or ["macros"]
-        made = [
-            template
-            for path in sorted({p for folder in folders for p in (dbt_dir / folder).rglob("*.sql")})
-            for template in self._load(path)
-        ]
+        made = [t for path in macro_files(dbt_dir, said) for t in self._load(path)]
         # A template takes the names around it once, so each is made again when all are known.
         for template in made:
             self.bodies |= _macros(template.make_module())

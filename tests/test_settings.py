@@ -9,6 +9,7 @@ from incremental_shop import ANY, HISTORY, beside_a_plain_one, contract
 from models import ROWS, built, run, table
 
 from covenant import roads
+from covenant.build import release
 from covenant.build.run import BuildFailed, build
 from covenant.contracts import ContractError
 from covenant.settings import asked_of_dbt, named
@@ -242,6 +243,48 @@ def test_a_list_is_a_setting_that_sql_a_rule_and_a_default_take(shop, capfd) -> 
         with pytest.raises(BuildFailed):
             built_with(words={"common": common}, sizes=[1])
         assert why in "".join(capfd.readouterr())
+
+
+@pytest.mark.parametrize(
+    ("kind", "wrong"),
+    [
+        ("DECIMAL(9, 2)", "none at all"),
+        ("DECIMAL(4, 1)", "0.25"),
+        ("DOUBLE", ""),
+        ("DOUBLE", None),
+        ("DOUBLE", [1, 2]),
+        ("VARCHAR[]", "no list"),
+    ],
+)
+def test_a_wrong_setting_stops_a_report_and_no_build_that_does_not_read_it(
+    shop, capfd, kind, wrong
+) -> None:
+    """dbt reads the report's model in every step, also in the one that is judged. Where the model
+    is no report, the same value stops the build before it is served."""
+    one = {"build": {"report_only": "report"}, "settings": {"limit": {"type": kind}}}
+    shop.edit("covenant.yaml", lambda d: d.update(one))
+    asked = {"expression": "$limit"}
+    fields = {"order_id": "VARCHAR!", "told": (kind, asked)}
+    table(shop, "int_told", fields, source="int_orders", reportOnly="a person reads it")
+
+    def given(d) -> None:
+        d["vars"] = {"limit": wrong}
+        layer = d["models"].setdefault(d["name"], {}).setdefault("intermediate", {})
+        layer["int_told"] = {"+tags": ["report"]}
+
+    shop.edit("transform/dbt_project.yml", given)
+    shop.sync()
+    land(shop, shop.sample)
+    made = build(shop.project)
+    assert made.report["status"] == "failed"
+    assert "the setting $limit" in "".join(capfd.readouterr())
+    table(shop, "int_told", fields, source="int_orders")
+    shop.edit("transform/dbt_project.yml", lambda d: d["models"][d["name"]].pop("intermediate"))
+    shop.sync()
+    with pytest.raises(BuildFailed):
+        build(shop.project)
+    assert "the setting $limit" in "".join(capfd.readouterr())
+    assert release.latest_id(shop.project.lake() / "builds") == made.build_id
 
 
 def test_the_macro_of_lists_is_written_where_a_setting_is_one(kept) -> None:
