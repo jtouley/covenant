@@ -29,6 +29,7 @@ and the same for the kinds that `covenant lint sql` prints.
 - A test of your own that passed without having looked, such as `select 1 where false` for a variable that nobody set. The refusal
   says which and why. Give it what it needs, or name it under `build.may_skip` with the reason. One of severity `warn` is only told
   ([docs](docs/builds.md#a-test-that-passed-without-looking)).
+- A rule of your own named `one_row` or `one_row_per_grain` on a table with a `grain`: covenant writes that check itself now.
 - A model written by hand (`.sql` or `.py`) in the folder of the raw models is refused, with `handwritten: allow`
   too. Move it to a folder of its own. Notes and YAML may stay.
 - `covenant lint` judges the contracts, their versions and the SQL of every `covenant.yaml` in the repository. Until now it was the
@@ -125,6 +126,9 @@ and the same for the kinds that `covenant lint sql` prints.
   `round(median(cast(price as decimal(38, 3))), 2)` keeps the half cent of a price with two decimals.
 - Where you took `incremental` from a commit of `main`, the first build with this version works each such table out in full once, as
   it does after any change of covenant itself. The next build keeps the rows again.
+
+- A contract's rule about each row of a table that has none is `no_data` in `quality.json`, where it was `pass`, and one that finds no value
+  to judge is counted as not evaluated, no longer among those that could not run. Both still say so on the screen.
 
 **SQL** ([docs](docs/sql.md))
 
@@ -271,6 +275,7 @@ and the same for the kinds that `covenant lint sql` prints.
 - **`constraints: true`** on a layer has DuckDB check required columns as dbt writes a table.
 - **Data products** may follow ODPS v1.1.0 and name inputs that no contract describes.
 - `covenant check` finds an Arrow schema in your code that differs from its contract, and a test or a macro that reads the lake by itself.
+- **Every `grain` is checked**: `grain: []` has one row, and one that the key doesn't hold has one row for each of its values.
 - The contracts can be written out as JSON, for code that runs without covenant
   ([#32](https://github.com/jtouley/covenant/issues/32)).
 

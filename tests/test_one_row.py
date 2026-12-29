@@ -196,3 +196,63 @@ def test_an_asof_join_says_one_way(cups, wrong) -> None:
     table(cups, "int_prices", {"since": "DATE!", "price": "INTEGER"})
     refused(cups, "asofJoin is", TAKEN, asofJoin={"model": "int_prices", "equal": [],
                                                   "key": "since", **wrong})  # fmt: skip
+
+
+# ------------------------------------------------------------- what covenant checks of a grain
+
+
+def grain_check(shop, fields: dict, **customs):
+    """The check of a table's grain, and what it measures on rows that a contract can't make."""
+    table(shop, "int_made", fields, source="int_cups", **customs)
+    tables = shop.tables
+    listed = [c for c in checks(tables["int_made"], tables) if c.name.startswith("one_row")]
+    con = duckdb.connect()
+
+    def measured(rows: str) -> list[float]:
+        con.execute(f"create or replace table made as select * from {rows}")
+        return [con.execute(c.query.replace("{object}", "made")).fetchone()[0] for c in listed]
+
+    return listed, measured
+
+
+def test_one_row_of_the_whole_source_is_checked_by_itself(cups) -> None:
+    (check,), measured = grain_check(cups, TOTAL, grain=[])
+    assert (check.name, check.severity, check.condition) == ("one_row", "error", "value = 0.0")
+    assert [measured(f"range({n})") for n in (1, 0, 3)] == [[0], [1], [2]]
+    assert "odcs__int_made__one_row" in str(cups.generate())
+
+
+def test_one_that_keep_may_take_out_is_one_row_at_most(cups) -> None:
+    fields = {**TOTAL, "is_many": ("BOOLEAN", {"expression": "count(*) > 100"})}
+    _, measured = grain_check(cups, fields, grain=[], keep=["is_many"])
+    assert [measured(f"range({n})") for n in (1, 0, 3)] == [[0], [0], [2]]
+
+
+CUPS = {"measure": {"count": "rows"}}
+OF_SHOP_AND_DAY = {"shop": "VARCHAR", "day": "DATE", "cups": ("BIGINT", CUPS)}
+
+
+@pytest.mark.parametrize("key", [(), ("cups",)])
+def test_a_grain_that_no_key_holds_is_checked_by_itself(cups, key) -> None:
+    fields = {**OF_SHOP_AND_DAY, "cups": ("BIGINT!" if key else "BIGINT", CUPS)}
+    (check,), measured = grain_check(cups, fields, grain=["shop", "day"])
+    assert check.name == "one_row_per_grain"
+    one = "(values ('a', 1, 5), ('a', 2, 5), (null, 1, 5)"
+    assert measured(f"{one}) t(shop, day, cups)") == [0]
+    # An empty value is one of its values, as it is to group by.
+    assert measured(f"{one}, ('a', 1, 6), (null, 1, 6)) t(shop, day, cups)") == [2]
+
+
+@pytest.mark.parametrize("key", [("shop",), ("shop", "day")])
+def test_a_key_of_the_grain_asks_more_already(cups, key) -> None:
+    fields = {**OF_SHOP_AND_DAY, **{name: f"{OF_SHOP_AND_DAY[name]}!" for name in key}}
+    assert grain_check(cups, fields, grain=["shop", "day"])[0] == []
+
+
+def test_a_rule_that_says_it_again_is_named(cups) -> None:
+    table(cups, "int_made", TOTAL, source="int_cups", grain=[])
+    said = {"name": "one_row", "metric": "rowCount", "mustBe": 1, "dimension": "coverage"}
+    cups.edit("contracts/models/int_made.odcs.yaml",
+              lambda d: d["schema"][0].update(quality=[said]))  # fmt: skip
+    with pytest.raises(ContractError, match="covenant writes the check one_row itself"):
+        cups.generate()

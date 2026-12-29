@@ -205,6 +205,7 @@ The rest, each with what it is when you don't name it:
 | --- | --- |
 | nothing; the table reads files | `has_rows`, `rows_raw_to_staging`, `columns_have_values`, and `values_are_read`: no value was lost on the way in |
 | `primaryKey`, `unique`, `required` | one row per key, no repeats, no gaps |
+| `grain` | `one_row` for `grain: []`, or none where `keep` may take it out, and `one_row_per_grain` where the key is not of the grain |
 | `relationships`, on a column or on the table | each row's parent is there |
 | `logicalTypeOptions` | lengths, bounds, patterns, sizes, `multipleOf`, `uniqueItems` |
 | the same, or an `enum`, on a field inside a list or an object | each of its values, at any depth |

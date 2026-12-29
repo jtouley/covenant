@@ -509,6 +509,24 @@ def _key_check(table: Table, tables: Tables) -> Check:
     return replace(asked, of_each_row=True)
 
 
+def _grain_check(table: Table) -> list[Check]:
+    """That the rows are those its `grain` says. A key that is all of it, or a part, asks more."""
+    grain = table.custom("grain")
+    if grain is None or (table.key and {c.name for c in table.key} <= {*grain}):
+        return []
+    if not grain:
+        # `keep` may take the one row out.
+        off, most = "abs(count(*) - 1)", "One row holds the figures of the whole source."
+        if table.custom("keep") is not None:
+            off, most = "greatest(count(*) - 1, 0)", "At most one row, as keep may take it out."
+        return [_none(table, "one_row", f"select {off} from {TABLE}", "conformity", most)]
+    by = ", ".join(map(quote, grain))
+    query = f"select count(*) from (select 1 from {TABLE} group by {by} having count(*) > 1)"
+    said = f"One row per {', '.join(grain)}, which its rows are rolled up to."
+    asked = _none(table, "one_row_per_grain", query, "conformity", said)
+    return [replace(asked, of_each_row=True)]
+
+
 def _promises(table: Table, tables: Tables) -> list[Check]:
     """The key, and each column's nulls, bounds and references: what dbt's generic tests ask."""
     found = []
@@ -650,6 +668,7 @@ def checks(table: Table, tables: Tables, promises: bool | None = None) -> list[C
     found += [_shape_check(table)] if table.is_python else []
     found += _latest_check(table)
     found += _history_check(table, tables)
+    found += _grain_check(table)
     every = table.project.config.tests_per == "table" if promises is None else promises
     found += [c for c in _promises(table, tables) if every or c.severity == "warning"]
     found += own_checks(table, tables)
@@ -658,8 +677,11 @@ def checks(table: Table, tables: Tables, promises: bool | None = None) -> list[C
     for pairs in table.foreign_keys:
         found += _reference(table, pairs, tables, table.severity("relationships"))
     names = [check.name for check in found]
-    if len(set(names)) != len(names):
-        raise ContractError(f"{table.id}: a rule takes a generated check's name")
+    if twice := sorted({name for name in names if names.count(name) > 1}):
+        raise ContractError(
+            f"{table.id}: covenant writes the check {', '.join(twice)} itself, and a rule here has "
+            "that name. Take the rule out if it asks the same, or give it another name"
+        )
     return found
 
 
