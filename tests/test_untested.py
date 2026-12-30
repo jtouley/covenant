@@ -73,3 +73,18 @@ def test_what_else_says_which_row_is_which(cups) -> None:
     cups.edit("contracts/models/int_lines.odcs.yaml",
               lambda d: d["schema"][0].update(quality=[rule]))  # fmt: skip
     assert untested.found(cups.tables) == []
+
+
+@pytest.mark.parametrize(
+    "weaker",
+    [{"mustBe": 1}, {"mustBe": None, "mustBeLessThan": 1000},
+     {"mustBe": None, "mustBeGreaterThan": 0}, {"severity": "warning"}],
+)  # fmt: skip
+def test_a_rule_that_lets_a_row_be_there_twice_is_no_key(cups, weaker) -> None:
+    table(cups, "int_lines", {"shop": "VARCHAR", "day": "DATE"}, source="int_cups")
+    rule = {"name": "a_day_is_once", "metric": "duplicateValues", "mustBe": 0, **weaker}
+    rule |= {"arguments": {"properties": ["shop", "day"]}, "description": "Once."}
+    rule = {word: value for word, value in rule.items() if value is not None}
+    cups.edit("contracts/models/int_lines.odcs.yaml",
+              lambda d: d["schema"][0].update(quality=[rule]))  # fmt: skip
+    assert len(untested.found(cups.tables)) == 1
