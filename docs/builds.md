@@ -412,7 +412,8 @@ started, by covenant or by hand, it stops before it writes a table
 
 - where the database is none of these. It isn't opened, or made;
 - where it holds a table that is none of the project's: no model, seed or snapshot, nor a work table that dbt left beside one.
-  Those of a database that the profile attaches count too.
+  Those of a database that the profile attaches count too. The rows that a test of the project kept with `--store-failures` are its
+  own. What a model or a test left behind that has another name now, or is gone, is not: drop that table.
 
 `covenant generate` refuses the setting where the hook is not the first. A build is refused before dbt starts where its
 folder is none of these, or is a link to another. `dbt run-operation` runs no hooks, so there only the path is judged.

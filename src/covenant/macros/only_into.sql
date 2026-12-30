@@ -21,13 +21,20 @@
                 {%- do own.append(node.alias ~ part) -%}
             {%- endfor -%}
         {%- endfor -%}
+        {#- Where dbt keeps the rows that a test of the project found (store_failures). -#}
+        {%- set kept = [] -%}
+        {%- for node in graph.nodes.values() if node.resource_type == 'test' and node.package_name == project_name -%}
+            {%- do kept.append((node.schema, node.alias)) -%}
+        {%- endfor -%}
         {%- set foreign = [] -%}
-        {%- for row in run_query("select table_name from information_schema.tables order by all").rows if row[0] not in own -%}
+        {%- for row in run_query("select table_name, table_schema from information_schema.tables order by all").rows
+            if row[0] not in own and (row[1], row[0]) not in kept -%}
             {%- do foreign.append(row[0]) -%}
         {%- endfor -%}
         {%- if foreign -%}
             {{ exceptions.raise_compiler_error(
                 target.path ~ " holds tables that are not of the project " ~ project_name ~ ": " ~ foreign | join(', ')
+                ~ ". Drop a table that the project left behind, as after a model was renamed or taken out, or check the path"
             ) }}
         {%- endif -%}
     {%- endif -%}
