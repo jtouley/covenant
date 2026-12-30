@@ -144,8 +144,9 @@ def test_a_double_has_no_endless_bound(bound) -> None:
 
 
 def test_a_whole_number_inside_a_json_is_bounded_where_a_double_is_exact() -> None:
-    def bounded(logical: str, most: int) -> tuple:
+    def bounded(logical: str, most: int, *listed: int) -> tuple:
         field = {"name": "n", "logicalType": logical, "logicalTypeOptions": {"maximum": most}}
+        field["enum"] = [{"value": one} for one in listed]
         (part,) = parts({"name": "c", "logicalType": "object", "properties": [field]}, "c", "JSON")
         return part.limits
 
@@ -153,6 +154,9 @@ def test_a_whole_number_inside_a_json_is_bounded_where_a_double_is_exact() -> No
         assert bounded("integer", sign * (2**53 - 1)) and bounded("number", sign * 2**53)
         with pytest.raises(ValueError, match="a number inside a JSON is read as a DOUBLE"):
             bounded("integer", sign * 2**53)
+        with pytest.raises(ValueError, match="a number inside a JSON is read as a DOUBLE"):
+            bounded("integer", 7, 1, sign * 2**53)
+        assert bounded("integer", 7, sign * (2**53 - 1)) and bounded("number", 7, sign * 2**53)
 
 
 def test_every_cent_is_a_multiple_of_a_cent() -> None:

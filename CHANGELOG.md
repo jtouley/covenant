@@ -40,7 +40,8 @@ and the same for the kinds that `covenant lint sql` prints.
 - A limit that DuckDB can't compare exactly: one that takes more than 38 digits, by itself or beside its column. The digits before the point
   are those of the longer of the two, and so are those behind it, so `minimum: 0.125` doesn't fit a `DECIMAL(38, 2)`. It was compared as a `DOUBLE`,
   where two numbers that are apart can be one, or stopped the build at a long value. Write it with fewer decimals. A `DOUBLE` column takes any.
-  So is a `multipleOf` that DuckDB would work out as a `DOUBLE`, as of 1 in a `DECIMAL(38, 30)`.
+  So is a `multipleOf` that DuckDB would work out as a `DOUBLE`, as of 1 in a `DECIMAL(38, 30)`, and a bound or an `enum` of 2^53 or more for a
+  whole number inside a JSON. Leave that bound out.
 - A Parquet file with a column of decimals of more than 38 digits, alone or inside a list or a struct, in a staged build and in `adopt`,
   and in a load where the contract lists the column. DuckDB 2.0.1 reads one as `DOUBLE` without a word, so two prices a cent apart came out as one.
   The refusal names the file, the column and its digits. Contracts, types

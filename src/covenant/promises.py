@@ -101,7 +101,10 @@ def _double(given: Any, logical: str, kind: str) -> str:
     if not math.isfinite(near):
         raise ValueError(f"{given} is no number to compare with")
     if kind == "JSON" and logical == "integer" and abs(near) >= 2**53:
-        raise ValueError(f"{given}: a number inside a JSON is read as a DOUBLE, exact below 2^53")
+        raise ValueError(
+            f"{given}: a number inside a JSON is read as a DOUBLE, which is exact below 2^53. "
+            "Leave it out, or give the field as text and a pattern"
+        )
     return repr(near)
 
 
@@ -273,6 +276,14 @@ def _in_type(doc: Doc, path: str, kind: str) -> Iterator[_Step]:
         yield step, part, took, not step.startswith("."), of[name]
 
 
+def _listed(doc: Doc, logical: str, kind: str) -> str:
+    values = [one["value"] for one in doc.get("enum") or []]
+    if kind == "JSON" and logical == "integer":
+        for value in values:
+            _double(value, logical, kind)
+    return ", ".join(map(literal, values))
+
+
 def _part(path: str, doc: Doc, values: str, kind: str) -> Part:
     if asked := [name for name in _TOP_ONLY if doc.get(name)]:
         raise ValueError(f"{path}: {', '.join(asked)} is checked on a column, not inside one")
@@ -287,11 +298,11 @@ def _part(path: str, doc: Doc, values: str, kind: str) -> Part:
             promised.append(Limit("type", broken, f"is a {logical}"))
     try:
         found = limits({**doc, "logicalType": logical}, value, kind)
+        listed = _listed(doc, logical, kind)
     except ValueError as exc:
         raise ValueError(f"{path}: {exc}") from None
     if doc.get("required"):
         found = (Limit("required", "part IS NULL", "is there"), *found)
-    listed = ", ".join(literal(e["value"]) for e in doc.get("enum") or [])
     outside = f"part IS NOT NULL AND {value} NOT IN ({listed})" if listed else None
     customs = tuple(str(c["property"]) for c in doc.get("customProperties") or [])
     return Part(path, values, outside, (*promised, *found) if found else (), customs)
