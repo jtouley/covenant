@@ -231,6 +231,7 @@ and the same for the kinds that `covenant lint sql` prints.
   covenant writes the dbt model that calls it ([#86](https://github.com/jtouley/covenant/issues/86)). `transforms:` in `covenant.yaml`
   lists the functions that a contract may name, and `beside` hands one whole small tables too. The types come from the contract, which
   each batch is held to, and with `incremental` the fingerprint stays with its key by itself.
+  The function's module is then held to what a model by hand in Python is: no clock, file or environment, and no import that no build hashes.
 - An error in such a function is told with its batch and the line of your code, and never with a value of a row.
 
 **Reviews** ([docs](docs/repositories.md#a-review))

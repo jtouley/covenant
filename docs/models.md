@@ -476,8 +476,11 @@ puts both there. The types come from the contract, so they are written down once
 - **With `incremental`**, a row is worked out again when its input is another. Every row is when a named column of a table `beside`
   it is another, or the function, or a file of your packages that its module imports.
 - **What is refused before anything runs**: a name that `covenant.yaml` does not have, a function that is not there or that no contract calls, a
-  package that no build hashes, and a type that Arrow does not hand back as it was, such as a `UUID`. With `incremental` the
-  function's own text may use no clock, file or environment.
+  package that no build hashes, and a type that Arrow does not hand back as it was, such as a `UUID`.
+- **With `incremental` the function's module is held to what a model by hand is**: no clock, chance, file, environment or network, and
+  no import that no build hashes. That goes for the function, for what the module runs when it is imported, such as
+  `LEAD = os.environ["LEAD"]`, and for each function and class there that one of these names. One that none names may do as it likes.
+  Another module of your package that this one imports is hashed and not read: `covenant build --rebuild` finds a clock there.
 - **What stops the build**: a column too few or too many, a value that its type would cut, an empty one where the contract
   requires it, inside lists and objects too, a row with another key than its input, and whatever the function raises. The message has
   the function, the batch and the line of your code, and never a value. No row of it is served or kept. What your code prints or logs by

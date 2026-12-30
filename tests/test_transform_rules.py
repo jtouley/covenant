@@ -249,6 +249,68 @@ def test_what_a_function_uses_beside_its_input_is_refused_where_rows_are_kept(
     refused(calling, "shop_rules.rules:marked uses .* A row is kept while its input is as it was")
 
 
+def beside(text: str, own: str) -> str:
+    """The module, with something of its own above the function."""
+    return text.replace("\n\ndef marked", f"\n\n{own}\n\n\ndef marked", 1)
+
+
+@pytest.mark.parametrize(
+    ("line", "told"),
+    [
+        ("from shop_words import TAIL", "imports shop_words, which no installed package has, so a"),
+        ("import os\n\nTAIL = os.environ['SHOP_TAIL']", "shop_rules.rules uses os.environ"),
+        ("import random", "shop_rules.rules uses random"),
+        ("TAIL = open('tail.txt').read()", "shop_rules.rules uses open"),
+        ("class Tail:\n    said = open('tail.txt').read()", "shop_rules.rules uses open"),
+        ("def tail(at=open('tail.txt')):\n    return at", "shop_rules.rules uses open"),
+        ("try:\n    TAIL = open('tail.txt')\nexcept OSError:\n    TAIL = 1", "uses open"),
+        ("import duckdb\n\nTAIL = duckdb.sql('select now()')", "shop_rules.rules calls now"),
+    ],
+)
+def test_what_the_module_of_a_function_does_counts_where_rows_are_kept(calling, line, told) -> None:
+    """As in a model by hand: what runs when it is imported can decide a row too."""
+    calling.write("shop_rules/rules.py", beside(RULES, line))
+    refused(calling, rf"transform: shop_rules.rules:marked: .*{told}")
+
+
+@pytest.mark.parametrize(
+    "helper",
+    [
+        "def tail():\n    return open('tail.txt').read()",
+        "def tail():\n    return last()\n\n\ndef last():\n    return open('tail.txt').read()",
+        "async def tail():\n    return open('tail.txt').read()",
+        "class tail:\n    def __str__(self):\n        return open('tail.txt').read()",
+        "if True:\n    def tail():\n        return open('tail.txt').read()",
+        "def tail(id):\n    from shop_words import TAIL\n\n    return TAIL",
+        "def tail(id, open):\n    return hash(id)",
+    ],
+)
+@pytest.mark.parametrize("call", ["tail()", "globals()['tail']()"])
+def test_what_a_function_names_in_its_module_counts_too(calling, helper, call) -> None:
+    named = RULES.replace("    words = (row", f"    {call}\n    words = (row")
+    calling.write("shop_rules/rules.py", beside(named, helper))
+    refused(
+        calling, r"rules:marked: shop_rules.rules:(tail|last) (uses (open|hash)|imports shop_w)"
+    )
+    # Where no row is kept, each build calls it for every row.
+    whole = [("source", "int_inputs"), calls("marked")]
+    fields = [KEY, "answer VARCHAR", "words VARCHAR[]", "best STRUCT(word VARCHAR, size BIGINT)"]
+    calling.write(PATH.format("int_marked"), contract("int_marked", fields, *whole)).sync()
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "from . import words",
+        "from .words import LEAD as FIRST",
+        "import json\nimport re\n\nimport pyarrow",
+        "def tail(when):\n    return when.year",
+    ],
+)
+def test_what_a_build_hashes_may_be_imported(calling, line) -> None:
+    calling.write("shop_rules/rules.py", beside(RULES, line)).sync()
+
+
 @pytest.mark.parametrize(
     "line",
     [

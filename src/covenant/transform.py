@@ -27,7 +27,7 @@ from typing import TYPE_CHECKING, Any
 
 from covenant.contracts import DERIVES, ContractError, Table, Tables, model_named
 from covenant.project import Project
-from covenant.python_reads import beside_input, bound
+from covenant.python_reads import bound
 from covenant.sqltext import quote
 
 if TYPE_CHECKING:
@@ -166,8 +166,9 @@ def check_called(project: Project, tables: Tables) -> None:
 
 def check_function(one: Transform) -> None:
     """That the function is there, in a package that a build hashes, and works from its input
-    alone where rows are kept. Its module is read and not run."""
+    alone where rows are kept, as a model by hand has to. Its module is read and not run."""
     from covenant.build.manifest import package_at  # which reads this module's
+    from covenant.incremental_files import of_a_function
 
     project, target = one.table.project, one.function
     module, _, name = target.partition(":")
@@ -196,12 +197,8 @@ def check_function(one: Transform) -> None:
         )
     if one.table.custom("incremental") is None:
         return
-    used = dict.fromkeys(beside_input(list(ast.walk(found[0])), list(ast.walk(tree))))
-    if used:
-        raise ContractError(
-            f"transform: {target} uses {', '.join(used)}. A row is kept while its input is as it "
-            "was, so nothing else may decide it"
-        )
+    if found_beside := [*of_a_function(target, tree, project)]:
+        raise ContractError(f"transform: {'; '.join(found_beside)}")
 
 
 def _given_by(node: ast.stmt) -> set[str]:
