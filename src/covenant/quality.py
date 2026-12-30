@@ -1146,13 +1146,15 @@ def hides_values(tables: Tables) -> bool:
     )
 
 
-def unreadable(warehouse: Path, table: Table, listing: str | None = None) -> list[str]:
+def unreadable(
+    warehouse: Path, table: Table, listing: str | None = None, hidden: bool = False
+) -> list[str]:
     """Per column, how many values staging could not read, why, and a few of them; or those of
-    another `listing` of the same source. A private source's values are only counted: what this
-    says is printed, and kept in a CI log."""
+    another `listing` of the same source. A private source's values are only counted, and so are
+    those that are `hidden`: what this says is printed, and kept in a CI log."""
     import duckdb
 
-    private = _is_private(table)
+    private = hidden or _is_private(table)
     listing = listing or problem_select(table, tolerated=False)
     with duckdb.connect(str(warehouse), read_only=True) as connection:
         connection.execute(IN_UTC)
@@ -1220,10 +1222,10 @@ def _why(r: QualityResult, check: Check, tables: Tables, warehouse: Path, hidden
         return f"no row has a value in {r.column}{up_to_now}, so nothing was judged"
     if r.rule == SHAPE:
         return _shape(warehouse, tables[r.contract])
-    if check.listing is not None and not hidden:
+    if check.listing is not None:
         sent = tables[r.contract]
         sent = sent if sent.is_raw else model_named(tables, sent.source)
-        return "; ".join(unreadable(warehouse, sent, check.listing))
+        return "; ".join(unreadable(warehouse, sent, check.listing, hidden))
     if r.value_hidden:
         return f"{check.description} Measured {r.shown}; needs {check.condition}."
     return check.description if r.value is None else _broken(check, r.value)

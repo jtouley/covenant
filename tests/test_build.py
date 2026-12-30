@@ -450,6 +450,20 @@ def test_a_failed_build_is_reported_while_a_new_one_would_read_the_same(built) -
         assert build_problems(built.tables, lake) == expected
 
 
+@pytest.mark.parametrize("hidden", ["the source", "the project"])
+def test_a_value_that_is_not_shown_is_named_by_its_column_and_period(built, hidden) -> None:
+    """The rule's own words alone sent the owner into the warehouse of the held build."""
+    if hidden == "the source":
+        built.edit("catalog/shop-orders.yaml", lambda d: d.update(access="private"))
+    else:
+        built.edit("covenant.yaml", lambda d: d.setdefault("build", {}).update(private=True))
+    land(built, HEADER + row("B0") + row("B1", amount="n/a"), "2026-02")
+    with pytest.raises(BuildFailed) as failed:
+        run.build(built.project)
+    assert "values_are_read: amount: 1 value(s), first in 2026-02" in str(failed.value)
+    assert "n/a" not in str(failed.value)
+
+
 @pytest.mark.parametrize(
     ("bad", "said"),
     [

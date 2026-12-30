@@ -259,8 +259,10 @@ UNKNOWN = {
     "models/x11.sql": "select k as n from read_csv('data/../data/a.csv')",
     "models/x12.sql": "select '{{ env_var(\"HOME\") }}' as n",
     "models/x13.sql": "select '{{ run_started_at }}' as n",
+    "models/x13b.sql": "select '{{ modules.datetime.datetime.now() }}' as n",
     "models/x14.sql": "{% set n = run_query('select 1').rows[0][0] if execute else 0 %}"
     "select {{ n }} as n",
+    "models/known.sql": "select {{ modules.re.sub('[^0-9]', '', 'a1') }} as n",
     "models/x15.sql": "select (select count(*) from duckdb_tables()) as n",
     "models/x16.sql": "{{ config(materialized='ephemeral') }}select now() as n",
     "models/x17.sql": "select * from {{ ref('x16') }}",
@@ -283,7 +285,7 @@ def test_what_can_not_be_known_runs_each_time_with_all_that_is_made_from_it(tmp_
     first = odd.rebuild()
     assert first["warns"] == "warn", odd.said
     again = odd.rebuild()
-    unknown = {Path(name).stem for name in UNKNOWN} - {"warned", "x16"} | {"x20"}
+    unknown = {Path(name).stem for name in UNKNOWN} - {"warned", "x16", "known"} | {"x20"}
     assert again.keys() == unknown, odd.said
 
 

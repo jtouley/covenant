@@ -44,7 +44,8 @@ file as text, inside gzip, bzip2, xz, zip and tar too, and at what each file is 
 covenant push: owner/shop-lake: nothing was sent, since marts.fct_reviews.body holds what looks like a Hugging Face token in 3 rows.
 ```
 
-It names the table, the column and the kind, and never the value: `<hidden>` stands for a name that looks like a key itself.
+It names the table, the column and the kind, and never the value: `<hidden 3f2a>` stands for a name that looks like a key itself, each
+with a mark of its own.
 Withdraw a real key first, then take it out where it comes from: mend the contract or the SQL, build and push. The build with the
 key stays on this machine. What only looks like a key is excused by one line under `not_secret`, with its place, its kind and the
 reason:

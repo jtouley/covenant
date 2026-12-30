@@ -71,7 +71,9 @@ _OF_ARGUMENTS = frozenset(
 _LIKE_READING = re.compile(r"(?:st_)?read_\w+|st_read|scan_\w+|\w+_(?:scan|query|attach)")
 # What dbt asks the warehouse or its surroundings while it compiles: the SQL does not say so.
 _AS_IT_COMPILES = re.compile(
-    r"\b(?:run_query|statement|env_var)\s*\(|\b(?:run_started_at|invocation_id|modules)\b|"
+    r"\b(?:run_query|statement|env_var)\s*\(|\b(?:run_started_at|invocation_id)\b|"
+    # Of Python's modules `re` only computes from its arguments, and covenant's own macros ask it.
+    r"\bmodules\b(?!\.re\.)|"
     r"\badapter\.(?:execute|add_query)\b"
 )
 # Those of the moment that SQL may call without brackets.

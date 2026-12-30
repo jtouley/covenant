@@ -2,6 +2,21 @@
 
 What each release asks of a repository on covenant. [Releases](docs/repositories.md#releases) says what the numbers promise.
 
+## v0.5.1
+
+Faults of v0.5.0. Raise the tag, then `uv lock`, `uv sync` and `covenant generate`.
+
+- A build leaves out what did not change also where a contract uses a `$setting`. v0.5.0 made each such table anew every time, with all
+  that is made from it. The rows were right, only late.
+- A `null` that a JSON column holds with blanks beside it is a missing value, as `null` alone was
+  ([#104](https://github.com/jtouley/covenant/issues/104)). `covenant generate` writes other SQL for the rules of JSON columns, so a
+  build can now be held for one that passed before.
+- In a project that shows no values, a value that can't be read is named by its column, the count and the first period again
+  ([#110](https://github.com/jtouley/covenant/issues/110)).
+- The look for keys before a push reads text of two bytes to a letter whatever stands beside a key. A file whose name is hidden in the
+  message has a mark of its own there, `<hidden 3f2a>`, and an excuse under `remote: not_secret:` names that. One that says
+  `<hidden>` has to be written again.
+
 ## v0.5.0
 
 What coffee-data-tracker needed to give up its own copies of builds, releases and contract checks

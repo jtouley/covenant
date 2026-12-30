@@ -6,6 +6,7 @@ import gzip
 import io
 import json
 import lzma
+import re
 import tarfile
 import zipfile
 from pathlib import Path
@@ -275,24 +276,45 @@ def test_what_an_archive_calls_its_files_is_looked_at(tmp_path) -> None:
     assert "f.gz holds what looks like a Hugging" in refused({"f.gz": tmp_path / f"{TOKEN}.gz"})
 
 
+@pytest.mark.parametrize("coded", ["utf-16-le", "utf-16-be"])
+@pytest.mark.parametrize("before", ["\u4e41", "\u414e", "\U0001f377"])
+@pytest.mark.parametrize("odd", [b"", b"\1"])
+def test_a_key_beside_a_letter_of_any_other_script_is_found(tmp_path, coded, before, odd) -> None:
+    (tmp_path / "f").write_bytes(odd + f"{before}{TOKEN}{before}".encode(coded))
+    assert "f holds what looks like a Hugging Face token" in refused({"f": tmp_path / "f"})
+
+
+def test_an_excuse_for_a_hidden_name_is_none_for_the_next(tmp_path) -> None:
+    (tmp_path / "f").write_text("nothing")
+    one, other = ({f"raw/{key}/f": tmp_path / "f"} for key in (TOKEN, f"{TOKEN}B"))
+    place = re.search(r"raw/<hidden \w{4}>/f", refused(one))[0]
+    refuse(one, [excuse(place)])
+    with pytest.raises(secrets.SecretFound, match="has a name that holds"):
+        refuse(other, [excuse(place)])
+
+
 def test_a_files_own_name_is_looked_at_and_not_told(tmp_path) -> None:
     (tmp_path / "f").write_text(MADE_UP["an AWS key"])
     files = {f"raw/{TOKEN}/f.txt": tmp_path / "f"}
     said = refused(files)
-    assert "raw/<hidden>/f.txt has a name that holds what looks like a Hugging Face token" in said
-    assert "raw/<hidden>/f.txt holds what looks like an AWS key" in said
-    place = "raw/<hidden>/f.txt"
+    place = f"raw/{secrets._hide(TOKEN)}/f.txt"
+    assert f"{place} has a name that holds what looks like a Hugging Face token" in said
+    assert f"{place} holds what looks like an AWS key" in said
     refuse(files, [excuse(place), excuse(place, "an AWS key")])
     table = parquet(tmp_path / f"marts.{TOKEN}.parquet", f"select {literal(TOKEN)} as body")
     said = refused({"x": table})
-    assert "<hidden> has a name that holds what looks like a Hugging Face token" in said
-    assert "<hidden>.body holds what looks like a Hugging Face token in 1 row" in said
+    assert re.search(r"<hidden \w{4}> has a name that holds what looks like a Hugging Face", said)
+    assert re.search(
+        r"<hidden \w{4}>\.body holds what looks like a Hugging Face token in 1 row", said
+    )
 
 
 def test_a_hidden_name_is_not_told_where_a_file_can_not_be_looked_into(tmp_path, capsys) -> None:
     (tmp_path / "f").write_bytes(b"%PDF-1.7")
     refused({f"raw/{TOKEN}.pdf": tmp_path / "f"})
-    assert capsys.readouterr().err.endswith("could not be looked into for secrets: raw/<hidden>\n")
+    assert capsys.readouterr().err.endswith(
+        f"could not be looked into for secrets: raw/{secrets._hide(f'{TOKEN}.pdf')}\n"
+    )
     broken = tmp_path / "x.parquet"
     broken.write_bytes(b"PAR1 and no more")
     with pytest.raises(ValueError, match="can't be read") as said:

@@ -52,6 +52,7 @@ from typing import Any
 
 from covenant.contracts import read_contract
 from covenant.project import Project, read_yaml
+from covenant.promises import there
 from covenant.sqltext import IN_UTC, literal, quote
 
 MANIFEST_VERSION = 3
@@ -473,8 +474,7 @@ def _halves(hashes: str) -> str:
 
 def _filled(name: str, kind: str) -> str:
     """The value of a column in the row `r`. The null that a JSON holds is none."""
-    value = f"struct_extract(r, {literal(name)})"
-    return f"nullif({value}, 'null')" if kind == "JSON" else value
+    return there(f"struct_extract(r, {literal(name)})", kind)
 
 
 def _rows_hash(
