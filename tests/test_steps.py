@@ -216,15 +216,8 @@ def checked(landed: Shop) -> Shop:
     return landed
 
 
-def test_pairs_that_only_report_and_were_not_built_stop_no_build(landed, monkeypatch) -> None:
-    """dbt can't start the step that reports, so the table is not there to be counted."""
-    settings(landed, report_only="report")
-    key = {"order_id": "VARCHAR!", "other_id": ("VARCHAR!", {"from": "other.order_id"})}
-    other = {"other": {"model": "int_orders", "on": {"status": "status"}}}
-    asked = {"filter": "order_id <> other.order_id", "reportOnly": "a person reads it"}
-    table(landed, "int_alike", key, source="int_orders", pairs=other, **asked)
-    tagged(landed, "int_alike", ["report"])
-    landed.sync()
+def without_reports(monkeypatch) -> None:
+    """dbt can't start the step that reports."""
     real = steps.subprocess.run
 
     def broken(command, **given):
@@ -232,6 +225,18 @@ def test_pairs_that_only_report_and_were_not_built_stop_no_build(landed, monkeyp
         return real([*command, "--vars", "{"] if reports else command, **given)
 
     monkeypatch.setattr(steps.subprocess, "run", broken)
+
+
+def test_pairs_that_only_report_and_were_not_built_stop_no_build(landed, monkeypatch) -> None:
+    """The table is not there to be counted."""
+    settings(landed, report_only="report")
+    key = {"order_id": "VARCHAR!", "other_id": ("VARCHAR!", {"from": "other.order_id"})}
+    other = {"other": {"model": "int_orders", "on": {"status": "status"}}}
+    asked = {"filter": "order_id <> other.order_id", "reportOnly": "a person reads it"}
+    table(landed, "int_alike", key, source="int_orders", pairs=other, **asked)
+    tagged(landed, "int_alike", ["report"])
+    landed.sync()
+    without_reports(monkeypatch)
     made = build(landed.project)
     assert served(landed) == made.build_id
     assert (made.report["status"], made.pairs) == ("did not run", {})
@@ -279,6 +284,44 @@ def test_a_contracted_table_that_only_reports_decides_nothing(checked, tests) ->
     with pytest.raises(BuildFailed) as refused:
         build(checked.project)
     assert "late" in str(refused.value) and "int_checks" not in str(refused.value)
+
+
+def banded(shop: Shop) -> None:
+    """The table that only reports, with a band over builds and a latency, both of them errors."""
+    band = {"of": "rows", "over": "builds", "last": 3, "atLeast": 1, "times": 2}
+    rule = {"name": "in_band", "description": "d", "type": "custom", "engine": "covenant",
+            "implementation": {"band": band}, "severity": "error"}  # fmt: skip
+    day = {"name": "ordered_on", "physicalType": "DATE", "logicalType": "date", "description": "d"}
+    late = {"property": "latency", "element": "int_checks.ordered_on", "value": 1,
+            "customProperties": [{"property": "severity", "value": "error"}]}  # fmt: skip
+
+    def change(d) -> None:
+        d["schema"][0]["quality"].append(rule)
+        d["schema"][0]["properties"].append(day)
+        d["slaProperties"] = [late]
+
+    shop.edit(CONTRACT, change).sync()
+
+
+def test_a_band_and_a_latency_of_what_only_reports_decide_nothing(checked, capsys) -> None:
+    banded(checked)
+    asked = ["--root", str(checked.root), "build"]
+    assert main(asked) == 0
+    capsys.readouterr()
+    assert main(asked) == 0  # nothing is built again, and the latency is asked all the same
+    assert "LATE int_checks: The newest ordered_on" in capsys.readouterr().err
+    land(checked, checked.sample + b"".join(row(f"b{i}") for i in range(80)))
+    made = build(checked.project)
+    assert "WARN int_checks.in_band: 153, where 73 is usual" in capsys.readouterr().err
+    assert served(checked) == made.build_id
+
+
+def test_a_band_of_a_report_that_was_not_made_stops_no_build(checked, monkeypatch, capsys) -> None:
+    banded(checked)
+    without_reports(monkeypatch)
+    made = build(checked.project)
+    assert (served(checked), made.report["status"]) == (made.build_id, "did not run")
+    assert "WARN int_checks.in_band found no number to judge" in capsys.readouterr().err
 
 
 def test_a_report_that_never_ran_holds_no_build(checked, monkeypatch) -> None:

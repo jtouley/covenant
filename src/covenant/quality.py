@@ -568,12 +568,13 @@ def _band_checks(table: Table) -> list[Check]:
 
 
 def late(warehouse: Path, tables: Tables) -> list[tuple[Severity, str]]:
-    """What is older by now than a contract allows, in tables that were built before."""
+    """What is older by now than a contract allows, in tables that were built before, and how much
+    each counts."""
     asked = [(table, check) for table in built(tables) for check in _latency_checks(table)]
     values, hidden = _measured(warehouse, tables, asked), hides_values(tables)
     return [
         (
-            check.severity,
+            table.weighed(check.severity),
             f"{table.id}: {check.description} It is "
             + ("older." if hidden else f"{value:.4g} by now."),
         )
