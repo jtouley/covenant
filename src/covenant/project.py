@@ -6,8 +6,10 @@ contracts, never a branch in the library. Unknown keys are refused, so a typo is
 
 import datetime as dt
 import json
+import math
 import os
 import re
+from decimal import Decimal
 from functools import cached_property
 from importlib import import_module, metadata
 from importlib.resources import files
@@ -50,7 +52,8 @@ Folder = Annotated[str, AfterValidator(_folder)]
 # libyaml's safe loader where PyYAML has it, as its wheels do: the same rules, much faster.
 class _Loader(getattr(yaml, "CSafeLoader", yaml.SafeLoader)):  # type: ignore[misc]
     """YAML as people write it: a key given twice is refused, where PyYAML keeps the last one, and
-    only true and false are flags, as in YAML 1.2, so `off`, `no` and a code `NO` are words."""
+    only true and false are flags, as in YAML 1.2, so `off`, `no` and a code `NO` are words. A
+    number that a float can't hold is refused too, where PyYAML rounds it: it may be a limit."""
 
     def construct_mapping(self, node: yaml.MappingNode, deep: bool = False) -> dict[Any, Any]:
         seen: set[Any] = set()
@@ -64,6 +67,21 @@ class _Loader(getattr(yaml, "CSafeLoader", yaml.SafeLoader)):  # type: ignore[mi
                 seen.add(held)
         made: dict[Any, Any] = super().construct_mapping(node, deep)
         return made
+
+    def exact_float(self, node: yaml.ScalarNode) -> float:
+        held: float = self.construct_yaml_float(node)
+        written = node.value.replace("_", "")
+        # 1:30.5 is a number to the base of 60, and .inf is none that has digits.
+        if math.isfinite(held) and ":" not in written and Decimal(written) != Decimal(repr(held)):
+            raise yaml.MarkedYAMLError(
+                problem=f"{node.value} has more digits than a number here can hold, and would be "
+                f"read as {held!r}. Write it with fewer, or in quotes where text may stand",
+                problem_mark=node.start_mark,
+            )
+        return held
+
+
+_Loader.add_constructor("tag:yaml.org,2002:float", _Loader.exact_float)
 
 
 _BOOL = "tag:yaml.org,2002:bool"

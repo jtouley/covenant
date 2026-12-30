@@ -75,7 +75,8 @@ _DIGITS, _MIDDLES, _APART = 38, 2, 1
 TOO_LONG = "too long to compare exactly with the factor of the band"
 # The middle of the two numbers that stand there, which are one and the same of an odd count.
 _MIDDLE = "try(low * 0.5 + high * 0.5)"
-_Positive = Annotated[float, Field(gt=0)]
+# Decimals, as a float holds no 0.1 and no whole number past 2^53.
+_Positive = Annotated[Decimal, Field(gt=0)]
 
 
 class Band(BaseModel):
@@ -88,7 +89,7 @@ class Band(BaseModel):
     per: tuple[str, ...] = ()
     last: int | None = Field(default=None, gt=0)
     at_least: int = Field(default=1, gt=0, alias="atLeast")
-    times: Annotated[float, Field(gt=1)] | None = None
+    times: Annotated[Decimal, Field(gt=1)] | None = None
     mads: _Positive | None = None
     share: str | None = Field(default=None, pattern=r"^\d+(\.\d+)?%$")
     least: _Positive | None = None
@@ -113,10 +114,10 @@ class Band(BaseModel):
     def _factors(self) -> dict[str, Decimal]:
         """What the contract says of how far, as the decimals it wrote."""
         said = {
-            "times": None if self.times is None else Decimal(str(self.times)),
-            "spread": None if self.mads is None else Decimal(str(self.mads)) * SIGMA,
+            "times": self.times,
+            "spread": None if self.mads is None else self.mads * SIGMA,
             "abs(middle)": None if self.share is None else Decimal(self.share.rstrip("%")) / 100,
-            "least": None if self.least is None else Decimal(str(self.least)),
+            "least": self.least,
         }
         return {of: factor for of, factor in said.items() if factor is not None}
 
@@ -124,6 +125,17 @@ class Band(BaseModel):
     def digits(self) -> int:
         """The most digits that one of the factors has."""
         return max(sum(_places(_written(factor))) for factor in self._factors.values())
+
+    def needs(self, whole: int, scale: int) -> int:
+        """The digits that a decimal has to have, to compare numbers of so many before the point
+        and behind it. `least` is an amount: no number is multiplied by what it has before it."""
+        needed = []
+        for of, factor in self._factors.items():
+            before, behind = _places(_written(factor))
+            apart = whole + _APART
+            wide = max(apart, before) if of == "least" else apart + before
+            needed.append(wide + scale + _MIDDLES + behind)
+        return max(needed)
 
     @property
     def _out(self) -> str:
@@ -321,7 +333,7 @@ def _read(table: Table, rule: Rule) -> Banded:
     scale = max(
         (_scale(column.kind) for column in table.columns if column.name == band.of), default=0
     )
-    if scale + _MIDDLES + band.digits > _DIGITS:
+    if band.needs(0, scale) > _DIGITS:
         raise ContractError(
             f"{rule.name}: band: {band.of} has {scale} digits behind the point and a factor "
             f"{band.digits}, more than a decimal can hold together. Take fewer of either"
@@ -504,7 +516,7 @@ def _type(band: Band, numbers: list[_Number | None]) -> str | None:
         return "double"
     places = [_places(value) for value in given]
     whole, scale = (max((one[at] for one in places), default=0) for at in (0, 1))
-    if whole + _APART + scale + _MIDDLES + band.digits > _DIGITS:
+    if band.needs(whole, scale) > _DIGITS:
         return None
     return f"decimal(38, {scale})"
 

@@ -296,6 +296,7 @@ there, are told. A project that hides the values of its rows can only count `row
 A value on the edge of its band is in it. Whole numbers and decimals are compared exactly, also over builds. Where a number is too long for a
 `DECIMAL(38)` once it is multiplied by the factor, the check fails and says so. A `DOUBLE` can't hold 0.3, so where one is among the numbers
 compared, a value counts as on the edge up to one part in a million million past it. Give an amount of money a `DECIMAL`.
+The factors are exact too. One with a point and more than about 15 digits goes in quotes: `least: "9007199254740993.25"`.
 
 The newest step of a series has to have a number. Where rows are there and `of` is empty in all of them, it is off, with `side` too.
 

@@ -91,11 +91,12 @@ def file_literal(path: Any) -> str:
     return literal(re.sub(r"[\[*?]", r"[\g<0>]", str(path)))
 
 
-def exact(value: Any) -> float | int:
-    """A number as a float, or as it is where it is a whole one that a float can't hold."""
+def exact(value: Any) -> float | int | Decimal:
+    """A number as a float, or as it is where a float would say another one."""
     near = float(value)
-    held = isinstance(value, float) or near == value or value != int(value)
-    return near if held else int(value)
+    if isinstance(value, float) or near == value or Decimal(repr(near)) == value:
+        return near
+    return int(value) if value == int(value) else Decimal(value)
 
 
 def number(value: Any, decimals: int = 0) -> str:

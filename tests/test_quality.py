@@ -1,10 +1,14 @@
 """The checks a contract asks for, on small tables made by hand."""
 
+from dataclasses import replace
+from decimal import Decimal
+
 import duckdb
 import pytest
 import yaml
 from conftest import Shop, columns, custom
 
+from covenant.lake.typed import _outcome
 from covenant.quality import TABLE, checks, dbt_tests, relation, relations, unreadable
 
 
@@ -216,3 +220,35 @@ def test_a_tolerated_value_is_only_warned_of(shop) -> None:
         "enum_sent_back__city": "error",
         "inside_sent_back__kg": "error",
     }
+
+
+@pytest.mark.parametrize(
+    ("measured", "operator", "limit", "held"),
+    [
+        # A DOUBLE has only every 16th whole number there.
+        (Decimal("90071992547409934.25"), "mustBeLessThan", 90071992547409935, True),
+        (Decimal("90071992547409929.75"), "mustBeLessOrEqualTo", 90071992547409929, False),
+        (2**53 + 1, "mustBeLessOrEqualTo", 2**53, False),
+        (2**53 + 1, "mustBe", 2**53 + 1, True),
+        # What is written with the same digits is the same number, whatever holds it.
+        (Decimal("0.10"), "mustBe", 0.1, True),
+        (0.1, "mustBe", 0.1, True),
+        (Decimal("0.30"), "mustBeGreaterThan", 0.3, False),
+    ],
+)
+def test_a_measured_number_is_judged_as_sql_judges_it(
+    linked, measured, operator, limit, held
+) -> None:
+    """After a build, of one load by itself, and by the condition that dbt's test asks."""
+    tables = linked.tables
+    check = next(c for c in checks(tables["int_orders"], tables) if c.name == "unique_key")
+    held_in = "double" if isinstance(measured, float) else "decimal(38, 2)"
+    asked = replace(check, operator=operator, threshold=(limit,), severity="error",
+                    query=f"select '{measured}'::{held_in} from {{object}}", reads={})  # fmt: skip
+    said = "pass" if held else "fail"
+    con = duckdb.connect()
+    con.execute("create table one as select 1 as n")
+    assert _outcome(con, asked, {TABLE: "one"}) == said
+    assert asked.judged(measured) == said
+    judged = f"select {asked.condition} from (select '{measured}'::{held_in}) as t(value)"
+    assert con.execute(judged).fetchone() == (held,)

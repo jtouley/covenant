@@ -154,6 +154,8 @@ def test_a_band_without_a_past_has_judged_nothing(cups, tmp_path, weeks, status)
         ({"of": "evnts"}, "names evnts, which is no column"),
         ({"over": "builds", "last": None, "atLeast": 1}, "say how many of them"),
         ({"within": 3}, "within"),
+        ({"times": float("inf")}, "times"),
+        ({"times": None, "least": 0}, "least"),
     ],
 )
 def test_a_band_that_says_too_little_is_refused(cups, band, said) -> None:
@@ -187,6 +189,11 @@ EDGES = [
     (WHOLE, [2**53 + 1], {"least": 1}, 2**53, 2**53 + 2, 1),
     ("DECIMAL(38,2)", ["90071992547409.93"], {"times": 3},
      "30023997515803.31", "270215977642229.79", "0.01"),
+    # Factors that a float can't hold.
+    (WHOLE, [0], {"least": 2**53 + 3}, -(2**53) - 3, 2**53 + 3, 1),
+    (WHOLE, [1], {"times": 2**53 + 1}, 1, 2**53 + 1, 1),
+    ("DECIMAL(30,2)", [0], {"least": "9007199254740993.25"}, "-9007199254740993.25",
+     "9007199254740993.25", "0.01"),
 ]  # fmt: skip
 
 
@@ -346,6 +353,8 @@ def test_a_column_too_long_to_compare_says_so_and_shows_no_value(values) -> None
 def test_a_factor_that_no_decimal_holds_beside_its_column_is_refused(cups) -> None:
     with pytest.raises(ContractError, match="a factor of 30 digits"):
         of_weeks(cups, times=None, least=1e-29)
+    with pytest.raises(ContractError, match="a factor of 21 digits"):  # times 1.4826
+        of_weeks(cups, times=None, least=None, mads=2**53 + 1)
     cups.edit("contracts/models/int_made.odcs.yaml", lambda d: next(
         c for c in d["schema"][0]["properties"] if c["name"] == "events"
     ).update(physicalType="DECIMAL(38,30)", logicalType="number"))  # fmt: skip

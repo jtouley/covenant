@@ -28,7 +28,7 @@ from covenant.lake.sources import Context
 from covenant.lake.store import Load, manifests
 from covenant.project import Project, Reference, read_yaml
 from covenant.quality import TABLE, Check, checks, relation, relations
-from covenant.sqltext import file_literal, literal, quote
+from covenant.sqltext import exact, file_literal, literal, quote
 from covenant.staging import raw_relation
 
 
@@ -95,7 +95,7 @@ def _outcome(con: duckdb.DuckDBPyConnection, check: Check, known: dict[str, str]
             f"{check.table}.{check.name} cannot be asked of one load by itself: a rule of a judged "
             f"source reads its own tables and the project's seeds ({type(exc).__name__})"
         ) from None
-    return check.judged(None if row is None or row[0] is None else float(row[0]))
+    return check.judged(None if row is None or row[0] is None else exact(row[0]))
 
 
 def _references(con: duckdb.DuckDBPyConnection, project: Project) -> None:

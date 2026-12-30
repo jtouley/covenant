@@ -431,6 +431,33 @@ def test_a_file_that_is_no_yaml_is_named_with_its_line(shop) -> None:
         shop.project  # noqa: B018
 
 
+@pytest.mark.parametrize(
+    "said",
+    ["1000000000000000.01", "9007199254740993.0", "-0.30000000000000001", "1_0.10000000000000001"],
+)
+def test_a_number_that_a_float_would_round_is_refused(said) -> None:
+    """A limit would stand somewhere else than its contract says."""
+    with pytest.raises(ValueError, match=r"c\.yaml is not valid YAML, line 2: .* more digits"):
+        parse_yaml(f"a: 1\nmaximum: {said}\n", "c.yaml")
+
+
+@pytest.mark.parametrize(
+    ("said", "value"),
+    [
+        ("0.1", 0.1),
+        ("1.50", 1.5),
+        ("9007199254740993", 2**53 + 1),
+        ("0.30000000000000004", 0.30000000000000004),
+        ("1.0e+3", 1000.0),
+        ("1:30.5", 90.5),
+        (".inf", float("inf")),
+        ('"0.30000000000000001"', "0.30000000000000001"),
+    ],
+)
+def test_a_number_that_a_float_holds_is_read_as_it_is(said, value) -> None:
+    assert parse_yaml(f"maximum: {said}", "c.yaml") == {"maximum": value}
+
+
 @pytest.mark.parametrize("keys", [("1", "1.0"), ("a", '"a"'), ("0x10", "16"), ("true", "1")])
 def test_two_keys_that_python_holds_as_one_are_refused(keys) -> None:
     with pytest.raises(ValueError, match="line 3: .* is given twice"):

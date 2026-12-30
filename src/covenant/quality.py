@@ -39,6 +39,7 @@ import re
 from collections.abc import Callable, Collection, Iterable, Mapping
 from contextlib import suppress
 from dataclasses import dataclass, field, replace
+from decimal import Decimal
 from pathlib import Path
 from typing import Any, Literal, get_args
 
@@ -74,7 +75,9 @@ HELD = ("fail", "error", "not_evaluated")
 TOLD_AS_ONE = ("pass", "skipped", "not_run")
 # Outcomes that hold no build. Of a table with no file behind it they say nothing.
 SERVED = ("pass", "warn")
-COMPARE: dict[str, Callable[[float, float], bool]] = {
+# What each check measured, by the name of its test.
+Measured = dict[str, float | Decimal | None]
+COMPARE: dict[str, Callable[[Any, Any], bool]] = {
     "mustBe": operator.eq,
     "mustNotBe": operator.ne,
     "mustBeGreaterThan": operator.gt,
@@ -96,7 +99,7 @@ class Check:
     column: str | None
     query: str
     operator: str
-    threshold: tuple[float, ...]
+    threshold: tuple[float | Decimal, ...]
     severity: Severity
     dimension: str
     description: str
@@ -133,18 +136,21 @@ class Check:
             return f"{self.table}_{name}"
         return f"odcs__{self.table}__{name}"
 
-    def judged(self, value: float | None) -> Status:
+    def judged(self, value: float | Decimal | None) -> Status:
         """The outcome of one measured value, as the odcs_check macro decides it."""
+        limits: tuple[Any, ...] = self.threshold
+        if not isinstance(value, float):  # which SQL compares with the digits of the contract
+            limits = tuple(Decimal(str(limit)) for limit in limits)
         if value is None or not math.isfinite(value):
             return "not_evaluated" if self.judges_values else "error"
         if len(self.threshold) == 2:
-            low, high = self.threshold
+            low, high = limits
             holds = (low < value < high) == (self.operator == "mustBeBetween")
         else:
-            holds = COMPARE[self.operator](value, self.threshold[0])
+            holds = COMPARE[self.operator](value, limits[0])
         return "pass" if holds else "fail" if self.severity == "error" else "warn"
 
-    def told(self, said: Status | None) -> float | None:
+    def told(self, said: Status | None) -> float | Decimal | None:
         """The value that dbt's outcome gives by itself, if it does: a check that asks for one
         number has it where it passed. Not of an error rule, which the warehouse is asked too."""
         exact = self.operator == "mustBe" and self.severity == "warning"
@@ -831,9 +837,7 @@ def built(tables: Tables) -> list[Table]:
     return [t for t in tables.values() if t.folder is not None]
 
 
-def measure(
-    warehouse: Path, tables: Tables, statuses: Mapping[str, Status]
-) -> dict[str, float | None]:
+def measure(warehouse: Path, tables: Tables, statuses: Mapping[str, Status]) -> Measured:
     """Each check's value on a built warehouse, None where its model is missing. What dbt's
     `statuses` tell of a check that only warns is not asked again."""
     told, asked = {}, []
@@ -847,12 +851,10 @@ def measure(
     return told | _measured(warehouse, tables, asked)
 
 
-def _measured(
-    warehouse: Path, tables: Tables, asked: Iterable[tuple[Table, Check]]
-) -> dict[str, float | None]:
+def _measured(warehouse: Path, tables: Tables, asked: Iterable[tuple[Table, Check]]) -> Measured:
     import duckdb
 
-    values: dict[str, float | None] = {}
+    values: Measured = {}
     if not warehouse.exists():
         return values
     known = relations(tables)
@@ -903,7 +905,7 @@ def without_a_past(warehouse: Path, tables: Tables) -> set[str]:
     return found
 
 
-def _outcome(alone: bool, check: Check, said: Status, value: float | None) -> Status:
+def _outcome(alone: bool, check: Check, said: Status, value: float | Decimal | None) -> Status:
     """One check's outcome: what dbt said of its test, or what its value says where that test held
     all the table's checks. An error rule the warehouse breaks has failed, whatever dbt said."""
     measured = check.judged(value) if value is not None else "pass"
@@ -912,7 +914,7 @@ def _outcome(alone: bool, check: Check, said: Status, value: float | None) -> St
     return said if alone or said in TOLD_AS_ONE else check.judged(value)
 
 
-def _recorded(check: Check, value: float | None, private: bool) -> dict[str, Any]:
+def _recorded(check: Check, value: float | Decimal | None, private: bool) -> dict[str, Any]:
     """The value as a record may hold it, where the project's values are private."""
     hidden = private and check.measures and value is not None
     return {"value": None if hidden else value, "value_hidden": hidden}
@@ -925,7 +927,7 @@ def _judged_nothing(table: Table, check: Check, empty: Collection[str]) -> bool:
 def results(
     tables: Tables,
     statuses: Mapping[str, Status],
-    values: dict[str, float | None],
+    values: Measured,
     without: Collection[str] = (),
     empty: Collection[str] = (),
 ) -> list[QualityResult]:
@@ -1016,7 +1018,7 @@ def _shape(warehouse: Path, table: Table) -> str:
     return "; ".join(differences(asked, {row[0]: row[1] for row in held}, "the model"))
 
 
-def broken_promises(tables: Tables, warehouse: Path) -> list[tuple[Table, Check, float]]:
+def broken_promises(tables: Tables, warehouse: Path) -> list[tuple[Table, Check, float | Decimal]]:
     """The columns' promises a refused build breaks. dbt's own generic tests ask them, and name
     them in dbt's words; these are the contract's."""
     asked = []
@@ -1037,7 +1039,7 @@ def broken_checks(quality: list[QualityResult], tables: Tables) -> list[tuple[Ta
     return [asked[r.contract, r.rule] for r in broken]
 
 
-def _broken(check: Check, value: float) -> str:
+def _broken(check: Check, value: float | Decimal) -> str:
     """What was promised, in the contract's words, and what was found instead."""
     if check.operator == "mustBe" and check.threshold == (0.0,):
         return f"{check.description} {value:,g} {'breaks' if value == 1 else 'break'} this."
@@ -1065,7 +1067,7 @@ def failures(
     quality: list[QualityResult],
     tables: Tables,
     warehouse: Path,
-    promises: Iterable[tuple[Table, Check, float]],
+    promises: Iterable[tuple[Table, Check, float | Decimal]],
 ) -> list[str]:
     """The rules that held a build, one line each. release.judge names every node. No line repeats
     a value where those are not to be shown (hides_values)."""

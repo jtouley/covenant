@@ -34,6 +34,8 @@ and the same for the kinds that `covenant lint sql` prints.
   the `primaryKey`, or say why there is none, as `noKey: <reason>`. Until a day it can be a warning, with
   `sql: {levels: {untested: {warn_until: <date>}}}` ([docs](docs/contracts.md#a-table-without-a-key)).
 - A rule of your own named `one_row` or `one_row_per_grain` on a table with a `grain`: covenant writes that check itself now.
+- A number with a point in a contract or `covenant.yaml` that has more digits than are kept, such as `1000000000000000.01`. It was rounded
+  without a word, and a limit stood somewhere else than the contract said. Write it with fewer.
 - A model written by hand (`.sql` or `.py`) in the folder of the raw models is refused, with `handwritten: allow`
   too. Move it to a folder of its own. Notes and YAML may stay.
 - `covenant lint` judges the contracts, their versions and the SQL of every `covenant.yaml` in the repository. Until now it was the

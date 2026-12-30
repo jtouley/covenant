@@ -140,16 +140,20 @@ def test_a_reserved_name_builds_and_a_limit_holds_whichever_way_it_is_asked(
 
 
 @pytest.mark.parametrize("tests_per", ["rule", "table"])
-@pytest.mark.parametrize("asked_by", ["limit", "rule"])
+@pytest.mark.parametrize("asked_by", ["limit", "maximum", "rule"])
 def test_a_limit_past_what_a_float_holds_is_exact_in_a_build(shop, tests_per, asked_by) -> None:
     # The float next to 2**53 + 3 is one more. As a limit it let itself through, and as a rule's
     # measure, below a limit of one more, it was refused.
     limit = 2**53 + 3 if asked_by == "limit" else 2**53 + 4
+    said = {"limit": f"below {limit}", "maximum": f"{limit - 1}", "rule": "Most"}[asked_by]
 
     def limited(d):
         amount = columns(d)["amount"]
         if asked_by == "limit":
             amount["logicalTypeOptions"] = {"exclusiveMaximum": limit}
+            return
+        if asked_by == "maximum":  # the last that is let in
+            amount["logicalTypeOptions"] = {"maximum": limit - 1}
             return
         rule = {
             "name": "most",
@@ -168,7 +172,7 @@ def test_a_limit_past_what_a_float_holds_is_exact_in_a_build(shop, tests_per, as
     good = run.build(shop.project)
     assert {r.status for r in good.quality} == {"pass"}
     land(shop, HEADER + row("Z1", amount=f"{limit}.00"), "2026-02")
-    with pytest.raises(BuildFailed, match=f"below {limit}" if asked_by == "limit" else "Most"):
+    with pytest.raises(BuildFailed, match=said):
         run.build(shop.project)
     assert run.latest_build(shop.project.lake())[0].build_id == good.build_id
 

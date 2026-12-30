@@ -115,6 +115,7 @@ import re
 from collections.abc import Hashable, Iterable, Iterator, Mapping
 from copy import deepcopy
 from dataclasses import dataclass
+from decimal import Decimal
 from functools import cached_property
 from pathlib import Path
 from typing import Any, Literal
@@ -419,7 +420,7 @@ class Rule:
         return next(op for op in OPERATORS if self.doc.get(op) is not None)
 
     @property
-    def threshold(self) -> tuple[float, ...]:
+    def threshold(self) -> tuple[float | Decimal, ...]:
         bound = self.doc[self.operator]
         return tuple(map(exact, bound if isinstance(bound, list | tuple) else (bound,)))
 
