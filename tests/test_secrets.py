@@ -6,10 +6,13 @@ import gzip
 import io
 import json
 import lzma
+import tarfile
 import zipfile
 from pathlib import Path
 
 import duckdb
+import pyarrow as pa
+import pyarrow.parquet as pq
 import pytest
 from builds import KEPT, SERVED, land, pushed, served, with_a_note
 from conftest import Api
@@ -187,13 +190,89 @@ def zipped(body: bytes) -> bytes:
     return held.getvalue()
 
 
+def tarred(body: bytes, kind: int = tarfile.PAX_FORMAT) -> bytes:
+    held = io.BytesIO()
+    with tarfile.open(fileobj=held, mode="w", format=kind) as archive:
+        for name, inside in (("one.csv", b"nothing here"), ("two", body), ("three.csv", b"nor")):
+            member = tarfile.TarInfo(name)
+            member.size = len(inside)
+            archive.addfile(member, io.BytesIO(inside))
+    return held.getvalue()
+
+
 @pytest.mark.parametrize(
     "pack",
-    [gzip.compress, bz2.compress, lzma.compress, zipped, lambda body: zipped(gzip.compress(body))],
+    [
+        *(gzip.compress, bz2.compress, lzma.compress, zipped, tarred),
+        lambda body: zipped(gzip.compress(body)),
+        lambda body: tarred(gzip.compress(body)),
+        lambda body: gzip.compress(tarred(gzip.compress(body))),
+        lambda body: tarred(zipped(body), tarfile.GNU_FORMAT),
+        lambda body: tarred(b"nothing") + tarred(tarred(bz2.compress(body))),
+        lambda body: body.decode().encode("utf-16"),
+        lambda body: body.decode().encode("utf-16-le"),
+        lambda body: body.decode().encode("utf-16-be"),
+        lambda body: body.decode().encode("utf-32"),
+        lambda body: zipped(body.decode().encode("utf-16-le")),
+    ],
 )
 def test_a_packed_file_is_looked_into(tmp_path, pack) -> None:
     (tmp_path / "f").write_bytes(pack(b"x," * 5000 + MADE_UP["an AWS key"].encode() + b"\n"))
     assert "raw/f holds what looks like an AWS key" in refused({"raw/f": tmp_path / "f"})
+
+
+def test_what_an_archive_calls_its_files_is_looked_at(tmp_path) -> None:
+    def named(path: Path, name: str = "a", said: str = "", of_all: str = "") -> Path:
+        with zipfile.ZipFile(path, "w") as archive:
+            member = zipfile.ZipInfo(f"{name}.txt")
+            member.comment, archive.comment = said.encode(), of_all.encode()
+            archive.writestr(member, b"x")
+        return path
+
+    for said in ({"name": TOKEN}, {"said": TOKEN}, {"of_all": TOKEN}):
+        assert "f.zip holds what looks like a Hugging Face token" in refused(
+            {"f.zip": named(tmp_path / "f.zip", **said)}
+        )
+    with gzip.GzipFile(tmp_path / f"{TOKEN}.gz", "wb") as packed:
+        packed.write(b"x")
+    assert "f.gz holds what looks like a Hugging" in refused({"f.gz": tmp_path / f"{TOKEN}.gz"})
+
+
+def test_a_files_own_name_is_looked_at_and_not_told(tmp_path) -> None:
+    (tmp_path / "f").write_text(MADE_UP["an AWS key"])
+    files = {f"raw/{TOKEN}/f.txt": tmp_path / "f"}
+    said = refused(files)
+    assert "raw/<hidden>/f.txt has a name that holds what looks like a Hugging Face token" in said
+    assert "raw/<hidden>/f.txt holds what looks like an AWS key" in said
+    place = "raw/<hidden>/f.txt"
+    refuse(files, [excuse(place), excuse(place, "an AWS key")])
+    table = parquet(tmp_path / f"marts.{TOKEN}.parquet", f"select {literal(TOKEN)} as body")
+    said = refused({"x": table})
+    assert "<hidden> has a name that holds what looks like a Hugging Face token" in said
+    assert "<hidden>.body holds what looks like a Hugging Face token in 1 row" in said
+
+
+def test_a_hidden_name_is_not_told_where_a_file_can_not_be_looked_into(tmp_path, capsys) -> None:
+    (tmp_path / "f").write_bytes(b"%PDF-1.7")
+    refused({f"raw/{TOKEN}.pdf": tmp_path / "f"})
+    assert capsys.readouterr().err.endswith("could not be looked into for secrets: raw/<hidden>\n")
+    broken = tmp_path / "x.parquet"
+    broken.write_bytes(b"PAR1 and no more")
+    with pytest.raises(ValueError, match="can't be read") as said:
+        refuse({f"raw/{TOKEN}.parquet": broken})
+    assert TOKEN not in str(said.value)
+
+
+@pytest.mark.parametrize("deep", [False, True])
+def test_what_a_table_says_of_itself_is_looked_at(tmp_path, deep) -> None:
+    """A Parquet file has room for notes, on itself and on each field, also one in a struct."""
+    noted = pa.field("a", pa.string(), metadata={"note": TOKEN} if deep else None)
+    shape = pa.schema([pa.field("held", pa.struct([noted]))], None if deep else {"note": TOKEN})
+    path = tmp_path / "marts.notes.parquet"
+    pq.write_table(pa.table({"held": [{"a": "x"}]}, schema=shape), path)
+    said = refused({"x": path})
+    assert "marts.notes holds in its metadata what looks like a Hugging Face token" in said
+    refuse({"x": path}, [excuse("marts.notes")])
 
 
 @pytest.mark.parametrize("before", [secrets.PIECE - 10, 2 * secrets.PIECE - 20, 40 * secrets.PIECE])
@@ -223,8 +302,9 @@ def deep(body: bytes) -> bytes:
         lambda body: gzip.compress(gzip.compress(gzip.compress(zipped(body)))),
         lambda body: b"\x04\x22\x4d\x18" + body,
         lambda body: b"\x02\x21\x4c\x18" + body,
-        lambda body: body.decode().encode("utf-16"),
-        lambda body: b"\xfe\xff" + body.decode().encode("utf-16-be"),
+        lambda body: tarred(b"\x28\xb5\x2f\xfd" + body),
+        lambda body: tarred(gzip.compress(body)[:20]),
+        lambda body: gzip.compress(gzip.compress(gzip.compress(tarred(gzip.compress(body))))),
     ],
 )
 def test_what_is_packed_in_another_way_is_named(tmp_path, capsys, pack) -> None:
@@ -243,9 +323,10 @@ def test_a_table_inside_an_archive_is_named(tmp_path, capsys, pack) -> None:
     assert "could not be looked into for secrets: f" in capsys.readouterr().err
 
 
-def test_what_is_beside_a_closed_file_in_an_archive_is_looked_at(tmp_path) -> None:
+@pytest.mark.parametrize("closed", [b"%PDF-1.7", gzip.compress(b"abc" * 100)[:20]])
+def test_what_is_beside_a_closed_file_in_an_archive_is_looked_at(tmp_path, closed) -> None:
     with zipfile.ZipFile(tmp_path / "f.zip", "w", zipfile.ZIP_DEFLATED) as archive:
-        archive.writestr("a.pdf", b"%PDF-1.7")
+        archive.writestr("a.pdf", closed)
         archive.writestr("b.csv", TOKEN)
     assert "f.zip holds what looks like a Hugging Face" in refused({"f.zip": tmp_path / "f.zip"})
 

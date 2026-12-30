@@ -8,10 +8,11 @@ code of its own asks the same:
     remote = project.config.remote
     secrets.refuse({"marts/orders.parquet": path}, remote.not_secret, remote.secret_shapes)
 
-Parquet is read column by column: its name, text, bytes, and each list, struct, map or JSON as text.
-Any other file is read as text, inside gzip, bzip2, xz and zip too. DuckDB does the looking, all
-kinds in one pass, and only what has a hit is asked which. A refusal names the place and the kind.
-The value is in no message, since a refusal often ends in a log that others read.
+Parquet is read column by column: its name, text, bytes, and each list, struct, map or JSON as text,
+and so are the notes in its metadata. Any other file is read as text, in UTF-16 too, and inside
+gzip, bzip2, xz, zip and tar. What a file is called is looked at as well. DuckDB does the looking,
+all kinds in one pass, and only what has a hit is asked which. A refusal names the place and the
+kind. The value is in no message, since a refusal often ends in a log that others read.
 
 Keys are found by their shape, so a password that stands by itself is not. A project adds the shapes
 that only it knows, under remote: secret_shapes in covenant.yaml. No guess is made from how
@@ -20,15 +21,18 @@ random a text looks: a lake is full of hashes and ids that look the same.
 From the scan of a repository's own release code, which looked at each value in Python.
 """
 
+import base64
+import binascii
 import bz2
 import gzip
 import io
 import lzma
 import re
 import sys
+import tarfile
 import zipfile
 import zlib
-from collections.abc import Collection, Iterable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from fnmatch import fnmatchcase
 from pathlib import Path
@@ -89,16 +93,27 @@ PACKED: tuple[tuple[bytes, Any], ...] = (
 )
 ZIP = b"PK\x03\x04"
 PARQUET = b"PAR1"
-# What packs its text in a way that is not undone here: also a table inside an archive, lz4 in its
-# two forms, and the two marks of UTF-16, where a letter is no byte.
+# What packs its text in a way that is not undone here: also a table inside an archive, and lz4 in
+# its two forms.
 CLOSED = (
     *(b"%PDF", b"7z\xbc\xaf\x27\x1c", b"\x28\xb5\x2f\xfd", b"Rar!", PARQUET),
-    *(b"\x04\x22\x4d\x18", b"\x02\x21\x4c\x18", b"\xff\xfe", b"\xfe\xff"),
+    *(b"\x04\x22\x4d\x18", b"\x02\x21\x4c\x18"),
 )
+# A few letters in UTF-16 or UTF-32, with or without its mark, once each letter is an `a`: empty
+# bytes stand between them.
+LETTERS = bytes(ord("a") if 9 <= byte < 127 else byte for byte in range(256))
+WIDE = (b"a\0" * 8, b"a\0\0\0" * 8)
 DUCKDB_AT, DUCKDB = 8, b"DUCK"
 # What reading a damaged or a locked one ends in.
-BROKEN = (OSError, EOFError, RuntimeError, zipfile.BadZipFile, zlib.error, lzma.LZMAError)
+BROKEN = (
+    *(OSError, EOFError, RuntimeError, zlib.error, lzma.LZMAError),
+    *(zipfile.BadZipFile, tarfile.TarError),
+)
 SHOWN = 10
+# What a refusal puts for a name that looks like a key itself.
+HIDDEN = "<hidden>"
+# Where Arrow keeps its own schema in a Parquet file, with the notes of each field.
+ARROW = "ARROW:schema"
 
 
 class SecretFound(ValueError):
@@ -115,11 +130,18 @@ class _Found:
     was not read."""
 
     kinds: Mapping[str, str]
+    # What each file is called in a message.
+    called: dict[str, str] = field(default_factory=dict)
     places: set[str] = field(default_factory=set)
-    # The file, the place in it, the kind, and in how many rows; None where a file has no rows, and
-    # 0 where it is the name of a column.
-    hits: list[tuple[str, str, str, int | None]] = field(default_factory=list)
+    # The file, the place in it, the kind, and what is said of it.
+    hits: list[tuple[str, str, str, str]] = field(default_factory=list)
     closed: set[str] = field(default_factory=set)
+
+    def hit(self, file: str, place: str, kind: str, how: str = "holds", rows: int = 0) -> None:
+        counted = f" in {rows:,} row{'' if rows == 1 else 's'}" if rows else ""
+        one = (file, place, kind, f"{place} {how} what looks like {kind}{counted}")
+        if one not in self.hits:
+            self.hits.append(one)
 
     @property
     def any(self) -> str:
@@ -142,6 +164,7 @@ def refuse(
     tables = {name: path for name, path in files.items() if _begins(path, PARQUET)}
     with duckdb.connect() as con:
         con.execute(f"SET memory_limit = '{memory_limit}'")
+        _look_at_files(con, files, found)
         for name, path in tables.items():
             _look_in_table(con, name, path, found)
         _look_in_texts(con, {n: p for n, p in files.items() if n not in tables}, found)
@@ -149,7 +172,7 @@ def refuse(
     hits = [hit for hit in found.hits if not any(_covers(one, hit) for one in excused)]
     if not hits:
         return
-    said = [_said(place, kind, rows) for _, place, kind, rows in hits]
+    said = [told for *_, told in hits]
     more = f"; and {len(said) - SHOWN} more" if len(said) > SHOWN else ""
     _, place, kind, _ = hits[0]
     raise SecretFound(
@@ -166,15 +189,7 @@ def _in_json_too(shape: str) -> str:
     return START + shape.removeprefix(r"\b") if shape.startswith(r"\b") else shape
 
 
-def _said(place: str, kind: str, rows: int | None) -> str:
-    if rows is None:
-        return f"{place} holds what looks like {kind}"
-    if rows == 0:
-        return f"{place} has a column whose name holds what looks like {kind}"
-    return f"{place} holds what looks like {kind} in {rows:,} row{'' if rows == 1 else 's'}"
-
-
-def _covers(excuse: NotSecret, hit: tuple[str, str, str, int | None]) -> bool:
+def _covers(excuse: NotSecret, hit: tuple[str, str, str, str]) -> bool:
     _, place, kind, _ = hit
     return excuse.kind == kind and fnmatchcase(place, excuse.place)
 
@@ -187,7 +202,7 @@ def _tell(found: _Found, excused: Iterable[NotSecret]) -> None:
         if looked and not any(_covers(one, hit) for hit in found.hits):
             _warn(f"not_secret: {one.place} holds nothing that looks like {one.kind} any more")
     if found.closed:
-        few = ", ".join(sorted(found.closed)[:SHOWN])
+        few = ", ".join(sorted(found.called[name] for name in found.closed)[:SHOWN])
         _warn(f"{len(found.closed)} file(s) could not be looked into for secrets: {few}")
 
 
@@ -205,12 +220,27 @@ def _place(name: str, path: Path) -> str:
     return path.stem if TABLE.fullmatch(path.stem) else name
 
 
+def _look_at_files(con: Any, files: Mapping[str, Path], found: _Found) -> None:
+    """Look at what the files are called, and give each its place. A hit is in no message."""
+    found.called = {name: _place(name, path) for name, path in files.items()}
+    if not _fit(con, "\n".join([*found.called, *found.called.values()]), [found.any])[0]:
+        return
+    for name, place in [*found.called.items()]:
+        if kinds := _kinds(con, f"{name}\n{place}", found):
+            parts = [HIDDEN if _kinds(con, part, found) else part for part in place.split("/")]
+            shown = "/".join(parts)
+            found.called[name] = shown = HIDDEN if _kinds(con, shown, found) else shown
+            for kind in kinds:
+                found.hit(name, shown, kind, "has a name that holds")
+
+
 def _look_in_table(con: Any, name: str, path: Path, found: _Found) -> None:
     import duckdb
 
     rows = f"read_parquet({file_literal(path)}, hive_partitioning = false)"
-    table = _place(name, path)
+    table = found.called[name]
     try:
+        _look_at_notes(con, name, path, found)
         held = con.execute(f"DESCRIBE FROM {rows}").fetchall()
         # What a place is called: a column's name that looks like a key is in no message either.
         called = _look_at_names(con, name, table, [(c, kind) for c, kind, *_ in held], found)
@@ -218,15 +248,31 @@ def _look_in_table(con: Any, name: str, path: Path, found: _Found) -> None:
         found.places |= {called[column] for column in texts}
         for column in _with_a_hit(con, rows, texts, found.any):
             counts = _count(con, rows, [(texts[column], shape) for shape in found.kinds.values()])
-            found.hits += [
-                (name, called[column], k, n) for k, n in zip(found.kinds, counts, strict=True) if n
-            ]
+            for kind, rows_ in zip(found.kinds, counts, strict=True):
+                if rows_:
+                    found.hit(name, called[column], kind, rows=rows_)
     except duckdb.Error as exc:
         # Not in DuckDB's words, which may hold a value.
         raise ValueError(
-            f"{name} can't be read ({type(exc).__name__}), so whether it holds a secret can't be "
-            f"told and nothing was sent. Look at {path}"
+            f"{table} can't be read ({type(exc).__name__}), so whether it holds a secret can't be "
+            f"told and nothing was sent. Look at {path if HIDDEN not in table else 'its file'}"
         ) from None
+
+
+def _look_at_notes(con: Any, name: str, path: Path, found: _Found) -> None:
+    """Look at the metadata of a table's file, where a writer puts what it likes."""
+    noted = con.execute(
+        f"SELECT decode(key), value FROM parquet_kv_metadata({file_literal(path)})"
+    ).fetchall()
+    if not noted:
+        return
+    held = [part.decode("latin-1") for key, value in noted for part in (key.encode(), value)]
+    try:
+        held += [base64.b64decode(value).decode("latin-1") for key, value in noted if key == ARROW]
+    except binascii.Error:
+        found.closed.add(name)
+    for kind in _kinds(con, "\n".join(held), found):
+        found.hit(name, found.called[name], kind, "holds in its metadata")
 
 
 def _look_at_names(
@@ -237,14 +283,21 @@ def _look_at_names(
     found.places.add(table)
     called = {column: f"{table}.{column}" for column, _ in held}
     texts = [f"{column} {kind}" for column, kind in held]
-    if not any(_fit(con, "\n".join(texts), [found.any])):
+    if not _fit(con, "\n".join(texts), [found.any])[0]:
         return called
     for n, (text, column) in enumerate(zip(texts, called, strict=True), 1):
-        fits = zip(found.kinds, _fit(con, text, found.kinds.values()), strict=True)
-        if hits := [(name, table, kind, 0) for kind, yes in fits if yes]:
-            found.hits += [hit for hit in hits if hit not in found.hits]
+        for kind in _kinds(con, text, found):
+            found.hit(name, table, kind, "has a column whose name holds")
             called[column] = f"{table}.column {n}"
     return called
+
+
+def _kinds(con: Any, text: str, found: _Found) -> list[str]:
+    """The kinds that a short text holds."""
+    if not _fit(con, text, [found.any])[0]:
+        return []
+    fits = _fit(con, text, found.kinds.values())
+    return [kind for kind, yes in zip(found.kinds, fits, strict=True) if yes]
 
 
 def _fit(con: Any, text: str, shapes: Iterable[str]) -> tuple[bool, ...]:
@@ -286,7 +339,7 @@ def _count(con: Any, rows: str, asked: list[tuple[str, str]]) -> tuple[int, ...]
 def _look_in_texts(con: Any, files: Mapping[str, Path], found: _Found) -> None:
     import pyarrow as pa
 
-    found.places |= files.keys()
+    found.places |= {found.called[name] for name in files}
     shape = pa.schema([("place", pa.string()), ("text", pa.string())])
     reader = pa.RecordBatchReader.from_batches(shape, _batches(files, found.closed, shape))
     con.register("pieces", reader)
@@ -296,10 +349,10 @@ def _look_in_texts(con: Any, files: Mapping[str, Path], found: _Found) -> None:
         "GROUP BY place ORDER BY place"
     ).fetchall()
     con.unregister("pieces")
-    for place, *has in rows:
-        found.hits += [
-            (place, place, k, None) for k, yes in zip(found.kinds, has, strict=True) if yes
-        ]
+    for name, *has in rows:
+        for kind, yes in zip(found.kinds, has, strict=True):
+            if yes:
+                found.hit(name, found.called[name], kind)
 
 
 def _batches(files: Mapping[str, Path], closed: set[str], shape: Any) -> Iterator[Any]:
@@ -320,40 +373,68 @@ def _pieces(name: str, path: Path, closed: set[str]) -> Iterator[str]:
     """The text of a file, a byte to a letter: a key has no letters of any other kind."""
     with path.open("rb") as handle:
         try:
-            for stream in _unpacked(handle, DEEP):
-                last = b""
-                while read := stream.read(PIECE):
-                    yield (last + read).decode("latin-1")
-                    last = read[-OVERLAP:]
+            for piece in _unpacked(handle, DEEP):
+                yield piece.decode("latin-1")
+                if b"\0" in piece and any(run in piece.translate(LETTERS) for run in WIDE):
+                    yield piece.replace(b"\0", b"").decode("latin-1")
         except BROKEN:
             closed.add(name)
 
 
-def _unpacked(handle: BinaryIO, deep: int) -> Iterator[BinaryIO]:
-    """The file itself, or each file that is packed in it."""
-    stream = io.BufferedReader(handle)  # type: ignore[type-var]
-    head = stream.peek(16)[:16]
+def _read(stream: BinaryIO) -> Iterator[bytes]:
+    last = b""
+    while read := stream.read(PIECE):
+        yield last + read
+        last = read[-OVERLAP:]
+
+
+def _unpacked(handle: BinaryIO, deep: int, seen: bool = False) -> Iterator[bytes]:
+    """The file itself in pieces, or each file that is packed in it. One that was `seen` as text
+    already is only unpacked."""
+    stream: Any = io.BufferedReader(handle)
+    head = stream.read(tarfile.BLOCKSIZE)
+    stream.seek(0)
     if head.startswith(CLOSED) or head[DUCKDB_AT:].startswith(DUCKDB):
         raise EOFError("its text is packed in a way that is not undone here")
     unpack = next((opened for mark, opened in PACKED if head.startswith(mark)), None)
-    if not deep and (unpack or head.startswith(ZIP)):
+    zipped, tarred = head.startswith(ZIP), _is_tar(head)
+    if not (unpack or zipped or seen):
+        yield from _read(stream)
+    if not deep and (unpack or zipped or tarred):
         raise EOFError("it is packed deeper than is undone here")
     if unpack:
+        yield head  # where gzip writes what the file was called
         yield from _unpacked(unpack(stream), deep - 1)
-    elif head.startswith(ZIP):
+    elif zipped:
         with zipfile.ZipFile(stream) as archive:
-            yield from _members(archive, deep - 1)
-    else:
-        yield stream
+            files = archive.infolist()
+            names = (part for f in files for part in (f.filename.encode(), f.comment))
+            yield b"\n".join([archive.comment, *names])
+            yield from _members(files, archive.open, deep - 1)
+    elif tarred:
+        stream.seek(0)
+        # Past what is no header too, where tar itself would stop without a word.
+        with tarfile.open(fileobj=stream, mode="r:", ignore_zeros=True) as tar:
+            yield from _members((f for f in tar if f.isfile()), tar.extractfile, deep - 1, True)
 
 
-def _members(archive: zipfile.ZipFile, deep: int) -> Iterator[BinaryIO]:
+def _is_tar(head: bytes) -> bool:
+    """By its sum, which each header in a tar has: the oldest kind has no mark."""
+    try:
+        return bool(tarfile.TarInfo.frombuf(head, "utf-8", "surrogateescape"))
+    except tarfile.HeaderError:
+        return False
+
+
+def _members(
+    files: Iterable[Any], opened: Callable[[Any], Any], deep: int, seen: bool = False
+) -> Iterator[bytes]:
     """Each file of an archive that can be looked into, also after one that can't."""
     closed = None
-    for member in archive.infolist():
+    for file in files:
         try:
-            with archive.open(member) as inside:
-                yield from _unpacked(inside, deep)  # type: ignore[arg-type]
+            with opened(file) as inside:
+                yield from _unpacked(inside, deep, seen)
         except BROKEN as exc:
             closed = exc
     if closed:

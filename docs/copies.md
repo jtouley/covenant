@@ -37,14 +37,14 @@ remote:
 ### No key goes along
 
 Every push looks through what it is about to send, before its first commit, and nothing turns that off. It looks at the name of each
-column of a table, at its text and bytes, also inside lists, structs and JSON, and at every other file as text, inside gzip, bzip2, xz
-and zip too. One hit and nothing of that dataset is sent:
+column of a table, at its text and bytes, also inside lists, structs and JSON, and at the notes in its metadata. It looks at every other
+file as text, inside gzip, bzip2, xz, zip and tar too, and at what each file is called. One hit and nothing of that dataset is sent:
 
 ```
 covenant push: owner/shop-lake: nothing was sent, since marts.fct_reviews.body holds what looks like a Hugging Face token in 3 rows.
 ```
 
-It names the table, the column and the kind, and never the value. Withdraw a real key first, then take it out where it comes from:
+It names the table, the column and the kind, and never the value: `<hidden>` stands for a name that looks like a key itself. Withdraw a real key first, then take it out where it comes from:
 mend the contract or the SQL, build and push. The build with the key stays on this machine. What only looks like a key is
 excused by one line under `not_secret`, with its place, its kind and the reason:
 
@@ -67,10 +67,9 @@ finds nothing of the kind says that the line can go.
 - A shape of your own is a regular expression as DuckDB reads them (RE2). One that fits an empty text is refused. Begin and end it with
   `\b`, not with `^` and `$`: a file is read in pieces.
 - A Parquet file that can't be read refuses the push. What can't be looked into goes, and the push names it: a PDF, a DuckDB file, a
-  damaged archive, a file packed more than three times over or with lz4, zstd, 7z or rar, a text that begins with the mark of UTF-16, and
-  a Parquet file inside an archive. What an archive holds beside such a file is still looked at.
-- It can't tell a packed file inside a tar, a packed value in a column of bytes, or a UTF-16 text without its mark, from other bytes, so
-  it names none of those.
+  damaged archive, a file packed more than three times over or with lz4, zstd, 7z or rar, and a Parquet file inside an archive. What an archive holds beside such a file is still looked at.
+- It can't tell a packed file that begins after other bytes, or a value in a column of bytes that is packed or in UTF-16, from other
+  bytes, so it names none of those.
 - 5 million rows with 1.4 GB of text take 12 seconds on four busy cores, where writing them as Parquet takes 19. What a dataset has
   already is not looked at again.
 - If your own code sends files, have it call `covenant.lake.secrets.refuse(files, remote.not_secret, remote.secret_shapes)` first, with
