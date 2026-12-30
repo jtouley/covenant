@@ -278,7 +278,7 @@ def test_a_contracted_table_that_only_reports_decides_nothing(checked, tests) ->
     written = json.loads((folder / "quality.json").read_text())
     assert {r["contract"] for r in written if r["reported"]} == {"int_checks"}
     said = "\n".join(lines(checked.project, date(2026, 3, 1)))
-    assert "  reported int_checks.nothing_to_look_at: 73.0" in said
+    assert "  reported int_checks.nothing_to_look_at: 73" in said
     # Where it did not run either, or another table holds the build, it is no reason.
     checked.write("transform/tests/late.sql", "select * from {{ ref('stg_orders') }}")
     with pytest.raises(BuildFailed) as refused:
