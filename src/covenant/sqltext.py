@@ -123,9 +123,8 @@ def number(value: Any, decimals: int = 0) -> str:
     if far and float(near) and math.isfinite(float(near)):
         return near
     whole, _, part = f"{said:f}".partition(".")
-    whole, part = whole.lstrip("-"), part.rstrip("0")
-    # A zero before the point is a digit too of a number that is written, and none of a column's.
-    if max(len(whole + part), len(whole.lstrip("0")) + decimals) > DIGITS:
+    sign, whole, part = "-" if said < 0 else "", whole.lstrip("-0"), part.rstrip("0")
+    if len(whole) + max(len(part), decimals) > DIGITS:
         beside = f", {decimals} of them behind the point" if decimals else ""
         raise ValueError(
             f"{value} can't be compared exactly: DuckDB's longest numbers have {DIGITS} digits"
@@ -133,8 +132,11 @@ def number(value: Any, decimals: int = 0) -> str:
         )
     if "e" not in near and Decimal(near) == said:
         return near
-    sign = "-" if said < 0 else ""
-    return f"{sign}{whole}.{part}" if part else f"{sign}{whole}"
+    # DuckDB counts a zero before the point, and reads a DOUBLE where that is one digit too many. It
+    # has to be text: a cast of the number itself comes after its digits are lost.
+    if len(part) == DIGITS:
+        return f"CAST('{sign}0.{part}' AS DECIMAL({DIGITS}, {DIGITS}))"
+    return f"{sign}{whole or 0}.{part}" if part else f"{sign}{whole}"
 
 
 def directed(how: str) -> str:

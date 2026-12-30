@@ -95,6 +95,13 @@ def test_a_bound_keeps_its_words_where_a_float_says_the_same() -> None:
     assert number(float("inf")) == "inf" and number(float("nan")) == "nan"
 
 
+def test_a_bound_of_38_decimals_is_told_from_the_one_beside_it() -> None:
+    bound = f"0.1{'1':0>37}"
+    doc = {"logicalType": "number", "logicalTypeOptions": {"minimum": bound}}
+    assert broken_by(doc, "DECIMAL(38, 38)", bound) == []
+    assert broken_by(doc, "DECIMAL(38, 38)", "0.1") == ["minimum"]
+
+
 @pytest.mark.parametrize(("bound", "kind"), [(1e36, "DECIMAL(38, 2)"), (1, "DECIMAL(38, 38)")])
 def test_a_bound_that_could_only_be_compared_as_a_double_is_refused(bound, kind) -> None:
     """A value a cent below 1e36 is that same DOUBLE."""

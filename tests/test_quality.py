@@ -341,9 +341,11 @@ def test_a_report_keeps_the_number_that_was_measured(value) -> None:
         ({"mustBe": True}, None),
         ({"mustBeLessThan": float("inf")}, None),
         ({"mustBeGreaterThan": 1e-50}, "value > 1e-50"),
+        # Written as a number, DuckDB reads this one as a DOUBLE.
+        ({"mustBe": f"0.1{'1':0>37}"}, f"value = CAST('0.1{'1':0>37}' AS DECIMAL(38, 38))"),
         # DuckDB has no exact number as long as these, and would compare a DOUBLE.
         ({"mustBe": "12." + "3" * 37}, None),
-        ({"mustNotBe": "0." + "3" * 38}, None),
+        ({"mustNotBe": "0." + "3" * 39}, None),
         ({"mustBe": "1e-400"}, None),
     ],
 )
