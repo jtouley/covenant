@@ -279,6 +279,33 @@ run.remember(target)  # dbt's target folder
 
 `covenant build` has no use for this: each of its builds is a new file, so that the same inputs can be shown to give the same tables.
 
+### Without dbt, where only data changed
+
+dbt takes seconds to start, and then writes the same SQL as the last time. With `build: {reuse_sql: true}` in `covenant.yaml` the SQL
+that dbt made is kept, and runs again by itself:
+
+```python
+run = Unchanged(..., project=Project.load())
+if not run.without_dbt(cwd=folder, timeout=600):
+    subprocess.run(["dbt", "build", ..., *run.flags()], env=env)  # and stop here if it failed
+run.remember(target)
+```
+
+- **It's the same SQL and the same list.** Both come from dbt's record of the last run that ended well. No model or test is left out
+  that dbt would have run, but dbt's unit tests, which judge the SQL and not the data. Before a table is replaced, the names and types
+  of its new columns are compared with the old ones, as dbt does under a contract.
+- **It only ever says yes.** All of it is one transaction. A test that fails, an error, or a stop after `timeout` undoes everything, and
+  dbt runs. So a broken rule is told by dbt, in the words you know, and takes longer than without the setting. A test that warned is
+  printed as `WARN` and its name.
+- **dbt runs too, and the log says why,** where a definition or a version changed, where a variable changed that anything to run asks
+  for (such as the day), and for whatever dbt does more than run one statement: hooks, incremental models, snapshots, seeds, Python,
+  indexes, keys as constraints, grants, comments in the database, stored failures, a macro in the place of one of dbt's, and code that
+  asks the warehouse or the environment while it compiles. So it does for extensions, plugins, secrets or `attach` in `profiles.yml`.
+- `cwd` is the folder that dbt would run in. It runs as a process of its own with the `environment` you gave `Unchanged`. A lock that dbt
+  inherits goes in `pass_fds`.
+
+`covenant build` refuses the setting.
+
 ## A build that takes longer than usual
 
 Each line of `builds/runs.jsonl` says under `took` what the run cost: its time, its processor time, the most memory, and the seconds of
@@ -348,6 +375,7 @@ build:
   command: shop-build           # what builds here, if not covenant build
   memory_limit: 6GB
   time_limit_s: 3600            # dbt is stopped after this; without it, never
+  reuse_sql: true               # for a program that runs dbt itself, not for covenant build
   tests: after                  # all models first, then the tests; with, the default, stops at the first bad table
   report_only: reporting        # models with this tag run last, and no failure of theirs holds a build
   unit_tests: false             # dbt's unit tests are left to your CI; without it, a build runs them
@@ -369,6 +397,7 @@ build:
   `error`. How its rules ended is in `report` and, marked `reported`, in `quality.json` and the manifest; `covenant status` names those that are broken.
 - **`unit_tests: false`** is for a project whose CI runs dbt's unit tests, which judge the SQL over rows written by hand and say
   nothing of a build's data. No step runs them then, and the manifest names each under `unit_tests_left_out`.
+- **`reuse_sql`** runs the SQL of the last run again [without dbt](#without-dbt-where-only-data-changed) where only data changed.
 - **`servable_if`** names tests that may warn. The build passes, and `LATEST` stays. To serve one all the same:
   `covenant rollback BUILD --without verdicts --reason WHY`. Such a build stays on this machine: a push refuses it.
 - **`may_skip`** names tests of your own that may pass [without having looked](#a-test-that-passed-without-looking). A

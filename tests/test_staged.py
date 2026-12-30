@@ -18,6 +18,7 @@ from covenant.build.manifest import BuildManifestError
 from covenant.build.run import BuildFailed, BuildHeld, build
 from covenant.build.staged import Prepared, Staged, prepare
 from covenant.cli import main
+from covenant.generate import _comes_back
 
 MACRO = """
 {% macro lake(table) %}
@@ -289,6 +290,10 @@ def test_files_of_several_types_are_read_where_no_value_changes(typed) -> None:
         ("TIMESTAMP", "timestamp_ns '2026-01-01 10:00:00.123456789'",
          "timestamp '2026-01-01 10:00:00'", "a value that is no TIMESTAMP"),
         ("TIMESTAMP", "date '2026-01-01'", "timestamp '2026-01-01 10:00:00'", None),
+        ("FLOAT[3]", "[0.1, 0.2, 0.3]::float[]", "[1, 2, null]::float[]", None),
+        ("FLOAT[3]", "[0.1, 0.2, 0.3]::float[]", "[1, 2]::float[]", "array with length 3"),
+        ("FLOAT[3]", "[0.1, 0.2, 0.3]::double[]", "[1, 2, 3]::double[]", "no FLOAT[3]"),
+        ("BIGINT[]", "[0.5]::double[]", "[1]::double[]", "a value that is no BIGINT[]"),
     ],
 )  # fmt: skip
 def test_two_files_whose_types_become_one_keep_their_values(
@@ -305,6 +310,15 @@ def test_two_files_whose_types_become_one_keep_their_values(
     said = capfd.readouterr().out
     assert done.passed is (refused is None), said
     assert refused is None or refused in said
+
+
+def test_a_list_of_the_very_type_is_not_compared_number_by_number() -> None:
+    """Of 170,000 lists of 256 numbers that took seconds, each time a model read them."""
+    read = _comes_back('"x"', 'CAST("x" AS FLOAT[3])', "FLOAT[3]")
+    for held, compared in (("[i, 2, 3]::float[]", False), ("[i, 2, 3]::double[]", True)):
+        rows = f"SELECT {held} AS x FROM range(9) AS r (i)"
+        plan = duckdb.sql(f"EXPLAIN SELECT x FROM ({rows}) WHERE {read}").fetchall()[0][1]
+        assert ("Filter" in plan) is compared, plan
 
 
 @pytest.mark.parametrize(
@@ -541,6 +555,9 @@ def test_a_table_without_files_is_said_and_never_guessed(typed) -> None:
         build(typed.project, staged=Staged({"orders": {}}, {"x": 1}, {"x": typed.root}))
     with pytest.raises(BuildFailed, match="names them to covenant.build.run.build"):
         build(typed.project)
+    typed.edit("covenant.yaml", lambda d: d["build"].update(reuse_sql=True))
+    with pytest.raises(BuildFailed, match="build.reuse_sql is for a program that runs dbt itself"):
+        build(typed.project, staged=Staged({"orders": {}}))
 
 
 def test_a_project_covenant_loads_for_names_no_files(shop) -> None:

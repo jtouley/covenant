@@ -2,6 +2,7 @@
 
 import json
 import random
+import re
 import shutil
 from collections.abc import Callable
 from pathlib import Path
@@ -11,8 +12,9 @@ import duckdb
 import pytest
 from plain_dbt import PROFILE, PROJECT, Plain
 
-from covenant.build import unchanged
+from covenant.build import prepared, unchanged
 from covenant.build.unchanged import Unchanged
+from covenant.project import Project
 
 GIVEN = {"factor": 2, "as_of": "2026-01-01", "kind": "k", "schema_note": "n", "unused": 1}
 FILES = {
@@ -60,6 +62,7 @@ class Kept(Plain):
         self.variables: dict[str, Any] = dict(GIVEN)
         self.environment = {"SMALL_DB": str(self.warehouse)}
         self.record, self.code = root / "record.json", list[Path]()
+        self.reuse, self.went = False, list[str]()  # why dbt ran each time, and "" where it did not
         self.load("a", "x,1\ny,2"), self.load("b", "x,10\ny,20")
 
     def load(self, name: str, rows: str) -> None:
@@ -75,7 +78,14 @@ class Kept(Plain):
         found.warehouse, found.record = to / "small.duckdb", to / "record.json"
         found.variables = dict(self.variables)
         found.environment = {"SMALL_DB": str(found.warehouse)}
+        found.went = []
         return found
+
+    def project(self) -> Project:
+        said = "true" if self.reuse else "false"
+        text = f"version: 1\nname: small\ndbt: dbt\nbuild: {{reuse_sql: {said}}}\n"
+        (self.root / "covenant.yaml").write_text(text)
+        return Project.load(self.root)
 
     def look(self) -> Unchanged:
         files = {f"data/{p.name}": p for p in (self.root / "data").iterdir()}
@@ -87,6 +97,7 @@ class Kept(Plain):
             self.variables,
             code=self.code,
             environment=self.environment,
+            project=self.project(),
         )
 
     def would_run(self) -> set[str]:
@@ -94,7 +105,12 @@ class Kept(Plain):
 
     def rebuild(self) -> dict[str, str]:
         run = self.look()
-        ended = self.build(*run.flags(), variables=self.variables)
+        if run.without_dbt(cwd=self.root):
+            self.went.append("")
+            ended = {uid.split(".")[2]: how for uid, how in run._ended.items()}
+        else:
+            self.went.append(run.why)
+            ended = self.build(*run.flags(), variables=self.variables)
         if {*ended.values()} <= {"success", "pass", "warn"}:
             run.remember(self.target)
         return ended
@@ -108,6 +124,20 @@ def base(tmp_path_factory: pytest.TempPathFactory) -> Kept:
     found = Kept(tmp_path_factory.mktemp("unchanged") / "base", FILES)
     assert found.rebuild().keys() == EVERYTHING, found.said
     return found
+
+
+@pytest.fixture(scope="module")
+def ready(tmp_path_factory: pytest.TempPathFactory) -> Kept:
+    """The same, built by dbt once where covenant.yaml lets the SQL run again without it."""
+    found = Kept(tmp_path_factory.mktemp("prepared") / "base", FILES)
+    found.reuse = True
+    assert found.rebuild().keys() == EVERYTHING, found.said
+    return found
+
+
+@pytest.fixture
+def reused(ready: Kept, tmp_path: Path) -> Kept:
+    return ready.copy(tmp_path / "copy")
 
 
 @pytest.fixture
@@ -350,8 +380,10 @@ VIEWS = {
 VIEW_MODELS = ("a", "seen", "above", "asked", "loose", "on_loose", "counted", "apart")
 
 
-def test_a_view_that_would_be_written_word_for_word_again_stands(tmp_path: Path):
+@pytest.mark.parametrize("reuse", [False, True], ids=["dbt", "without"])
+def test_a_view_that_would_be_written_word_for_word_again_stands(tmp_path: Path, reuse: bool):
     kept = Kept(tmp_path / "kept", VIEWS)
+    kept.reuse = reuse
     assert kept.rebuild().keys() == {*VIEW_MODELS, "seen_is_small"}, kept.said
 
     def same_as_a_full_build(name: str) -> None:
@@ -379,6 +411,12 @@ def test_a_view_that_would_be_written_word_for_word_again_stands(tmp_path: Path)
 
     kept.load("a", "x,1\ny,200")  # what reads the view is not saved from its test
     assert kept.rebuild()["seen_is_small"] == "fail"
+    if reuse:
+        first, rows, variable, types, broken = kept.went
+        assert "no run that ended well" in first and rows == ""
+        assert variable == "asked asks for factor, which changed"
+        assert types == "the columns of loose come out with other names or types"
+        assert broken == "seen_is_small did not pass"
     assert kept.look().flags() == []
 
 
@@ -390,21 +428,25 @@ def test_dbt_leaving_out_more_than_was_meant_is_noticed(small: Kept):
         run.remember(small.target)
 
 
+def change_something(small: Kept, dice: random.Random) -> None:
+    what = dice.choice(["a", "b", "factor", "as_of", "nothing"])
+    if what in ("a", "b"):  # less than zero breaks a rule
+        small.load(what, "\n".join(f"{k},{dice.choice([-1, *[1, 2, 3, 4] * 3])}" for k in "xyz"))
+    elif what != "nothing":
+        small.variables[what] = dice.choice(
+            [2, 3] if what == "factor" else ["2026-01-01", "2026-01-02"]
+        )
+
+
+@pytest.mark.parametrize("which", ["small", "reused"], ids=["dbt", "without"])
 def test_a_walk_of_changes_gives_the_tables_and_the_verdicts_of_full_builds(
-    small: Kept, tmp_path: Path
+    request: pytest.FixtureRequest, tmp_path: Path, which: str
 ):
+    small: Kept = request.getfixturevalue(which)
     dice, left_out, refused = random.Random(7), 0, 0  # noqa: S311 - no secret
     for step in range(6):
         for _ in range(dice.choice([1, 1, 2])):
-            what = dice.choice(["a", "b", "factor", "as_of", "nothing"])
-            if what in ("a", "b"):  # less than zero breaks a rule
-                small.load(
-                    what, "\n".join(f"{k},{dice.choice([-1, *[1, 2, 3, 4] * 3])}" for k in "xyz")
-                )
-            elif what != "nothing":
-                small.variables[what] = dice.choice(
-                    [2, 3] if what == "factor" else ["2026-01-01", "2026-01-02"]
-                )
+            change_something(small, dice)
         run = small.rebuild()
         full = small.copy(tmp_path / f"full-{step}")
         full.record.unlink(missing_ok=True), full.warehouse.unlink()
@@ -421,3 +463,171 @@ def test_a_walk_of_changes_gives_the_tables_and_the_verdicts_of_full_builds(
                 == json.loads(full.record.read_text())["nodes"]
             )
     assert left_out > 10 and refused, "the walk has to meet both"
+    without = small.went.count("")
+    assert (1 < without < len(small.went)) is small.reuse, small.went
+
+
+def _taken_away(kept: Kept) -> None:
+    (kept.root / "data" / "a.csv").write_text("k,w\nx,1\n")
+
+
+@pytest.mark.parametrize(
+    "change, why",
+    [
+        (lambda k: None, ""),
+        (lambda k: k.load("a", "x,5\nz,7"), ""),
+        (lambda k: k.variables.update(unused=2), ""),
+        (lambda k: k.variables.update(factor=3), "both|scaled asks for factor, which changed"),
+        (lambda k: k.variables.pop("as_of"), r"\w+ asks for as_of, which changed"),
+        (lambda k: k.load("b", "x,1.5"), "the columns of b come out with other names or types"),
+        (lambda k: k.load("a", "x,-1"), "a_and_dated did not pass"),
+        (_taken_away, "the columns of a come out with other names or types"),
+        (lambda k: (k.root / "data" / "a.csv").unlink(), "a ended in a IOException"),
+        (lambda k: setattr(k, "limit", 0.001), "it was stopped after 0.001 seconds"),
+        (lambda k: k.write("models/a.sql", "select 1 as k, 2 as v"), "no run that ended well .*"),
+        (lambda k: setattr(k, "reuse", False), None),
+    ],
+    ids=[
+        *("nothing", "rows", "a variable nobody asks for", "a variable", "a variable that is gone"),
+        *("other types", "a rule that breaks", "other names", "no file", "too slow"),
+        *("other SQL", "the setting is off"),
+    ],
+)
+def test_dbt_is_done_without_only_where_all_goes_well(
+    reused: Kept, capsys: pytest.CaptureFixture[str], change: Any, why: str | None
+):
+    change(reused)
+    before = reused.tables()
+    run = reused.look()
+    went = run.without_dbt(cwd=reused.root, timeout=getattr(reused, "limit", None))
+    said = capsys.readouterr().err
+    assert went == (why == "")
+    assert re.fullmatch(why or "", run.why), run.why
+    assert said == (f"dbt runs, as {run.why}\n" if run.why else "")
+    if not went:  # all that it had made by then is gone again
+        assert reused.tables() == before
+
+
+def test_a_warning_is_told_each_time_without_dbt_too(tmp_path: Path, capsys):
+    files = {
+        "models/a.sql": FILES["models/a.sql"],
+        "models/thrown.sql": "{{ config(materialized='ephemeral') }}select k from {{ ref('a') }}",
+        "models/on_it.sql": "select * from {{ ref('thrown') }}",
+        "tests/few.sql": "{{ config(severity='warn') }}select * from {{ ref('a') }} where v > 5",
+    }
+    one = Kept(tmp_path / "one", files)
+    one.reuse = True
+    assert one.rebuild()["few"] == "pass", one.said
+    capsys.readouterr()
+    for rows, how in (("p,9", "warn"), ("q,1", "pass")):
+        one.load("a", rows)
+        assert one.rebuild() == {"a": "success", "on_it": "success", "few": how}
+        assert one.asked("select k from on_it") == [(rows[0],)]
+        again = {"few": "warn"} if how == "warn" else {}
+        assert one.rebuild() == again and one.rebuild() == again
+    assert capsys.readouterr().err == "WARN few\n" * 3
+    assert one.went[1:] == [""] * 6
+
+
+COLUMN = {"n": {"name": "n", "constraints": [{"type": "not_null"}]}}
+MODEL = {
+    "resource_type": "model",
+    "language": "sql",
+    "config": {"materialized": "table", "persist_docs": {}, "grants": {}, "pre-hook": []},
+    "columns": COLUMN,
+    "compiled_code": "select 1 as n",
+    "build_path": "/x/target/run/small/models/m.sql",
+    **{"database": "d", "schema": "s", "alias": "m", "relation_name": '"d"."s"."m"'},
+}
+
+
+@pytest.mark.parametrize(
+    "said, config, code, why",
+    [
+        ({}, {}, "select {{ var('x') }} as n, 'flags' as run_query", None),
+        ({}, {"materialized": "view"}, "{{ adapter.quote('n') }}", None),
+        ({}, {"materialized": "incremental"}, "", "it is materialized as incremental"),
+        ({"language": "python"}, {}, "", "it is a python model"),
+        ({"resource_type": "seed"}, {}, "", "it is a sql seed"),
+        ({}, {"pre-hook": [{"sql": "x"}]}, "", "it has pre-hook"),
+        ({}, {"post-hook": [{"sql": "x"}]}, "", "it has post-hook"),
+        ({}, {"grants": {"select": ["x"]}}, "", "it has grants"),
+        ({}, {"indexes": [{"columns": ["n"]}]}, "", "it has indexes"),
+        ({}, {"sql_header": "set x = 1"}, "", "it has sql_header"),
+        ({}, {"persist_docs": {"columns": True}}, "", "dbt writes more than its rows"),
+        ({"resource_type": "test"}, {"store_failures": True}, "", "dbt writes more"),
+        ({"constraints": [{"type": "primary_key"}]}, {}, "", "it has a primary_key constraint"),
+        ({"columns": {"n": {"constraints": [{"type": "foreign_key"}]}}}, {}, "", "a foreign_key"),
+        ({"compiled_code": ""}, {}, "", "dbt kept no SQL"),
+        ({"build_path": None}, {}, "", "dbt kept no SQL"),
+        ({"relation_name": "d.s.m"}, {}, "", "quoted in a way of its own"),
+        ({}, {}, "{% set n = run_query('select 1') %}", "asks for run_query as it compiles"),
+        ({}, {}, "{{ adapter.get_relation(1, 2, 3) }}", "asks for adapter. as it compiles"),
+        ({}, {}, "{% if is_incremental() %}x{% endif %}", "asks for is_incremental"),
+        ({}, {}, "{{ env_var('HOME') }}", "asks for env_var"),
+        ({}, {}, "{{ modules.datetime.datetime.now() }}", "asks for modules"),
+        ({}, {}, "{{ run_started_at }}", "asks for run_started_at"),
+    ],
+)
+def test_what_only_dbt_can_run(tmp_path: Path, said: Any, config: Any, code: str, why: str | None):
+    kept = tmp_path / "target" / "run" / "small" / "models" / "m.sql"
+    kept.parent.mkdir(parents=True), kept.write_text("create table x")
+    node = {**MODEL, **said, "config": {**MODEL["config"], **config}}
+    found = prepared.step(node, tmp_path / "target", [code])
+    assert ("dbt" in found) == (why is not None) and (why or "") in found.get("dbt", "")
+
+
+@pytest.mark.parametrize(
+    "profile, flags, why",
+    [
+        ("", {}, None),
+        (", settings: {TimeZone: UTC}", {}, None),
+        (", settings: {TimeZone: \"{{ env_var('TZ') }}\"}", {}, "worked out by dbt"),
+        (", extensions: [icu]", {}, "profiles.yml has extensions"),
+        (", attach: [{path: x.db}]", {}, "profiles.yml has attach"),
+        ("", {"warn_error": True}, "dbt was run with warn_error"),
+        ("", {"warn_error_options": {"error": "all"}}, "which warnings are errors"),
+        ("", {"store_failures": True}, "dbt was run with store_failures"),
+        ("", {"empty": True}, "dbt was run with empty"),
+        ("", {"target": "there"}, "which output of profiles.yml counts"),
+    ],
+)
+def test_a_connection_that_only_dbt_can_make(tmp_path: Path, profile: str, flags: Any, why: Any):
+    one = Plain(tmp_path, {"profiles.yml": PROFILE.replace(", threads: 4", profile)})
+    if why is None:
+        given = prepared.session(one.dbt, flags)
+        assert given == ({"TimeZone": "UTC"} if "UTC" in profile else {})
+        return
+    with pytest.raises(prepared.NeedsDbt, match=why):
+        prepared.session(one.dbt, flags)
+
+
+@pytest.mark.parametrize(
+    "name, text, why",
+    [
+        ("dbt_project.yml", PROJECT + "on-run-end: [select 1]\n", "on-run-start or on-run-end"),
+        (
+            "macros/own.sql",
+            "{% macro duckdb__create_view_as(relation, sql) %}create view {{ relation }} as "
+            "({{ sql }}){% endmacro %}",
+            "the project has a duckdb__create_view_as of its own",
+        ),
+        (
+            "models/most.sql",
+            "{% set asked = 'select max(v) from ' ~ ref('a') %}"
+            "{% set most = run_query(asked) if execute %}"
+            "select {{ most.rows[0][0] if execute }} as v",
+            "most is for dbt alone: its code asks for run_query as it compiles",
+        ),
+    ],
+    ids=["a hook of the project", "a macro in the place of dbt's", "a query as dbt compiles"],
+)
+def test_a_project_that_only_dbt_can_run(tmp_path: Path, name: str, text: str, why: str):
+    one = Kept(tmp_path / "one", {"models/a.sql": FILES["models/a.sql"], name: text})
+    one.reuse = True
+    assert one.rebuild()["a"] == "success", one.said
+    one.load("a", "x,3")
+    assert one.rebuild()["a"] == "success"
+    assert why in one.went[1] and one.asked("select v from a") == [(3,)]
+    if "most" in why:
+        assert one.asked("select v from most") == [(3,)]
