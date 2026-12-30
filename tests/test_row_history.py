@@ -8,7 +8,7 @@ import pytest
 import yaml
 from builds import HEADER, ask, land, served
 from builds import row as order
-from conftest import columns, custom, keyed
+from conftest import custom, keyed, unread
 
 from covenant.build import run
 from covenant.contracts import ContractError
@@ -68,11 +68,7 @@ def weekly(shop):
     def typed(d):
         d["raw"] = {"dir": "base", "read": "typed", "macro": "lake"}
 
-    def plain(d):
-        for column in columns(d).values():
-            column.pop("customProperties", None)
-
-    shop.edit("covenant.yaml", typed).edit(ORDERS, plain).edit(
+    shop.edit("covenant.yaml", typed).edit(ORDERS, unread).edit(
         ORDERS, keyed("order_id", "ordered_on")
     )
     shop.write("transform/macros/lake.sql", "{% macro lake(name) %}{{ name }}{% endmacro %}")

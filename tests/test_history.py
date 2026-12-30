@@ -14,14 +14,13 @@ import pyarrow.parquet
 import pytest
 import yaml
 from builds import HEADER, KEPT, SERVED, ask, land, pushed, row, served, tables_there
-from conftest import Api, Shop, columns, custom
+from conftest import Api, Shop, columns, covenant, custom
 from models import table
 
 from covenant.build import kept, release, run
 from covenant.build.adopt import adopt
 from covenant.build.run import BuildFailed, BuildHeld, build
 from covenant.build.staged import Staged, prepare
-from covenant.cli import main
 from covenant.files import append_record, read_records
 from covenant.lake import exports, fixed, remote
 from covenant.lake.huggingface import HuggingFace
@@ -48,10 +47,6 @@ def exporting(shop: Shop, *given: dict) -> None:
         d["remote"]["datasets"]["shop-lake-served"]["exports"] = list(given)
 
     shop.edit("covenant.yaml", change)
-
-
-def covenant(shop: Shop, *args: str) -> int:
-    return main(["--root", str(shop.root), *args])
 
 
 def log(shop: Shop) -> list[dict]:

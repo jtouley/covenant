@@ -1,5 +1,6 @@
 """A column of a join that SQL reads and the table does not publish, against SQL by hand."""
 
+import models
 import pytest
 from conftest import custom
 from incremental_shop import contract
@@ -23,9 +24,7 @@ def said(cups):
 
 
 def made(shop, fields: dict, joins: object = OF_SAID, **customs) -> list[tuple]:
-    table(shop, "int_made", fields, **({"source": "int_cups", "joins": joins} | customs))
-    shop.generate()
-    return sorted(run(built(shop, "int_made"), {**ROWS, "int_said": SAID}), key=str)
+    return models.made(shop, fields, {"int_said": SAID}, joins=joins, **customs)
 
 
 def refused(shop, why: str, fields: dict, joins: object = OF_SAID, **customs) -> None:

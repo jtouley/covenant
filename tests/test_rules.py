@@ -6,7 +6,7 @@ import jinja2
 import pytest
 from builds import ask, land
 from incremental_shop import ANY, HISTORY, beside_a_plain_one, contract
-from models import CUPS, ROWS, run, table
+from models import CUPS, ROWS, by_hand, run, table
 
 from covenant import roads
 from covenant.build.run import build
@@ -95,10 +95,6 @@ def rows(shop, fields: dict, values: dict | None = None, **customs) -> list[tupl
     sql = shop.generate()["models/intermediate/int_made.sql"]
     given = {"name_steps": STEPS, "word": "sour"} | (values or {})
     return sorted(run(written(shop, sql, given), ROWS), key=str)
-
-
-def by_hand(sql: str) -> list[tuple]:
-    return sorted(run(sql, ROWS), key=str)
 
 
 def refused(shop, said: str, fields: dict, **customs) -> str:

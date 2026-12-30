@@ -3,14 +3,9 @@
 from datetime import date
 
 import pytest
-from models import CUPS, ROWS, built, made, run, table
+from models import CUPS, ROWS, built, made, refused, run, table
 
 from covenant.contracts import ContractError
-
-
-def refused(shop, said: str, fields: dict, **customs) -> None:
-    with pytest.raises(ContractError, match=said):
-        made(shop, fields, **customs)
 
 
 def same(shop, by_hand: str) -> bool:

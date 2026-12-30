@@ -6,7 +6,7 @@ from copy import deepcopy
 from pathlib import Path
 
 import pytest
-from conftest import columns, custom
+from conftest import columns, custom, keyed
 from models import table
 
 from covenant import standards
@@ -18,12 +18,6 @@ from covenant.project import parse_yaml
 
 def raw(change):
     return lambda d: change(d["schema"][0], d)
-
-
-def keyless(d):
-    for column in columns(d).values():
-        column.pop("primaryKey", None)
-        column.pop("primaryKeyPosition", None)
 
 
 def ruled(d, **rule):
@@ -64,7 +58,7 @@ BROKEN_RAW = [
     (lambda d: custom(columns(d)["status"], "missingCodes", "-"), "status: missingCodes"),
     (lambda d: custom(columns(d)["status"], "missingCodes", [True]), "status: missingCodes"),
     (lambda d: custom(columns(d)["status"], "booleanValues", {"true": ["Y"]}), "booleanValues"),
-    (lambda d: (custom(d, "latestBy", "updated_at"), keyless(d)), "latestBy keeps one row per"),
+    (lambda d: (custom(d, "latestBy", "updated_at"), keyed()(d)), "latestBy keeps one row per"),
     (
         lambda d: (custom(d, "latestBy", "updated_at"), columns(d)["order_id"].pop("required")),
         "latestBy would take all rows without order_id for one",

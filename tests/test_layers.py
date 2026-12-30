@@ -2,7 +2,7 @@
 
 import pytest
 import yaml
-from conftest import custom, keyed
+from conftest import custom, keyed, unread
 from models import table
 
 from covenant.cli import main
@@ -203,11 +203,7 @@ def test_a_dbt_test_that_reads_the_lake_itself_is_named(shop, capsys) -> None:
         d["raw"].update(read="typed", macro="lake")
         d.pop("catalog"), d.pop("products")
 
-    def plain(d):
-        for column in d["schema"][0]["properties"]:
-            column.pop("customProperties", None)
-
-    shop.edit("covenant.yaml", typed).edit("contracts/orders.odcs.yaml", plain)
+    shop.edit("covenant.yaml", typed).edit("contracts/orders.odcs.yaml", unread)
     macro = "{% macro lake(name) %}read_parquet('{{ name }}'){% endmacro %}"
     shop.write("transform/macros/lake.sql", macro)
     shop.write("transform/tests/fine.sql", "-- not lake('orders')\nselect 1 where false").sync()

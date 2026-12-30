@@ -10,11 +10,10 @@ from pathlib import Path
 
 import pytest
 from builds import HEADER, KEPT, land, row, served, tables_there
-from conftest import Api, Shop, custom
+from conftest import Api, Shop, covenant, custom
 
 from covenant.build import kept, release
 from covenant.build.run import BuildHeld, build
-from covenant.cli import main
 from covenant.lake import remote
 from covenant.lake.huggingface import HuggingFace
 from covenant.lake.ingest import Refused
@@ -91,10 +90,6 @@ def old(made_once, there, tmp_path, monkeypatch) -> Shop:
     shop.edit("covenant.yaml", lambda d: d.update(remote=config))
     assert covenant(shop, "generate") == 0
     return shop
-
-
-def covenant(shop: Shop, *args: str) -> int:
-    return main(["--root", str(shop.root), *args])
 
 
 def land_a_third(shop: Shop) -> None:

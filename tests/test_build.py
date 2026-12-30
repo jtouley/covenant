@@ -14,7 +14,7 @@ import msgpack
 import pytest
 import yaml
 from builds import HEADER, KEPT, SERVED, ask, copy_there, land, pushed, row, served
-from conftest import Api, Shop, columns, custom, keyed
+from conftest import Api, Shop, columns, custom, keyed, unread
 
 from covenant.build import kept, release, run, steps
 from covenant.build.run import BuildFailed, BuildHeld
@@ -1313,11 +1313,7 @@ def test_a_typed_contract_that_names_its_source_is_asked_for_its_terms(shop) -> 
     shop.edit("covenant.yaml", config)
     shop.edit("catalog/shop-orders.yaml", lambda d: d.update(terms=barred))
 
-    def plain(contract) -> None:
-        for column in columns(contract).values():
-            column.pop("customProperties", None)
-
-    shop.edit("contracts/orders.odcs.yaml", plain)
+    shop.edit("contracts/orders.odcs.yaml", unread)
     with pytest.raises(ValueError, match="shop-orders"):
         remote.configured(shop.project)
 

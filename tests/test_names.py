@@ -10,11 +10,6 @@ SPENT = ("DECIMAL(9, 2)", {"measure": {"sum": "price"}})
 OPEN = r"n reads price, which is a column of int_cups and another value in this table. Write src\."
 
 
-def made(shop, fields: dict, **customs) -> list[tuple]:
-    table(shop, "int_made", fields, **({"source": "int_cups"} | customs))
-    return sorted(run(built(shop, "int_made"), ROWS), key=str)
-
-
 @pytest.mark.parametrize(
     ("fields", "customs"),
     [
@@ -35,6 +30,12 @@ def test_an_expression_that_could_read_either_is_refused(cups, fields, customs) 
     table(cups, "int_made", fields, **({"source": "int_cups"} | customs))
     with pytest.raises(ContractError, match=OPEN):
         cups.generate()
+
+
+def made(shop, fields: dict, **customs) -> list[tuple]:
+    """As models.made, but the SQL is not judged first: one case calls a refused function."""
+    table(shop, "int_made", fields, **({"source": "int_cups"} | customs))
+    return sorted(run(built(shop, "int_made"), ROWS), key=str)
 
 
 def test_each_is_read_where_it_is_said_which(cups) -> None:

@@ -6,7 +6,7 @@ import incremental_shop
 import pytest
 import transform_shop
 import yaml
-from conftest import Shop, custom
+from conftest import Shop, custom, unread
 from incremental_shop import FROM_INPUTS, KEY, MARK, contract
 from pydantic import ValidationError
 from transform_shop import BESIDE, GIVEN, RULES, calls
@@ -188,16 +188,12 @@ def test_an_input_that_does_not_fit_is_refused(calling, fields, customs, told) -
     [("orders", BESIDE), ("int_inputs", {"kinds": {"model": "orders", "columns": ["status"]}})],
 )
 def test_the_files_of_a_publisher_are_no_input(calling, source, beside) -> None:
-    def plain(d) -> None:
-        for column in d["schema"][0]["properties"]:
-            column.pop("customProperties", None)
-
     def typed(c) -> None:
         c["raw"].update(dir=None, read="typed", macro="lake")
         c["layers"]["intermediate"]["reads_lake"] = True
 
     calling.edit("covenant.yaml", typed)
-    calling.edit("contracts/orders.odcs.yaml", plain)
+    calling.edit("contracts/orders.odcs.yaml", unread)
     placed(calling, [KEY, SAID], ("source", source), calls("placed", beside=beside))
     refused(calling, "orders is read from its files; give it a model first")
 
