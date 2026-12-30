@@ -111,9 +111,15 @@ BROKEN = (
     *(zipfile.BadZipFile, tarfile.TarError),
 )
 SHOWN = 10
-# What a refusal puts for a name that looks like a key itself. The mark tells two such names apart,
-# so that an excuse for one is none for the next, and is too short to tell a name by.
-HIDDEN = "<hidden "
+# What a refusal puts for a name that looks like a key itself. A mark after it tells two such names
+# apart, so that an excuse for one is none for the next. Only a long random key gets one: whoever
+# guesses at a password could try each guess against its mark.
+HIDDEN = "<hidden"
+MARKED = frozenset(KINDS) - {
+    "a private key",
+    "an address with a password",
+    "a password by its name",
+}
 # Where Arrow keeps its own schema in a Parquet file, with the notes of each field.
 ARROW = "ARROW:schema"
 
@@ -234,15 +240,19 @@ def _look_at_files(
         return
     for name, place in [*found.called.items()]:
         if kinds := _kinds(con, f"{name}\n{place}", found):
-            parts = [_hide(part) if _kinds(con, part, found) else part for part in place.split("/")]
+            parts = [_hide(part, _kinds(con, part, found)) for part in place.split("/")]
             shown = "/".join(parts)
-            found.called[name] = shown = _hide(place) if _kinds(con, shown, found) else shown
+            found.called[name] = shown = _hide(shown, _kinds(con, shown, found))
             for kind in kinds:
                 found.hit(name, shown, kind, "has a name that holds")
 
 
-def _hide(name: str) -> str:
-    return f"{HIDDEN}{hashlib.sha256(name.encode()).hexdigest()[:4]}>"
+def _hide(name: str, kinds: Collection[str]) -> str:
+    """A name as a message may say it, where it holds what looks like these kinds."""
+    if not kinds:
+        return name
+    mark = f" {hashlib.sha256(name.encode()).hexdigest()[:4]}" if MARKED.issuperset(kinds) else ""
+    return f"{HIDDEN}{mark}>"
 
 
 def _look_in_table(con: Any, name: str, path: Path, found: _Found) -> None:

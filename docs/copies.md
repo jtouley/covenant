@@ -45,7 +45,7 @@ covenant push: owner/shop-lake: nothing was sent, since marts.fct_reviews.body h
 ```
 
 It names the table, the column and the kind, and never the value: `<hidden 3f2a>` stands for a name that looks like a key itself, each
-with a mark of its own.
+with a mark of its own. One that looks like a password is `<hidden>` alone, since a guess could be tried against a mark.
 Withdraw a real key first, then take it out where it comes from: mend the contract or the SQL, build and push. The build with the
 key stays on this machine. What only looks like a key is excused by one line under `not_secret`, with its place, its kind and the
 reason:

@@ -284,6 +284,12 @@ def test_a_key_beside_a_letter_of_any_other_script_is_found(tmp_path, coded, bef
     assert "f holds what looks like a Hugging Face token" in refused({"f": tmp_path / "f"})
 
 
+def test_a_hidden_password_has_no_mark_to_try_a_guess_against(tmp_path) -> None:
+    (tmp_path / "f").write_text("nothing")
+    for name in ("pass" + "word=Summer2026", "pass" + f"word=Summer2026 {TOKEN}"):
+        assert "raw/<hidden>/f has a name" in refused({f"raw/{name}/f": tmp_path / "f"})
+
+
 def test_an_excuse_for_a_hidden_name_is_none_for_the_next(tmp_path) -> None:
     (tmp_path / "f").write_text("nothing")
     one, other = ({f"raw/{key}/f": tmp_path / "f"} for key in (TOKEN, f"{TOKEN}B"))
@@ -293,11 +299,14 @@ def test_an_excuse_for_a_hidden_name_is_none_for_the_next(tmp_path) -> None:
         refuse(other, [excuse(place)])
 
 
+HF = "a Hugging Face token"
+
+
 def test_a_files_own_name_is_looked_at_and_not_told(tmp_path) -> None:
     (tmp_path / "f").write_text(MADE_UP["an AWS key"])
     files = {f"raw/{TOKEN}/f.txt": tmp_path / "f"}
     said = refused(files)
-    place = f"raw/{secrets._hide(TOKEN)}/f.txt"
+    place = f"raw/{secrets._hide(TOKEN, [HF])}/f.txt"
     assert f"{place} has a name that holds what looks like a Hugging Face token" in said
     assert f"{place} holds what looks like an AWS key" in said
     refuse(files, [excuse(place), excuse(place, "an AWS key")])
@@ -313,7 +322,7 @@ def test_a_hidden_name_is_not_told_where_a_file_can_not_be_looked_into(tmp_path,
     (tmp_path / "f").write_bytes(b"%PDF-1.7")
     refused({f"raw/{TOKEN}.pdf": tmp_path / "f"})
     assert capsys.readouterr().err.endswith(
-        f"could not be looked into for secrets: raw/{secrets._hide(f'{TOKEN}.pdf')}\n"
+        f"could not be looked into for secrets: raw/{secrets._hide(f'{TOKEN}.pdf', [HF])}\n"
     )
     broken = tmp_path / "x.parquet"
     broken.write_bytes(b"PAR1 and no more")

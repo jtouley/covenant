@@ -9,13 +9,14 @@ Faults of v0.5.0. Raise the tag, then `uv lock`, `uv sync` and `covenant generat
 - A build leaves out what did not change also where a contract uses a `$setting`. v0.5.0 made each such table anew every time, with all
   that is made from it. The rows were right, only late.
 - A `null` that a JSON column holds with blanks beside it is a missing value, as `null` alone was
-  ([#104](https://github.com/jtouley/covenant/issues/104)). `covenant generate` writes other SQL for the rules of JSON columns, so a
-  build can now be held for one that passed before.
+  ([#104](https://github.com/jtouley/covenant/issues/104)). Rules such as `minProperties` held a build for one. `covenant generate` writes
+  other SQL for the rules of JSON columns. Where a whole column holds nothing else, the first build can be held as one in which it
+  lost every value.
 - In a project that shows no values, a value that can't be read is named by its column, the count and the first period again
   ([#110](https://github.com/jtouley/covenant/issues/110)).
-- The look for keys before a push reads text of two bytes to a letter whatever stands beside a key. A file whose name is hidden in the
-  message has a mark of its own there, `<hidden 3f2a>`, and an excuse under `remote: not_secret:` names that. One that says
-  `<hidden>` has to be written again.
+- The look for keys before a push reads text of two bytes to a letter whatever stands beside a key. A file whose name looks like
+  a key has a mark of its own in the message, `<hidden 3f2a>`, and an excuse under `remote: not_secret:` names that. One that says
+  `<hidden>` has to be written again, unless the name looked like a password.
 
 ## v0.5.0
 
