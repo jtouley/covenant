@@ -298,7 +298,7 @@ def test_rows_that_say_another_input_and_models_that_read_the_feed_are_refused(s
     more = "select * from {{ ref('int_scored__changes') }}"
     silver.write("transform/models/intermediate/int_more.sql", more)
     # A test too: it could pass in one build and fail in another of the same inputs.
-    silver.write("transform/tests/no_more.sql", f"{more} where false")
+    silver.write("transform/tests/no_more.sql", f"{more} where _change_type is null")
     with pytest.raises(BuildFailed) as failed:
         run.build(silver.project)
     assert "int_more reads int_scored__changes, which says what this build" in str(failed.value)
