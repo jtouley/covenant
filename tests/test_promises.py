@@ -1,18 +1,37 @@
-"""What a contract's fields promise of its values, asked of values made by hand."""
+"""What a contract's fields promise of its values, asked of values made by hand: each option as a
+condition, the same limit as a rule's, and what is refused because nothing would check it.
+
+A new option or refusal is a row in a table here. Whether every type and place judge it the same is
+for test_judged.py."""
 
 import json
+import re
+from decimal import Decimal
+from types import SimpleNamespace
 
 import duckdb
 import pytest
 
+from covenant import quality
+from covenant.contracts import ContractError, Rule
+from covenant.lake.typed import _outcome
+from covenant.project import parse_yaml
 from covenant.promises import Part, among, in_test, limits, parts
 from covenant.sqltext import number
+
+# One for the file: opening one costs more than what is asked of it.
+DB = duckdb.connect(config={"threads": 1})
+
+
+def holding(value, kind: str) -> duckdb.DuckDBPyConnection:
+    """The connection, with one value of this type as the column c of the table t."""
+    DB.execute(f"create or replace table t as select cast($v as {kind}) as c", {"v": value})
+    return DB
 
 
 def broken_by(doc: dict, kind: str, value) -> list[str]:
     """The options a value of this type breaks."""
-    con = duckdb.connect()
-    con.execute(f"create table t as select cast($v as {kind}) as c", {"v": value})
+    con = holding(value, kind)
     return [
         limit.option
         for limit in limits(doc, "c", kind)
@@ -63,6 +82,21 @@ def broken_by(doc: dict, kind: str, value) -> list[str]:
         ("object", "STRUCT(b INTEGER)", {"required": ["b"]}, {"b": 2}, {"b": None}),
         ("object", "JSON", {"minProperties": 2}, '{"a": 1, "b": 1}', '{"a": 1}'),
         ("object", "MAP(VARCHAR, INTEGER)", {"maxProperties": 1}, {"a": 1}, {"a": 1, "b": 2}),
+        ("date", "DATE", {"minimum": "2026-04-15"}, "2026-04-15", "2026-04-14"),
+        (
+            "timestamp",
+            "TIMESTAMP",
+            {"minimum": "2026-04-15T12:34:56"},
+            "2026-04-15 12:34:56",
+            "2026-04-15 12:34:55.999999",
+        ),
+        (
+            "timestamp",
+            "TIMESTAMP",
+            {"maximum": "2026-01-01T10:00:00.5"},
+            "2026-01-01 10:00:00.5",
+            "2026-01-01 10:00:00.500001",
+        ),
     ],
 )
 def test_each_limit_of_the_standard_is_asked_of_a_value(
@@ -80,9 +114,6 @@ def test_the_items_of_a_json_are_told_apart_where_they_are_texts() -> None:
     texts = doc | {"items": {"logicalType": "string"}}
     assert broken_by(texts, "JSON", '["a", "b"]') == []
     assert broken_by(texts, "JSON", r'["a", "\u0061"]') == ["uniqueItems"]
-    for items in ({}, {"items": {"logicalType": "number"}}):
-        with pytest.raises(ValueError, match="uniqueItems in a JSON is asked of texts"):
-            broken_by(doc | items, "JSON", "[1, 1.0]")
 
 
 @pytest.mark.parametrize("kind", ["BIGINT", "HUGEINT", "DECIMAL(18, 2)", "DECIMAL(38, 0)"])
@@ -90,6 +121,8 @@ def test_the_items_of_a_json_are_told_apart_where_they_are_texts() -> None:
 def test_a_bound_is_exact_where_its_column_is(kind, bound) -> None:
     """Above 2**53 a float skips whole numbers, so a limit written as one was off by a little."""
     around = {name: int(bound) + step for name, step in (("below", -1), ("on", 0), ("above", 1))}
+    rows = " union all ".join(f"select '{n}', cast({v} as {kind})" for n, v in around.items())
+    DB.execute(f"create or replace table t(name, c) as {rows}")
     for option, breaks in (
         ("minimum", {"below"}),
         ("maximum", {"above"}),
@@ -97,7 +130,9 @@ def test_a_bound_is_exact_where_its_column_is(kind, bound) -> None:
         ("exclusiveMaximum", {"on", "above"}),
     ):
         doc = {"logicalType": "integer", "logicalTypeOptions": {option: bound}}
-        assert {name for name, value in around.items() if broken_by(doc, kind, value)} == breaks
+        (limit,) = limits(doc, "c", kind)
+        found = DB.execute(f"select name from t where {limit.broken}").fetchall()
+        assert {name for (name,) in found} == breaks, option
 
 
 def test_a_bound_keeps_its_words_where_a_float_says_the_same() -> None:
@@ -114,26 +149,6 @@ def test_a_bound_of_37_decimals_is_told_from_the_one_beside_it() -> None:
     doc = {"logicalType": "number", "logicalTypeOptions": {"minimum": bound}}
     assert broken_by(doc, "DECIMAL(38, 38)", bound) == []
     assert broken_by(doc, "DECIMAL(38, 38)", "0.1") == ["minimum"]
-
-
-@pytest.mark.parametrize(
-    ("bound", "kind"), [(1e36, "DECIMAL(38, 2)"), (1, "DECIMAL(38, 38)"), (1e-38, "DECIMAL(9, 2)")]
-)
-def test_a_bound_that_could_only_be_compared_as_a_double_is_refused(bound, kind) -> None:
-    """A value a cent below 1e36 is that same DOUBLE."""
-    with pytest.raises(ValueError, match="a DECIMAL of DuckDB has at most 38 digits"):
-        limits({"logicalType": "number", "logicalTypeOptions": {"maximum": bound}}, "c", kind)
-
-
-@pytest.mark.parametrize(
-    ("kind", "step"),
-    [("DECIMAL(38, 30)", 1), ("DECIMAL(9, 2)", 10**19), ("DECIMAL(38, 38)", 0.05)],
-)
-def test_a_multiple_that_duckdb_would_work_out_as_a_double_is_refused(kind, step) -> None:
-    """1.000000000000000000000000000001 was a multiple of 1."""
-    doc = {"logicalType": "number", "logicalTypeOptions": {"multipleOf": step}}
-    with pytest.raises(ValueError, match=f"a multiple of {step} in a DECIMAL.* takes more than"):
-        limits(doc, "c", kind)
 
 
 @pytest.mark.parametrize(
@@ -193,6 +208,7 @@ def test_a_listed_value_is_found_by_every_digit(kind, values, is_in, is_out) -> 
         ("DOUBLE", [float("nan")], "nan is no number to compare with"),
         ("DOUBLE", [2**53 + 1], "9007199254740993: a DOUBLE holds 9007199254740992 in its place$"),
         ("UHUGEINT", [3, -1], "^-1 is no UHUGEINT, and DuckDB compares the two as DOUBLE$"),
+        ("UHUGEINT", [0, -1], "-1 is no UHUGEINT"),
     ],
 )
 def test_a_list_that_can_only_be_compared_nearly_is_refused(kind, values, said) -> None:
@@ -240,14 +256,6 @@ def test_the_longest_whole_number_may_have_a_bound(kind) -> None:
         assert duckdb.sql(asked).fetchall() == [(False,)]
 
 
-@pytest.mark.parametrize("bound", [float("inf"), float("nan"), "1e400"])
-def test_a_double_has_no_endless_bound(bound) -> None:
-    """DuckDB took it for the name of a column."""
-    doc = {"logicalType": "number", "logicalTypeOptions": {"maximum": bound}}
-    with pytest.raises(ValueError, match=f"Options: {bound} is no number to compare with"):
-        limits(doc, "c", "DOUBLE")
-
-
 def test_a_whole_number_inside_a_json_is_bounded_where_a_double_is_exact() -> None:
     def bounded(logical: str, most: int, *listed: int) -> tuple:
         field = {"name": "n", "logicalType": logical, "logicalTypeOptions": {"maximum": most}}
@@ -290,19 +298,75 @@ def test_what_only_describes_a_value_asks_nothing() -> None:
     assert limits(sized, "c", "FLOAT[3]") == (), "the type holds it already"
 
 
+def of(logical: str, **options) -> dict:
+    return {"logicalType": logical, "logicalTypeOptions": options}
+
+
+def as_written(option: str, limit: str) -> dict:
+    """A bound as a contract's file has it."""
+    return of("number", **{option: parse_yaml(limit, "a.yaml")})
+
+
+NOT_TEXTS = "uniqueItems in a JSON is asked of texts"
+TOO_MANY = "a DECIMAL of DuckDB has at most 38 digits"
+
+
 @pytest.mark.parametrize(
-    ("logical", "kind", "options", "said"),
+    ("doc", "kind", "said"),
     [
-        ("string", "VARCHAR", {"format": "email"}, "format of a string.*write a pattern"),
-        ("string", "VARCHAR", {"maxLenght": 3}, "maxLenght of a string is not checked"),
-        ("date", "DATE", {"maximum": "tomorrow"}, "tomorrow"),
-        ("number", "DOUBLE", {"minimum": "low"}, "low"),
-        ("object", "STRUCT(a INTEGER)", {"minProperties": 1}, "counted on a JSON or a MAP"),
+        # Nothing would check it.
+        (of("string", format="email"), "VARCHAR", "format of a string.*write a pattern"),
+        (of("string", maxLenght=3), "VARCHAR", "maxLenght of a string is not checked"),
+        (of("date", maximum="tomorrow"), "DATE", "tomorrow"),
+        (of("number", minimum="low"), "DOUBLE", "low"),
+        (of("object", minProperties=1), "STRUCT(a INTEGER)", "counted on a JSON or a MAP"),
+        (of("array", uniqueItems=True), "JSON", NOT_TEXTS),
+        (of("array", uniqueItems=True) | {"items": {"logicalType": "number"}}, "JSON", NOT_TEXTS),
+        # It could only be compared as a DOUBLE: a value a cent below 1e36 is that same DOUBLE.
+        (of("number", maximum=1e36), "DECIMAL(38, 2)", TOO_MANY),
+        (of("number", maximum=1), "DECIMAL(38, 38)", TOO_MANY),
+        (of("number", maximum=1e-38), "DECIMAL(9, 2)", TOO_MANY),
+        # 1.000000000000000000000000000001 was a multiple of 1.
+        *(
+            (of("number", multipleOf=step), kind, f"a multiple of {step} in a DECIMAL.* takes more")
+            for kind, step in (
+                ("DECIMAL(38, 30)", 1),
+                ("DECIMAL(9, 2)", 10**19),
+                ("DECIMAL(38, 38)", 0.05),
+            )
+        ),
+        # No endless bound: DuckDB took it for the name of a column.
+        *(
+            (of("number", maximum=end), "DOUBLE", f"Options: {end} is no number to compare with")
+            for end in (float("inf"), float("nan"), "1e400")
+        ),
+        # A bound that does not fit beside its column: DuckDB would stop the build at the first
+        # value that is too long for the type of both.
+        *(
+            (
+                as_written("minimum", limit),
+                kind,
+                f"beside one with [0-9]+ decimals takes {digits} digits",
+            )
+            for limit, kind, digits in (
+                ("0.125", "DECIMAL(38, 2)", 39),
+                ("0.5", "HUGEINT", 40),
+                ("1", "DECIMAL(38, 38)", 39),
+                ("1e36", "DECIMAL(38, 2)", 39),
+                (f"0.{'0' * 36}1", "DECIMAL(9, 2)", 44),
+            )
+        ),
+        # Finer than the column's type.
+        (
+            of("timestamp", maximum="2026-01-01T10:00:00.5"),
+            "TIMESTAMP_S",
+            r"2026-01-01T10:00:00.5 is no TIMESTAMP_S, which would",
+        ),
     ],
 )
-def test_a_limit_nothing_would_check_is_refused(logical, kind, options, said) -> None:
+def test_a_limit_nothing_would_check_is_refused(doc, kind, said) -> None:
     with pytest.raises(ValueError, match=said):
-        limits({"logicalType": logical, "logicalTypeOptions": options}, "c", kind)
+        limits(doc, "c", kind)
 
 
 LABELS = {
@@ -413,6 +477,11 @@ def test_the_values_and_keys_of_a_map_are_asked_too() -> None:
             r"c\.a: format of a string",
         ),
         ({"name": "a"}, "VARCHAR", "a VARCHAR has no parts to describe"),
+        (
+            {"name": "a", "logicalType": "integer", "enum": [{"value": "1"}]},
+            "JSON",
+            "enum values are not of the column's type: '1' is no int",
+        ),
     ],
 )
 def test_a_promise_inside_a_column_that_nothing_would_check_is_refused(field, kind, said) -> None:
@@ -434,20 +503,149 @@ def test_a_list_is_written_so_that_no_value_becomes_another(values, kind, writte
     assert among(values, kind) == written
 
 
-def test_a_number_below_nothing_is_in_no_type_without_a_sign() -> None:
-    with pytest.raises(ValueError, match="-1 is no UHUGEINT"):
-        among([0, -1], "UHUGEINT")
+# ------------------------------ the same limit as a rule's, and as dbt's test takes it
+
+LEAST = f"0.{'0' * 37}1"  # above zero that a DECIMAL holds
+LONGEST = "DECIMAL(38, 38)"
+RULE = {
+    "minimum": ("mustBeGreaterOrEqualTo", "<"),
+    "maximum": ("mustBeLessOrEqualTo", ">"),
+    "exclusiveMinimum": ("mustBeGreaterThan", "<="),
+    "exclusiveMaximum": ("mustBeLessThan", ">="),
+}
 
 
-def test_a_bound_is_no_finer_than_the_type_of_its_column() -> None:
-    doc = {"logicalType": "timestamp", "logicalTypeOptions": {"maximum": "2026-01-01T10:00:00.5"}}
-    assert limits(doc, "c", "TIMESTAMP")
-    with pytest.raises(ValueError, match=r"2026-01-01T10:00:00.5 is no TIMESTAMP_S, which would"):
-        limits(doc, "c", "TIMESTAMP_S")
+def rule_of(operator: str, limit: str) -> quality.Check:
+    said = f"name: limited\ntype: sql\nquery: select max(c) from {{object}}\n{operator}: {limit}\n"
+    rule = Rule(parse_yaml(said, "orders.odcs.yaml"))
+    rule.check()
+    config = SimpleNamespace(references={})
+    table = SimpleNamespace(
+        id="orders", rules=lambda: [(None, rule)], project=SimpleNamespace(config=config)
+    )
+    return quality.own_checks(table, {"orders": table})[0]
 
 
-def test_a_listed_value_of_another_kind_is_told_as_one_of_the_enum() -> None:
-    doc = {"logicalType": "object", "properties": [
-        {"name": "n", "logicalType": "integer", "enum": [{"value": "1"}]}]}  # fmt: skip
-    with pytest.raises(ValueError, match="enum values are not of the column's type: '1' is no int"):
-        list(parts({"name": "c", **doc}, "c", "JSON"))
+def kept(rule: quality.Check, value: str, kind: str) -> tuple[bool, bool]:
+    """Whether a rule holds, as a load is judged and as the build's SQL has it."""
+    con = holding(value, kind)
+    loaded = _outcome(con, rule, {quality.TABLE: "t"})
+    ((built,),) = con.execute(
+        f"select {rule.condition} from (select max(c) as value from t)"
+    ).fetchall()
+    return loaded == "pass", built
+
+
+def answer(sql: str) -> object:
+    return quality.answered(DB, sql)
+
+
+@pytest.mark.parametrize("sign", ["", "-"])
+@pytest.mark.parametrize("option", RULE)
+@pytest.mark.parametrize(
+    "limit",
+    ["0.1", "0.0001", "0.00001", "0.0000001", "1.5e-30", "0.3", "7", "16777216", "1e16", "1e20"],
+)
+def test_the_bound_of_a_float_column_is_the_limit_of_a_rule(option, limit, sign) -> None:
+    """DuckDB compares a FLOAT with 0.00001 as a FLOAT and with 1e-05 as a DOUBLE."""
+    operator, broken = RULE[option]
+    limit = sign + limit
+    ((bound,), said) = limits(as_written(option, limit), "c", "FLOAT"), float(limit)
+    at_the_limit = not option.startswith("exclusive")
+    assert kept(rule_of(operator, limit), limit, "FLOAT") == (at_the_limit, at_the_limit)
+    sql = f"select {bound.broken}, c {broken} {in_test(said, 'number', 'FLOAT')} from t"
+    assert holding(limit, "FLOAT").execute(sql).fetchone() == (not at_the_limit,) * 2, sql
+
+
+# More digits than a DECIMAL has, with the 0 before a point: DuckDB would compare each as a DOUBLE.
+TOO_LONG = [
+    "1e-38",
+    "9.99999999999999999e-39",
+    "1e-50",
+    "1e-400",
+    f"0.{'3' * 38}",
+    f"12.{'3' * 37}",
+]
+TOO_LONG += ["1e38", "1e40", "9" * 39]
+
+
+@pytest.mark.parametrize("sign", ["", "-"])
+@pytest.mark.parametrize("limit", TOO_LONG)
+def test_a_limit_that_duckdb_can_not_compare_exactly_is_refused(limit, sign) -> None:
+    refused = (
+        "takes [0-9]+ digits, and a DECIMAL of DuckDB has at most 38 digits .*/covenant/issues/90"
+    )
+    with pytest.raises(ContractError, match=f"limited: mustBe .* {refused}"):
+        rule_of("mustBe", f'"{sign}{limit}"')
+    for kind in ("FLOAT", "HUGEINT", "DECIMAL(9, 2)", "DECIMAL(38, 0)", LONGEST):
+        doc = {"logicalType": "number", "logicalTypeOptions": {"minimum": sign + limit}}
+        with pytest.raises(ValueError, match=f"Options: {re.escape(sign + limit)} {refused}"):
+            limits(doc, "c", kind)
+
+
+@pytest.mark.parametrize("limit", [f"0.{'0' * 36}1", "1" + "0" * 37, "9" * 38, f"1.{'3' * 37}"])
+def test_a_limit_of_as_many_digits_as_a_decimal_has_is_exact(limit) -> None:
+    assert answer(f"select {number(limit)}") == Decimal(limit)
+    assert answer(f"select {number('-' + limit)}") == Decimal("-" + limit)
+
+
+def test_a_limit_beside_its_column_may_take_all_38_digits() -> None:
+    most = "9" * 36
+    for limit, kind, held in (
+        ("0.12", "DECIMAL(38, 2)", f"{most}.99"),
+        ("0.125", "DECIMAL(37, 2)", f"{most[1:]}.99"),
+        (f"0.{'1' * 18}", "BIGINT", "9223372036854775807"),
+        ("1" + "0" * 37, "HUGEINT", "9" * 38),
+        (LEAST[:-1], LONGEST, LEAST),
+    ):
+        ((bound,), limit) = limits(as_written("maximum", f'"{limit}"'), "c", kind), Decimal(limit)
+        found = holding(held, kind).execute(f"select {bound.broken} from t").fetchone()
+        assert found == (True,), limit
+
+
+@pytest.mark.parametrize("limit", ["1e-38", "-0.00001", "1e38", "1e300", "0.1"])
+def test_a_value_at_the_bound_of_a_double_column_is_inside(limit) -> None:
+    for option in ("minimum", "maximum"):
+        (bound,) = limits(as_written(option, limit), "c", "DOUBLE")
+        found = holding(limit, "DOUBLE").execute(f"select {bound.broken} from t").fetchone()
+        assert found == (False,)
+
+
+@pytest.mark.parametrize("kind", ["DOUBLE", "FLOAT"])
+def test_a_float_and_a_double_are_each_judged_as_what_they_are(kind) -> None:
+    assert kept(rule_of("mustBe", "0.1"), "0.1", kind) == (True, True)
+
+
+def test_the_argument_of_dbts_test_keeps_every_digit() -> None:
+    assert in_test(9007199254740993, "integer", "HUGEINT") == 9007199254740993
+    assert in_test(-9007199254740993, "integer", "HUGEINT") == -9007199254740993
+    assert in_test(0.125, "number", "DOUBLE") == 0.125
+    for edge, past in ((2**64 - 1, 2**64), (-(2**63), -(2**63) - 1)):  # as dbt's manifest has it
+        assert in_test(edge, "integer", "HUGEINT") == edge
+        assert in_test(past, "integer", "HUGEINT") == str(past)
+    long = "-9007199254740993.25"
+    assert in_test(long, "number", "DECIMAL(38,2)") == long
+
+
+def test_a_limit_between_two_floats_is_the_one_that_duckdb_takes() -> None:
+    """Python makes a DOUBLE of it first, which lies in the middle, and then the other FLOAT."""
+    limit, value = "-251.54898834228516", "-251.54898071289062"
+    assert kept(rule_of("mustBeLessOrEqualTo", limit), value, "FLOAT") == (False, False)
+
+
+def test_a_number_is_as_long_as_the_digits_that_count() -> None:
+    long = "-123456789012345678901234567890123456.78000"
+    assert answer(f"select {number(long, 2)}") == Decimal(long)
+    most = 10**38 - 1
+    assert answer(f"select {number(most)}") == most
+    with pytest.raises(ValueError, match="takes 39 digits"):
+        number(most + 1)
+    with pytest.raises(ValueError, match="beside one with 2 decimals takes 39 digits"):
+        number("9" * 37, 2)
+
+
+def test_a_day_in_a_json_is_bounded_as_a_day() -> None:
+    day = {"name": "day", "logicalType": "date", "logicalTypeOptions": {"minimum": "2026-04-15"}}
+    doc = {"name": "n", "logicalType": "object", "properties": [day]}
+    assert broken_parts(doc, "JSON", '{"day": "2026-04-14"}') == {"n.day minimum"}
+    assert broken_parts(doc, "JSON", '{"day": "2026-04-15"}') == set()

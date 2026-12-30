@@ -111,7 +111,6 @@ only_mutate = [
     "src/covenant/sqltext.py",
 ]
 pytest_add_cli_args_test_selection = [
-    "tests/test_limits.py",
     "tests/test_precision.py",
     "tests/test_promises.py",
     "tests/test_quality.py",

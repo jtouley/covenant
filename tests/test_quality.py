@@ -1,5 +1,6 @@
 """The checks a contract asks for, on small tables made by hand."""
 
+import json
 from dataclasses import replace
 from decimal import Decimal
 from random import Random
@@ -389,3 +390,35 @@ def test_the_limit_of_a_rule_is_the_number_that_the_contract_says(linked, said, 
         return
     held = checks(linked.tables["int_orders"], linked.tables)
     assert [c.condition for c in held if c.name == "limited"] == [asked]
+
+
+def recorded_as(value) -> object:
+    """A measured number as the JSON of a result has it."""
+    result = QualityResult(
+        contract="orders", rule="price", column=None, dimension="accuracy", severity="error",
+        condition="value > 0", status="pass", value=recorded(value),
+    )  # fmt: skip
+    return json.loads(result.model_dump_json())["value"]
+
+
+def answer(sql: str) -> object:
+    with duckdb.connect() as con:
+        return answered(con, sql)
+
+
+def test_a_result_keeps_the_kind_and_the_digits_of_its_number() -> None:
+    assert recorded_as(Decimal("0.10")) == 0.1
+    assert recorded_as(Decimal("9007199254740993.25")) == "9007199254740993.25"
+    whole = recorded_as(exact("9007199254740993.00"))
+    assert type(whole) is int and whole == 9007199254740993
+
+
+@pytest.mark.parametrize("value", [True, False])
+def test_a_truth_that_was_measured_is_a_count(value) -> None:
+    counted = answer(f"select {value}")
+    assert type(counted) is int and counted == int(value) == recorded_as(counted)
+
+
+def test_a_number_that_is_missing_is_not_zero() -> None:
+    assert answer("select null::float") is None
+    assert answer("select 1 where false") is None
