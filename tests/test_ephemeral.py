@@ -9,7 +9,7 @@ import duckdb
 import pytest
 import transform_shop
 import yaml
-from conftest import Shop, columns
+from conftest import Shop, columns, custom
 from models import table
 
 from covenant.build import mark, part, release, run, steps
@@ -71,7 +71,8 @@ def staged(shop: Shop, rows=CALLS, name: str = "calls") -> Staged:
     path.parent.mkdir(exist_ok=True)
     with duckdb.connect() as con:
         con.execute("create table t (call integer, day date, address varchar, minutes varchar)")
-        con.executemany("insert into t values (?, ?, ?, ?)", rows)
+        if rows:
+            con.executemany("insert into t values (?, ?, ?, ?)", rows)
         con.execute(f"copy t to '{path}' (format parquet)")
     return Staged({"raw_calls": {path.name: path}})
 
@@ -272,6 +273,33 @@ def test_a_value_that_reads_like_covenants_own_words_is_cut(calls) -> None:
         build(calls.project, staged=staged(calls, rows, "more"))
     assert ADDRESS not in str(failed.value) and left_behind(calls.root) == []
     assert "stg_calls_minutes: Conversion Error in the column minutes" in str(failed.value)
+
+
+@pytest.mark.parametrize("why", ["it has rows", "a filter", "no row was given"])
+@pytest.mark.parametrize("stored", ["table", "ephemeral"])
+def test_a_rule_over_no_row_of_one_is_no_pass(calls, why, stored) -> None:
+    """Whether it is stored or not. A filter takes the rows out of files that have some."""
+
+    def rule(d) -> None:
+        columns(d)["minutes"]["quality"] = [
+            {"name": "short", "metric": "nullValues", "mustBe": 0, "dimension": "conformity",
+             "description": "No row lacks its minutes."}
+        ]  # fmt: skip
+
+    calls.edit("covenant.yaml", lambda d: d["layers"]["passing"].update(materialized=stored))
+    calls.edit(STEP, rule)
+    if why == "a filter":
+        calls.edit(STEP, lambda d: custom(d["schema"][0], "filter", "call > 9"))
+    # And one that is made from it, in the same layer.
+    more = {"call": "INTEGER!", "minutes": "INTEGER"}
+    table(calls, "stg_more", more, layer="passing", source="stg_calls")
+    calls.edit("contracts/models/stg_more.odcs.yaml", rule).sync()
+    made = build(calls.project, staged=staged(calls, [] if why == "no row was given" else CALLS))
+    said = {r.contract: r.status for r in made.quality if r.rule == "short"}
+    told = "pass" if why == "it has rows" else "no_data"
+    assert said == {"stg_calls": told, "stg_more": told}
+    if stored == "ephemeral":
+        assert left_behind(calls.root) == []
 
 
 def test_the_search_finds_what_an_ordinary_layer_leaves(calls) -> None:

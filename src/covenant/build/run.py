@@ -312,7 +312,7 @@ def _run_dbt(given: "_Inputs", directory: Path, build_id: str) -> int:
         staged.lay_out(directory / FOLDER)
         env |= staged.environment(directory / FOLDER)
     try:
-        return steps.run(
+        status = steps.run(
             project,
             directory,
             env,
@@ -322,6 +322,12 @@ def _run_dbt(given: "_Inputs", directory: Path, build_id: str) -> int:
             hidden=hides_values(given.tables),
             wordless=given.key if ephemeral.every(given.tables) else None,
         )
+        unstored = [table.model_name for table in ephemeral.every(given.tables)]
+        targets = [*steps.targets(project, directory), directory / steps.REPORT]
+        limit = project.config.build.memory_limit
+        warehouse = directory / "warehouse.duckdb"
+        given.idle.update(looked.without_rows(targets, warehouse, unstored, limit))
+        return status
     finally:
         # Links into this machine's lake, which say nothing once dbt has read them.
         shutil.rmtree(directory / FOLDER, ignore_errors=True)
@@ -352,6 +358,8 @@ class _Inputs:
     carried: carry.Found = field(default_factory=dict)
     clock: timing.Clock = field(default_factory=timing.Clock)
     key: str = field(default_factory=mark.new_key, repr=False)
+    # The models that are never stored and gave no row, once dbt has run.
+    idle: set[str] = field(default_factory=set)
 
 
 def _new_files(given: _Inputs, served: str | None) -> list[str]:
@@ -605,6 +613,7 @@ def _run(directory: Path, given: _Inputs) -> BuildManifest:
     unread = [source for source, entries in given.inputs.items() if not entries]
     values = measure(warehouse, tables, statuses)
     empty = without_rows(warehouse, tables) | without_a_past(warehouse, tables)
+    empty |= {table.id for table in ephemeral.every(tables) if table.model_name in given.idle}
     quality = results(tables, statuses, values, unread, empty)
     judged = [r for r in quality if not r.reported]
     for said, statuses_held in (
