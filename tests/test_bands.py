@@ -161,23 +161,30 @@ def test_a_build_unlike_those_before_it_is_held_until_somebody_accepts_it(counte
     assert "int_orders.in_band: 1 builds came before, and it needs 2" in capsys.readouterr().err
 
 
-def past(tmp_path, *moves: tuple[str, str, dict[str, float]], days: list[str] | None = None):
+def past(
+    tmp_path,
+    *moves: tuple[str, str, dict[str | None, float | None]],
+    days: list[str] | None = None,
+    accepted: tuple[str, ...] = (),
+) -> None:
     """The logs of builds that ended as `moves` say: a build, how it was served, its numbers.
-    `days` are the runs that they are of."""
+    `days` are the runs that they are of, and `accepted` the bands that the owner accepted."""
     runs, log = [], []
     for place, (build_id, action, numbers) in enumerate(moves):
         band = {"values": {json.dumps([name]): value for name, value in numbers.items()}}
         band |= {"as_of": days[place]} if days else {}
         runs.append({"build_id": build_id, "outcome": "passed", "bands": {"int_t.in_band": band}})
         moved = {"action": action, "to": build_id, "build_id": build_id, "reason": "r"}
+        moved |= {"bands": [*accepted]} if action == "accept_shrink" else {}
         log += [moved] if action else []
     for name, entries in ((release.RUNS, runs), (release.SERVING_LOG, log)):
         (tmp_path / name).write_text("".join(json.dumps(e) + "\n" for e in entries))
 
 
-def told(shop, tmp_path, severity: str = "warning") -> list[tuple[str, bool]]:
+def told(shop, tmp_path, severity: str = "warning", **band) -> list[tuple[str, bool]]:
     table(shop, "int_t", {"shop": "VARCHAR!", "n": "BIGINT"})
-    asked = rule(severity=severity, of="n", per=["shop"], over="builds", last=3, atLeast=2, times=2)
+    given = {"of": "n", "per": ["shop"], "over": "builds", "last": 3, "atLeast": 2, "times": 2}
+    asked = rule(severity=severity, **given | band)
     shop.edit("contracts/models/int_t.odcs.yaml", lambda d: d["schema"][0].update(quality=[asked]))
     return [(one.line, one.asked) for one in bands.judged(shop.tables, tmp_path, "now")]
 
@@ -219,3 +226,12 @@ def test_a_number_without_end_is_judged_like_any_other(cups, tmp_path) -> None:
     ten = {"a": 10}
     past(tmp_path, ("b1", "serve", ten), ("b2", "serve", ten), ("now", "", {"a": float("inf")}))
     assert told(cups, tmp_path) == [("int_t.in_band: a is inf, where 10 is usual", True)]
+
+
+def test_a_series_without_a_name_is_told_like_any_other(cups, tmp_path) -> None:
+    ten = {None: 10}
+    before = [("b1", "serve", ten), ("b2", "serve", ten)]
+    past(tmp_path, *before, ("now", "", {None: 90}))
+    assert told(cups, tmp_path) == [("int_t.in_band: (none) is 90, where 10 is usual", True)]
+    past(tmp_path, *before, ("now", "", {"a": 10}))
+    assert ("int_t.in_band: no number any more for (none)", False) in told(cups, tmp_path)
