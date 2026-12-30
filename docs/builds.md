@@ -503,7 +503,9 @@ Nothing of its rows is left by `covenant build`, `covenant.build.run.build` or `
 
 Refused, each with what to do instead: such a layer that is served or asks for `constraints`, a model in it that is written by hand
 (dbt checks no types of what it doesn't build) or is a `history` or `incremental`, one of these two that reads it (they
-keep a hash of each row), a model in Python that reads it, and a `queries` whose way goes through it.
+keep a hash of each row), a model in Python that reads it, a `queries` whose way goes through it, and a
+[`latency`](contracts.md#how-fresh-a-table-has-to-be) of one of its columns, which nobody could ask of the build in use. Say that of
+a table made from it.
 
 What it doesn't do:
 

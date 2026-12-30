@@ -353,6 +353,19 @@ def test_a_layer_says_what_it_can(calls, layer, said, capsys) -> None:
     assert said in "".join(capsys.readouterr())
 
 
+def test_how_old_its_rows_are_is_no_promise_of_one(calls) -> None:
+    """Nobody could ask it of the build in use, where a source that stopped shows."""
+    fresh = {"property": "latency", "element": "stg_calls.day", "value": 3}
+    calls.edit(STEP, lambda d: d.update(slaProperties=[fresh]))
+    with pytest.raises(ContractError) as refused:
+        calls.generate()
+    assert "the latency of day: stg_calls is never stored" in str(refused.value)
+    assert "Say it of a column of a table that is stored" in str(refused.value)
+    calls.edit(STEP, lambda d: d.pop("slaProperties"))
+    kept = fresh | {"element": "calls.day"}
+    calls.edit(MART, lambda d: d.update(slaProperties=[kept])).sync()
+
+
 def test_a_dbt_project_that_stores_it_after_all_is_held(calls) -> None:
     """A generated file wins over dbt_project.yml, and a macro of dbt's name over both."""
     build(calls.project, staged=staged(calls))
