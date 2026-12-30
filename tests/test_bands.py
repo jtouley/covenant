@@ -297,3 +297,30 @@ def test_a_series_whose_rows_lost_their_number_is_off(cups, tmp_path) -> None:
     assert ("int_t.in_band: no number any more for b", False) in told(cups, tmp_path)
     past(tmp_path, *before, ("now", "", {"a": None, "b": None}))
     assert ("int_t.in_band found no number to judge", False) in told(cups, tmp_path)
+
+
+def test_only_a_band_that_was_accepted_begins_its_past_again(cups, tmp_path) -> None:
+    ten = {"a": 10}
+    moves = [("b1", "serve", ten), ("b2", "serve", ten), ("b3", "accept_shrink", ten)]
+    past(tmp_path, *moves, ("now", "", {"a": 90}))
+    assert told(cups, tmp_path) == [("int_t.in_band: a is 90, where 10 is usual", True)]
+    past(tmp_path, *moves, ("now", "", {"a": 90}), accepted=("int_other.in_band",))
+    assert told(cups, tmp_path) == [("int_t.in_band: a is 90, where 10 is usual", True)]
+    past(tmp_path, *moves, ("now", "", {"a": 90}), accepted=("int_t.in_band",))
+    assert told(cups, tmp_path) == [("int_t.in_band: 1 builds came before, and it needs 2", False)]
+
+
+def test_rows_that_were_accepted_as_lost_leave_a_band_its_past(counted) -> None:
+    """The mart loses a day, which the owner accepts. The band was not asked about."""
+    days = ["2026-02-03", "2026-02-04"]
+    for name in "ab":
+        land(counted, HEADER + b"".join(row(f"{name}{i}", days[i % 2]) for i in range(10)))
+        build(counted.project)
+    orders(counted, 10, "c")
+    with pytest.raises(BuildHeld) as held:
+        build(counted.project)
+    assert "in_band" not in str(held.value)
+    build(counted.project, accept_id=held.value.build_id, accept_shrink="the shop was shut")
+    orders(counted, 40, "d")
+    with pytest.raises(BuildHeld, match="int_orders.in_band: 40, where 10 is usual"):
+        build(counted.project)

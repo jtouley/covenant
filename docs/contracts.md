@@ -288,7 +288,8 @@ quality:
 
 `over: builds` holds the numbers of a build against those of the builds that were in use before it, which stand in `builds/runs.jsonl`. No
 rule in SQL can ask that. With severity `error` such a build is not served until somebody accepts it, as after
-[lost rows](builds.md#what-covenant-build-promises), and the past begins anew with it. Too few builds before it, and a number that is no longer
+[lost rows](builds.md#what-covenant-build-promises), and the past of that band begins anew with it. Every other band keeps its own,
+also where a build was accepted for lost rows alone. Too few builds before it, and a number that is no longer
 there, are told. A project that hides the values of its rows can only count `rows` so.
 
 The newest step of a series has to have a number. Where rows are there and `of` is empty in all of them, it is off, with `side` too.

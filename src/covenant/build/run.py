@@ -992,10 +992,11 @@ def _promote(
         return
     limit, served = project.config.build.shrink_limit, _allowed(tables)
     held, changes, lost = _untested(project, manifest, current), None, ""
+    off: list[bands.Off] = []
     if held is None:
         changes = _since(project, tables, lake, current, build_id)
         off = _off(tables, builds, build_id)
-        lost = "; ".join([*(release.shrunk(changes, limit, served) if changes else ()), *off])
+        lost = _lost(changes, limit, served, off)
         held = _taken_back(project, tables, lake, manifest, current, lost)
     if held is None and current and changes is None:
         gone = f"LATEST names {current}, which is gone, so nothing could be compared"
@@ -1025,13 +1026,25 @@ def _promote(
             release.hold(builds, build_id, held[0])
         raise BuildHeld(build_id, held[1])
     action, reason = _how_served(changes, limit, served, (lost, accept_shrink, draft))
-    release.serve(builds, build_id, action=action, reason=reason)
+    accepted = sorted({one.band for one in off})
+    release.serve(builds, build_id, action=action, reason=reason, bands=accepted)
 
 
-def _off(tables: Tables, builds: Path, build_id: str) -> list[str]:
+def _lost(
+    changes: Mapping[str, Any] | None,
+    limit: float,
+    served: release.Allowed,
+    off: Collection[bands.Off],
+) -> str:
+    """Why somebody has to accept a build before it is served; empty if nobody has to."""
+    shrunk = release.shrunk(changes, limit, served) if changes else ()
+    return "; ".join([*shrunk, *(one.line for one in off)])
+
+
+def _off(tables: Tables, builds: Path, build_id: str) -> list[bands.Off]:
     """What a band over builds holds this one for. What only warns is told here."""
     found = bands.judged(tables, builds, build_id)
-    held = [one.line for one in found if one.severity == "error"]
+    held = [one for one in found if one.severity == "error"]
     sys.stderr.writelines(f"WARN {one.line}\n" for one in found if one.severity != "error")
     return held
 
