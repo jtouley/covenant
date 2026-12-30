@@ -1,6 +1,7 @@
 """How a publisher's text is read into each type, run in DuckDB on text good and bad."""
 
 import datetime as dt
+import time
 from decimal import Decimal
 
 import duckdb
@@ -163,6 +164,24 @@ def test_text_is_read_as_its_type_or_left_empty(shop, type_, logical, says, text
     unread = con.execute(problem_select(table, tolerated=False) or "").fetchall()
     said = [sent for name, _, sent, *_ in unread if name == "amount"]
     assert said == ([text] if want is None and "missingCodes" not in says else [])
+
+
+def test_a_long_list_takes_no_longer_an_item_than_a_short_one(shop) -> None:
+    """The text of the whole list was read again for each of its items: half a minute for this."""
+
+    def change(d):
+        columns(d)["amount"].update(
+            physicalType="STRUCT(lat DOUBLE, seen DATE)[]", logicalType="array", required=False
+        )
+        columns(d)["amount"].pop("logicalTypeOptions")
+
+    shop.edit("contracts/orders.odcs.yaml", change)
+    read = typed(shop.tables["orders"].column("amount"))
+    point = """'{"lat": ' || (i / 7.0)::double || ', "seen": "2026-01-01"}'"""
+    track = f"(SELECT '[' || string_agg({point}, ',') || ']' AS amount FROM range(4000) t(i))"
+    began = time.perf_counter()
+    assert duckdb.sql(f"SELECT len({read}) FROM {track}").fetchall() == [(4000,)]
+    assert time.perf_counter() - began < 10
 
 
 def test_a_value_is_missed_only_where_its_promise_holds(shop) -> None:

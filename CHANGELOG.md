@@ -127,7 +127,7 @@ and the same for the kinds that `covenant lint sql` prints.
 - **Files of one column with two decimal types, or two of time**, where a value would change. DuckDB takes one type for both, which may
   lack the cents of the other.
 - **A number with a fraction of more than 15 digits in the text of a list or an object**, unless its own part of the type is a `DOUBLE`. It was read as one first. A part
-  that is a JSON or a text keeps one whose digits come back as they were.
+  that is a JSON or a text keeps one whose digits come back as they were, but not beside whole numbers or decimals without a `DOUBLE`.
 - **In a publisher's text**: a day such as `2026011` by a `dateFormat` whose numbers run together, a name in an object or an item in quotes that is
   no value of its type, and a time with more than six decimals of a second.
 - **Bytes that are more than plain letters, in a Parquet file for a column of text.** Some old writers don't say that they are one, and `café` became
