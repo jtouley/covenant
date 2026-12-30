@@ -72,6 +72,7 @@ NOISE = "1e-12"
 # The digits of a DuckDB decimal, and those that go to the middle of two numbers, to the middle of
 # the distances from it (behind the point), and to the distance of two numbers (before it).
 _DIGITS, _MIDDLES, _APART = 38, 2, 1
+_MOST = _DIGITS // 2  # of a factor
 TOO_LONG = "too long to compare exactly with the factor of the band"
 # The middle of the two numbers that stand there, which are one and the same of an odd count.
 _MIDDLE = "try(low * 0.5 + high * 0.5)"
@@ -106,20 +107,29 @@ class Band(BaseModel):
             raise ValueError("atLeast asks for more steps than last takes")
         if self.as_of is not None and self.over != BUILDS:
             raise ValueError("asOf goes with builds")
-        if self.digits > _DIGITS // 2:
-            raise ValueError(f"a factor of {self.digits} digits is more than a band can say")
+        # As they were written, before any arithmetic: Python's rounds what is longer than 28.
+        written = max(sum(_digits(said)) for said in self._said.values())
+        if (digits := written if written > _MOST else self.digits) > _MOST:
+            raise ValueError(f"a factor of {digits} digits is more than a band can say")
         return self
 
     @cached_property
+    def _said(self) -> dict[str, Decimal]:
+        """Each number that the contract says of how far, a share in percent."""
+        percent = None if self.share is None else Decimal(self.share.rstrip("%"))
+        said = {"times": self.times, "mads": self.mads, "share": percent, "least": self.least}
+        return {word: number for word, number in said.items() if number is not None}
+
+    @cached_property
     def _factors(self) -> dict[str, Decimal]:
-        """What the contract says of how far, as the decimals it wrote."""
-        said = {
-            "times": self.times,
-            "spread": None if self.mads is None else self.mads * SIGMA,
-            "abs(middle)": None if self.share is None else Decimal(self.share.rstrip("%")) / 100,
-            "least": self.least,
+        """Each of them as what it is a factor of, in the SQL of a step."""
+        of = {
+            "times": ("times", Decimal(1)),
+            "mads": ("spread", SIGMA),
+            "share": ("abs(middle)", Decimal("0.01")),
+            "least": ("least", Decimal(1)),
         }
-        return {of: factor for of, factor in said.items() if factor is not None}
+        return {of[word][0]: number * of[word][1] for word, number in self._said.items()}
 
     @property
     def digits(self) -> int:
@@ -229,6 +239,16 @@ def _two(value: str, over: str) -> str:
 
 def _written(factor: Decimal) -> str:
     return format(factor.normalize(), "f")
+
+
+def _digits(said: Decimal) -> tuple[int, int]:
+    """How many digits a number of the contract has before the point, and behind it without the
+    zeros at its end."""
+    _, digits, power = said.as_tuple()
+    text = "".join(map(str, digits))
+    kept = text.rstrip("0")
+    power = int(power) + len(text) - len(kept)
+    return max(len(kept) + power, 1), max(-power, 0)
 
 
 def _places(number: object) -> tuple[int, int]:

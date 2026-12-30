@@ -163,7 +163,9 @@ project makes in DuckDB, as `on-run-start` may, or reads files that lay there on
 
 A contract's rule about each row of a table without a row is `no_data` in `quality.json`, not `pass`. So it is of a
 model that is [never stored](#models-that-are-never-stored) and gave no row. One that finds no value to
-judge holds the build, as `not_evaluated` too.
+judge holds the build, as `not_evaluated` too. A `latency` that only warns is the exception, and warns.
+
+A `value` there is the number that DuckDB gave. A decimal with more digits than a float can say is written as text, to keep them.
 
 ## Files for your own readers
 

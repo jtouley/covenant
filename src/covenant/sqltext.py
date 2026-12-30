@@ -29,7 +29,7 @@ KIND = re.compile(r"\b((?:[A-Z]\w*[ ])(?:\w+[ ]){0,3}?)Error\b")
 # How dbt-duckdb opens what a model in Python raised, with every line of it.
 IN_PYTHON = "Python model failed"
 # What the checks of a contract raise themselves (macros/odcs_check.sql, quality.py).
-NO_VALUE = "Not evaluated: no row has a value"
+NO_VALUE = "Not evaluated: no row has a value to judge"
 NO_NUMBER = "The check returned no number"
 # A test's own message, which holds a number.
 COUNTED = re.compile(r"Got [\d,]+ results?, configured to (?:fail|warn) if [^\n]*")
@@ -91,12 +91,16 @@ def file_literal(path: Any) -> str:
     return literal(re.sub(r"[\[*?]", r"[\g<0>]", str(path)))
 
 
-def exact(value: Any) -> float | int | Decimal:
-    """A number as a float, or as it is where a float would say another one."""
+def exact(value: Any) -> int | float | Decimal:
+    """A number without a digit lost: a whole one stays whole, as two that are apart can be one
+    float. A decimal is told as a float where that is written with the same digits."""
+    if isinstance(value, int | float):
+        return int(value) if isinstance(value, bool) else value
+    value = Decimal(value)  # what stands in quotes keeps its digits too
+    if value == value.to_integral_value():
+        return int(value)
     near = float(value)
-    if isinstance(value, float) or near == value or Decimal(repr(near)) == value:
-        return near
-    return int(value) if value == int(value) else Decimal(value)
+    return near if Decimal(repr(near)) == value else value
 
 
 def number(value: Any, decimals: int = 0) -> str:

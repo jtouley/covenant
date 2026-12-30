@@ -104,6 +104,15 @@ def _decimals(kind: str) -> int | None:
     return None
 
 
+def in_test(given: Any, logical: str, kind: str) -> int | float | str:
+    """A bound of a column as the argument of a dbt test, which writes it into its SQL: a float
+    past 16 digits would be written as 1e+16, and that is a DOUBLE."""
+    text, near = _at(given, logical, kind), float(given)
+    if text == repr(near):
+        return near
+    return text if "." in text else int(text)
+
+
 def _at(given: Any, logical: str, kind: str) -> str:
     """A bound as SQL of the column's own type."""
     if logical in _NUMBERS:

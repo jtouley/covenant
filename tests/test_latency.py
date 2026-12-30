@@ -1,15 +1,16 @@
 """`slaProperties` says how old the newest row may be, and every build holds it to that."""
 
 import re
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import duckdb
 import pytest
-from builds import land
+from builds import HEADER, land, row
 from models import table
 
 from covenant import cli, latency
-from covenant.build.run import latest_build
+from covenant.build.run import BuildFailed, build, latest_build
 from covenant.cli import main
 from covenant.contracts import ContractError
 from covenant.quality import checks
@@ -57,8 +58,13 @@ def test_the_age_of_the_newest_row_is_measured(cups) -> None:
     assert [check.judged(n) for n in (0, 3, 4)] == ["pass", "pass", "warn"]
     # A date that is still to come makes nothing fresh.
     assert age(check, "DATE", days[-1], days[3]) == 90
-    # No row has a date: nothing was judged, which is no pass.
-    assert check.judged(age(check, "DATE", None)) == "not_evaluated"
+    # No row has a date up to now: that is no pass, and a warning holds no build.
+    held = replace(check, severity="error", warns_without=False)
+    for without in ([None], [days[-1]]):
+        assert check.judged(age(check, "DATE", *without)) == "warn"
+        assert held.judged(age(held, "DATE", *without)) == "not_evaluated"
+    # A table without a row, as a new source gives, is not late.
+    assert check.judged(age(check, "DATE")) == "pass"
 
 
 @pytest.mark.parametrize(("column", "kind"), [("at", "TIMESTAMP"), ("said", "TIMESTAMPTZ")])
@@ -179,3 +185,19 @@ def test_a_source_that_stopped_is_told_though_nothing_is_built_again(shop, capsy
     shop.sync()
     assert main(build) == 1
     assert "latency_ordered_on" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("tests_per", ["rule", "table"])
+def test_rows_without_a_date_up_to_now_hold_a_build_only_if_the_contract_says_so(
+    shop, tests_per
+) -> None:
+    entry = {"property": "latency", "element": "orders.ordered_on", "value": 3, "unit": "d"}
+    shop.edit("covenant.yaml", lambda d: d.update(tests_per=tests_per))
+    shop.edit(RAW, lambda d: d.update(slaProperties=[entry])).sync()
+    land(shop, HEADER + row("Z1", day="2099-01-01"))
+    (told,) = [r for r in build(shop.project).quality if r.rule == "latency_ordered_on"]
+    assert (told.status, told.value) == ("warn", None)
+    holds = [{"property": "severity", "value": "error"}]
+    shop.edit(RAW, lambda d: d["slaProperties"][0].update(customProperties=holds)).sync()
+    with pytest.raises(BuildFailed, match="no row has a value in ordered_on up to now"):
+        build(shop.project)

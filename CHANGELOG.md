@@ -36,6 +36,7 @@ and the same for the kinds that `covenant lint sql` prints.
 - A rule of your own named `one_row` or `one_row_per_grain` on a table with a `grain`: covenant writes that check itself now.
 - A number with a point in a contract or `covenant.yaml` that has more digits than are kept, such as `1000000000000000.01`. It was rounded
   without a word, and a limit stood somewhere else than the contract said. Write it with fewer.
+- A limit of a rule that is no number, such as `mustBe: few`. It ended in an error of Python's.
 - A model written by hand (`.sql` or `.py`) in the folder of the raw models is refused, with `handwritten: allow`
   too. Move it to a folder of its own. Notes and YAML may stay.
 - `covenant lint` judges the contracts, their versions and the SQL of every `covenant.yaml` in the repository. Until now it was the
@@ -116,6 +117,8 @@ and the same for the kinds that `covenant lint sql` prints.
   cents above 100,000 could be refused, and a very large number that is no multiple could pass.
 - `minimum`, `maximum` and the exclusive two are asked exactly of whole numbers and decimals too, and so is the limit of a rule of yours
   ([#69](https://github.com/jtouley/covenant/issues/69)). Before, a limit above 9,007,199,254,740,992 could be off by a little.
+- A `value` in `quality.json` and in the manifest is the number that DuckDB gave: a count is `3` and no longer `3.0`, and a decimal that a
+  float can't say is a text with all its digits.
 - A number inside a list or an object of a JSON source stays a number, with the publisher's digits
   ([#80](https://github.com/jtouley/covenant/issues/80)). It became a text: `{"price": 1.50}` was kept as `{"price": "1.50"}`. A
   column that holds such JSON changes in the first build. SQL that takes the number out with `->>` gets it as DuckDB writes a

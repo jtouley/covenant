@@ -101,6 +101,14 @@ def test_a_limit_and_a_column_that_is_unique_name_theirs(bad_cups, tmp_path) -> 
     assert limit["first"] == [{"cup": 3}]
 
 
+def test_rows_alike_in_several_columns_are_listed_without_a_value_too(bad_cups, tmp_path) -> None:
+    both = {"metric": "duplicateValues", "arguments": {"properties": ["shop", "price"]}}
+    ruled(bad_cups, {"name": "apart", "type": "library", "mustBe": 0} | both)
+    rows = "(1, 'a', 'good', null), (2, 'a', 'good', null), (3, 'a', 'good', 2)"
+    listed = written(bad_cups, tmp_path, rows)["int_cups.apart"]["first"]
+    assert listed == [{"cup": 1}, {"cup": 2}]
+
+
 def test_only_the_first_rows_are_listed_and_all_are_counted(bad_cups, tmp_path) -> None:
     rows = ", ".join(f"({cup}, 'a', 'good', 0)" for cup in range(50, 0, -1))
     held = written(bad_cups, tmp_path, rows)["int_cups.price_above_zero"]

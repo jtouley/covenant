@@ -2,14 +2,27 @@
 
 from dataclasses import replace
 from decimal import Decimal
+from random import Random
 
 import duckdb
 import pytest
 import yaml
 from conftest import Shop, columns, custom
 
+from covenant.contracts import ContractError
 from covenant.lake.typed import _outcome
-from covenant.quality import TABLE, checks, dbt_tests, relation, relations, unreadable
+from covenant.promises import in_test
+from covenant.quality import (
+    COMPARE,
+    TABLE,
+    QualityResult,
+    checks,
+    dbt_tests,
+    relation,
+    relations,
+    unreadable,
+)
+from covenant.sqltext import exact
 
 
 @pytest.fixture
@@ -240,8 +253,7 @@ def test_a_measured_number_is_judged_as_sql_judges_it(
     linked, measured, operator, limit, held
 ) -> None:
     """After a build, of one load by itself, and by the condition that dbt's test asks."""
-    tables = linked.tables
-    check = next(c for c in checks(tables["int_orders"], tables) if c.name == "unique_key")
+    check = _key_of(linked)
     held_in = "double" if isinstance(measured, float) else "decimal(38, 2)"
     asked = replace(check, operator=operator, threshold=(limit,), severity="error",
                     query=f"select '{measured}'::{held_in} from {{object}}", reads={})  # fmt: skip
@@ -252,3 +264,69 @@ def test_a_measured_number_is_judged_as_sql_judges_it(
     assert asked.judged(measured) == said
     judged = f"select {asked.condition} from (select '{measured}'::{held_in}) as t(value)"
     assert con.execute(judged).fetchone() == (held,)
+
+
+def _key_of(shop):
+    tables = shop.tables
+    return next(c for c in checks(tables["int_orders"], tables) if c.name == "unique_key")
+
+
+def test_whole_numbers_are_judged_as_python_counts_them(linked) -> None:
+    """Random ones with a neighbour, up to the longest that a BIGINT has."""
+    drawn = Random(54)  # noqa: S311  (the same rows each time)
+    con, check = duckdb.connect(), _key_of(linked)
+    con.execute("create table one (n bigint)")
+    for _ in range(300):
+        limit = drawn.randrange(10 ** drawn.randint(1, 18)) * drawn.choice((-1, 1))
+        value, word = limit + drawn.randint(-2, 2), drawn.choice(list(COMPARE))
+        con.execute("update one set n = $1" if con.execute("from one").fetchone() else
+                    "insert into one values ($1)", [value])  # fmt: skip
+        asked = replace(check, operator=word, threshold=(exact(limit),), severity="error",
+                        query="select max(n) from {object}", reads={})  # fmt: skip
+        measured = con.execute(asked.sql({TABLE: "one"})).fetchone()[0]
+        ends = {end: in_test(limit, "integer", "BIGINT") for end in ("minimum", "maximum")}
+        said = {
+            "dbt": con.execute(f"select {asked.condition} from (select n as value from one)")
+            .fetchone()[0],
+            "one load": _outcome(con, asked, {TABLE: "one"}) == "pass",
+            "after a build": asked.judged(exact(measured)) == "pass",
+        }  # fmt: skip
+        assert set(said.values()) == {COMPARE[word](value, limit)}, (value, word, limit, said)
+        out = f"select n < {ends['minimum']}, n > {ends['maximum']} from one"
+        assert con.execute(out).fetchone() == (value < limit, value > limit), (value, ends)
+
+
+@pytest.mark.parametrize("value", [2**53 + 3, Decimal("90071992547409929.75"), 97.5, 0, None])
+def test_a_report_keeps_the_number_that_was_measured(value) -> None:
+    said = {"contract": "a", "rule": "b", "column": None, "dimension": "accuracy"}
+    said |= {"severity": "error", "condition": "value > 0", "status": "pass"}
+    result = QualityResult(**said, value=None if value is None else exact(value))
+    assert result.value == value
+    assert QualityResult.model_validate_json(result.model_dump_json()) == result
+
+
+@pytest.mark.parametrize(
+    ("said", "asked"),
+    [
+        ({"mustBeLessThan": 2**53 + 3}, "value < 9007199254740995"),
+        ({"mustBe": "9007199254740993.25"}, "value = 9007199254740993.25"),
+        ({"mustBe": 0}, "value = 0.0"),
+        ({"mustBeBetween": [0, 0.5]}, "value > 0.0 AND value < 0.5"),
+        ({"mustBe": "few"}, None),
+        ({"mustBe": True}, None),
+        ({"mustBeLessThan": float("inf")}, None),
+    ],
+)
+def test_the_limit_of_a_rule_is_the_number_that_the_contract_says(linked, said, asked) -> None:
+    rule = {"name": "limited", "type": "library", "metric": "rowCount"} | said
+
+    def limited(contract) -> None:
+        contract["schema"][0]["quality"] = [rule]
+
+    linked.edit("contracts/models/int_orders.odcs.yaml", limited)
+    if asked is None:
+        with pytest.raises(ContractError, match="limited: must.* takes a number"):
+            checks(linked.tables["int_orders"], linked.tables)
+        return
+    held = checks(linked.tables["int_orders"], linked.tables)
+    assert [c.condition for c in held if c.name == "limited"] == [asked]

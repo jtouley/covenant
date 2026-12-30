@@ -40,17 +40,22 @@ class Latency:
 
     @cached_property
     def query(self) -> str:
-        """The age of the newest value, or NULL where there is none."""
+        """The age of the newest value, or NULL where no row has one up to now."""
         name, now = quote(self.column.name), "cast(now() at time zone 'UTC' as timestamp)"
         if self.column.kind == "DATE":
             today = f"cast({now} as date)"
             newest = f"max({name}) filter (where {name} <= {today})"
-            return f"select date_diff('day', {newest}, {today}) from {{object}}"
+            return self._of_rows(f"date_diff('day', {newest}, {today})")
         stamp = f"cast({name} at time zone 'UTC' as timestamp)"
         given = stamp if self.column.kind == "TIMESTAMP WITH TIME ZONE" else name
         newest = f"max({given}) filter (where {given} <= {now})"
         seconds = 86400 if self.unit == "day" else 3600
-        return f"select epoch({now} - {newest}) / {seconds} from {{object}}"
+        return self._of_rows(f"epoch({now} - {newest}) / {seconds}")
+
+    @staticmethod
+    def _of_rows(age: str) -> str:
+        """A table without a row is not late: a new source may have no file yet."""
+        return f"select case when count(*) = 0 then 0 else {age} end from {{object}}"
 
     @property
     def said(self) -> str:

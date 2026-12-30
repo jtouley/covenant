@@ -99,6 +99,9 @@ def test_the_rules_of_a_source_without_a_file_are_no_pass(shop, capsys) -> None:
     given["catalogSource"]["value"] = "members"
     contract["id"] = contract["schema"][0]["name"] = "members"
     contract["schema"][0].pop("physicalName", None)
+    contract["slaProperties"] = [
+        {"property": "latency", "element": "members.ordered_on", "value": 3, "unit": "d"}
+    ]
     shop.write("catalog/members.yaml", yaml.safe_dump(source | {"id": "members"}))
     shop.write("contracts/members.odcs.yaml", yaml.safe_dump(contract))
     shop.sync()
@@ -140,15 +143,27 @@ def test_a_reserved_name_builds_and_a_limit_holds_whichever_way_it_is_asked(
 
 
 @pytest.mark.parametrize("tests_per", ["rule", "table"])
-@pytest.mark.parametrize("asked_by", ["limit", "maximum", "rule"])
-def test_a_limit_past_what_a_float_holds_is_exact_in_a_build(shop, tests_per, asked_by) -> None:
-    # The float next to 2**53 + 3 is one more. As a limit it let itself through, and as a rule's
-    # measure, below a limit of one more, it was refused.
-    limit = 2**53 + 3 if asked_by == "limit" else 2**53 + 4
+@pytest.mark.parametrize(
+    ("asked_by", "limit"),
+    [
+        # The float next to 2**53 + 3 is one more. As a limit it let itself through, and as a
+        # rule's measure, below a limit of one more, it was refused.
+        ("limit", 2**53 + 3),
+        ("maximum", 2**53 + 4),
+        ("rule", 2**53 + 4),
+        # A float holds these, but not in the fewest digits that say it.
+        ("maximum", 10**16 + 1),
+        ("rule", 1000000000000000128),
+    ],
+)
+def test_a_limit_past_what_a_float_holds_is_exact_in_a_build(
+    shop, tests_per, asked_by, limit
+) -> None:
     said = {"limit": f"below {limit}", "maximum": f"{limit - 1}", "rule": "Most"}[asked_by]
 
     def limited(d):
         amount = columns(d)["amount"]
+        amount["physicalType"] = "DECIMAL(38, 2)"
         if asked_by == "limit":
             amount["logicalTypeOptions"] = {"exclusiveMaximum": limit}
             return

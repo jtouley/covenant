@@ -248,8 +248,8 @@ slaProperties:
   unit: d                       # or h
 ```
 
-A build warns where the newest value is older, by the clock in UTC. A value still to come counts for nothing, and a table without
-any was not evaluated. To hold the build, add `customProperties: [{property: severity, value: error}]` to the entry.
+A build warns where the newest value is older, by the clock in UTC. A value still to come counts for nothing, so it warns too where
+no row has one up to now. A table without a row says nothing: a new source may have no file yet. To hold the build, add `customProperties: [{property: severity, value: error}]` to the entry.
 
 A source that stopped sends no file, and covenant makes no second build of the same files, so a rule of your own with
 `current_date` is not asked when it matters. `covenant build` and `covenant status` therefore ask a latency of the build in use

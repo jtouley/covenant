@@ -105,6 +105,8 @@ class Check:
     description: str
     # A value rule: a missing number means its column holds nothing to judge.
     judges_values: bool = False
+    # Rows without a value to judge are what it warns of, so they hold no build.
+    warns_without: bool = False
     # It asks something of each row and of nothing else, so a table without one says nothing.
     of_each_row: bool = False
     # A rule's own SQL gives the number, so it can be a row's value: a private project hides it.
@@ -138,11 +140,15 @@ class Check:
 
     def judged(self, value: float | Decimal | None) -> Status:
         """The outcome of one measured value, as the odcs_check macro decides it."""
-        limits: tuple[Any, ...] = self.threshold
-        if not isinstance(value, float):  # which SQL compares with the digits of the contract
-            limits = tuple(Decimal(str(limit)) for limit in limits)
         if value is None or not math.isfinite(value):
+            if self.warns_without:
+                return "warn"
             return "not_evaluated" if self.judges_values else "error"
+        # SQL compares a DOUBLE as one, and any other number with the digits of the contract.
+        limits: list[Any] = [
+            float(limit) if isinstance(value, float) else Decimal(str(limit))
+            for limit in self.threshold
+        ]
         if len(self.threshold) == 2:
             low, high = limits
             holds = (low < value < high) == (self.operator == "mustBeBetween")
@@ -160,6 +166,7 @@ class Check:
         """The check's name and value where it is broken, as the odcs_check macro asks one."""
         missing = NO_VALUE if self.judges_values else "no number"
         stop = f"error({literal(f'{missing} ({self.name})')})"
+        stop = "true" if self.warns_without else stop
         return (
             f"select {literal(self.name)} as rule, cast(value as double) as value\n"
             f"from (select ({self.query})) as measured(value)\n"
@@ -274,11 +281,15 @@ def _keys(table: Table, broken: str) -> str | None:
     return f"select {key} from {TABLE} where {broken}" if key else None
 
 
-def _twice(table: Table, columns: Iterable[str]) -> str | None:
-    """The key of each row that has all its values of those columns, and shares them."""
-    listed = [quote(name) for name in columns]
-    given = _keys(table, " and ".join(f"{name} is not null" for name in listed))
-    return given and f"{given} qualify count(*) over (partition by {', '.join(listed)}) > 1"
+def _twice(table: Table, columns: Iterable[str], where: str = "true") -> str | None:
+    """The key of each row that shares its values of those columns with another."""
+    listed, given = ", ".join(map(quote, columns)), _keys(table, where)
+    return given and f"{given} qualify count(*) over (partition by {listed}) > 1"
+
+
+def _shared(table: Table, name: str) -> str | None:
+    """The key of each row that shares its value of one column, where it has any."""
+    return _twice(table, [name], f"{quote(name)} is not null")
 
 
 def _rows_of(rule: Rule, column: Column | None, table: Table) -> str | None:
@@ -287,7 +298,8 @@ def _rows_of(rule: Rule, column: Column | None, table: Table) -> str | None:
     if rule.kind == "sql" and rule.lists_broken:
         return _written(rule, column)
     if rule.metric == "duplicateValues":
-        return _twice(table, args.get("properties") or ([column.name] if column else []))
+        # Of several columns the count takes two rows without a value as alike.
+        return _shared(table, column.name) if column else _twice(table, args["properties"])
     if column is None or rule.metric not in ("nullValues", "missingValues", "invalidValues"):
         return None
     if rule.metric == "invalidValues":
@@ -539,8 +551,8 @@ def _grain_check(table: Table) -> list[Check]:
 
 
 def _latency_checks(table: Table) -> list[Check]:
-    """The age that slaProperties allows a column's newest value. A table without one is not fresh,
-    and was not judged."""
+    """The age that slaProperties allows a column's newest value. Rows without one up to now are
+    not fresh: that is told as the severity says. A table without a row says nothing."""
     return [
         Check(
             table=table.id,
@@ -553,6 +565,8 @@ def _latency_checks(table: Table) -> list[Check]:
             dimension="timeliness",
             description=one.said,
             judges_values=True,
+            warns_without=one.severity == "warning",
+            of_each_row=True,
             measures=True,
         )
         for one in latency.of(table)
@@ -606,7 +620,7 @@ def _promises(table: Table, tables: Tables) -> list[Check]:
             shared = _none(
                 table, f"unique_{name}", query, "conformity", said, column=name, severity=severity
             )
-            found.append(replace(shared, rows=_twice(table, [name]), of_each_row=True))
+            found.append(replace(shared, rows=_shared(table, name), of_each_row=True))
         if bounds := [x for x in column.limits if x.option in _asked_as_bounds(column)]:
             broken = " or ".join(x.broken for x in bounds)
             said = " and ".join(limit.said for limit in bounds).replace("and is", "and")
@@ -800,7 +814,8 @@ class QualityResult(BaseModel):
     severity: Severity
     condition: str
     status: Status
-    value: float | None
+    # A whole number stays one. A decimal that no float says is written as text, with its digits.
+    value: int | float | Decimal | None
     # Of a table that says reportOnly: it was written down, and decided nothing.
     reported: bool = False
     # It has a value that is not written down, since it can be a row's own (hides_values).
@@ -1041,9 +1056,10 @@ def broken_checks(quality: list[QualityResult], tables: Tables) -> list[tuple[Ta
 
 def _broken(check: Check, value: float | Decimal) -> str:
     """What was promised, in the contract's words, and what was found instead."""
-    if check.operator == "mustBe" and check.threshold == (0.0,):
-        return f"{check.description} {value:,g} {'breaks' if value == 1 else 'break'} this."
-    return f"{check.description} Measured {value:,g}; needs {check.condition}."
+    said = f"{value:,g}" if isinstance(value, float) else f"{value:,}"
+    if check.operator == "mustBe" and check.threshold == (0,):
+        return f"{check.description} {said} {'breaks' if value == 1 else 'break'} this."
+    return f"{check.description} Measured {said}; needs {check.condition}."
 
 
 def _why(r: QualityResult, check: Check, tables: Tables, warehouse: Path, hidden: bool) -> str:
@@ -1051,7 +1067,8 @@ def _why(r: QualityResult, check: Check, tables: Tables, warehouse: Path, hidden
     if r.status == "error":
         return "could not run or returned no number, so nothing was judged"
     if r.status == "not_evaluated":
-        return f"no row has a value in {r.column}, so nothing was judged"
+        up_to_now = " up to now" if check.name.startswith("latency_") else ""
+        return f"no row has a value in {r.column}{up_to_now}, so nothing was judged"
     if r.rule == SHAPE:
         return _shape(warehouse, tables[r.contract])
     if check.listing is not None and not hidden:

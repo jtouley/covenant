@@ -156,6 +156,10 @@ def test_a_band_without_a_past_has_judged_nothing(cups, tmp_path, weeks, status)
         ({"within": 3}, "within"),
         ({"times": float("inf")}, "times"),
         ({"times": None, "least": 0}, "least"),
+        # Python's own decimals would round each of these before anybody counted its digits.
+        ({"times": "1." + "9" * 29}, "a factor of 30 digits"),
+        ({"times": None, "least": "0." + "9" * 29}, "a factor of 30 digits"),
+        ({"times": None, "share": "99." + "9" * 29 + "%"}, "a factor of 31 digits"),
     ],
 )
 def test_a_band_that_says_too_little_is_refused(cups, band, said) -> None:

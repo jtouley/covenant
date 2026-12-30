@@ -111,6 +111,7 @@ types and hand-written marts, and coffee-data-tracker's contracts of several tab
 """
 
 import hashlib
+import math
 import re
 from collections.abc import Hashable, Iterable, Iterator, Mapping
 from copy import deepcopy
@@ -421,8 +422,16 @@ class Rule:
 
     @property
     def threshold(self) -> tuple[float | Decimal, ...]:
+        """The number of the operator, or two. The standard's schema lets `mustBe` take a text."""
         bound = self.doc[self.operator]
-        return tuple(map(exact, bound if isinstance(bound, list | tuple) else (bound,)))
+        given = bound if isinstance(bound, list | tuple) else (bound,)
+        try:
+            found = tuple(map(exact, given))
+            if not any(isinstance(one, bool) for one in given) and all(map(math.isfinite, found)):
+                return found
+        except (ArithmeticError, TypeError, ValueError):
+            pass
+        raise ContractError(f"{self.name}: {self.operator} takes a number")
 
     def check(self) -> None:
         if not re.fullmatch(r"[a-z][a-z0-9_]{0,80}", self.name):
