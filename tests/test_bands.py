@@ -54,6 +54,43 @@ def test_how_far_a_value_may_be_off(words, value, is_off) -> None:
     assert off(band, *PAST, value) == [(4, is_off)]
 
 
+@pytest.mark.parametrize("words", [{"times": 3}, {"mads": 3}, {"least": 1, "side": "above"}])
+def test_a_newest_step_without_a_number_is_off(words) -> None:
+    band = Band(of="x", over="week", last=8, atLeast=2, **words)
+    assert off(band, 10, 10, 10, "null") == [(2, False), (3, True)]
+    # Without enough of a past nothing is said of it, and one that others follow is no news.
+    assert off(band, 10, "null") == []
+    assert off(band, 10, 10, "null", 10) == [(3, False)]
+    # Rows that name no step are none, so they do not hide which one is the newest.
+    given = "(1, 10), (2, 10), (3, null), (null, {})"
+    for value, last in (("null", []), ("10", [(None, False)])):
+        points = "select [] as series, step, value::double as value "
+        points += f"from (values {given.format(value)}) v(step, value)"
+        found = duckdb.sql(f"select step, off from ({band.judged(points)}) order by 1").fetchall()
+        assert found == [(3, True), *last]
+
+
+@pytest.mark.parametrize(
+    ("value", "side", "is_off"),
+    [
+        (-10, "both", False),
+        (-30, "both", False),
+        (-31, "both", True),
+        (-31, "below", True),
+        (-31, "above", False),
+        (-3.4, "both", False),
+        (-3.3, "both", True),
+        (-3.3, "above", True),
+        (-3.3, "below", False),
+        (10, "above", True),
+        (10, "below", False),
+    ],
+)
+def test_times_goes_by_size_where_the_past_is_below_0(value, side, is_off) -> None:
+    band = Band(of="x", over="week", last=8, atLeast=4, times=3, side=side)
+    assert off(band, *[-10] * 4, value) == [(4, is_off)]
+
+
 def test_a_step_without_enough_of_a_past_is_not_judged() -> None:
     band = Band(of="x", over="week", last=2, atLeast=2, times=2)
     assert off(band, 1, 1, 1, 9) == [(2, False), (3, True)]
@@ -249,3 +286,14 @@ def test_a_build_is_not_held_against_another_of_its_own_run(cups, tmp_path) -> N
     past(tmp_path, *moves[:1], ("b2", "serve", {"a": 90}), ("now", "", {"a": 10}),
          days=["1", "2", "2"])  # fmt: skip
     assert told(cups, tmp_path, **asked) == []
+
+
+def test_a_series_whose_rows_lost_their_number_is_off(cups, tmp_path) -> None:
+    both = {"a": 10, "b": 5}
+    before = [("b1", "serve", both), ("b2", "serve", both)]
+    past(tmp_path, *before, ("now", "", {"a": 10, "b": None}))
+    assert told(cups, tmp_path) == [("int_t.in_band: b has no number, where 5 is usual", True)]
+    past(tmp_path, *before[:1], ("now", "", {"a": 10, "b": None}))
+    assert ("int_t.in_band: no number any more for b", False) in told(cups, tmp_path)
+    past(tmp_path, *before, ("now", "", {"a": None, "b": None}))
+    assert ("int_t.in_band found no number to judge", False) in told(cups, tmp_path)

@@ -281,7 +281,7 @@ quality:
 | `over` | the steps: a column that orders them, such as a week or `_period`, or `builds` |
 | `per` | the columns that name one series, each with a past of its own |
 | `last`, `atLeast` | how many steps before it a number is held against, and how few are too few. Without `last`, all steps |
-| `times` | up to so many times the median, and down to the median divided by it |
+| `times` | up to so many times the median, and down to the median divided by it. Where the median is below 0 it goes by size: `times: 3` of -10 is from -30 to -3.3 |
 | `mads`, `share`, `least` | or so many standard deviations, by the median deviation; so large a share of the median, as in `10%`; so large an amount. The widest counts |
 | `side`, `filter` | `below` or `above` for one side only; which rows count, as SQL |
 | `asOf` | with `builds`: a column whose newest value says which run a build is of. Of several builds of one run the last counts, and a build is not held against the others of its own run |
@@ -290,6 +290,8 @@ quality:
 rule in SQL can ask that. With severity `error` such a build is not served until somebody accepts it, as after
 [lost rows](builds.md#what-covenant-build-promises), and the past begins anew with it. Too few builds before it, and a number that is no longer
 there, are told. A project that hides the values of its rows can only count `rows` so.
+
+The newest step of a series has to have a number. Where rows are there and `of` is empty in all of them, it is off, with `side` too.
 
 A band over a column in which no step has enough steps before it is `no_data` in `quality.json`, not `pass`.
 
