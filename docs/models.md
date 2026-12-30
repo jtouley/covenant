@@ -68,7 +68,7 @@ both have it and this table holds another value under it, write `src.price` for 
 its own. `price` alone is refused, except inside an aggregate, where only the source's can stand. `keep` and `grain` name columns of
 this table, and every other word names those of the source.
 
-**Where a value stands**, in `default`, `mapped`, `ranking`, `at` or the `values` of a source, and in the SQL of an `expression` or a `filter`:
+**Where a value stands**, in `default`, `mapped`, `ranking`, `at`, the `where` of a `measure` or the `values` of a source, and in the SQL of an `expression` or a `filter`:
 
 | Word | Use it when |
 | --- | --- |
@@ -79,7 +79,10 @@ The figures of a `measure` are `{count: rows}`; `count`, `count_distinct`, `sum`
 in `{sum: price}`; `any` and `every` of a true or false one; `{quantile: price, at: 0.9}`; and `{last: status, by: [day]}` or `first`,
 whose `by` is never empty. `where` lists true or false columns of the source, or of a [join](#a-join-by-a-key-that-no-contract-declares) as
 `of_rule.is_coffee`, that all have to hold, or not, as `not is_returned` says. `has price` in it takes the rows where `price` is not
-empty, of any type. It takes no SQL, so a rule is worked out once, in a column with a name.
+empty, of any type. Or it gives columns their values: `{max: words, where: {kind: note, part: 2}}` is of the rows that hold them all. Each is
+one fixed value or a `$setting` of the column's type, and one that its `enum` lists. A row whose column is empty holds none. `null`, more than
+one value for a column, and `{is_hot: true}`, which `[is_hot]` says, are refused. `where` takes no SQL and one of its two forms, so any other
+rule is worked out once, in a true or false column with a name.
 
 - **`last` gives what the last row holds**, empty or not, and `first` that of the first. For the newest value that is there, write
   `{last: price, by: [day], where: [has price]}`. Where two rows tie in `by`, `last` takes the greatest of their values and `first`
@@ -239,7 +242,7 @@ together with a fixed part, the table names the join:
   name the join, and then use that name in `from` too. A column as it stands is `from`. A `filter` may read it as well:
   `first_seen > of_release.run_date`. A row that finds none has nothing there, so such a condition leaves it out.
 - **In a table with a `grain`** a row is joined before rows are grouped. An `expression` reads the join inside its aggregates, and a
-  `measure` by its `where`: `{count: rows, where: [of_rule.is_coffee]}`. A column by `from` belongs in a model before, or after.
+  `measure` by its `where`: `{count: rows, where: [of_rule.is_coffee]}`, or `where: {of_rule.kind: bean}`. A column by `from` belongs in a model before, or after.
 - **An element is a key too.** `on` may name the column that `elements` fills with an element or its place, and so may the `on` of
   a `matching`. Where that column declares a foreign key, `via` names it: `{property: via, value: note}`. If the source has a column
   of that name as well, it is refused.

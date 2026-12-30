@@ -84,7 +84,8 @@ Columns:
                             name.column of a join under `joins`
     via                     with from: the foreign key column to take, where several reach the model
     measure                 one figure of a group: {count: rows}, {sum: column} and so on, with
-                            where: [columns that are true, not those that are false]
+                            where: [columns that are true, not those that are false], or
+                            where: {column: the one value it has}
     previous, next          {column, per: [columns], by: [columns], steps}: of the row before, after
     mapped                  {map: {value: value}, otherwise: value or null}
     matching                {model, on: {its column: own}}: whether that model has such a row

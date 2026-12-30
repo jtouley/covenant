@@ -63,14 +63,15 @@ def put(table: Table, text: str, what: Callable[[str], str]) -> str:
 
 def read_by(table: Table, column: Column) -> list[str]:
     """The `join.column` that a column reads in its SQL, or in the `where` of its `measure`."""
-    from covenant.words import rules  # which reads this module
+    from covenant.words import equals, rules  # which read this module
 
     given = column.custom("measure")
     named = given.get("where") if isinstance(given, dict) else None
     where = [named] if isinstance(named, str) else named if isinstance(named, list) else []
-    asked = rules({"where": [name for name in where if isinstance(name, str)]})
+    asked = [name for _, name in rules({"where": [n for n in where if isinstance(n, str)]})]
+    asked += equals(given) if isinstance(given, dict) else []
     read = [f"{ref.join}.{ref.column}" for ref in refs(table, column.custom("expression"))]
-    return [*read, *(name for _, name in asked if "." in name)]
+    return [*read, *(name for name in asked if "." in name)]
 
 
 def every(table: Table) -> Iterator[str]:

@@ -407,7 +407,8 @@ class _Reader:
         """`arg_max(x, y)` is the last that is there: it passes over a row without a value, and so
         does the word if `where` says it."""
         word, passes = _ENDS[str(tree["function_name"]).lower()]
-        where = self._rules(tree["filter"]) if tree["filter"] else []
+        equal = self._equals(tree["filter"])
+        where = self._rules(tree["filter"]) if tree["filter"] and not equal else []
         given, terms = _arguments(tree), _order_of(tree)
         if len(given) > 2 or not terms or where is None or tree["distinct"]:
             return None
@@ -418,14 +419,32 @@ class _Reader:
             by.pop()  # the word ends with it anyway
         has = f"{words.HAS}{of}"
         if passes and not self.source.column(of).never_empty and has not in where:
+            if equal:
+                return None  # a value and `has` are two forms, and `where` takes one
             where = [*where, has]
-        return {"measure": {word: of, "by": by, **({"where": where} if where else {})}}
+        only = equal or where
+        return {"measure": {word: of, "by": by, **({"where": only} if only else {})}}
 
-    def _where(self, tree: Node) -> list[str] | None:
-        """The names that a figure is of. `filter (where x is not null)` is no worse than `has x`,
+    def _where(self, tree: Node) -> list[str] | dict[str, Any] | None:
+        """The rows that a figure is of. `filter (where x is not null)` is no worse than `has x`,
         and may stay."""
+        if equal := self._equals(tree["filter"]):
+            return equal
         where = self._rules(tree["filter"]) if tree["filter"] else []
         return None if any(rule.startswith(words.HAS) for rule in where or []) else where
+
+    def _equals(self, node: Node | None) -> dict[str, Any]:
+        """The column and the value of each part of `a = 'x' and b = 2`, or nothing where a part is
+        something else, or a column stands there twice."""
+        if not node:
+            return {}
+        parts = node["children"] if node["type"] == "CONJUNCTION_AND" else [node]
+        if any(part["type"] != "COMPARE_EQUAL" for part in parts):
+            return {}
+        found = {self._column(part["left"]): _value(part["right"]) for part in parts}
+        if len(found) < len(parts) or None in (*found, *found.values()):
+            return {}
+        return {str(of): held for of, held in found.items()}
 
     def _rules(self, node: Node) -> list[str] | None:
         """The names in `a and not b`."""

@@ -212,7 +212,10 @@ class Joins:
     def read_for(self, column: Column) -> Callable[[str], str]:
         """What stands in the SQL of a column for each `join.column` that it names."""
         given = column.custom("measure")
-        for how, rule in words.rules(given) if isinstance(given, dict) else ():
+        given = given if isinstance(given, dict) else {}
+        for name, held in words.equals(given).items():
+            self._check_equal(f"{column.name}: measure: where", name, held)
+        for how, rule in words.rules(given):
             of, _, name = rule.partition(".")
             kind = self.named[of].target.column(name).kind if name and of in self.named else None
             if name and kind != BOOL and (kind is None or how != words.HAS):
@@ -221,6 +224,16 @@ class Joins:
                     f"of a join of this table, as <join>.<column>, and {rule} is none"
                 )
         return lambda reference: self.take(reference, None)
+
+    def _check_equal(self, where: str, name: str, held: Any) -> None:
+        """What `where` asks of a column of a join. words.py knows one of the source."""
+        join, _, own = name.partition(".")
+        if not own:
+            return
+        if join not in self.named:
+            raise ContractError(f"{where}: this table has no join {join}, which {name} names")
+        of = self.named[join].target.column(own)
+        words.check_equal(where, of, held, self.table.project.config.settings)
 
     def matches(self, given: Mapping[str, Any]) -> str:
         """Whether a row of another model has the same values, where that is read again: DuckDB

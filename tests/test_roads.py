@@ -42,6 +42,24 @@ ALONG = {"per": ["shop"], "by": ["day", "cup"]}
         ),
         (
             "DOUBLE",
+            "sum(price) filter (where grade = 'good')",
+            GROUP,
+            {"measure": {"sum": "price", "where": {"grade": "good"}}},
+        ),
+        (
+            "BIGINT",
+            "coalesce(count(*) filter (where src.grade = 'bad' and cup = 2), 0)",
+            GROUP,
+            {"measure": {"count": "rows", "where": {"grade": "bad", "cup": 2}}, "default": 0},
+        ),
+        (
+            "INTEGER",
+            "arg_max(cup, (day, cup)) filter (where grade = 'bad')",
+            GROUP,
+            {"measure": {"last": "cup", "by": ["day"], "where": {"grade": "bad"}}},
+        ),
+        (
+            "DOUBLE",
             "quantile_cont(cup, 0.9)",
             GROUP,
             {"measure": {"quantile": "cup", "at": 0.9}},
@@ -142,6 +160,15 @@ def test_what_a_word_says_is_found_and_the_word_gives_the_same(
         # `where: [has grade]` says it too, and either may stand.
         ("DOUBLE", "sum(price) filter (where grade is not null)", GROUP),
         ("DOUBLE", "sum(price) filter (where is_hot and grade is not null)", GROUP),
+        # No form of `where` says these: two kinds of rule, another comparison, one of two values.
+        ("DOUBLE", "sum(price) filter (where is_hot and grade = 'good')", GROUP),
+        ("DOUBLE", "sum(price) filter (where grade <> 'good')", GROUP),
+        ("DOUBLE", "sum(price) filter (where grade = 'good' or grade = 'bad')", GROUP),
+        ("DOUBLE", "sum(price) filter (where grade = 'good' and grade = 'bad')", GROUP),
+        ("DOUBLE", "sum(price) filter (where grade = shop)", GROUP),
+        ("DOUBLE", "sum(price) filter (where upper(grade) = 'GOOD')", GROUP),
+        ("DOUBLE", "sum(price) filter (where is_hot = true)", GROUP),
+        ("DOUBLE", "arg_max(price, (day, cup)) filter (where grade = 'good')", GROUP),
         ("VARCHAR", "string_agg(grade, ',' order by grade)", GROUP),
         # `by` has to be there in every row, and goes from the least to the most.
         ("INTEGER", "arg_max(cup, price)", GROUP),

@@ -264,6 +264,9 @@ and the same for the kinds that `covenant lint sql` prints.
   `matching` for a column; `matching`, `elements`, a `source` of several models and a `ranking` in `latest` for a table.
   `{last: price, by: [day]}` gives what the last row holds, empty or not, where `arg_max` passes over an empty one. For the last
   that is there, add `where: [has price]`, as `covenant lint --fix contracts` does for an `arg_max`.
+- **A `measure` may be of the rows that hold a value**: `{max: words, where: {kind: note}}`, for one column or several, a
+  fixed value or a `$setting` each ([docs](docs/models.md#the-words-of-a-model)). A value that the column's type or `enum` lacks is refused. `covenant
+  check` names each `filter (where kind = 'note')` in an `expression` that says no more than that, and `covenant lint --fix contracts` writes the word.
 - **`keep: [name, not name]`** has rows stay by true or false columns that the table itself works out: joined, measured, or
   one of the first of a group.
 - **Each model of a `source` of several** may have a `filter`, a `matching` and values worked out by an `{expression: ...}` of

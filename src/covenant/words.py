@@ -139,7 +139,8 @@ def _measure(name: str, given: Any) -> str:
             f"{name}: measure is one of {{count: rows}}, {{<figure>: <column>}} with "
             f"{', '.join(PLAIN)}, {{quantile: <column>, at: 0.9}}, and {{last: <column>, by: "
             "[columns]} or first, each with where: [names of true or false columns] if it is of "
-            "some rows only, or [has <column>] for those where that one is not empty"
+            "some rows only, [has <column>] for those where that one is not empty, or {<column>: "
+            "<value>} for those that hold that value"
         )
     (figure,) = asked
     of = given[figure]
@@ -167,20 +168,43 @@ def _figure(figure: str, of: str, given: Mapping[str, Any], taken: str) -> str:
 
 def rules(given: Mapping[str, Any]) -> list[tuple[str, str]]:
     """The columns that `where` names, each with what it asks: `not `, `has ` or nothing."""
-    named = given.get("where", [])
+    named = given.get("where") or []
+    if isinstance(named, dict):
+        return []  # equals() reads those
     found = [_ASKED.fullmatch(name) for name in ([named] if isinstance(named, str) else named)]
     return [(one[1] or "", one[2]) for one in found if one]
+
+
+def equals(given: Mapping[str, Any]) -> dict[str, Any]:
+    """The columns that the `where` of a measure gives a value for, each with that value."""
+    named = given.get("where")
+    return {str(of): held for of, held in named.items()} if isinstance(named, dict) else {}
 
 
 def _only(name: str, given: Mapping[str, Any]) -> str:
     where = given.get("where")
     if where is None:
         return ""
-    if not isinstance(where, str) and not _names(where):
+    equal = equals(given)
+    if not equal and not isinstance(where, str) and not _names(where):
         raise ContractError(
-            f"{name}: measure: where lists columns: [is_ok, not is_partial, has price]"
+            f"{name}: measure: where lists columns, [is_ok, not is_partial, has price], or gives "
+            "each its value, {kind: small}"
         )
-    return f" filter (where {' and '.join(_asked(how, _rule(of)) for how, of in rules(given))})"
+    asked = [_asked(how, _rule(of)) for how, of in rules(given)]
+    asked += [f"{_rule(of)} = {_one(name, of, held)}" for of, held in equal.items()]
+    return f" filter (where {' and '.join(asked)})"
+
+
+def _one(name: str, of: str, held: Any) -> str:
+    """The one value of a column that `where` asks for. check_equal knows the column's type."""
+    if held is None or isinstance(held, dict | list):
+        said = "an empty value equals none" if held is None else "that is not one value"
+        raise ContractError(
+            f"{name}: measure: where asks that {of} is {held!r}, and {said}. Say that rule as a "
+            "BOOLEAN column in the model before, and name it: where: [is_so]"
+        )
+    return str(held) if named(held) else literal(held)
 
 
 def _asked(how: str, of_sql: str) -> str:
@@ -300,14 +324,41 @@ def _check_measure(column: Column, given: Mapping[str, Any], source: Table) -> N
             raise ContractError(f"{where}: at is a number between 0 and 1, such as 0.9")
     if "by" in given:
         _check_by(where, given["by"], source)
+    _check_where(where, given, source)
+
+
+def _check_where(where: str, given: Mapping[str, Any], source: Table) -> None:
     for how, rule in rules(given):
         # joins.py knows one of a join.
         if "." not in rule and source.column(rule).kind != "BOOLEAN" and how != HAS:
             raise ContractError(
                 f"{where}: where names columns that are true or false, and {source.id}.{rule} is "
                 f"a {source.column(rule).kind}. Say the rule once, as a BOOLEAN column of "
-                f"{source.id}, or `has {rule}` for the rows where it is not empty"
+                f"{source.id}, `has {rule}` for the rows where it is not empty, or "
+                f"{{{rule}: <value>}} for those that hold one value"
             )
+    for name, held in equals(given).items():
+        if "." not in name:
+            known = source.project.config.settings
+            check_equal(f"{where}: where", source.column(name), held, known)
+
+
+def check_equal(where: str, of: Column, held: Any, settings: Settings) -> None:
+    """Refuse a value that no row of the column can hold, or that a list of names says."""
+    if of.kind == "BOOLEAN":
+        raise ContractError(
+            f"{where}: {of.name} is true or false, so its name says it: [{of.name}] or "
+            f"[not {of.name}]"
+        )
+    fixed(held, of.kind, f"{where}: {of.name}", settings)
+    if name := named(held):
+        if (kept := settings.get(name)) and kept.may_be_empty:
+            raise ContractError(
+                f"{where}: ${name} may be empty by covenant.yaml, and then no row has that "
+                f"{of.name}. Name a setting that always has a value"
+            )
+    elif of.enum:
+        check_values(where, of, {held: None}, closed=False)
 
 
 def _check_figure(where: str, figure: str, of: Column) -> None:

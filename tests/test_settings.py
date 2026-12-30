@@ -66,6 +66,19 @@ def test_a_setting_stands_in_sql_and_wherever_a_value_does(kept) -> None:
     fields = {"shop": "VARCHAR!", "p": ("DOUBLE", {"measure": {"quantile": "price", "at":
               "$share"}})}  # fmt: skip
     assert rows(kept, fields, {"share": "0.25"}, grain=["shop"]) == [("a", 2.25), ("b", 5)]
+    where = {"grade": "$usual", "price": "$dear_from"}
+    fields = {"shop": "VARCHAR!", "n": ("BIGINT", {"measure": {"count": "rows", "where": where}})}
+    given = {"usual": "bad", "dear_from": "3.00"}
+    assert rows(kept, fields, given, grain=["shop"]) == [("a", 1), ("b", 0)]
+
+
+def test_rows_are_not_told_by_a_setting_that_may_be_empty(kept) -> None:
+    kept.edit("covenant.yaml", lambda d: d["settings"]["usual"].update(may_be_empty=True))
+    count = {"count": "rows", "where": {"grade": "$usual"}}
+    fields = {"shop": "VARCHAR!", "n": ("BIGINT", {"measure": count})}
+    table(kept, "int_made", fields, source="int_cups", grain=["shop"])
+    with pytest.raises(ContractError, match=r"\$usual may be empty by covenant.yaml, and then no"):
+        kept.generate()
 
 
 BY_PATH = {"is_dear": ("BOOLEAN", {"expression": "price >= $dear_from"})}
