@@ -11,7 +11,7 @@
 **Data contracts in, a tested DuckDB warehouse out.**
 
 You write down what each table holds, once, in a data contract: its columns, types and rules, as
-[ODCS](https://github.com/bitol-io/open-data-contract-standard) YAML, an open standard. covenant fetches the files, writes
+[ODCS](https://github.com/bitol-io/open-data-contract-standard) YAML. covenant fetches the files, writes
 the [dbt](https://docs.getdbt.com/) project that turns them into tables, runs every rule, and decides whether the new
 warehouse replaces the old one.
 
@@ -19,7 +19,7 @@ warehouse replaces the old one.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/jtouley/covenant/main/assets/pipeline-dark.svg">
-  <img src="https://raw.githubusercontent.com/jtouley/covenant/main/assets/pipeline-light.svg" alt="covenant pipeline: contracts and sources to build, check, and serve or refuse">
+  <img src="https://raw.githubusercontent.com/jtouley/covenant/main/assets/pipeline-light.svg" alt="covenant pipeline: build, check, then serve or refuse">
 </picture>
 
 ## A bad file
@@ -42,9 +42,9 @@ Refused: build-c648d2b3… is still served.
   New: shop-orders 2026-01. If it is a bad file: covenant ingest shop-orders --reject 2026… --reason WHY
 ```
 
-covenant wrote that test from `minimum: 0`. Whoever reads the warehouse still has the last good build.
+covenant wrote that test from `minimum: 0`.
 
-![covenant refusing a bad file and rebuilding cleanly](https://raw.githubusercontent.com/jtouley/covenant/main/assets/demo.gif)
+![covenant refusing a bad file](https://raw.githubusercontent.com/jtouley/covenant/main/assets/demo.gif)
 
 ## Start
 
@@ -58,7 +58,7 @@ uv run covenant ingest shop-orders 2026-01 --file sample/2026-01.csv
 uv run covenant build
 ```
 
-That took a made-up shop's orders from its file to sales by day:
+The shop's sales by day:
 
 | ordered_on | orders | sales |
 | --- | --- | --- |
@@ -66,7 +66,7 @@ That took a made-up shop's orders from its file to sales by day:
 | 2026-01-04 | 1 | 78.15 |
 | 2026-01-05 | 1 | 180.83 |
 
-[Builds](https://github.com/jtouley/covenant/blob/main/docs/builds.md) shows how to query it. To see the refusal above, spoil the file:
+[Builds](https://github.com/jtouley/covenant/blob/main/docs/builds.md) shows how to query it. To see that refusal, spoil the file:
 
 ```sh
 sed '4s/171/-171/' sample/2026-01.csv > bad.csv
@@ -74,15 +74,14 @@ uv run covenant ingest shop-orders 2026-01 --file bad.csv
 uv run covenant build
 ```
 
-Then replace the shop's files with [your own](https://github.com/jtouley/covenant/blob/main/docs/contracts.md).
+Then use [your own](https://github.com/jtouley/covenant/blob/main/docs/contracts.md) files.
 
 ## What it does
 
-- **Keeps what publishers send.** Files and JSON API pages are stored byte for byte before anything checks them.
-- **Writes the dbt project.** Models, types, tests and docs come from the contracts. Write a model's SQL yourself where
-  you need to; its contract still applies.
-- **Refuses a bad build.** A broken rule, or more than 1% of a served table's rows gone, leaves the last good build in
-  place. Every switch of build is logged and can be undone. A rule can be set to warn instead.
+- **Keeps what publishers send,** byte for byte, before anything checks it.
+- **Takes your SQL** for a model where you need it; its contract still applies.
+- **Refuses a bad build:** a broken rule, or more than 1% of a served table's rows gone. Every switch of build is logged
+  and can be undone. A rule can be set to warn instead.
 - **Repeats.** A build is named by the hash of all it was made from: files, contracts, code and versions.
 - **Copies the lake somewhere private,** on Hugging Face or a store of your own.
 
@@ -91,13 +90,13 @@ Then replace the shop's files with [your own](https://github.com/jtouley/covenan
 Streams, warehouses other than DuckDB, or multi-machine builds.
 
 - **vs. [datacontract-cli](https://github.com/datacontract/datacontract-cli):** checks tables built elsewhere, across ~20
-  databases; covenant builds the tables from contracts and gates serving.
+  databases; covenant builds its own.
 - **vs. plain [dbt](https://docs.getdbt.com/):** you write models and tests by hand and bring ingestion and serving;
-  covenant generates the dbt project from ODCS contracts, keeps raw bytes, and moves `LATEST` only when every rule passes.
+  covenant writes the dbt project from contracts, and serves a new build only when no rule refuses it.
 
 ## Documentation
 
-| Page | Covers |
+| | |
 | --- | --- |
 | [Contracts](https://github.com/jtouley/covenant/blob/main/docs/contracts.md) | the four files you write, layers, what is checked |
 | [Models](https://github.com/jtouley/covenant/blob/main/docs/models.md) | saying what a table is without SQL |

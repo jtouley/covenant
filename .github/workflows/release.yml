@@ -116,7 +116,10 @@ jobs:
 
   failed:
     needs: [wanted, build, publish, pypi]
-    if: failure()
+    # Also after a time-out or a cancel. A run with nothing to release skips the other jobs and opens nothing.
+    if: >-
+      ${{ always() && (needs.wanted.result != 'success' ||
+      (needs.wanted.outputs.tag != '' && needs.pypi.result != 'success')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
