@@ -545,10 +545,16 @@ def test_a_build_that_was_gone_back_to_has_the_past_that_it_had(cups, tmp_path) 
     assert told(cups, tmp_path, atLeast=1) == []
 
 
-def test_a_build_that_was_held_has_the_past_of_then(cups, tmp_path) -> None:
-    """The build that was left in its favour stood in it, though it came later."""
-    ten, forty = {"a": 10}, {"a": 40}
-    past(tmp_path, ("b1", "serve", ten), ("b2", "hold", ten), ("b3", "serve", forty),
+@pytest.mark.parametrize(
+    ("first", "later"),
+    [
+        ("hold", 40),  # the build that was left in its favour stood in its past, though it is later
+        ("draft", 10),  # it has no past of its own, so what was in use before it is that
+    ],
+)
+def test_a_build_first_served_by_going_back_to_it_has_a_past(cups, tmp_path, first, later) -> None:
+    ten = {"a": 10}
+    past(tmp_path, ("b1", "serve", ten), ("b2", first, ten), ("b3", "serve", {"a": later}),
          ("b2", "rollback", ten), ("now", "", {"a": 41}))  # fmt: skip
     assert told(cups, tmp_path, last=2, atLeast=2) == [
         ("int_t.in_band: a is 41, where 10 is usual", True)

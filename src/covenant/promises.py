@@ -20,7 +20,15 @@ from uuid import UUID
 import duckdb
 from duckdb.sqltypes import DuckDBPyType
 
-from covenant.column_types import agrees, digits, holds_json, is_nested, is_number, places
+from covenant.column_types import (
+    agrees,
+    digits,
+    duckdb_type,
+    holds_json,
+    is_nested,
+    is_number,
+    places,
+)
 from covenant.sqltext import (
     DIGITS,
     IN_UTC,
@@ -352,7 +360,8 @@ def _in_json(doc: Doc) -> Iterator[_Step]:
     sides = doc.get("map") or {}
     if key := sides.get("key"):
         kind, logical = key.get("physicalType"), key.get("logicalType")
-        if kind not in (None, "VARCHAR") or logical not in (None, "string"):
+        text = kind is None or duckdb_type({"physicalType": kind}) == "VARCHAR"
+        if not text or logical not in (None, "string"):
             raise ValueError(
                 f"a key of a map inside a JSON is a text, and not of type {logical or kind}. Give "
                 "logicalType: string, and a pattern where only some texts are keys"

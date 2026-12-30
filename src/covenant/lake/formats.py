@@ -349,7 +349,7 @@ def file_sql(con: duckdb.DuckDBPyConnection, path: Path, fmt: Format, wanted: Wa
     except duckdb.Error as exc:
         raise Unreadable(f"it does not read as {fmt.format}: {_first_line(exc)}") from None
     _check_not_rounded(con, path, fmt, wanted)
-    _check_no_bytes(header, wanted)
+    _check_no_bytes(con, scan, header, wanted)
     columns = []
     for name, key in wanted.fields.items():
         if key in wanted.facts:
@@ -369,10 +369,16 @@ def file_sql(con: duckdb.DuckDBPyConnection, path: Path, fmt: Format, wanted: Wa
     return f"SELECT {', '.join(columns)} FROM {scan}"
 
 
-def _check_no_bytes(header: Mapping[str, str], wanted: Wanted) -> None:
+def _check_no_bytes(
+    con: duckdb.DuckDBPyConnection, scan: str, header: Mapping[str, str], wanted: Wanted
+) -> None:
     for name in wanted.texts:
         key = wanted.fields.get(name)
-        if key not in wanted.facts and "BLOB" in header.get(key or "", ""):
+        if key is None or key in wanted.facts or "BLOB" not in header.get(key, ""):
+            continue
+        # DuckDB writes each byte that is no plain letter as \x and its number.
+        other = f"SELECT 1 FROM {scan} WHERE contains(CAST({quote(key)} AS VARCHAR), '\\x') LIMIT 1"
+        if con.execute(other).fetchone():
             raise Unreadable(
                 f"{wanted.member}: {key} holds bytes that the file does not call text. Read as "
                 "they are, café is caf\\xC3\\xA9. Give the column the type BLOB, or have it "

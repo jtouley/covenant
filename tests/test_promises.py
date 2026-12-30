@@ -204,11 +204,14 @@ def test_a_listed_value_is_found_by_every_digit(kind, values, is_in, is_out) -> 
         ("DECIMAL(38, 2)", [0.125], "takes 39 digits"),
         ("DECIMAL(20, 2)", [1e30, 1e-10], "takes 41 digits"),
         ("DECIMAL(38, 2)", ["0.125"], "takes 39 digits"),
+        ("INTEGER", ["9" * 36 + ".1", "0.125"], "takes 39 digits"),
         ("INTEGER", [float("inf")], "inf is no number to compare with"),
         ("DOUBLE", [float("nan")], "nan is no number to compare with"),
         ("DOUBLE", [2**53 + 1], "9007199254740993: a DOUBLE holds 9007199254740992 in its place$"),
         ("UHUGEINT", [3, -1], "^-1 is no UHUGEINT, and DuckDB compares the two as DOUBLE$"),
         ("UHUGEINT", [0, -1], "-1 is no UHUGEINT"),
+        # 36 digits before the point and three after it are more than DuckDB has.
+        ("DECIMAL(38, 2)", ["1.005"], "39 digits"),
     ],
 )
 def test_a_list_that_can_only_be_compared_nearly_is_refused(kind, values, said) -> None:
@@ -362,6 +365,13 @@ TOO_MANY = "a DECIMAL of DuckDB has at most 38 digits"
             "TIMESTAMP_S",
             r"2026-01-01T10:00:00.5 is no TIMESTAMP_S, which would",
         ),
+        # A day, which the column would take for its midnight.
+        (
+            of("timestamp", maximum="2026-01-01"),
+            "TIMESTAMP",
+            "2026-01-01 .*a TIMESTAMP would take it for its midnight. Give the time too, such as "
+            "2026-01-01T00:00:00",
+        ),
     ],
 )
 def test_a_limit_nothing_would_check_is_refused(doc, kind, said) -> None:
@@ -495,7 +505,7 @@ def test_a_promise_inside_a_column_that_nothing_would_check_is_refused(field, ki
         ([0], "UHUGEINT", ["0"]),
         ([5, 0.25], "DECIMAL(9, 2)", ["5", "0.25"]),  # a whole number as the contract says it
         # A text of as many decimals as the column has is cast to it, and a longer one would round.
-        (["1.00", "1.005"], "DECIMAL(9, 2)", ["'1.00'", "1.005"]),
+        (["1.25", "1.005"], "DECIMAL(9, 2)", ["'1.25'", "1.005"]),
         (["n/a", "1.5"], "INTEGER", ["'n/a'", "1.5"]),
     ],
 )

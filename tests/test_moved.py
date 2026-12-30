@@ -151,8 +151,11 @@ def guard(tmp_path, old: str, new: str, key=("id",), ends=False, severity="error
          "select i::decimal(9, 0) as id from range(5) t(i)", 395),
         ("select unnest(['1', '01', '001']) as id", "select 1 as id", 2),
         ("select i % 10 as id from range(100) t(i)", "select i as id from range(10) t(i)", 90),
+        # As many rows as before, and none of them the same one.
+        ("select unnest(['01'] || range(1, 201)::varchar[]) as id",
+         "select i as id from range(101, 302) t(i)", 101),
     ],
-    ids=["grain", "day", "digits", "text", "doubled"],
+    ids=["grain", "day", "digits", "text", "doubled", "others"],
 )  # fmt: skip
 @pytest.mark.parametrize("severity", ["error", "warning"])
 def test_no_row_is_lost_behind_a_key_that_stands_for_several(
@@ -176,6 +179,9 @@ def test_a_key_that_only_warns_still_says_which_row_is_which(tmp_path) -> None:
         ("10000000000", "10000000001", 1),  # two ids
         ("0.1 + 0.2", "0.3", 0),
         ("99.99999999999999", "100", 0),
+        ("4000.0000000001", "4000", 0),
+        ("100.00000001", "100", 0),
+        ("4000.1", "4000", 1),
         ("0.5", "0.6", 1),
         ("'nan'", "'inf'", 1),
         ("0", "-0.0::double", 0),

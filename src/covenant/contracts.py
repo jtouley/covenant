@@ -834,7 +834,7 @@ class Column:
         asked = [said for said in words if self.doc.get(said)]
         for rule in self.rules:
             asked += [m for m in ("duplicateValues",) if rule.metric == m]
-            asked += [a for a in ("validValues", "missingValues") if a in rule.arguments]
+            asked += [a for a in ("validValues",) if a in rule.arguments]
         if asked:
             compares_no_json(asked[0], self)
 

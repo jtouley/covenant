@@ -1,6 +1,7 @@
 """How a publisher's text is read into each type, run in DuckDB on text good and bad."""
 
 import datetime as dt
+import time
 from decimal import Decimal
 
 import duckdb
@@ -102,6 +103,31 @@ READS = [
     ),
     ("STRUCT(lat DOUBLE, n INTEGER)", "object", {}, '{"lat": 0.5, "n": 1.00000000000000001}', None),
     ("STRUCT(lat DOUBLE, name VARCHAR)", "object", {}, '{"name": 0.10000000000000001}', None),
+    ("BIGINT[]", "array", {}, "[123456789012345000.0]", None),
+    ("STRUCT(n BIGINT)", "object", {}, '{"n": 123456789012345000.0}', None),
+    ("INTEGER[]", "array", {}, "[1.0000000000000000000]", [1]),
+    ("STRUCT(lat DOUBLE, more JSON)", "object", {}, '{"more": {"a": 0.10000000000000001}}', None),
+    ("STRUCT(lat DOUBLE, more VARCHAR)", "object", {}, '{"more": [12345678901234.567890]}', None),
+    (
+        "STRUCT(lat DOUBLE, more JSON)",
+        "object",
+        {},
+        '{"lat": 0.30000000000000004, "more": {"a": 0.1}}',
+        {"lat": 0.30000000000000004, "more": '{"a":0.1}'},
+    ),
+    # Sixteen digits that DuckDB gives back as they came, and more that it doesn't.
+    (
+        "STRUCT(lat DOUBLE, more JSON)",
+        "object",
+        {},
+        '{"lat": 0.5, "more": {"a": 0.8461538461538461}}',
+        {"lat": 0.5, "more": '{"a":0.8461538461538461}'},
+    ),
+    ("JSON[]", "array", {}, "[51.50735123456789]", ["51.50735123456789"]),
+    ("JSON[]", "array", {}, "[12345678901234567.89]", None),
+    ("STRUCT(n BIGINT, more JSON)", "object", {}, '{"more": 12345678901234567.89}', None),
+    ("MAP(BOOLEAN, INTEGER)", "object", {}, '{"true": 3, "false": 4}', {True: 3, False: 4}),
+    ("MAP(BOOLEAN, INTEGER)", "object", {}, '{"yes": 3}', None),
     # Bytes are kept as they are sent, blanks too.
     ("BLOB", "string", {}, " a ", b" a "),
     # BST is British to one reader and Bangladesh to DuckDB, and no place is 99 hours off.
@@ -138,6 +164,42 @@ def test_text_is_read_as_its_type_or_left_empty(shop, type_, logical, says, text
     unread = con.execute(problem_select(table, tolerated=False) or "").fetchall()
     said = [sent for name, _, sent, *_ in unread if name == "amount"]
     assert said == ([text] if want is None and "missingCodes" not in says else [])
+
+
+def test_a_long_list_takes_no_longer_an_item_than_a_short_one(shop) -> None:
+    """The text of the whole list was read again for each of its items: half a minute for this."""
+
+    def change(d):
+        columns(d)["amount"].update(
+            physicalType="STRUCT(lat DOUBLE, seen DATE)[]", logicalType="array", required=False
+        )
+        columns(d)["amount"].pop("logicalTypeOptions")
+
+    shop.edit("contracts/orders.odcs.yaml", change)
+    read = typed(shop.tables["orders"].column("amount"))
+    point = """'{"lat": ' || (i / 7.0)::double || ', "seen": "2026-01-01"}'"""
+    track = f"(SELECT '[' || string_agg({point}, ',') || ']' AS amount FROM range(4000) t(i))"
+    began = time.perf_counter()
+    assert duckdb.sql(f"SELECT len({read}) FROM {track}").fetchall() == [(4000,)]
+    assert time.perf_counter() - began < 10
+
+
+@pytest.mark.parametrize("name", ["whole", "Whole", "json", "text", "n", "k", "v1", "v2"])
+def test_a_column_may_have_a_name_that_its_own_sql_uses(shop, name) -> None:
+    def change(d):
+        kind = "STRUCT(lat DOUBLE, tags VARCHAR[], sold MAP(DATE, INTEGER))"
+        amount = columns(d)["amount"]
+        amount.pop("logicalTypeOptions")
+        amount.update(name=name, physicalType=kind, logicalType="object", required=False)
+
+    shop.edit("contracts/orders.odcs.yaml", change)
+    shop.edit(
+        "contracts/models/int_orders.odcs.yaml", lambda d: columns(d)["amount"].update(name=name)
+    )
+    read = typed(shop.tables["orders"].column(name))
+    given = '{"lat": 0.5, "tags": ["a"], "sold": {"2026-01-01": 1}}'
+    found = duckdb.sql(f"SELECT ({read}).tags FROM (SELECT '{given}' AS \"{name}\")").fetchall()
+    assert found == [(["a"],)]
 
 
 def test_a_value_is_missed_only_where_its_promise_holds(shop) -> None:

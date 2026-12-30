@@ -26,7 +26,7 @@ from covenant.sqltext import IN_UTC, literal, quote
 
 # Two sums of the same numbers in another order may differ in the last digits.
 TOLERANCE = 1e-9
-NOISE = 1e-14  # what adding up leaves of them
+NEAR = 1e-3  # no value further from a whole number is taken for one, however large
 WHOLE = 2**53  # past it a DOUBLE holds no longer every whole number
 LOOSE = ("DOUBLE", "FLOAT")
 PASS_ROWS = 20_000_000
@@ -59,11 +59,12 @@ def differs(column: str) -> str:
 def _whole(column: str) -> str:
     """A number that may differ in its last digits, as it is hashed: by its sign and by steps of
     TOLERANCE on a logarithmic scale, where no round number lies on the edge of a step. One that is
-    whole, or a sum that ends in 99.99999999999999 for it, is itself: as an id has no last digit."""
+    whole, or as near to it as TOLERANCE, is that: as an id has no last digit. Two numbers on the
+    two sides of another step are still told apart, however near they are."""
     c = quote(column)
     # A half of a step on, as the logarithm of 1 is 0.
     step = f"floor(ln(abs({c})) / {TOLERANCE} + 0.5)"
-    near = f"abs({c}) <= {WHOLE} AND abs({c} - round({c})) <= {NOISE} * abs({c})"
+    near = f"abs({c}) <= {WHOLE} AND abs({c} - round({c})) <= least({TOLERANCE} * abs({c}), {NEAR})"
     return (
         f"CASE WHEN isfinite({c}) THEN sign({c})::DOUBLE ELSE {c} END, "
         f"CASE WHEN NOT isfinite({c}) OR {c} = 0 THEN NULL WHEN {near} THEN round({c}) END, "
@@ -101,7 +102,8 @@ def _past(
     )
     passes = 1 + rows["old"] // PASS_ROWS
     loose = [c for c in both if c not in key and new[c] in LOOSE]
-    if key and set(key) <= set(both) and not _twice(connection, sides, key, passes):
+    keyed = bool(key) and set(key) <= set(both)
+    if keyed and not _twice(connection, sides, key, passes):
         told = [c for c in both if c in ends] if TO in both else []
         exact = [c for c in both if c not in {*key, *loose, *told}]
         sql = _by_key(sides, key, [hashed(c, new[c]) for c in exact], loose, told, passes)
@@ -109,10 +111,15 @@ def _past(
         gone, changed, ended = (sum(counts) for counts in zip(*found, strict=True))
         return {"gone": gone, "changed": changed} | ({"ended": ended} if told else {})
     exact = [hashed(c, new[c]) for c in both if c not in loose]
-    sql = _by_row(sides, exact, loose, passes)
-    unlike = sum(connection.execute(sql, [n]).fetchall()[0][0] for n in range(passes))
-    gone = max(rows["old"] - rows["new"], 0)
-    return {"gone": gone, "changed": unlike - gone}
+
+    def lacks(exact: list[str], loose: list[str]) -> int:
+        sql = _by_row(sides, exact, loose, passes)
+        return sum(connection.execute(sql, [n]).fetchall()[0][0] for n in range(passes))
+
+    # By their keys, or the new rows would make up for the lost ones.
+    lost = lacks([hashed(c, new[c]) for c in key], []) if keyed else rows["old"] - rows["new"]
+    gone = max(lost, 0)
+    return {"gone": gone, "changed": lacks(exact, loose) - gone}
 
 
 def _twice(

@@ -11,7 +11,7 @@
 {%- if value is undefined or value is none or (value is iterable and value is not string) or value | string | trim == "" -%}
   {{ exceptions.raise_compiler_error("the setting $" ~ name ~ " needs one value; give it as the dbt variable that covenant.yaml names for it, or say may_be_empty: true there") }}
 {%- endif -%}
-{%- if type == "VARCHAR" and value is not string -%}
+{%- if type == "VARCHAR" and value is not string and value is not integer -%}
   {{ exceptions.raise_compiler_error("the setting $" ~ name ~ " is a text, and dbt reads " ~ value ~ " here as another kind of value: it takes no for false, and 1.10 for 1.1. Put it in quotes") }}
 {%- endif -%}
 {%- set text = value | string -%}

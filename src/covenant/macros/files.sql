@@ -76,12 +76,14 @@ read_parquet([{% for path in paths %}'{{ covenant_file_path(path) }}'{{ ", " if 
 
 {#
   Older writers leave out that a text is one, and DuckDB then reads bytes: caf\xC3\xA9. A cast to
-  VARCHAR would keep it so.
+  VARCHAR would keep it so. Bytes that are all plain letters are the same text, and a UUID or a number is no text.
 #}
 {% macro covenant_texts(table, columns, shapes) -%}
 {%- for shape in shapes %}{% for name, type in shape["types"].items() if "BLOB" in type -%}
-{%- for column, asked in columns.items() if column | lower == name | lower and "BLOB" not in asked | upper -%}
+{%- for column, asked in columns.items() if column | lower == name | lower and "BLOB" not in asked | upper and ("VARCHAR" in asked | upper or "JSON" in asked | upper) -%}
+{%- if run_query("select 1 from " ~ covenant_these_files(shape["files"]) ~ " where contains(cast(\"" ~ name | replace('"', '""') ~ "\" as varchar), '\\x') limit 1").rows | length -%}
 {{ exceptions.raise_compiler_error(table ~ "." ~ column ~ ": a file holds it as bytes that it does not call text. Write it as a string, as pyarrow and Spark do, or give the column the type BLOB") }}
+{%- endif -%}
 {%- endfor -%}
 {%- endfor %}{% endfor -%}
 {%- endmacro %}

@@ -279,6 +279,8 @@ def _is_missing(args: dict[str, Any], column: Column | None) -> str:
         f"TRY_CAST({said} AS {kind})" if said.startswith("'") and kind != "VARCHAR" else said
         for said in among(given, kind)
     ]
+    if kind == "JSON":  # without the blanks between its parts, as { } is {}
+        col, values = f"json({col})", [f"json({value})" for value in values]
     listed = f" OR {col} IN ({', '.join(values)})" if values else ""
     return f"{there(col, kind)} IS NULL{listed}"
 

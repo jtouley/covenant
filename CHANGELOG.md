@@ -126,10 +126,12 @@ and the same for the kinds that `covenant lint sql` prints.
   Say it with an `expression`. So is an `average`, a `median` or a `quantile` in a column of whole numbers.
 - **Files of one column with two decimal types, or two of time**, where a value would change. DuckDB takes one type for both, which may
   lack the cents of the other.
-- **A number with a fraction of more than 15 digits in the text of a list or an object**, unless its own part of the type is a `DOUBLE`. It was read as one first.
+- **A number with a fraction of more than 15 digits in the text of a list or an object**, unless its own part of the type is a `DOUBLE`. It was read as one first. A part
+  that is a JSON or a text keeps one whose digits come back as they were, but not beside whole numbers or decimals without a `DOUBLE`.
 - **In a publisher's text**: a day such as `2026011` by a `dateFormat` whose numbers run together, a name in an object or an item in quotes that is
   no value of its type, and a time with more than six decimals of a second.
-- **Bytes in a Parquet file for a column of text**, which some old writers leave without a word that they are one. `café` became `caf\xC3\xA9`.
+- **Bytes that are more than plain letters, in a Parquet file for a column of text.** Some old writers don't say that they are one, and `café` became
+  `caf\xC3\xA9`.
 - **Text for a list or a struct in files that are read `typed`.** `[5.7]` became `[6]`. Write it as a list.
 - **What a function under `transform` would not see as it is**: a `TIME WITH TIME ZONE`, whose zone Arrow drops, and a `UHUGEINT`.
 - **A list or a struct that holds a `HUGEINT`, an `INTERVAL` or a `TIME WITH TIME ZONE`** in what is copied as Parquet, which has no type for them.
@@ -142,7 +144,8 @@ and the same for the kinds that `covenant lint sql` prints.
 
 - **The comparison with the build in use sees more.** An empty list that becomes no value, 30 days that become a month and two whole numbers
   in a `DOUBLE` that are one apart are changes. A limit of `29%` lets 29 of 100 rows through; it was 28. Where a key stands twice in one of
-  the two builds, as in one with another `grain`, the table is compared by whole rows. Before, 30 rows that became 10 could be told as none lost.
+  the two builds, as in one with another `grain`, the table is compared by whole rows, and those lost are counted by their keys. Before, 30 rows
+  that became 10 could be told as none lost.
 - **The `null` of a JSON is no value** for `nullValues` and for a column that lost every value it had.
 - **After a rollback to a build that had been held** the build that was left stays out, as after any other.
 - **What `exports` and `covenant diff --rows` write as Parquet keeps a `HUGEINT`** as `DECIMAL(38, 0)`, and an `INTERVAL` and a `TIME WITH TIME ZONE` as text. DuckDB wrote the first as a
