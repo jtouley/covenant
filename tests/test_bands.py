@@ -213,3 +213,9 @@ def test_a_private_project_writes_no_number_of_a_row_into_its_log(counted) -> No
                  lambda d: d["schema"][0].update(quality=[asked]))  # fmt: skip
     with pytest.raises(ContractError, match="its log would hold"):
         counted.generate()
+
+
+def test_a_number_without_end_is_judged_like_any_other(cups, tmp_path) -> None:
+    ten = {"a": 10}
+    past(tmp_path, ("b1", "serve", ten), ("b2", "serve", ten), ("now", "", {"a": float("inf")}))
+    assert told(cups, tmp_path) == [("int_t.in_band: a is inf, where 10 is usual", True)]

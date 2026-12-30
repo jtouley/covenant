@@ -177,6 +177,8 @@ def check(tables: Tables) -> None:
     from covenant.quality import hides_values  # which writes the checks of a band over a column
 
     for one in every(tables, over_builds=True):
+        if one.table.is_ephemeral:
+            raise ContractError(f"{one.name}: a model that is never stored has nothing to measure")
         shown = one.band.of == ROWS and not one.band.per and one.band.as_of is None
         if not shown and hides_values(tables):
             raise ContractError(
@@ -283,7 +285,7 @@ def judged(tables: Tables, builds: Path, build_id: str) -> list[Off]:
 def _judge(one: Banded, past: list[Mapping[str, float]], now: Mapping[str, float]) -> list[Off]:
     steps = [*past, now]
     rows = ", ".join(
-        f"({literal(series)}, {step}, {float(value)!r}::double)"
+        f"({literal(series)}, {step}, '{float(value)!r}'::double)"
         for step, run in enumerate(steps)
         for series, value in run.items()
     )

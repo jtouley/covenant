@@ -263,3 +263,10 @@ def test_a_question_goes_by_no_model_that_is_never_stored(calls) -> None:
     with pytest.raises(ContractError, match="stg_calls .* is never stored"):
         calls.generate()
     assert columns(calls.full(STEP))  # the contract itself is whole
+
+
+def test_there_is_no_file_that_is_a_copy_of_such_a_model(calls) -> None:
+    fields = {"call": "INTEGER!", "day": "DATE*", "address": "VARCHAR*", "minutes": "INTEGER*"}
+    table(calls, "sent", fields, layer=None, exportOf="stg_calls")
+    with pytest.raises(ContractError, match="stg_calls is never stored, so there is no file"):
+        calls.generate()

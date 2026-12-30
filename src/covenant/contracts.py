@@ -1670,6 +1670,8 @@ def _not_copies(copies: Tables, tables: Tables) -> list[str]:
     for copy in copies.values():
         model = models.get(name := str(copy.custom("exportOf")))
         wrong = copy.against(model) if model else [f"exportOf: no contract describes {name}"]
+        if model and model.is_ephemeral:
+            wrong = [f"exportOf: {name} is never stored, so there is no file of it either"]
         found += [f"{copy.relative_path}, {copy.id}: {what}" for what in wrong]
     return found
 
