@@ -17,7 +17,8 @@ series, such as a shop) and each step of `over`: a column that orders the rows, 
 `_period`, or `builds`. Each step is held against the median of the `last` steps before it, or of
 all steps where `last` is left out, once there are `atLeast` of them. How far it may be off:
 
-    times: 3        up to three times the median, and down to a third of it
+    times: 3        up to three times the median, and down to a third of it. Of a median below 0
+                    it goes by size: from -10, down to -30 and up to -3.3
     mads: 3         3 x 1.4826 x the median absolute deviation, which is 3 standard deviations of
                     values that spread evenly around their middle
     share: 10%      a share of the median. With mads, whichever is wider
@@ -25,8 +26,9 @@ all steps where `last` is left out, once there are `atLeast` of them. How far it
 
 `asOf`, with builds, names a column whose newest value says which run a build is of: of several
 builds of one run, as after a change of the code, the last one counts, and a build is not held
-against the others of its own run. `side: below` or
-`side: above` judges one side only, and `filter` takes some of the rows.
+against the others of its own run. `side: below` or `side: above` judges one side only, and
+`filter` takes some of the rows. The newest step of a series has to have a number, or it is off on
+either side.
 
 Over a column the rule is a dbt test like any other (quality.py). Over builds only covenant can ask
 it, as no SQL of a build reads the ones before. The numbers of each build stand in
@@ -90,7 +92,9 @@ class Band(BaseModel):
     def _out(self) -> str:
         """The condition of a step that is off, over `value`, `middle` and `spread`."""
         if self.times is not None:
-            below, above = f"value * {self.times} < middle", f"value > middle * {self.times}"
+            nearer, farther = f"value * {self.times}", f"middle * {self.times}"
+            below = f"case when middle < 0 then value < {farther} else {nearer} < middle end"
+            above = f"case when middle < 0 then {nearer} > middle else value > {farther} end"
         else:
             share = float(self.share.rstrip("%")) / 100 if self.share else None
             room = [
@@ -120,16 +124,17 @@ class Band(BaseModel):
 
     def judged(self, points: str) -> str:
         """Each step of `points` that has enough of a past, with `off` where it is out of its
-        band."""
+        band. One without a number is off if it is the newest of its series, and else left out."""
         frame = "unbounded preceding and unbounded following"
         if self.last is not None:
             frame = f"{self.last} preceding and 1 preceding"
         return (
-            f"select series, step, value, middle, {self._out} as off from ("
+            f"select series, step, value, middle, value is null or {self._out} as off from ("
             "select *, count(value) over past as n, median(value) over past as middle, "
-            f"mad(value) over past as spread from ({points}) window past as "
+            "mad(value) over past as spread, step is not null and lead(step) over "
+            f"(partition by series order by step) is null as newest from ({points}) window past as "
             f"(partition by series order by step rows between {frame})) "
-            f"where value is not null and n >= {self.at_least}"
+            f"where (value is not null or newest) and n >= {self.at_least}"
         )
 
 
@@ -220,7 +225,7 @@ def measured(tables: Tables, warehouse: Path) -> dict[str, dict[str, Any]]:
         for one in asked:
             at = f"{one.table.schema}.{quote(one.table.model_name)}"
             rows = con.execute(one.band.points().replace("{object}", at)).fetchall()
-            values = {json.dumps(series): v for series, _, v in rows if v is not None}
+            values = {json.dumps(series): v for series, _, v in rows}
             found[one.name] = {"values": values}
             if one.band.as_of is not None:
                 newest = f"select cast(max({quote(one.band.as_of)}) as varchar) from {at}"
@@ -247,7 +252,8 @@ def _past(builds: Path, build_id: str) -> list[Mapping[str, Any]]:
     return [runs[one] for one in served if one != build_id and one in runs]
 
 
-_Numbers = Mapping[str, float]
+# None where a series has rows and no number in any of them.
+_Numbers = Mapping[str, float | None]
 
 
 def _steps(
@@ -296,11 +302,11 @@ def judged(tables: Tables, builds: Path, build_id: str) -> list[Off]:
 def _judge(one: Banded, past: list[_Numbers], last: _Numbers, now: _Numbers) -> list[Off]:
     steps = [*past, now]
     rows = ", ".join(
-        f"({literal(series)}, {step}, '{float(value)!r}'::double)"
+        f"({literal(series)}, {step}, {_double(value)})"
         for step, run in enumerate(steps)
         for series, value in run.items()
     )
-    if not now:
+    if not _numbered(now):
         return [Off(one.severity, f"{one.name} found no number to judge", asked=False)]
     with duckdb.connect() as con:
         points = f"from (values {rows}) as given(series, step, value)"
@@ -309,11 +315,12 @@ def _judge(one: Banded, past: list[_Numbers], last: _Numbers, now: _Numbers) -> 
             f"where step = {len(past)} order by series"
         ).fetchall()
     lines = [
-        Off(one.severity, f"{one.name}: {_called(series)}{value:.6g}, where {middle:.6g} is usual")
+        Off(one.severity, f"{one.name}: {_found(series, value)}, where {middle:.6g} is usual")
         for series, value, middle, off in said
         if off
     ]
-    if gone := sorted(last.keys() - now.keys()):
+    told = {series for series, value, *_ in said if value is None}
+    if gone := sorted(_numbered(last) - _numbered(now) - told):
         named = ", ".join(_called(series, "") for series in gone)
         lines.append(Off("warning", f"{one.name}: no number any more for {named}", asked=False))
     if not said:
@@ -321,6 +328,20 @@ def _judge(one: Banded, past: list[_Numbers], last: _Numbers, now: _Numbers) -> 
         needs = f"{one.name}: {len(past)} {steps_are} came before, and it needs {one.band.at_least}"
         lines.append(Off("warning", needs, asked=False))
     return lines
+
+
+def _double(value: float | None) -> str:
+    return "null" if value is None else f"'{float(value)!r}'::double"
+
+
+def _numbered(values: _Numbers) -> set[str]:
+    return {series for series, value in values.items() if value is not None}
+
+
+def _found(series: str, value: float | None) -> str:
+    if value is None:
+        return f"{_called(series, ' has ')}no number"
+    return f"{_called(series)}{value:.6g}"
 
 
 def _called(series: str, end: str = " is ") -> str:
