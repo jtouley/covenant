@@ -190,7 +190,7 @@ metadata_properties: [askedBy]                             # some of custom_prop
   `covenant generate` writes it, and `--check` compares it.
 - `required` names what each `contract`, `table`, `rule` or `raw_column` has to fill in beyond the standard, so no repository needs a script or
   hook of its own for that.
-- A change to one of the `metadata_properties` needs a patch version only.
+- A change to one of the `metadata_properties` needs a patch version only. They are your own words, so covenant's are refused, and so is `*`.
 
 The rest, each with what it is when you don't name it:
 
@@ -290,7 +290,8 @@ quality:
 `over: builds` holds the numbers of a build against those of the builds that were in use before it, which stand in `builds/runs.jsonl`. No
 rule in SQL can ask that. With severity `error` such a build is not served until somebody accepts it, as after
 [lost rows](builds.md#what-covenant-build-promises), and the past of that band begins anew with it. Every other band keeps its own,
-also where a build was accepted for lost rows alone. Too few builds before it, and a number that is no longer
+also where a build was accepted for lost rows alone. After a rollback a band has the past back that the build in use had, without the
+builds that were left. Too few builds before it, and a number that is no longer
 there, are told. A project that hides the values of its rows can only count `rows` so.
 
 A value on the edge of its band is in it. Whole numbers and decimals are compared exactly, also over builds. Where a number is too long for a

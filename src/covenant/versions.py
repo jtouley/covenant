@@ -38,7 +38,7 @@ from covenant.changes import (
     problems,
     with_metadata,
 )
-from covenant.contracts import load_tables
+from covenant.contracts import load_tables, may_be_metadata
 from covenant.products import load_products
 from covenant.project import CONFIG_FILE, Config, Project, parse_yaml
 
@@ -172,7 +172,7 @@ def configs(project: Project, base: str) -> list[ChangeConfig]:
     now = load_config(project.root)
     return [
         with_metadata(now, project.config.metadata_properties),
-        with_metadata(before, map(str, named)),
+        with_metadata(before, filter(may_be_metadata, map(str, named))),
     ]
 
 

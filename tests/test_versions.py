@@ -1,6 +1,7 @@
 """Contract changes carry the version bump they need, products name versions that exist, and the
 packaged skills are the ones a project holds. Cases from QuantFlux's tests."""
 
+import re
 import shutil
 import subprocess
 import sys
@@ -332,6 +333,21 @@ def test_a_link_and_a_property_the_project_calls_metadata_are_words(shop) -> Non
     assert check(shop.project, "main") == []
     shop.edit(RAW, lambda d: custom(columns(d)["amount"], "unit", "dollars"))
     assert any("unit" in line for line in check(shop.project, "main"))
+
+
+@pytest.mark.parametrize("word", ["filter", "*"])
+def test_a_word_that_covenant_reads_is_no_metadata(shop, word) -> None:
+    shop.edit("covenant.yaml", lambda d: d.update(custom_properties=[word]))
+    shop.edit("covenant.yaml", lambda d: d.update(metadata_properties=[word]))
+    _on_main(shop)
+    with pytest.raises(ValueError, match=f"metadata_properties .* names {re.escape(word)}"):
+        check(shop.project, "main")
+    # Taken out again, what main said of it counts for nothing.
+    shop.edit("covenant.yaml", lambda d: d.update(metadata_properties=[]))
+    model = "contracts/models/int_orders.odcs.yaml"
+    shop.edit(model, lambda d: custom(d["schema"][0], "filter", "status = 'x'"))
+    shop.edit(model, lambda d: d.update(version="1.0.1"))
+    assert any("minor" in line for line in check(shop.project, "main"))
 
 
 def test_metadata_properties_count_from_the_change_after(shop) -> None:

@@ -295,6 +295,12 @@ def refuse_calls(names: Iterable[str]) -> None:
         raise ContractError(f"dbt would call the column name {called[0]!r}; rename it")
 
 
+def may_be_metadata(word: str) -> bool:
+    """Whether a customProperty is the project's own, and one name and no pattern of several."""
+    read = TABLE_PROPERTIES | COLUMN_PROPERTIES | {"listsBroken", "severity"}
+    return word not in read and "*" not in word
+
+
 def customs_of(holder: Mapping[str, Any]) -> dict[str, Any]:
     listed = holder.get("customProperties") or []
     found = {c["property"]: c.get("value") for c in listed}
@@ -1157,6 +1163,12 @@ class Table:
             raise ContractError(
                 f"unknown customProperties {', '.join(sorted(unknown))}; list the ones your own "
                 "code reads under custom_properties in covenant.yaml"
+            )
+        words = self.project.config.metadata_properties
+        if taken := sorted(word for word in words if not may_be_metadata(word)):
+            raise ContractError(
+                f"metadata_properties in covenant.yaml names {', '.join(taken)}. A change to a "
+                "word that covenant reads is no change of words alone; name your own, each in full"
             )
         both = declared & {*WAYS, *AFTER} if not self.is_raw else set()
         for column in self.columns:

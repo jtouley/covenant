@@ -797,7 +797,7 @@ def pull(
     memory_limit: str = "6GB",
 ) -> int:
     """Add what this lake lacks of the dataset's files, and of the lines of its logs of files set
-    aside; how many files changed. The tables that `never` names are left there."""
+    aside and of runs; how many files changed. The tables that `never` names are left there."""
     if not store.exists(name):
         raise Missing(
             f"{name} is not there, or your key may not read it; nothing was fetched. "
@@ -808,6 +808,7 @@ def pull(
     of_build = kept_build.of_builds(listed) if dataset.served else set()
     ours = {file for file in listed if _belongs(file, dataset)} - of_build
     logs = {file for file in ours if file.startswith("rejected/")}
+    logs |= ours & {kept_build.RUNS} if dataset.served else set()
     # The serving log comes with the build that it speaks of, or not at all (_take_served).
     apart = {kept_build.LOG} if dataset.served else set()
     new = {file for file in ours - logs - apart if not (lake / file).exists()}
@@ -861,8 +862,8 @@ def _refuse_damaged(dataset: str, file: str, got: Path) -> None:
 
 
 def _grow(log: Path, copy: bytes) -> bool:
-    """Add the lines a dataset's log of files set aside has and this one lacks, so that a load
-    one machine set aside is read by none."""
+    """Add the lines that a dataset's log has and this one lacks: a load that one machine set aside
+    is read by none, and a band over builds is held against the runs of every machine."""
     own = log.read_bytes() if log.is_file() else b""
     merged = _merged(own, copy)
     if merged != own:

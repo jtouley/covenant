@@ -42,8 +42,9 @@ Over a column the rule is a dbt test like any other (quality.py). Over builds on
 it, as no SQL of a build reads the ones before. The numbers of each build stand in
 builds/runs.jsonl, which every machine has, and those of the builds that were in use are the past.
 Where the owner accepted what a band held, the past of that band begins again with that build, so
-one real change is accepted once. Of every other band it goes on. An error holds the build as a
-table that lost its rows does (build/run.py), and in a table that says `reportOnly` it is told.
+one real change is accepted once. Of every other band it goes on. A rollback gives a build the past
+back that it had when it came into use, without the builds that were left. An error holds the build
+as a table that lost its rows does (build/run.py), and in a table that says `reportOnly` it is told.
 """
 
 import json
@@ -396,20 +397,25 @@ def _past(
     one: Banded, runs: list[dict[str, Any]], log: list[dict[str, Any]], build_id: str
 ) -> list[Mapping[str, Any]]:
     """What the builds that were in use measured, oldest first, from the last one on that the owner
-    accepted though this band held it."""
+    accepted though this band held it. A build that was gone back to has the past that it had."""
     measured_by = {
         run["build_id"]: run.get("bands", {})
         for run in runs
         if run.get("outcome") == "passed" and not run.get("rebuild")
     }
-    served: dict[str, None] = {}
+    served: list[str] = []
+    when_in_use: dict[str, list[str]] = {}
     for entry in log:
-        if entry["action"] not in ("serve", "serve_draft", "accept_shrink"):
+        if (action := entry["action"]) == "adopt":  # it was in use, before this log began
+            when_in_use.setdefault(entry["build_id"], [])
+        if action not in release.MOVES:
             continue
-        if one.name in entry.get("bands", ()):
-            served.clear()
-        served.pop(entry["to"], None)
-        served[entry["to"]] = None
+        now = entry["to"]
+        if action == "rollback" and now in when_in_use:
+            served = when_in_use[now]
+            continue
+        before = [] if one.name in entry.get("bands", ()) else served
+        served = when_in_use[now] = [*(build for build in before if build != now), now]
     return [measured_by[b] for b in served if b != build_id and b in measured_by]
 
 

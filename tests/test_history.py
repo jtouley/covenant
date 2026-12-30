@@ -20,6 +20,7 @@ from covenant.build.adopt import adopt
 from covenant.build.run import BuildFailed, BuildHeld, build
 from covenant.build.staged import Staged, prepare
 from covenant.cli import main
+from covenant.files import append_record, read_records
 from covenant.lake import exports, fixed, remote
 from covenant.lake.huggingface import HuggingFace
 from covenant.lake.remote import RemoteError, Unsteady
@@ -101,6 +102,19 @@ def test_a_machine_that_starts_empty_goes_back_to_the_build_before(
     copy = tmp_path / f"another/builds/{first}/served.duckdb"
     with duckdb.connect(str(copy), read_only=True) as con:
         assert con.execute(f"select count(*) from {TABLE}").fetchall() == rows[first]
+
+
+def test_a_lake_with_runs_of_its_own_gets_those_of_the_dataset_too(
+    built, kept_store, tmp_path, monkeypatch
+) -> None:
+    """A band over builds is held against them. A build that failed here had left a log of runs."""
+    weeks(built, 2)
+    there = read_records(built.project.lake() / "builds/runs.jsonl")
+    failed = {"at": "2026-01-01T00:00:00+00:00", "build_id": "build-x", "outcome": "failed"}
+    monkeypatch.setenv("COVENANT_LAKE", str(tmp_path / "another"))
+    append_record(tmp_path / "another/builds/runs.jsonl", failed)
+    assert covenant(built, "pull") == 0
+    assert read_records(tmp_path / "another/builds/runs.jsonl") == [failed, *there]
 
 
 def test_the_build_before_is_the_one_that_was_in_use_last(built, kept_store, capsys) -> None:

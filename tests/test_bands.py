@@ -513,6 +513,26 @@ def test_a_series_whose_rows_lost_their_number_is_off(cups, tmp_path) -> None:
     assert ("int_t.in_band found no number to judge", False) in told(cups, tmp_path)
 
 
+def test_a_build_that_was_gone_back_to_has_the_past_that_it_had(cups, tmp_path) -> None:
+    """The accepted build was the only past that was left, though the owner had taken it back."""
+    ten, forty = {"a": 10}, {"a": 40}
+    before = [("b1", "serve", ten), ("b2", "serve", ten)]
+    past(tmp_path, *before, ("b3", "accept_shrink", forty), ("b2", "rollback", ten),
+         ("now", "", {"a": 41}), accepted=("int_t.in_band",))  # fmt: skip
+    assert told(cups, tmp_path) == [("int_t.in_band: a is 41, where 10 is usual", True)]
+    # What came after the build in use, and was left, is no past either, accepted or not.
+    past(tmp_path, *before, ("b3", "serve", {"a": 19}), ("b2", "rollback", ten),
+         ("now", "", {"a": 21}))  # fmt: skip
+    assert told(cups, tmp_path, last=1, atLeast=1) == [
+        ("int_t.in_band: a is 21, where 10 is usual", True)
+    ]
+    # And forward again.
+    past(tmp_path, *before, ("b3", "accept_shrink", forty), ("b2", "rollback", ten),
+         ("b3", "rollback", forty), ("now", "", {"a": 41}),
+         accepted=("int_t.in_band",))  # fmt: skip
+    assert told(cups, tmp_path, atLeast=1) == []
+
+
 def test_only_a_band_that_was_accepted_begins_its_past_again(cups, tmp_path) -> None:
     ten = {"a": 10}
     moves = [("b1", "serve", ten), ("b2", "serve", ten), ("b3", "accept_shrink", ten)]
