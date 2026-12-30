@@ -1,0 +1,62 @@
+# Publishes a GitHub release of odcs-covenant to PyPI with Trusted Publishing (OIDC).
+# Runs as a top-level workflow because PyPI Trusted Publishing does not accept reusable workflows
+# (release.yml). Downloads the exact wheel and sdist attached to the GitHub release, verifies their
+# SLSA provenance, and uploads them without a stored token.
+#
+# First-time setup (once, by the repository owner):
+#   1. On pypi.org, register a pending Trusted Publisher for `odcs-covenant`:
+#      owner `jtouley`, repository `covenant`, workflow `pypi.yml`, environment `pypi`.
+#   2. Create the `pypi` environment in GitHub repository settings, restricted to `main`.
+name: PyPI
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to publish (e.g. v0.5.0); defaults to the version in pyproject.toml
+        required: false
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: pypi
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: pypi
+      url: https://pypi.org/p/odcs-covenant
+    permissions:
+      contents: read # download the release files
+      attestations: read # verify the release's SLSA provenance
+      id-token: write # OIDC token for PyPI Trusted Publishing
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: fetch
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if [ -n "$INPUT_TAG" ]; then
+            tag="$INPUT_TAG"
+          else
+            tag="v$(python3 -I -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')"
+          fi
+          if ! [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::$tag is no version such as v1.2.3"
+            exit 1
+          fi
+          mkdir -p dist
+          gh release download "$tag" --pattern '*.whl' --pattern '*.tar.gz' --dir dist
+          for file in dist/*.whl dist/*.tar.gz; do
+            gh attestation verify "$file" --repo "$GH_REPO"
+          done
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          packages-dir: dist/

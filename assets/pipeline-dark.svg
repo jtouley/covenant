@@ -1,0 +1,76 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 860 220" width="860" height="220" role="img" aria-label="covenant pipeline: ODCS contracts and raw sources flow through generate and ingest into a gated DuckDB build, which either serves a new build or refuses and keeps the last good build.">
+  <title>covenant pipeline</title>
+  <style>
+    .box { fill: #161b22; stroke: #30363d; stroke-width: 1.5; }
+    .box-main { fill: #0d1117; stroke: #e6edf3; stroke-width: 2; }
+    .box-pass { fill: #12261e; stroke: #3fb950; stroke-width: 1.5; }
+    .box-fail { fill: #2b1619; stroke: #f85149; stroke-width: 1.5; }
+    .title { font-family: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; font-size: 14px; font-weight: 600; fill: #e6edf3; }
+    .title-pass { font-family: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; font-size: 14px; font-weight: 600; fill: #56d364; }
+    .title-fail { font-family: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; font-size: 14px; font-weight: 600; fill: #ff7b72; }
+    .sub { font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace; font-size: 11px; fill: #8b949e; }
+    .edge-label { font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace; font-size: 11px; font-weight: 600; fill: #8b949e; }
+    .edge-pass { fill: #56d364; }
+    .edge-fail { fill: #ff7b72; }
+    .line { stroke: #8b949e; stroke-width: 1.5; fill: none; }
+    .line-pass { stroke: #3fb950; stroke-width: 1.75; fill: none; }
+    .line-fail { stroke: #f85149; stroke-width: 1.75; fill: none; stroke-dasharray: 5 3; }
+  </style>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1 1 L 9 5 L 1 9 z" fill="#8b949e"/>
+    </marker>
+    <marker id="arrow-pass" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1 1 L 9 5 L 1 9 z" fill="#3fb950"/>
+    </marker>
+    <marker id="arrow-fail" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1 1 L 9 5 L 1 9 z" fill="#f85149"/>
+    </marker>
+  </defs>
+
+  <!-- Inputs -->
+  <rect class="box" x="16" y="24" width="176" height="68" rx="8"/>
+  <text class="title" x="104" y="52" text-anchor="middle">contracts</text>
+  <text class="sub" x="104" y="72" text-anchor="middle">ODCS YAML · rules</text>
+
+  <rect class="box" x="16" y="128" width="176" height="68" rx="8"/>
+  <text class="title" x="104" y="156" text-anchor="middle">sources</text>
+  <text class="sub" x="104" y="176" text-anchor="middle">files · JSON API</text>
+
+  <!-- Stage 1: generate / ingest -->
+  <rect class="box" x="236" y="24" width="156" height="68" rx="8"/>
+  <text class="title" x="314" y="52" text-anchor="middle">generate</text>
+  <text class="sub" x="314" y="72" text-anchor="middle">dbt SQL · tests</text>
+
+  <rect class="box" x="236" y="128" width="156" height="68" rx="8"/>
+  <text class="title" x="314" y="156" text-anchor="middle">ingest</text>
+  <text class="sub" x="314" y="176" text-anchor="middle">raw bytes kept</text>
+
+  <!-- Stage 2: build & gate -->
+  <rect class="box-main" x="438" y="64" width="172" height="92" rx="8"/>
+  <text class="title" x="524" y="96" text-anchor="middle">build &amp; check</text>
+  <text class="sub" x="524" y="116" text-anchor="middle">DuckDB · dbt</text>
+  <text class="sub" x="524" y="134" text-anchor="middle">rules · row-loss gate</text>
+
+  <!-- Stage 3: outcomes -->
+  <rect class="box-pass" x="668" y="24" width="176" height="68" rx="8"/>
+  <text class="title-pass" x="756" y="52" text-anchor="middle">serve</text>
+  <text class="sub" x="756" y="72" text-anchor="middle">LATEST → warehouse</text>
+
+  <rect class="box-fail" x="668" y="128" width="176" height="68" rx="8"/>
+  <text class="title-fail" x="756" y="156" text-anchor="middle">refused</text>
+  <text class="sub" x="756" y="176" text-anchor="middle">last good build stays</text>
+
+  <!-- Connectors -->
+  <path class="line" d="M 192 58 L 234 58" marker-end="url(#arrow)"/>
+  <path class="line" d="M 192 162 L 234 162" marker-end="url(#arrow)"/>
+
+  <path class="line" d="M 392 58 L 414 58 L 414 96 L 436 96" marker-end="url(#arrow)"/>
+  <path class="line" d="M 392 162 L 414 162 L 414 124 L 436 124" marker-end="url(#arrow)"/>
+
+  <path class="line-pass" d="M 610 94 L 634 94 L 634 58 L 666 58" marker-end="url(#arrow-pass)"/>
+  <text class="edge-label edge-pass" x="640" y="48" text-anchor="middle">pass</text>
+
+  <path class="line-fail" d="M 610 126 L 634 126 L 634 162 L 666 162" marker-end="url(#arrow-fail)"/>
+  <text class="edge-label edge-fail" x="640" y="182" text-anchor="middle">fail</text>
+</svg>

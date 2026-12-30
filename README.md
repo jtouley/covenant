@@ -17,6 +17,11 @@ warehouse replaces the old one.
 
 **Pre-alpha.** Until 1.0 a minor version may ask you to change something; the [changelog](CHANGELOG.md) says what.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/pipeline-dark.svg">
+  <img src="assets/pipeline-light.svg" alt="covenant pipeline: contracts and sources to build, check, and serve or refuse">
+</picture>
+
 ## A bad file
 
 A shop's contract says no amount is below 0:
@@ -38,6 +43,8 @@ Refused: build-c648d2b3… is still served.
 ```
 
 covenant wrote that test from `minimum: 0`. Whoever reads the warehouse still has the last good build.
+
+![covenant refusing a bad file and rebuilding cleanly](assets/demo.gif)
 
 ## Start
 
@@ -81,12 +88,16 @@ Then replace the shop's files with [your own](docs/contracts.md).
 
 ## What it is not for
 
-Streams, warehouses other than DuckDB, or builds spread over several machines. To check tables something else builds,
-[datacontract-cli](https://github.com/datacontract/datacontract-cli) reads about 20 kinds of database.
+Streams, warehouses other than DuckDB, or multi-machine builds.
+
+- **vs. [datacontract-cli](https://github.com/datacontract/datacontract-cli):** checks tables built elsewhere, across ~20
+  databases; covenant builds the tables from contracts and gates serving.
+- **vs. plain [dbt](https://docs.getdbt.com/):** you write models and tests by hand and bring ingestion and serving;
+  covenant generates the dbt project from ODCS contracts, keeps raw bytes, and moves `LATEST` only when every rule passes.
 
 ## Documentation
 
-| | |
+| Page | Covers |
 | --- | --- |
 | [Contracts](docs/contracts.md) | the four files you write, layers, what is checked |
 | [Models](docs/models.md) | saying what a table is without SQL |
