@@ -227,10 +227,10 @@ and the same for the kinds that `covenant lint sql` prints.
 
 **Rows that a function of yours gives** ([docs](docs/models.md#rows-that-a-function-of-yours-gives))
 
-- **`transform: {adapter: python, callable: grade}`** has a function of your own package give a table's rows, and covenant writes the
-  dbt model that calls it ([#86](https://github.com/jtouley/covenant/issues/86)). `transforms:` in `covenant.yaml` lists the functions
-  that a contract may name. One is given a row, an Arrow batch, an ordered group or nothing, and whole small tables beside that. The
-  types come from the contract, which each batch is held to, and with `incremental` the fingerprint stays with its key by itself.
+- **`transform: {callable: grade}`** has a function of your own package give a table's rows, a row for each row of one model, and
+  covenant writes the dbt model that calls it ([#86](https://github.com/jtouley/covenant/issues/86)). `transforms:` in `covenant.yaml`
+  lists the functions that a contract may name, and `beside` hands one whole small tables too. The types come from the contract, which
+  each batch is held to, and with `incremental` the fingerprint stays with its key by itself.
 - An error in such a function is told with its batch and the line of your code, and never with a value of a row.
 
 **Reviews** ([docs](docs/repositories.md#a-review))

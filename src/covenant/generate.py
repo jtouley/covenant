@@ -540,7 +540,7 @@ def schema_yaml(table: Table, resolver: Resolver) -> str:
         "config": _never_stored(table) if table.is_ephemeral else _model_config(table),
         "meta": {"contract": table.id, "contract_version": table.version}
         # For whoever follows a row back: which code made it, as dbt's own record holds it.
-        | ({"callable": transform.of(table).function.target} if table.calls_python else {}),
+        | ({"callable": transform.of(table).function} if table.calls_python else {}),
         "columns": columns,
     }
     tests: list[dict[str, Any]] = []

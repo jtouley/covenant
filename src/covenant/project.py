@@ -509,34 +509,6 @@ class NamedRule(Strict):
         return [cls.is_a_type(one) for one in given]
 
 
-class Function(Strict):
-    """A function of the project's own Python that a contract may have give a table's rows, under
-    the form that it has (callables.py): `<module>:<function>`."""
-
-    row: str | None = Field(default=None, pattern=r"^[\w.]+:\w+$")
-    batch: str | None = Field(default=None, pattern=r"^[\w.]+:\w+$")
-    group: str | None = Field(default=None, pattern=r"^[\w.]+:\w+$")
-    source: str | None = Field(default=None, pattern=r"^[\w.]+:\w+$")
-
-    @model_validator(mode="after")
-    def has_one_form(self) -> "Function":
-        if len(self._given) != 1:
-            raise ValueError("a function has one form: row, batch, group or source")
-        return self
-
-    @property
-    def _given(self) -> dict[str, str]:
-        return self.model_dump(exclude_none=True)
-
-    @property
-    def form(self) -> str:
-        return next(iter(self._given))
-
-    @property
-    def target(self) -> str:
-        return next(iter(self._given.values()))
-
-
 class ArrowSchemas(Strict):
     """A mapping of each table's name to its pyarrow.Schema, in the project's code."""
 
@@ -623,8 +595,11 @@ class Config(Strict):
     settings: dict[Annotated[str, Field(pattern=r"^[A-Za-z_]\w*$")], Setting] = {}
     rules: dict[Annotated[str, Field(pattern=NAME)], NamedRule] = {}
     queries: dict[Annotated[str, Field(pattern=NAME)], Query] = {}
-    # The functions of the project's own packages that `transform` in a contract may name.
-    transforms: dict[Annotated[str, Field(pattern=NAME)], Function] = {}
+    # The functions of the project's own packages that `transform` in a contract may name, each
+    # as <module>:<function>.
+    transforms: dict[
+        Annotated[str, Field(pattern=NAME)], Annotated[str, Field(pattern=r"^[\w.]+:\w+$")]
+    ] = {}
 
     @field_validator("settings")
     @classmethod

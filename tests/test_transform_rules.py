@@ -9,15 +9,16 @@ import yaml
 from conftest import Shop, custom
 from incremental_shop import FROM_INPUTS, KEY, MARK, contract
 from pydantic import ValidationError
-from transform_shop import BESIDE, GIVEN, IN_GROUPS, INPUTS, RULES, calls
+from transform_shop import BESIDE, GIVEN, RULES, calls
 
 from covenant.contracts import ContractError
 from covenant.layers import reads
-from covenant.project import Function
+from covenant.project import Config
 
 PATH = "contracts/models/{}.odcs.yaml"
 KEPT = ("incremental", FROM_INPUTS)
 SAID = "said VARCHAR"
+SHAPE = r"transform is \{callable: <a name under transforms in covenant.yaml>\}, with beside:"
 
 
 @pytest.fixture
@@ -54,7 +55,6 @@ from shop_rules.rules import marked as function
 TRANSFORM = Transform(
     table="int_marked",
     called="shop_rules.rules:marked",
-    form="row",
     key=("order_id",),
     fingerprint="input_hash",
     schema=pa.schema([
@@ -76,20 +76,14 @@ def model(dbt, session):
     )
 
 
-def test_what_a_group_and_a_whole_table_are_read_by(calling) -> None:
+def test_what_a_whole_table_is_read_by(calling) -> None:
     files = calling.generate()
-    groups = files["models/intermediate/int_runs.py"]
-    assert (
-        '    by=("status",),\n    order=("\\"ordered_on\\" desc", "\\"order_id\\" asc"),\n'
-        in groups
-    )
-    assert 'source=dbt.ref("int_inputs"),\n        pending=dbt.ref("int_runs__pending"),' in groups
     whole = files["models/intermediate/int_placed.py"]
-    read = '"kinds": dbt.ref("int_kinds").project("\\"kind\\", \\"said\\""),'
+    read = '"kinds": dbt.ref("kinds").project("\\"kind\\", \\"said\\""),'
     assert f"        beside={{\n            {read}\n        }},\n" in whole
     pending = files["models/intermediate/int_placed__pending.sql"]
-    assert "beside=[[ref('int_kinds'), ['kind', 'said']]]" in pending
-    assert reads(calling.tables["int_placed"]) == ["int_inputs", "int_kinds"]
+    assert "beside=[[ref('kinds'), ['kind', 'said']]]" in pending
+    assert reads(calling.tables["int_placed"]) == ["int_inputs", "kinds"]
 
 
 def test_the_contract_says_what_may_be_empty_at_any_depth(calling) -> None:
@@ -139,31 +133,24 @@ def test_a_type_that_arrow_does_not_hand_back_is_refused(kind) -> None:
 @pytest.mark.parametrize(
     ("given", "told"),
     [
-        ("placed", r"transform is \{adapter: python, callable:"),
-        ({"adapter": "python"}, r"transform is \{adapter: python, callable:"),
-        ({"adapter": "rust", "callable": "placed"}, r"transform is \{adapter: python, callable:"),
-        ({"adapter": "python", "callable": "placed", "more": 1}, r"transform is \{adapter: python"),
-        ({"adapter": "python", "callable": "os.system"}, "os.system is no function that covenant"),
-        ({"adapter": "python", "callable": "shop_rules.rules:marked"}, "is no function that coven"),
-        (calls("placed", beside={"kinds": "int_kinds"})[1], r"transform is \{adapter: python"),
-        (calls("placed", beside={"a b": BESIDE["kinds"]})[1], r"transform is \{adapter: python"),
+        ("placed", SHAPE),
+        ({}, SHAPE),
+        ({"adapter": "python", "callable": "placed"}, SHAPE),
+        ({"callable": "placed", "by": ["order_id"]}, SHAPE),
+        ({"callable": "os.system"}, "os.system is no function that covenant"),
+        ({"callable": "shop_rules.rules:marked"}, "is no function that coven"),
+        (calls("placed", beside={"kinds": "kinds"})[1], SHAPE),
+        (calls("placed", beside={})[1], SHAPE),
+        (calls("placed", beside=None)[1], SHAPE),
+        (calls("placed", beside={"a b": BESIDE["kinds"]})[1], SHAPE),
         (
-            calls("placed", beside={"kinds": {"model": "int_kinds", "columns": ["much"]}})[1],
-            "beside: kinds: int_kinds has no column much",
-        ),
-        (calls("placed", **IN_GROUPS)[1], "by and order go with a function of the form group"),
-        (calls("runs")[1], "by and order go with a function of the form group"),
-        (calls("runs", by=["order_id"])[1], "by and order go with a function of the form group"),
-        (
-            calls("runs", by=["said"], order=["order_id"])[1],
-            "by: said is no part of this table's primary key",
+            calls("placed", beside={"kinds": {"model": "kinds", "columns": ["much"]}})[1],
+            "beside: kinds: kinds has no column much",
         ),
         (
-            calls("runs", by=["order_id"], order=["amount; drop table t"])[1],
-            r'order: "amount; drop table t" is no "<column> \[asc\|desc\]',
+            calls("placed", beside={"kinds": {"model": "kinds", "columns": []}})[1],
+            "beside: kinds: columns is a list of columns",
         ),
-        (calls("runs", by=["order_id"], order=["much"])[1], "order: int_inputs has no column much"),
-        (calls("kinds")[1], "a function of the form source has no input, not int_inputs"),
     ],
 )
 def test_a_transform_that_can_not_be_run_is_refused(calling, given, told) -> None:
@@ -196,7 +183,11 @@ def test_an_input_that_does_not_fit_is_refused(calling, fields, customs, told) -
     refused(calling, told)
 
 
-def test_the_files_of_a_publisher_are_no_input(calling) -> None:
+@pytest.mark.parametrize(
+    ("source", "beside"),
+    [("orders", BESIDE), ("int_inputs", {"kinds": {"model": "orders", "columns": ["status"]}})],
+)
+def test_the_files_of_a_publisher_are_no_input(calling, source, beside) -> None:
     def plain(d) -> None:
         for column in d["schema"][0]["properties"]:
             column.pop("customProperties", None)
@@ -207,7 +198,7 @@ def test_the_files_of_a_publisher_are_no_input(calling) -> None:
 
     calling.edit("covenant.yaml", typed)
     calling.edit("contracts/orders.odcs.yaml", plain)
-    placed(calling, [KEY, SAID], ("source", "orders"), calls("placed", beside=BESIDE))
+    placed(calling, [KEY, SAID], ("source", source), calls("placed", beside=beside))
     refused(calling, "orders is read from its files; give it a model first")
 
 
@@ -219,15 +210,8 @@ def test_a_column_that_says_how_it_is_made_is_refused(calling) -> None:
     refused(calling, "said: with transform the function gives every column")
 
 
-def test_two_rows_of_a_group_that_can_tie_are_refused(calling) -> None:
-    in_groups = calls("runs", by=["status"], order=["ordered_on"])
-    fields = transform_shop.MODELS["int_runs"][0]
-    calling.write(PATH.format("int_runs"), contract("int_runs", fields, KEPT, in_groups))
-    refused(calling, "two rows of int_inputs can tie.* Add order_id to order")
-
-
 def test_a_function_that_no_contract_calls_is_refused(calling) -> None:
-    more = {"idle": {"row": "shop_rules.rules:marked"}}
+    more = {"idle": "shop_rules.rules:marked"}
     calling.edit("covenant.yaml", lambda c: c["transforms"].update(more))
     refused(calling, "transforms: no contract calls idle; take it out of covenant.yaml")
 
@@ -243,13 +227,13 @@ def test_a_function_that_no_contract_calls_is_refused(calling) -> None:
 def test_a_function_that_is_not_there_is_refused_before_anything_runs(
     calling, target, told
 ) -> None:
-    calling.edit("covenant.yaml", lambda c: c["transforms"].update(marked={"row": target}))
+    calling.edit("covenant.yaml", lambda c: c["transforms"].update(marked=target))
     refused(calling, told)
 
 
 def test_a_package_that_is_not_installed_is_refused(calling) -> None:
     calling.edit("covenant.yaml", lambda c: c["build"]["packages"].append("not_there"))
-    calling.edit("covenant.yaml", lambda c: c["transforms"].update(marked={"row": "not_there.a:f"}))
+    calling.edit("covenant.yaml", lambda c: c["transforms"].update(marked="not_there.a:f"))
     refused(calling, "not_there can't be loaded")
 
 
@@ -265,6 +249,20 @@ def test_what_a_function_uses_beside_its_input_is_refused_where_rows_are_kept(
     refused(calling, "shop_rules.rules:marked uses .* A row is kept while its input is as it was")
 
 
+@pytest.mark.parametrize(
+    "line",
+    [
+        "from os import system as marked",
+        "marked = print",
+        "if True:\n    marked = print",
+        "def marked(row):\n    return row",
+    ],
+)
+def test_a_function_whose_name_is_given_to_another_is_refused(calling, line) -> None:
+    calling.write("shop_rules/rules.py", f"{RULES}\n\n{line}\n")
+    refused(calling, "shop_rules.rules gives marked more than one meaning")
+
+
 def test_another_function_of_the_module_may_use_what_it_likes(calling) -> None:
     calling.write(
         "shop_rules/rules.py", RULES + "\n\ndef today():\n    import time\n\n    time.time()\n"
@@ -274,11 +272,13 @@ def test_another_function_of_the_module_may_use_what_it_likes(calling) -> None:
 
 @pytest.mark.parametrize(
     "given",
-    [{}, {"row": "a:c", "batch": "a:c"}, {"row": "a.b"}, {"row": "a.b:c()"}, {"sql": "a:b"}],
+    ["", "a.b", "a.b:c()", "a.b:c\n", "a.b:c as function, d", "a;b:c", {"row": "a.b:c"}],
 )
-def test_a_function_has_one_form_and_a_name(given) -> None:
-    with pytest.raises(ValidationError):
-        Function.model_validate(given)
+def test_a_function_is_named_by_its_module_and_its_name_alone(calling, given) -> None:
+    said = yaml.safe_load((calling.root / "covenant.yaml").read_text())
+    Config.model_validate(said)
+    with pytest.raises(ValidationError, match="transforms.marked"):
+        Config.model_validate(said | {"transforms": GIVEN | {"marked": given}})
 
 
 def test_a_model_by_hand_is_not_written_over(calling) -> None:
@@ -295,8 +295,3 @@ def test_a_table_of_a_function_is_taken_over_by_others_as_any(calling) -> None:
     calling.write(PATH.format("int_words"), text).sync()
     model = (calling.root / "transform/models/intermediate/int_words.sql").read_text()
     assert "{{ ref('int_marked') }}" in model
-    assert INPUTS
-    assert (
-        GIVEN.keys()
-        == yaml.safe_load((calling.root / "covenant.yaml").read_text())["transforms"].keys()
-    )

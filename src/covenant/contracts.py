@@ -53,11 +53,10 @@ model tables (`layer` names a layer of covenant.yaml)
                             holds everything a row is made from, key: [columns] (default: the
                             primary key), fingerprint: the column that takes the hash of that
                             input}. With latest: {fingerprint}. With history: true
-    transform               {adapter: python, callable: name}: the function that covenant.yaml lists
-                            under `transforms` by that name gives the rows, made from those of
-                            `source`, or of the model that `incremental` names (transform.py).
-                            beside: {name: {model, columns}} has it read whole tables too; by and
-                            order: [columns] say the groups that one of the form group is given
+    transform               {callable: name}: the function that covenant.yaml lists under
+                            `transforms` by that name gives a row for each row of `source`, or of
+                            the model that `incremental` names (transform.py).
+                            beside: {name: {model, columns}} has it read whole tables too
     mayLose, mayChange      {limit, reason}: how many rows a new build may lose, or hold with other
                             values: 5%, a number of rows, or the words not judged
     keepNoCopy              why this served or incremental table never leaves the machine that

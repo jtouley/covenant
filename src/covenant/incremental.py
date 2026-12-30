@@ -58,7 +58,7 @@ class Incremental:
     name for it."""
 
     table: Table
-    kind: str  # rows, groups, latest or history
+    kind: str  # rows, latest or history
     source: str
     key: tuple[tuple[str, str], ...] = ()
     fingerprint: str | None = None
@@ -169,17 +169,9 @@ def _of_rows(table: Table, tables: Tables, given: object) -> Incremental:
 
 
 def _of_function(table: Table, tables: Tables, given: object) -> Incremental:
-    """A row of its input for each key, or all rows of the input that share a group."""
-    one = transform.of(table)
-    whole = tuple(
-        (model_named(tables, m).model_name, columns) for m, columns in one.beside.values()
-    )
-    if not one.by:
-        return replace(_of_rows(table, tables, given), beside_it=whole)
-    source, pairs = model_named(tables, one.input), tuple((name, name) for name in one.by)
-    return Incremental(
-        table, "groups", source.model_name, pairs, table.fingerprint, beside_it=whole
-    )
+    beside = transform.of(table).beside.values()
+    whole = tuple((model_named(tables, model).model_name, columns) for model, columns in beside)
+    return replace(_of_rows(table, tables, given), beside_it=whole)
 
 
 def _of_latest(table: Table, tables: Tables, given: object) -> Incremental:
@@ -327,7 +319,7 @@ def _pending(one: Incremental) -> str:
     pairs = repr([list(pair) for pair in one.key])
     rows = one.kind == "rows"
     asked = [source, name, str(one.own_key) if rows else pairs, repr(one.fingerprint)]
-    asked += [] if rows else [str(_unread(one.table) if one.kind == "latest" else [])]
+    asked += [] if rows else [str(_unread(one.table))]
     if one.beside_it:
         listed = (f"[ref('{model}'), {[*columns]}]" for model, columns in one.beside_it)
         asked.append(f"beside=[{', '.join(listed)}]")

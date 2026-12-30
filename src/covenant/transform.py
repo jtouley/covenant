@@ -2,14 +2,13 @@
 the dbt model that calls it.
 
     transforms:                                     in covenant.yaml: what may be named
-      grade: {row: "shop.grades:grade"}             or batch, group, source: callables.py
+      grade: "shop.grades:grade"                    given a row, it gives a row (callables.py)
 
-    transform: {adapter: python, callable: grade}   in the contract, with
+    transform: {callable: grade}                    in the contract, with
     source: int_answers                             the model whose rows it is given, or
     incremental: {from: int_answers, fingerprint}   that, for a table that keeps rows
 
     beside: {shops: {model: int_shops, columns: [shop, name]}}       whole tables it reads too
-    by: [shop], order: [answered_at, answer_id]                      with a function of a group
 
 A contract names a function by its name in covenant.yaml, so none can have code run that nobody
 let in there. The types, what may be empty and the key come from the contract's columns, and the
@@ -26,21 +25,18 @@ from dataclasses import dataclass
 from functools import cache
 from typing import TYPE_CHECKING, Any
 
-from covenant import words
-from covenant.contracts import DERIVES, ORDER, ContractError, Table, Tables, model_named
-from covenant.project import Function, Project
-from covenant.python_reads import beside_input
-from covenant.sqltext import directed, quote
+from covenant.contracts import DERIVES, ContractError, Table, Tables, model_named
+from covenant.project import Project
+from covenant.python_reads import beside_input, bound
+from covenant.sqltext import quote
 
 if TYPE_CHECKING:
     from pyarrow import DataType
 
 SHAPE = (
-    "transform is {adapter: python, callable: <a name under transforms in covenant.yaml>}, with "
-    "beside: {<name>: {model: <model>, columns: [...]}} for whole tables that the function reads "
-    "too, and by: [columns], order: [columns] for a function of a group"
+    "transform is {callable: <a name under transforms in covenant.yaml>}, with beside: "
+    "{<name>: {model: <model>, columns: [...]}} for whole tables that the function reads too"
 )
-_WORDS = frozenset(("adapter", "callable", "beside", "by", "order"))
 _PLAIN = {
     "string": "string()", "bool": "bool_()", "binary": "binary()", "date32[day]": "date32()",
     "float": "float32()", "double": "float64()", "time64[us]": 'time64("us")',
@@ -54,61 +50,40 @@ class Transform:
     """What a contract's `transform` asks for."""
 
     table: Table
-    function: Function
-    input: str | None  # the model whose rows it is given, as the contract names it
+    function: str  # <module>:<function>
+    input: str  # the model whose rows it is given, as the contract names it
     beside: dict[str, tuple[str, tuple[str, ...]]]  # by name: a model, and the columns read of it
-    by: tuple[str, ...]
-    order: tuple[str, ...]
 
     @property
     def reads(self) -> list[str]:
         """The models that it reads, by name."""
-        given = [self.input] if self.input else []
-        return list(dict.fromkeys([*given, *(model for model, _ in self.beside.values())]))
+        return list(dict.fromkeys([self.input, *(model for model, _ in self.beside.values())]))
 
 
 def of(table: Table) -> Transform:
     """As far as the contract and covenant.yaml tell."""
     given = table.custom("transform")
     known = table.project.config.transforms
-    if (
-        not isinstance(given, dict)
-        or not {"adapter", "callable"} <= set(given) <= _WORDS
-        or given["adapter"] != "python"
-    ):
+    if not isinstance(given, dict) or not {"callable"} <= set(given) <= {"callable", "beside"}:
         raise ContractError(SHAPE)
     if (function := known.get(str(given["callable"]))) is None:
         listed = f"it has {', '.join(known)}" if known else "it has none"
         raise ContractError(
             f"transform: {given['callable']} is no function that covenant.yaml lets a contract "
-            f"call. Name it under transforms there, as {{row: <module>:<function>}}; {listed}"
+            f"call. Name it under transforms there, as <module>:<function>; {listed}"
         )
     carried = table.custom("incremental")
     kept = carried.get("from") if isinstance(carried, dict) else None
-    found = Transform(
-        table,
-        function,
-        str(kept) if kept else table.source,
-        {str(name): _whole(name, one) for name, one in _named(given.get("beside", {})).items()},
-        tuple(_columns("by", given.get("by"))),
-        tuple(_columns("order", given.get("order"))),
-    )
-    _check_form(found)
-    return found
-
-
-def _named(given: Any) -> dict[Any, Any]:
-    if not isinstance(given, dict):
+    if (source := str(kept) if kept else table.source) is None:
+        raise ContractError(
+            "transform: say which model's rows the function is given: source: <model>, or "
+            "incremental: {from: <model>, fingerprint: <column>} for a table that keeps rows"
+        )
+    beside = given.get("beside")
+    if "beside" in given and (not isinstance(beside, dict) or not beside):
         raise ContractError(SHAPE)
-    return given
-
-
-def _columns(what: str, given: Any) -> list[str]:
-    if given is None:
-        return []
-    if not isinstance(given, list) or not given or not all(isinstance(c, str) for c in given):
-        raise ContractError(f"transform: {what} is a list of columns")
-    return given
+    whole = {str(name): _whole(name, one) for name, one in (beside or {}).items()}
+    return Transform(table, function, source, whole)
 
 
 def _whole(name: Any, given: Any) -> tuple[str, tuple[str, ...]]:
@@ -117,32 +92,12 @@ def _whole(name: Any, given: Any) -> tuple[str, tuple[str, ...]]:
         or not name.isidentifier()
         or not isinstance(given, dict)
         or set(given) != {"model", "columns"}
-        or given["columns"] is None
     ):
         raise ContractError(SHAPE)
-    return str(given["model"]), tuple(_columns(f"beside: {name}: columns", given["columns"]))
-
-
-def _check_form(one: Transform) -> None:
-    """That the contract gives a function of this form what it needs."""
-    form = one.function.form
-    if form == "source" and one.input:
-        raise ContractError(
-            f"transform: a function of the form source has no input, not {one.input}"
-        )
-    if form != "source" and one.input is None:
-        raise ContractError(
-            "transform: say which model's rows the function is given: source: <model>, or "
-            "incremental: {from: <model>, fingerprint: <column>} for a table that keeps rows"
-        )
-    if (form == "group") != bool(one.by and one.order) or bool(one.by) != bool(one.order):
-        raise ContractError(
-            "transform: by and order go with a function of the form group, which needs both"
-        )
-    if stray := [item for item in one.order if not ORDER.fullmatch(item)]:
-        raise ContractError(
-            f'transform: order: "{stray[0]}" is no "<column> [asc|desc] [nulls ...]"'
-        )
+    columns = given["columns"]
+    if not isinstance(columns, list) or not columns or not all(isinstance(c, str) for c in columns):
+        raise ContractError(f"transform: beside: {name}: columns is a list of columns")
+    return str(given["model"]), tuple(columns)
 
 
 def check(table: Table) -> None:
@@ -156,7 +111,7 @@ def check(table: Table) -> None:
     if carried is not None and (not isinstance(carried, dict) or "key" in carried):
         raise ContractError(
             "transform: incremental is {from: <model>, fingerprint: <column>}, since each row of "
-            "the input, or each group, is known by the table's own key"
+            "the input is known by the table's own key"
         )
     if not table.key:
         raise ContractError("transform: a primary key says which row is made from which")
@@ -176,25 +131,19 @@ def check_read(one: Transform, tables: Tables) -> None:
     for name, (model, columns) in one.beside.items():
         for column in columns:
             _has(model_named(tables, model), column, f"beside: {name}")
-    if one.input is None:
-        return
-    source, key = model_named(tables, one.input), one.by or tuple(c.name for c in one.table.key)
-    if source.is_read_from_files:
-        raise ContractError(f"transform: {source.id} is read from its files; give it a model first")
-    if stray := [name for name in one.by if not one.table.column(name).is_key]:
-        raise ContractError(f"transform: by: {stray[0]} is no part of this table's primary key")
-    for name in key:
+    for read in (model_named(tables, name) for name in one.reads):
+        if read.is_read_from_files:
+            raise ContractError(
+                f"transform: {read.id} is read from its files; give it a model first"
+            )
+    source = model_named(tables, one.input)
+    for name in (column.name for column in one.table.key):
         _has(source, name, "the key")
         if source.column(name).kind != one.table.column(name).kind:
             raise ContractError(
                 f"transform: {name} is {one.table.column(name).kind} here and "
                 f"{source.column(name).kind} in {source.id}; give both one type"
             )
-    if one.by:
-        named = [item.partition(" ")[0] for item in one.order]
-        for name in named:
-            _has(source, name, "order")
-        words.decides("transform", "order", [*one.by, *named], source)
 
 
 def _has(model: Table, column: str, what: str) -> None:
@@ -220,7 +169,7 @@ def check_function(one: Transform) -> None:
     alone where rows are kept. Its module is read and not run."""
     from covenant.build.manifest import package_at  # which reads this module's
 
-    project, target = one.table.project, one.function.target
+    project, target = one.table.project, one.function
     module, _, name = target.partition(":")
     top, *rest = module.split(".")
     if top not in {each.partition(".")[0] for each in project.config.build.packages}:
@@ -240,14 +189,27 @@ def check_function(one: Transform) -> None:
     found = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == name]
     if not found:
         raise ContractError(f"transform: {target}: {module} defines no function {name}")
+    if [n for n in tree.body if name in _given_by(n)] != found[:1]:
+        raise ContractError(
+            f"transform: {target}: {module} gives {name} more than one meaning, so another one may "
+            "run than the one that is read here. Define it once"
+        )
     if one.table.custom("incremental") is None:
         return
-    used = dict.fromkeys(beside_input(list(ast.walk(found[-1])), list(ast.walk(tree))))
+    used = dict.fromkeys(beside_input(list(ast.walk(found[0])), list(ast.walk(tree))))
     if used:
         raise ContractError(
             f"transform: {target} uses {', '.join(used)}. A row is kept while its input is as it "
             "was, so nothing else may decide it"
         )
+
+
+def _given_by(node: ast.stmt) -> set[str]:
+    """The names that one statement of a module gives something."""
+    if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+        return {node.name}
+    inside = list(ast.walk(node))
+    return bound(inside) | {n.asname or n.name for n in inside if isinstance(n, ast.alias)}
 
 
 # ------------------------------------------------------------------------ the model
@@ -259,22 +221,16 @@ def python(one: Transform, tables: Tables, header: str) -> str:
     from covenant.incremental import PENDING
 
     table = one.table
-    module, _, name = one.function.target.partition(":")
+    module, _, name = one.function.partition(":")
     key = table.fingerprint
     said = {
         "table": table.model_name,
-        "called": one.function.target,
-        "form": one.function.form,
+        "called": one.function,
         "key": tuple(c.name for c in table.key),
         **({"fingerprint": key} if key else {}),
-        **({"by": one.by, "order": tuple(map(_directed, one.order))} if one.by else {}),
     }
-    given = []
-    if one.input:
-        reads = model_named(tables, one.input).model_name
-        pending = f'dbt.ref("{table.model_name}{PENDING}")'
-        given.append(f"source={pending if key and not one.by else f'dbt.ref({_text(reads)})'}")
-        given += [f"pending={pending}"] if key and one.by else []
+    reads = f"{table.model_name}{PENDING}" if key else model_named(tables, one.input).model_name
+    given = [f"source=dbt.ref({_text(reads)})"]
     if one.beside:
         given.append("beside={")
         for own, (model, columns) in one.beside.items():
@@ -307,11 +263,6 @@ def python(one: Transform, tables: Tables, header: str) -> str:
         "",
     ]
     return "\n".join(lines)
-
-
-def _directed(item: str) -> str:
-    name, _, how = item.partition(" ")
-    return f"{quote(name)} {directed(how)}".strip()
 
 
 def _text(value: Any) -> str:

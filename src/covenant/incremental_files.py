@@ -220,7 +220,6 @@ def once_run(one: Incremental, node: Mapping[str, Any], build_id: str) -> Iterat
     wanted, uids = f"{one.name}{PENDING}", (node.get("depends_on") or {}).get("nodes") or []
     if one.table.calls_python:
         own = {wanted, *(model for model, _ in one.beside_it)}
-        own |= {one.source} if one.kind == "groups" else set()
         others = {str(uid).rpartition(".")[2] for uid in uids} ^ own
         yield from (
             f"and its contract differ in whether it reads {name}" for name in sorted(others)

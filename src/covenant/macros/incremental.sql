@@ -54,12 +54,12 @@ select * from (
   The keys of `input` whose latest row `name` has to look for again: any of their rows is another.
   `apart` names the columns that `name` does not read, such as the file that a row came with.
 #}
-{% macro covenant_keys_pending(input, name, key, fingerprint, apart, beside=[]) %}
+{% macro covenant_keys_pending(input, name, key, fingerprint, apart) %}
 {%- set columns = adapter.get_columns_in_relation(input) if execute else [] -%}
 {%- set columns = columns | rejectattr('name', 'in', apart) | list -%}
 select * from (
   select {% for theirs, _ in key %}{{ adapter.quote(theirs) }}, {% endfor -%}
-    count(*) || '-' || sum({{ covenant_row_hash(columns) }}){{ covenant_with_whole(beside) }} as {{ adapter.quote(fingerprint) }}
+    count(*) || '-' || sum({{ covenant_row_hash(columns) }}) as {{ adapter.quote(fingerprint) }}
   from {{ input }} group by {% for theirs, _ in key %}{{ adapter.quote(theirs) }}{{ ', ' if not loop.last }}{% endfor %}
 ) as given({% for _, own in key %}{{ adapter.quote(own) }}, {% endfor %}{{ adapter.quote(fingerprint) }})
 {{ covenant_not_there(name, key | map(attribute=1) | list, fingerprint) }}

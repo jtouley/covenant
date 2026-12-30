@@ -1,14 +1,13 @@
 """What the generated Python model does with a function's rows (callables.py), without dbt."""
 
 import re
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import Any
 
 import duckdb
 import pyarrow as pa
-import pyarrow.compute as pc
 import pytest
 
 from covenant.callables import Transform, TransformFailed
@@ -30,10 +29,10 @@ def given(con, count: int):
     return con.sql(f"select i as k, 'v' || i as v, 'm' || i as mark from range({count}) as t(i)")
 
 
-def transform(form="row", *more: pa.Field, fields=(SAID,), **said) -> Transform:
-    said = {"key": ("k",), "fingerprint": "mark"} | said
-    marks = [MARK] if said["fingerprint"] else []
-    return Transform("t", f"{__name__}:f", form, pa.schema([KEY, *fields, *more, *marks]), **said)
+def transform(*fields: pa.Field) -> Transform:
+    """A table t of k, its columns and the fingerprint."""
+    schema = pa.schema([KEY, *(fields or (SAID,)), MARK])
+    return Transform("t", f"{__name__}:f", schema, ("k",), "mark")
 
 
 def taken(con, reader: pa.RecordBatchReader) -> list[tuple]:
@@ -46,16 +45,10 @@ def said(row: dict[str, Any]) -> dict[str, Any]:
     return {"said": row["v"] + "!"}
 
 
-def said_by_batch(batch: pa.RecordBatch) -> pa.RecordBatch:
-    words = pc.binary_join_element_wise(batch["v"], "!", "")
-    return pa.record_batch({"said": words, "k": batch["k"]})
-
-
 @pytest.mark.parametrize("rows", [1, 3, 7, 2048, 5000])
 @pytest.mark.parametrize("count", [0, 1, 7, 20])
-@pytest.mark.parametrize(("form", "function"), [("row", said), ("batch", said_by_batch)])
-def test_every_size_of_batch_gives_the_same_rows(con, form, function, count, rows) -> None:
-    made = transform(form).run(function, given(con, count), rows=rows)
+def test_every_size_of_batch_gives_the_same_rows(con, count, rows) -> None:
+    made = transform().run(said, given(con, count), rows=rows)
     assert made.schema.names == ["k", "said", "mark"]
     assert sorted(taken(con, made)) == [(i, f"v{i}!", f"m{i}") for i in range(count)]
 
@@ -64,30 +57,27 @@ def test_a_function_is_never_called_for_no_rows(con) -> None:
     def never(_: Any) -> Any:
         raise AssertionError
 
-    for form in ("row", "batch", "group"):
-        how = {"by": ("k",), "order": ('"v" asc',)} if form == "group" else {}
-        assert taken(con, transform(form, **how).run(never, given(con, 0))) == []
+    assert taken(con, transform().run(never, given(con, 0))) == []
 
 
-def test_a_fingerprint_follows_its_key_where_a_function_turns_the_rows_round(con) -> None:
-    def turned(batch):
-        return said_by_batch(batch.take(pa.array(range(batch.num_rows))[::-1]))
+def test_a_function_may_change_the_row_it_is_given(con) -> None:
+    def f(row):
+        row["k"], row["said"] = 99, row.pop("v")
+        del row["k"]
+        return row
 
-    made = taken(con, transform("batch").run(turned, given(con, 10), rows=4))
-    assert sorted(made) == [(i, f"v{i}!", f"m{i}") for i in range(10)]
-    assert [row[0] for row in made[:4]] == [3, 2, 1, 0]
+    assert taken(con, transform().run(f, given(con, 2))) == [(0, "v0", "m0"), (1, "v1", "m1")]
 
 
 def test_a_row_is_known_by_all_of_its_key(con) -> None:
     fields = [pa.field("a", pa.int32()), pa.field("b", pa.string()), SAID]
-    made = Transform("t", "x:f", "batch", pa.schema(fields), ("a", "b"))
-    rows = con.sql("select * from (values (1, 'x'), (1, 'y'), (2, 'x')) as t(a, b)")
-
-    def turned(batch):
-        batch = batch.take(pa.array([2, 0, 1]))
-        return batch.append_column("said", batch["b"])
-
-    assert taken(con, made.run(turned, rows)) == [(2, "x", "x"), (1, "x", "x"), (1, "y", "y")]
+    made = Transform("t", "x:f", pa.schema(fields), ("a", "b"))
+    rows = con.sql("select * from (values (1, 'x'), (1, null), (2, 'x')) as t(a, b)")
+    assert taken(con, made.run(lambda row: {"said": row["b"], "b": row["b"]}, rows)) == [
+        (1, "x", "x"), (1, None, None), (2, "x", "x"),
+    ]  # fmt: skip
+    with pytest.raises(TransformFailed, match="another key than its input has"):
+        made.run(lambda _: {"said": None, "b": "x"}, rows).read_all()
 
 
 # ----------------------------------------------------------------------- the types
@@ -109,7 +99,7 @@ WIDE = {
 @pytest.mark.parametrize("name", WIDE)
 def test_every_type_comes_through_as_it_was_given(con, name) -> None:
     kind, values = WIDE[name]
-    made = transform(fields=[pa.field(name, kind)]).run(
+    made = transform(pa.field(name, kind)).run(
         lambda row: {name: values[row["k"]]}, given(con, 4), rows=3
     )
     held = [row[1] for row in taken(con, made)]
@@ -145,57 +135,22 @@ FULL = pa.field("words", pa.list_(pa.field("item", pa.string(), nullable=False))
 )  # fmt: skip
 def test_a_value_that_its_column_does_not_hold_is_refused(con, field, value, told) -> None:
     """Arrow by itself would cut most of these short without a word."""
-    made = transform(fields=[field]).run(lambda _: {field.name: value}, given(con, 1))
+    made = transform(field).run(lambda _: {field.name: value}, given(con, 1))
     with pytest.raises(TransformFailed, match=told) as failed:
         made.read_all()
     assert SECRET not in str(failed.value)
 
 
-@pytest.mark.parametrize(
-    ("asked", "held", "fits"),
-    [
-        (pa.int64(), pa.array([1], pa.int8()), True),
-        (pa.int8(), pa.array([1], pa.int64()), True),
-        (pa.int8(), pa.array([1000], pa.int64()), False),
-        (pa.string(), pa.array(["a"], pa.large_string()), True),
-        (pa.string(), pa.array(["a"]).dictionary_encode(), True),
-        (pa.string(), pa.nulls(1), True),
-        (pa.string(), pa.array([1]), False),
-        (pa.float64(), pa.array([1.5], pa.float32()), True),
-        (pa.float32(), pa.array([1.1], pa.float64()), False),
-        (pa.int32(), pa.array([1.0]), False),
-        (pa.bool_(), pa.array([1]), False),
-        (pa.decimal128(18, 2), pa.array([Decimal("1.5")]), True),
-        (pa.decimal128(18, 2), pa.array([Decimal("1.555")]), False),
-        (pa.date32(), pa.array([datetime(2026, 1, 1, 9)]), False),
-        (pa.timestamp("us", tz="UTC"), pa.array([datetime(2026, 1, 1)]), False),
-        (pa.list_(pa.int64()), pa.array([[1]], pa.list_(pa.int32())), True),
-        (pa.list_(pa.int64()), pa.array([["a"]]), False),
-        (pa.struct([("n", pa.int64())]), pa.array([{"n": 1}], pa.struct([("n", pa.int8())])), True),
-        (pa.struct([("n", pa.int64())]), pa.array([{"m": 1}]), False),
-    ],
-)  # fmt: skip
-def test_an_array_of_another_type_is_taken_where_no_value_changes(con, asked, held, fits) -> None:
-    made = transform("batch", fields=[pa.field("c", asked)]).run(
-        lambda batch: pa.record_batch({"k": batch["k"], "c": held}), given(con, 1)
-    )
-    if fits:
-        assert made.read_all().column("c").to_pylist() == held.to_pylist()
-    else:
-        with pytest.raises(TransformFailed, match=r"gives c as .*, which is no "):
-            made.read_all()
-
-
 # --------------------------------------------------------------------- what fails
 
 
-def refused(con, form, function, told: str, count: int = 5, rows: int = 2, **how) -> str:
-    with pytest.raises(TransformFailed, match=told) as failed:
-        transform(form, **how).run(function, given(con, count), rows=rows).read_all()
-    text = str(failed.value)
-    assert SECRET not in text
-    assert f"t: {__name__}:f " in text
-    return text
+def refused(con, function, told: str, source=None, **beside: Any) -> None:
+    """With nothing of what went wrong in its text, or in an error that a traceback would add."""
+    with pytest.raises(TransformFailed, match=f"^t: {re.escape(__name__)}:f {told}") as failed:
+        transform().run(function, source or given(con, 5), beside, rows=2).read_all()
+    assert SECRET not in str(failed.value)
+    assert failed.value.__cause__ is None
+    assert failed.value.__context__ is None
 
 
 @pytest.mark.parametrize(
@@ -204,58 +159,63 @@ def refused(con, form, function, told: str, count: int = 5, rows: int = 2, **how
         ({}, "gives no said"),
         ({"said": "a", SECRET: 1}, "gives more columns, 1 that its contract does not have"),
         ({"said": "a", "mark": "x"}, "gives more columns, 1 that its contract does not have"),
+        ({"said": "a", "k": None}, "leaves k empty, which its contract requires"),
+        ({"said": "a", "k": SECRET}, "gives k a value that is no int64"),
         ({"said": "a", "k": 77}, "gives a row another key than its input has"),
         (None, "gives a NoneType, and no row"),
         ([("said", SECRET)], "gives a list, and no row"),
     ],
 )
 def test_a_row_that_its_contract_does_not_have_is_refused(con, made, told) -> None:
-    refused(con, "row", lambda _: made, rf"{told}.* \(batch 1\)")
+    refused(con, lambda _: made, rf"{told}.* \(batch 1\)")
 
 
-@pytest.mark.parametrize(
-    ("change", "told"),
-    [
-        (lambda b: b.drop_columns(["said"]), "gives no said"),
-        (lambda b: b.append_column(SECRET, b["k"]), "gives more columns, 1 that its contract"),
-        (lambda b: b.append_column("k", b["k"]), "gives more columns, 1 that its contract"),
-        (lambda b: b.slice(1), "gives no row for 1 of 2 it was given"),
-        (lambda b: b.take(pa.array([0, 0])), "gives 1 keys more than once"),
-        (lambda b: b.take(pa.array([0, 1, 1])), "gives 1 keys more than once"),
-        (lambda b: b.set_column(0, "k", pc.add(b["k"], 50)), "gives 2 rows whose key is not in"),
-        (lambda b: b.set_column(0, "k", pa.nulls(2, pa.int64())), "leaves k empty, which its"),
-        (lambda b: b.to_pylist(), "gives a list, and no RecordBatch"),
-    ],
-)
-def test_a_batch_that_its_contract_does_not_have_is_refused(con, change, told) -> None:
-    def made(batch):
-        kept = pa.record_batch({"k": batch["k"], "said": batch["v"]})
-        return change(kept)
-
-    refused(con, "batch", made, told)
-
-
-@pytest.mark.parametrize("form", ["row", "batch", "group"])
-def test_what_a_function_raises_is_told_without_what_it_says(con, form) -> None:
+@pytest.mark.parametrize("error", [ValueError, SystemExit, KeyboardInterrupt, TransformFailed])
+def test_what_a_function_raises_is_told_without_what_it_says(con, error) -> None:
     """The second batch, so that the first one was handed on when it went wrong."""
 
-    def f(some):
-        rows = {"row": lambda: [some], "batch": lambda: some.to_pylist(), "group": lambda: some}
-        if [row for row in rows[form]() if row["k"] == 3]:
-            raise ValueError(SECRET)
-        return (
-            said(some)
-            if form == "row"
-            else said_by_batch(some)
-            if form == "batch"
-            else {"said": "a"}
-        )
+    def f(row):
+        if row["k"] == 3:
+            raise error(SECRET)
+        return said(row)
 
-    how = {"by": ("k",), "order": ('"v" asc',)} if form == "group" else {}
-    at = r"group 4" if form == "group" else "batch 2"
-    line = f.__code__.co_firstlineno + 3
-    told = rf"raised ValueError in {re.escape(__name__)}, line {line} \({at}\)"
-    refused(con, form, f, told, **how)
+    line = f.__code__.co_firstlineno + 2
+    told = rf"raised {error.__name__} in {re.escape(__name__)}, line {line} \(batch 2\)$"
+    refused(con, f, told)
+
+
+class Telling(Mapping):
+    """A row that says what it holds when it is read or compared."""
+
+    def __getitem__(self, name):
+        raise KeyError(SECRET)
+
+    def __iter__(self):
+        raise RuntimeError(SECRET)
+
+    def __len__(self):
+        return 1
+
+    def __eq__(self, other):
+        raise RuntimeError(SECRET)
+
+
+def test_what_a_function_gives_may_raise_as_well(con) -> None:
+    refused(con, lambda _: Telling(), r"raised RuntimeError in .*, line \d+ \(batch 1\)$")
+    refused(
+        con, lambda _: {"said": Telling()}, r"gives said a value that is no string \(batch 1\)$"
+    )
+
+
+def test_a_row_that_python_has_no_value_for_is_not_quoted(con) -> None:
+    source = con.sql("select 1::bigint as k, date '20000-01-01' as v, 'm' as mark")
+    refused(con, said, r"can't be given a row that Python has no value for \(batch 1\)$", source)
+
+
+def test_a_key_that_comes_as_another_type_is_not_quoted(con) -> None:
+    made = Transform("t", "x:f", pa.schema([pa.field("k", pa.int32()), SAID]), ("k",))
+    with pytest.raises(TransformFailed, match=r"another key than its input has \(batch 1\)$"):
+        made.run(lambda _: {"k": 1, "said": ""}, con.sql(f"select {2**40} as k")).read_all()
 
 
 def test_duckdb_makes_no_table_of_what_failed_halfway(con) -> None:
@@ -268,7 +228,7 @@ def test_duckdb_makes_no_table_of_what_failed_halfway(con) -> None:
     assert con.sql("select count(*) from duckdb_tables()").fetchall() == [(0,)]
 
 
-# ------------------------------------------------------------- whole tables, groups, source
+# --------------------------------------------------------------------------- whole tables
 
 
 def test_a_whole_table_is_handed_over_once_and_in_the_same_order(con) -> None:
@@ -284,81 +244,10 @@ def test_a_whole_table_is_handed_over_once_and_in_the_same_order(con) -> None:
     assert seen == [[{"w": None}, {"w": "a"}, {"w": "b"}]]
 
 
-VISITS = "select i // 7 as k, i, 'm' || i // 7 as mark from range(20) as t(i) order by hash(i)"
-
-
-def visits(rows) -> dict[str, Any]:
-    return {"said": " ".join(str(row["i"]) for row in rows)}
-
-
-@pytest.mark.parametrize("rows", [1, 3, 7, 20, 2048])
-def test_a_group_goes_on_over_the_end_of_a_batch(con, rows) -> None:
-    how = transform("group", by=("k",), order=('"i" desc',), fingerprint=None)
-    source = con.sql(VISITS).project("k, i")
-    assert taken(con, how.run(visits, source, rows=rows)) == [
-        *((0, "6 5 4 3 2 1 0"), (1, "13 12 11 10 9 8 7"), (2, "19 18 17 16 15 14")),
-    ]
-
-
-def test_only_the_groups_that_are_asked_for_are_read(con) -> None:
-    how = transform("group", by=("k",), order=('"i" desc',))
-    source = con.sql(VISITS).project("k, i")
-    asked = con.sql("select 2::bigint as k, 'new' as mark")
-    assert taken(con, how.run(visits, source, asked)) == [(2, "19 18 17 16 15 14", "new")]
-
-
-def test_a_function_may_leave_the_rest_of_a_group_unread(con) -> None:
-    how = transform("group", by=("k",), order=('"i" asc',), fingerprint=None)
-    source = con.sql(VISITS).project("k, i")
-    made = how.run(lambda rows: {"said": str(next(rows)["i"])}, source, rows=2)
-    assert taken(con, made) == [(0, "0"), (1, "7"), (2, "14")]
-
-
-def test_a_group_may_have_several_rows_where_the_key_does(con) -> None:
-    place = pa.field("place", pa.int64(), nullable=False)
-    how = transform("group", place, by=("k",), order=('"i" asc',), key=("k", "place"))
-    source = con.sql(VISITS).project("k, i")
-
-    def f(rows):
-        for place, row in enumerate(rows):
-            if row["i"] % 5 == 0:
-                yield {"place": place, "said": str(row["i"])}
-
-    asked = con.sql("select distinct k, mark from (" + VISITS + ")")
-    made = taken(con, how.run(f, source, asked, rows=3))
-    assert made == [(0, "0", 0, "m0"), (0, "5", 5, "m0"), (1, "10", 3, "m1"), (2, "15", 1, "m2")]
-
-
-def test_a_group_can_not_name_another(con) -> None:
-    how = {"by": ("k",), "order": ('"v" asc',)}
-    told = "gives a row another group than its input has"
-    refused(con, "group", lambda _: {"k": 99, "said": "a"}, told, **how)
-
-
-def test_a_source_has_no_input(con) -> None:
-    how = transform("source", fingerprint=None)
-    rows = [{"k": 1, "said": "a"}, {"said": None, "k": 2}]
-    assert taken(con, how.run(lambda: rows)) == [(1, "a"), (2, None)]
-    assert taken(con, how.run(lambda: iter(()))) == []
-    with pytest.raises(TransformFailed, match=r"gives a str, and no rows$"):
-        how.run(lambda: SECRET).read_all()
-
-    def f(words):
-        yield {"k": 1, "said": words["w"][0].as_py()}
-        raise KeyError(SECRET)
-
-    beside = {"words": con.sql("select 'x' as w")}
-    with pytest.raises(TransformFailed, match=r"raised KeyError in .*, line \d+$") as failed:
-        how.run(f, beside=beside).read_all()
-    assert SECRET not in str(failed.value)
-
-
 def test_one_that_reads_a_whole_table_may_raise_before_any_row(con) -> None:
     def f(words):
         raise LookupError(SECRET)
 
-    with pytest.raises(TransformFailed, match=r"raised LookupError in .*, line \d+$") as failed:
-        transform().run(f, given(con, 1), beside={"words": given(con, 1)})
-    assert SECRET not in str(failed.value)
-    assert failed.value.__cause__ is None
-    assert failed.value.__context__ is None
+    refused(con, f, r"raised LookupError in .*, line \d+$", words=given(con, 1))
+    refused(con, lambda words: SECRET, "gives a str, and no function$", words=given(con, 1))
+    refused(con, lambda rows: said, "raised TypeError$", words=given(con, 1))

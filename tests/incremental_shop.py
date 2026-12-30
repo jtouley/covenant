@@ -52,7 +52,7 @@ def model(dbt, session):
 def contract(name: str, fields: list[str], *customs: tuple[str, object], layer="intermediate"):
     """A field is `name TYPE`, with a * for a part of the key and a ! where it is required."""
     kinds = {"DATE": "date", "TIMESTAMP": "timestamp", "BOOLEAN": "boolean", "VARCHAR[]": "array"}
-    kinds |= {"BIGINT": "integer", "INTEGER": "integer", "TIME": "time"}
+    kinds |= {"BIGINT": "integer", "TIME": "time"}
     columns = []
     for place, text in enumerate(fields, 1):
         column, kind = text.rstrip("*!").split(" ", 1)
