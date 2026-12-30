@@ -33,8 +33,9 @@ either side.
 Over a column the rule is a dbt test like any other (quality.py). Over builds only covenant can ask
 it, as no SQL of a build reads the ones before. The numbers of each build stand in
 builds/runs.jsonl, which every machine has, and those of the builds that were in use are the past.
-Where the owner accepted what a band held, the past begins again with that build, so one real
-change is accepted once. An error holds the build as a table that lost its rows does (build/run.py).
+Where the owner accepted what a band held, the past of that band begins again with that build, so
+one real change is accepted once. Of every other band it goes on. An error holds the build as a
+table that lost its rows does (build/run.py).
 """
 
 import json
@@ -233,23 +234,25 @@ def measured(tables: Tables, warehouse: Path) -> dict[str, dict[str, Any]]:
     return found
 
 
-def _past(builds: Path, build_id: str) -> list[Mapping[str, Any]]:
-    """What the builds that were in use measured, oldest first, from the last one on whose change
-    the owner accepted."""
-    runs = {
+def _past(
+    one: Banded, runs: list[dict[str, Any]], log: list[dict[str, Any]], build_id: str
+) -> list[Mapping[str, Any]]:
+    """What the builds that were in use measured, oldest first, from the last one on that the owner
+    accepted though this band held it."""
+    measured_by = {
         run["build_id"]: run.get("bands", {})
-        for run in read_records(builds / release.RUNS)
+        for run in runs
         if run.get("outcome") == "passed" and not run.get("rebuild")
     }
     served: dict[str, None] = {}
-    for entry in release.serving_log(builds):
+    for entry in log:
         if entry["action"] not in ("serve", "serve_draft", "accept_shrink"):
             continue
-        if entry["action"] == "accept_shrink":
+        if one.name in entry.get("bands", ()):
             served.clear()
         served.pop(entry["to"], None)
         served[entry["to"]] = None
-    return [runs[one] for one in served if one != build_id and one in runs]
+    return [measured_by[b] for b in served if b != build_id and b in measured_by]
 
 
 # None where a series has rows and no number in any of them.
@@ -277,6 +280,7 @@ def _steps(
 class Off:
     """What a band over builds says of this one."""
 
+    band: str
     severity: Severity
     line: str
     # Whether it could judge anything at all.
@@ -288,13 +292,13 @@ def judged(tables: Tables, builds: Path, build_id: str) -> list[Off]:
     with, or lacks a number that it had before."""
     if not (asked := every(tables, over_builds=True)):
         return []
-    runs = [run for run in read_records(builds / release.RUNS) if run["build_id"] == build_id]
-    now = runs[-1].get("bands", {}) if runs else {}
-    past = _past(builds, build_id)
+    runs, log = read_records(builds / release.RUNS), release.serving_log(builds)
+    of_this = [run for run in runs if run["build_id"] == build_id]
+    now = of_this[-1].get("bands", {}) if of_this else {}
     found = []
     for one in asked:
         here = now.get(one.name, {})
-        steps, last = _steps(one, past, here.get("as_of"))
+        steps, last = _steps(one, _past(one, runs, log, build_id), here.get("as_of"))
         found += _judge(one, steps, last, here.get("values", {}))
     return found
 
@@ -307,7 +311,7 @@ def _judge(one: Banded, past: list[_Numbers], last: _Numbers, now: _Numbers) -> 
         for series, value in run.items()
     )
     if not _numbered(now):
-        return [Off(one.severity, f"{one.name} found no number to judge", asked=False)]
+        return [Off(one.name, one.severity, f"{one.name} found no number to judge", asked=False)]
     with duckdb.connect() as con:
         points = f"from (values {rows}) as given(series, step, value)"
         said = con.execute(
@@ -315,18 +319,23 @@ def _judge(one: Banded, past: list[_Numbers], last: _Numbers, now: _Numbers) -> 
             f"where step = {len(past)} order by series"
         ).fetchall()
     lines = [
-        Off(one.severity, f"{one.name}: {_found(series, value)}, where {middle:.6g} is usual")
+        Off(
+            one.name,
+            one.severity,
+            f"{one.name}: {_found(series, value)}, where {middle:.6g} is usual",
+        )
         for series, value, middle, off in said
         if off
     ]
     told = {series for series, value, *_ in said if value is None}
     if gone := sorted(_numbered(last) - _numbered(now) - told):
         named = ", ".join(_called(series, "") for series in gone)
-        lines.append(Off("warning", f"{one.name}: no number any more for {named}", asked=False))
+        lost = f"{one.name}: no number any more for {named}"
+        lines.append(Off(one.name, "warning", lost, asked=False))
     if not said:
         steps_are = "builds" if one.band.as_of is None else "other runs"
         needs = f"{one.name}: {len(past)} {steps_are} came before, and it needs {one.band.at_least}"
-        lines.append(Off("warning", needs, asked=False))
+        lines.append(Off(one.name, "warning", needs, asked=False))
     return lines
 
 

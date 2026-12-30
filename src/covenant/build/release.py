@@ -664,15 +664,18 @@ def serve(
     reason: str,
     tables: Mapping[str, Mapping[str, Sequence[str]]] | None = None,
     without: Mapping[str, str] | None = None,
+    bands: Sequence[str] = (),
 ) -> None:
     """Point builds/LATEST at a build. The one place LATEST moves; the move is
     logged first, so no move is ever unrecorded. The caller has checked that the
     build passed. `tables` is what tells each table again, by build, for a rollback, and `without`
-    the tests that had not passed and that the owner did without, as each ended."""
+    the tests that had not passed and that the owner did without, as each ended. `bands` names the
+    bands over builds that held it and that the owner accepted: their past begins again with it."""
     if not (builds / build_id / "manifest.json").is_file():
         raise ValueError(f"no build {build_id} that passed its tests")
     entry = _entry(builds, build_id, action, reason, build_id)
-    more = {k: v for k, v in (("tables", tables), ("without", without)) if v}
+    given = (("tables", tables), ("without", without), ("bands", [*bands]))
+    more = {k: v for k, v in given if v}
     append_record(builds / SERVING_LOG, entry | more)
     atomic_write(builds / LATEST, build_id + "\n")
 
