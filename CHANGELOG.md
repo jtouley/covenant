@@ -306,7 +306,8 @@ and the same for the kinds that `covenant lint sql` prints.
   against the median of the weeks, files or builds before it. Over builds it says what no SQL of a contract could.
 - **A `latency` under `slaProperties`** is checked: the newest value of the column it names may be so many days or hours old. It warns, or holds
   the build with `severity: error`, and `covenant build` and `covenant status` ask the build in use too, since a source that stopped
-  sends nothing to build ([docs](docs/contracts.md#how-fresh-a-table-has-to-be)). It was read by nobody before.
+  sends nothing to build ([docs](docs/contracts.md#how-fresh-a-table-has-to-be)). It was read by nobody before. An `element` that is no
+  column of the contract is refused.
 - **Every `grain` is checked**: `grain: []` has one row, and one that the key doesn't hold has one row for each of its values.
 - The contracts can be written out as JSON, for code that runs without covenant
   ([#32](https://github.com/jtouley/covenant/issues/32)).

@@ -31,6 +31,7 @@ from covenant import (
     incremental_files,
     joined,
     keep,
+    latency,
     latest,
     only_into,
     quality,
@@ -729,6 +730,7 @@ def generate(project: Project, tables: Tables) -> dict[str, str]:
         raise ContractError(unasked)
     rules.check(project.rules)
     bands.check(tables)
+    latency.check(tables)
     resolver = Resolver(tables)
     files: dict[str, str] = {}
     faults: list[ValueError] = []

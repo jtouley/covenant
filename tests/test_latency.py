@@ -1,5 +1,6 @@
 """`slaProperties` says how old the newest row may be, and every build holds it to that."""
 
+import re
 from datetime import UTC, datetime, timedelta
 
 import duckdb
@@ -88,6 +89,62 @@ def test_a_time_is_read_in_utc_wherever_the_build_runs(cups, column, kind, zone)
 def test_a_latency_that_cannot_be_measured_is_refused(cups, entry, said) -> None:
     with pytest.raises(ContractError, match=said):
         with_latency(cups, entry)
+
+
+HOLDS = [{"property": "severity", "value": "error"}]
+
+
+@pytest.mark.parametrize(
+    ("element", "said"),
+    [
+        ("int_mde.day", "int_mde.day is no <table>.<column>"),
+        ("int_made", "int_made is no <table>.<column>"),
+        # Each is judged by itself, though the first is checked.
+        ("int_made.day, made", "latency: made is no <table>.<column>"),
+        ("int_made.day,", "an empty element is no <table>.<column>"),
+        # A column of another contract is that one's to promise.
+        ("int_cups.day", "int_cups.day is no <table>.<column>"),
+    ],
+)
+@pytest.mark.parametrize("customs", [{}, {"customProperties": HOLDS}])
+def test_a_latency_of_no_known_column_is_refused(cups, element, said, customs) -> None:
+    with_latency(cups, promise() | {"element": element} | customs)
+    with pytest.raises(ContractError, match=re.escape(said)) as refused:
+        latency.check(cups.tables)
+    assert "contracts/models/int_made.odcs.yaml" in str(refused.value)
+
+
+def test_a_latency_that_holds_a_build_names_what_it_measures(cups) -> None:
+    for_all = {"property": "latency", "value": 1}
+    with_latency(cups, for_all)
+    latency.check(cups.tables)  # a statement for people
+    with_latency(cups, for_all | {"customProperties": HOLDS})
+    with pytest.raises(ContractError, match="severity goes with an element"):
+        latency.check(cups.tables)
+
+
+def test_a_latency_of_what_is_no_table_here_is_for_people(cups) -> None:
+    def beside(entry: dict) -> None:
+        table(cups, "int_made", {"cup": "INTEGER!", "day": "DATE"})
+        topic = {"name": "sales", "physicalType": "topic",
+                 "properties": [{"name": "at", "logicalType": "timestamp"}]}  # fmt: skip
+        cups.edit("contracts/models/int_made.odcs.yaml", lambda d: d["schema"].append(topic))
+        cups.edit("contracts/models/int_made.odcs.yaml", lambda d: d.update(slaProperties=[entry]))
+
+    both = promise() | {"element": "int_made.day, sales.at"}
+    beside(both)
+    latency.check(cups.tables)
+    assert latency.for_people(cups.tables) == ["int_made: latency of sales.at"]
+    beside(both | {"customProperties": HOLDS})
+    with pytest.raises(ContractError, match="sales.at is of no table that a build checks"):
+        latency.check(cups.tables)
+
+
+def test_a_check_refuses_a_latency_of_a_table_misspelt(shop, capsys) -> None:
+    entry = {"property": "latency", "element": "order.ordered_on", "value": 3, "unit": "d"}
+    shop.edit(RAW, lambda d: d.update(slaProperties=[entry | {"customProperties": HOLDS}]))
+    assert main(["--root", str(shop.root), "check"]) == 1
+    assert "order.ordered_on is no <table>.<column>" in capsys.readouterr().err
 
 
 def test_what_no_check_holds_is_told(cups, capsys) -> None:
