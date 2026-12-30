@@ -50,10 +50,19 @@ Folder = Annotated[str, AfterValidator(_folder)]
 
 
 # libyaml's safe loader where PyYAML has it, as its wheels do: the same rules, much faster.
+def _of_another_base(node: yaml.ScalarNode, held: float) -> yaml.MarkedYAMLError:
+    return yaml.MarkedYAMLError(
+        problem=f"{node.value} would be read as {held}, since YAML takes it for a number of "
+        "another base. Write the number as it is counted, or in quotes if it is a code or a time",
+        problem_mark=node.start_mark,
+    )
+
+
 class _Loader(getattr(yaml, "CSafeLoader", yaml.SafeLoader)):  # type: ignore[misc]
     """YAML as people write it: a key given twice is refused, where PyYAML keeps the last one, and
     only true and false are flags, as in YAML 1.2, so `off`, `no` and a code `NO` are words. A
-    number that a float can't hold is refused too, where PyYAML rounds it: it may be a limit."""
+    number that a float can't hold is refused too, where PyYAML rounds it: it may be a limit. So is
+    one that YAML counts to another base: 010 is 8 there, and 1:30 is 90."""
 
     def construct_mapping(self, node: yaml.MappingNode, deep: bool = False) -> dict[Any, Any]:
         seen: set[Any] = set()
@@ -71,8 +80,10 @@ class _Loader(getattr(yaml, "CSafeLoader", yaml.SafeLoader)):  # type: ignore[mi
     def exact_float(self, node: yaml.ScalarNode) -> float:
         held: float = self.construct_yaml_float(node)
         written = node.value.replace("_", "")
-        # 1:30.5 is a number to the base of 60, and .inf is none that has digits.
-        if math.isfinite(held) and ":" not in written and Decimal(written) != Decimal(repr(held)):
+        # .inf is none that has digits.
+        if ":" in written:  # 1:30.5 is one to the base of 60
+            raise _of_another_base(node, held)
+        if math.isfinite(held) and Decimal(written) != Decimal(repr(held)):
             raise yaml.MarkedYAMLError(
                 problem=f"{node.value} has more digits than a number here can hold, and would be "
                 f"read as {held!r}. Write it with fewer, or in quotes where text may stand",
@@ -80,8 +91,15 @@ class _Loader(getattr(yaml, "CSafeLoader", yaml.SafeLoader)):  # type: ignore[mi
             )
         return held
 
+    def plain_int(self, node: yaml.ScalarNode) -> int:
+        held: int = self.construct_yaml_int(node)
+        if not re.fullmatch("[-+]?(0|[1-9][0-9_]*)", node.value):
+            raise _of_another_base(node, held)
+        return held
+
 
 _Loader.add_constructor("tag:yaml.org,2002:float", _Loader.exact_float)
+_Loader.add_constructor("tag:yaml.org,2002:int", _Loader.plain_int)
 
 
 _BOOL = "tag:yaml.org,2002:bool"
@@ -618,6 +636,13 @@ class Config(Strict):
     transforms: dict[
         Annotated[str, Field(pattern=NAME)], Annotated[str, Field(pattern=r"^[\w.]+:\w+$")]
     ] = {}
+
+    @field_validator("references")
+    @classmethod
+    def leaves_the_table_its_name(cls, given: dict[str, Reference]) -> dict[str, Reference]:
+        if "object" in given:
+            raise ValueError("in a quality rule {object} is the table itself; rename yours")
+        return given
 
     @field_validator("settings")
     @classmethod

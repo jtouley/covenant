@@ -5,7 +5,7 @@ from collections.abc import Iterator, Mapping
 from typing import Any
 
 from covenant import joined
-from covenant.column_types import carries
+from covenant.column_types import carries, places
 from covenant.contracts import Column, ContractError, Table
 from covenant.joins import Resolver
 
@@ -13,8 +13,6 @@ KEPT = ("last", "first", "min", "max")  # the figures that are one of the column
 
 
 def check(table: Table, resolver: Resolver) -> None:
-    if table.custom("history") and resolver.model(str(table.source)).reads_text:
-        return  # it reads each value as staging does
     held = list(
         _of_parts(table, resolver) if table.stacked is not None else _of_one(table, resolver)
     )
@@ -84,14 +82,27 @@ def _source_column(column: Column, theirs: Mapping[str, Column]) -> tuple[Column
         if given := column.custom(word):
             return theirs[str(given["column"]).lower()], word
     if given := column.custom("measure"):
-        figure = next((one for one in KEPT if one in given), None)
-        return (theirs[str(given[figure]).lower()], "measure") if figure else None
+        return _measured(column, given, theirs)
     if text := column.custom("expression"):  # no more than a name
         named = theirs.get(str(text).strip().lower().removeprefix("src.").strip('"'))
         return (named, "") if named else None
     # A history fills columns that the source does not have.
     of = theirs.get(column.source_field.lower()) if column.is_handed_on else None
     return (of, "") if of else None
+
+
+def _measured(
+    column: Column, given: Mapping[str, Any], theirs: Mapping[str, Column]
+) -> tuple[Column, str] | None:
+    """The column whose own values a figure gives, or whose decimals a sum would round."""
+    for figure in KEPT:
+        if figure in given:
+            return theirs[str(given[figure]).lower()], "measure"
+    if "sum" not in given:
+        return None
+    # Its digits may grow, which a type that is too small stops at. Its decimals don't.
+    summed, room = theirs[str(given["sum"]).lower()], places(column.kind)
+    return (summed, "sum") if room is not None and (places(summed.kind) or 0) > room else None
 
 
 def _defaults(column: Column) -> list[Mapping[str, Any]]:

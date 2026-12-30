@@ -31,6 +31,7 @@ from covenant.contracts import (
     Tables,
     model_named,
     one_row_per_key,
+    same_kind,
 )
 from covenant.project import NAME
 from covenant.sqltext import quote
@@ -82,7 +83,9 @@ class Resolver:
             raise ContractError(f"{target.id} has no key to be joined to")
         one_row_per_key(target)
         if len(target.key) == 1:
-            return [(_foreign_key(source, target, via, table), target.key[0].name)]
+            pair = _foreign_key(source, target, via, table), target.key[0].name
+            same_kind(source, pair[0], target, pair[1])
+            return [pair]
         if via is not None:
             raise ContractError(f"{target.id} is joined by its whole key, so via says nothing")
         columns = {c.name: c for c in source.columns}

@@ -11,7 +11,7 @@ What counts as changed is what the shrink guard counts (rows.py), so the list an
 a version in a history that a load ended is listed as changed too.
 """
 
-from collections.abc import Collection, Iterator
+from collections.abc import Collection, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -19,6 +19,8 @@ from typing import Any
 import duckdb
 
 from covenant.build.rows import EXACT, LOOSE, columns_of, differs, side_by_side
+from covenant.column_types import hashed
+from covenant.parquet import kept_whole
 from covenant.sqltext import file_literal, literal, quote
 
 # The first column of the list, as Delta and BigQuery name it. A contract can't declare it.
@@ -40,11 +42,12 @@ class Side:
 
 
 def listed(
-    was: Side, now: Side, key: Collection[str], exact: Collection[str], loose: Collection[str]
+    was: Side, now: Side, key: Collection[str], exact: Mapping[str, str], loose: Collection[str]
 ) -> str:
     """The query for what changed from the rows that were to those that are: by `key`, where one of
-    the `exact` columns differs, or one of the `loose` by more than its last digits."""
-    rest = ", ".join(map(quote, exact)) or "0"
+    the `exact` columns, given with their types, differs, or one of the `loose` by more than its
+    last digits."""
+    rest = ", ".join(hashed(name, kind) for name, kind in exact.items()) or "0"
     same = " and ".join(f"a.{quote(c)} is not distinct from b.{quote(c)}" for c in key)
     changed = "\n        or ".join([f"a.{EXACT} <> b.{EXACT}", *map(differs, loose)])
     but = f"{same} and ({changed})" if loose else f"{same} and {changed}"
@@ -109,12 +112,24 @@ def write(
         schema, name = map(quote, table.split(".", 1))
         a = Side(f"(SELECT *{recast} FROM a_db.{schema}.{name})", was)
         b = Side(f"b_db.{schema}.{name}", now)
-        rows = listed(a, b, key, [c for c in both if c not in loose], loose)
+        rows = listed(a, b, key, {c: now[c] for c in both if c not in loose}, loose)
+        _refuse_twice(con, table, key, a, b)
         by = ", ".join([*map(quote, key), f"{CHANGE} DESC"])
+        shown = {row[0]: row[1] for row in con.execute(f"DESCRIBE {rows}").fetchall()}
         con.execute(
-            f"COPY (SELECT * FROM ({rows}) ORDER BY {by}) TO {literal(str(target))} "
-            "(FORMAT parquet, COMPRESSION zstd)"
+            f"COPY (SELECT {kept_whole(shown, table)} FROM ({rows}) ORDER BY {by}) "
+            f"TO {literal(str(target))} (FORMAT parquet, COMPRESSION zstd)"
         )
+
+
+def _refuse_twice(con: duckdb.DuckDBPyConnection, table: str, key: list[str], *sides: Side) -> None:
+    keys = ", ".join(map(quote, key))
+    for side in sides:
+        twice = f"SELECT 1 FROM {side.rows} GROUP BY {keys} HAVING count(*) > 1 LIMIT 1"
+        if con.execute(twice).fetchone():
+            raise ValueError(
+                f"a key of {table} stands there twice, so nothing says which row is which"
+            )
 
 
 def describe(path: Path, key: list[str], limit: int = SHOWN) -> Iterator[str]:

@@ -32,6 +32,7 @@ from covenant.contracts import Column, ContractError, Table, one_row_per_key
 from covenant.joined import every as read_of_joins
 from covenant.settings import Settings, as_type, named
 from covenant.sqltext import DIGITS, UnsupportedPrecision, check_digits, literal, number, quote
+from covenant.written import is_a_moment
 
 PLAIN = ("count_distinct", "sum", "min", "max", "average", "median", "any", "every")
 FIGURES = ("count", *PLAIN, "quantile", "last", "first")
@@ -83,7 +84,7 @@ def fixed(value: Any, kind: str, what: str, settings: Settings) -> str:
     if asked is not None and isinstance(value, asked):
         return literal(value)
     if asked is None and _is_one(value, kind):
-        text = repr(value) if isinstance(value, int | float) else literal(value)
+        text = _said(value) if isinstance(value, int | float) else literal(value)
         return f"CAST({text} AS {kind})"
     quotes = "; put it in quotes" if kind == "VARCHAR" else ""
     raise ContractError(f"{what}: {value!r} is no {kind}{quotes}")
@@ -92,16 +93,28 @@ def fixed(value: Any, kind: str, what: str, settings: Settings) -> str:
 def _is_one(value: Any, kind: str) -> bool:
     """Whether a value is one of a type of numbers or of times, with nothing lost."""
     if isinstance(value, int | float) and not isinstance(value, bool):
-        held = _cast(repr(value), kind) if is_number(kind) else None
+        held = _cast(_said(value), kind) if is_number(kind) else None
         return held is not None and _same(held, value)
     if not isinstance(value, str | dt.date):
         return False
-    return not is_number(kind) and _cast(literal(value), kind) is not None
+    if is_number(kind) or not is_a_moment(str(value), kind):
+        return False
+    return _cast(literal(value), kind) is not None
+
+
+def _said(value: float) -> str:
+    """A number of a contract with every digit: DuckDB makes a DOUBLE of 1e+23, which is less."""
+    try:
+        return number(value) if isinstance(value, float) else repr(value)
+    except ValueError:  # it has more digits than a DECIMAL, as a DOUBLE of 1e300 has
+        return repr(value)
 
 
 def _same(held: str, value: float) -> bool:
     try:
-        return Decimal(held) == Decimal(repr(value)) or float(held) == value
+        # What a DOUBLE holds is written another way: 1e+23 comes back as 9.999999999999999e+22.
+        same = float(held) == value if isinstance(value, float) and "e" in held.lower() else False
+        return Decimal(held) == Decimal(repr(value)) or same
     except InvalidOperation:
         return False
 

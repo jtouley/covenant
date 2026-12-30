@@ -14,7 +14,8 @@ import pyarrow.parquet
 import pytest
 import yaml
 from builds import HEADER, KEPT, SERVED, ask, land, pushed, row, served, tables_there
-from conftest import Api, Shop, custom
+from conftest import Api, Shop, columns, custom
+from models import table
 
 from covenant.build import kept, release, run
 from covenant.build.adopt import adopt
@@ -1160,3 +1161,18 @@ def test_an_event_names_its_build(tmp_path) -> None:
     assert (event.kind, event.build_id, event.directory) == ("release", "b", tmp_path / "builds/b")
     assert not event.in_use  # LATEST names another, or none
     assert exports.events(tmp_path, (tmp_path / kept.LOG).read_bytes(), b"") == []
+
+
+def test_a_copy_for_others_holds_the_whole_number(built, kept_store, tmp_path) -> None:
+    big = ("HUGEINT", {"expression": "cast('9007199254740993' as hugeint)"})
+    table(built, "int_big", {"order_id": "VARCHAR!", "n": big}, source="int_orders")
+    built.edit("contracts/models/int_big.odcs.yaml",
+               lambda d: columns(d)["n"].update(logicalType="integer"))  # fmt: skip
+    built.sync()
+    exporting(built, {"path": "own/{table}.parquet", "tables": ["*.int_big"], "with": "run"})
+    build(built.project)
+    assert covenant(built, "push") == 0
+    copy = tmp_path / "copy.parquet"
+    copy.write_bytes(kept_store.api.repos[KEPT]["own/int_big.parquet"])
+    held = duckdb.sql(f"select distinct typeof(n), n::varchar from '{copy}'").fetchall()
+    assert held == [("DECIMAL(38,0)", "9007199254740993")]

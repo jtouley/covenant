@@ -279,6 +279,32 @@ def test_files_of_several_types_are_read_where_no_value_changes(typed) -> None:
         ]
 
 
+@pytest.mark.parametrize(
+    ("kind", "one", "other", "passes"),
+    [
+        ("DECIMAL(38, 2)", f"{'1' * 38}::decimal(38, 0)", "0.05::decimal(18, 2)", False),
+        ("DECIMAL(38, 2)", f"{'1' * 36}::decimal(36, 0)", "0.05::decimal(18, 2)", True),
+        ("DECIMAL(18, 2)", "5::bigint", "1.23::decimal(9, 2)", True),
+        ("TIMESTAMP", "timestamp_ns '2026-01-01 10:00:00.123456789'",
+         "timestamp '2026-01-01 10:00:00'", False),
+        ("TIMESTAMP", "date '2026-01-01'", "timestamp '2026-01-01 10:00:00'", True),
+    ],
+)  # fmt: skip
+def test_two_files_whose_types_become_one_keep_their_values(
+    typed,
+    capfd,
+    kind,
+    one,
+    other,
+    passes,
+) -> None:
+    """DuckDB takes the type of both before any cast of ours: of two decimals the one with more
+    digits before the point, and the cents of the other are gone."""
+    done = read_as(typed, {"v": kind}, f"{one} as v", f"{other} as v")
+    assert done.passed is passes, capfd.readouterr().out
+    assert passes or "orders.v: its files hold it as" in capfd.readouterr().out
+
+
 @pytest.mark.parametrize("macro", ["lake", None], ids=["its own macro", "covenant's"])
 def test_a_file_whose_decimals_duckdb_would_round_stops_the_build(typed, macro) -> None:
     """Whatever it is called, and whichever macro would read it and give its column another name. No

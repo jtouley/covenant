@@ -24,7 +24,7 @@ import duckdb
 
 from covenant.contracts import ContractError, Table, Tables, load_tables
 from covenant.project import Project, read_yaml
-from covenant.sqltext import file_literal, literal, quote
+from covenant.sqltext import IN_UTC, file_literal, literal, quote
 from covenant.staging import typed, unreadable
 
 # How the file is written: one way, so nothing about it is guessed.
@@ -118,6 +118,7 @@ def _unread(table: Table, where: str, path: Path) -> list[tuple[int, str, str, s
     listed = ", ".join(cases) or "null::struct(name varchar, why varchar, sent varchar)"
     try:
         with duckdb.connect() as con:
+            con.execute(IN_UTC)
             return con.execute(
                 "select row, wrong.name, wrong.why, wrong.sent from ("
                 f"select row, unnest([{listed}]) as wrong from ("
@@ -156,6 +157,7 @@ def rows(project: Project, name: str) -> list[dict[str, Any]]:
         raise ContractError(f"no contract has a seed named {name}")
     check(table)
     with duckdb.connect() as con:
+        con.execute(IN_UTC)
         found = con.execute(select(table, file_literal(path_of(table))))
         names = [column.name for column in table.columns]
         return [dict(zip(names, row, strict=True)) for row in found.fetchall()]

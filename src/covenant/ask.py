@@ -29,7 +29,7 @@ from typing import Any, Self
 
 import duckdb
 
-from covenant.sqltext import literal, quote
+from covenant.sqltext import IN_UTC, literal, quote
 
 FOLDER = "queries"
 GIVEN, EMPTY = "given", "empty"  # any other source is a served table
@@ -158,7 +158,7 @@ class Query:
                 "ask(rows, con=con, relations=relations)"
             )
         with duckdb.connect() as own:
-            own.execute("SET TimeZone = 'UTC'")
+            own.execute(IN_UTC)
             named = self._attached(own)
             # The query may have come from a dataset, and reads nothing but what stands here now.
             # DuckDB takes this back for nobody.
@@ -206,7 +206,7 @@ class Query:
     ) -> list[dict[str, Any]]:
         self._check_tables(con, relations)
         with con.cursor() as apart:  # an error here ends no transaction of the app's
-            apart.execute("SET TimeZone = 'UTC'")
+            apart.execute(IN_UTC)
             for name, rows in given.items():
                 self._check_values(apart, name, rows)
         found = con.execute(self.sql(relations), dict(given)) if given else con

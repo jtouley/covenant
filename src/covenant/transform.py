@@ -28,7 +28,7 @@ from typing import TYPE_CHECKING, Any
 from covenant.contracts import DERIVES, ContractError, Table, Tables, model_named
 from covenant.project import Project
 from covenant.python_reads import bound
-from covenant.sqltext import quote
+from covenant.sqltext import IN_UTC, quote
 
 if TYPE_CHECKING:
     from pyarrow import DataType
@@ -131,12 +131,15 @@ def check_read(one: Transform, tables: Tables) -> None:
     for name, (model, columns) in one.beside.items():
         for column in columns:
             _has(model_named(tables, model), column, f"beside: {name}")
+            _handed(model_named(tables, model), column)
     for read in (model_named(tables, name) for name in one.reads):
         if read.is_read_from_files:
             raise ContractError(
                 f"transform: {read.id} is read from its files; give it a model first"
             )
     source = model_named(tables, one.input)
+    for given in source.columns:
+        _handed(source, given.name)
     for name in (column.name for column in one.table.key):
         _has(source, name, "the key")
         if source.column(name).kind != one.table.column(name).kind:
@@ -144,6 +147,18 @@ def check_read(one: Transform, tables: Tables) -> None:
                 f"transform: {name} is {one.table.column(name).kind} here and "
                 f"{source.column(name).kind} in {source.id}; give both one type"
             )
+
+
+def _handed(model: Table, column: str) -> None:
+    """That a function is given a column's values as they are, as Arrow has a type for them."""
+    try:
+        _arrow(model.column(column).kind)
+    except ContractError:
+        raise ContractError(
+            f"transform: {model.id}.{column} is {model.column(column).kind}, which Arrow "
+            "hands on as another type, so the function would not see its values. Cast it in a "
+            "model before"
+        ) from None
 
 
 def _has(model: Table, column: str, what: str) -> None:
@@ -276,7 +291,7 @@ def _arrow(kind: str) -> "DataType":
     from covenant.arrow import as_read
 
     with duckdb.connect() as con:
-        con.execute("SET TimeZone = 'UTC'")
+        con.execute(IN_UTC)
         given = con.sql(f"SELECT CAST(NULL AS {kind}) AS c").to_arrow_table().schema.field(0).type
     if as_read(given) != kind and not kind.startswith(("TIMESTAMP_S", "TIMESTAMP_MS")):
         raise ContractError(

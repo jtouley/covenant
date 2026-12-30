@@ -233,7 +233,7 @@ def test_a_time_at_its_bound_is_inside(kind, bound) -> None:
 
 def test_a_day_in_a_json_is_bounded_as_a_day() -> None:
     day = {"name": "day", "logicalType": "date", "logicalTypeOptions": {"minimum": "2026-04-15"}}
-    (part,) = parts({"name": "n", "logicalType": "object", "properties": [day]}, "n", "JSON")
+    _, part = parts({"name": "n", "logicalType": "object", "properties": [day]}, "n", "JSON")
     (limit,) = (one for one in part.limits if one.option == "minimum")
     for given, broken in (("2026-04-14", True), ("2026-04-15", False)):
         with holding(json.dumps({"day": given}), "JSON") as con:

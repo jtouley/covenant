@@ -38,7 +38,7 @@ from pydantic import Field, model_validator
 
 from covenant import parquet
 from covenant.project import Strict
-from covenant.sqltext import file_literal, literal, quote
+from covenant.sqltext import IN_UTC, file_literal, literal, quote
 
 Columns = dict[str, list[str | None]]
 WHOLE_FILE = "file"
@@ -340,7 +340,7 @@ def file_sql(con: duckdb.DuckDBPyConnection, path: Path, fmt: Format, wanted: Wa
     _one_column_each(path, fmt, wanted)
     # A moment in a Parquet file becomes text in the connection's time zone, by default the
     # machine's.
-    con.execute("SET TimeZone = 'UTC'")
+    con.execute(IN_UTC)
     scan = _scan(path, fmt)
     try:
         header = {row[0]: str(row[1]) for row in con.execute(f"DESCRIBE FROM {scan}").fetchall()}

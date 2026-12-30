@@ -252,8 +252,10 @@ def test_a_tolerated_value_is_only_warned_of(shop) -> None:
     inside = {name: check.severity for name, check in found.items() if "__" in name}
     assert inside == {
         "enum_sent_to__city": "warning",
+        "inside_sent_to__city": "warning",
         "inside_sent_to__kg": "warning",
         "enum_sent_back__city": "error",
+        "inside_sent_back__city": "error",
         "inside_sent_back__kg": "error",
     }
 

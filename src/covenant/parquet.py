@@ -8,12 +8,13 @@ would read each column. Once it has wider decimals it says so, and nothing is re
 TODO(jtouley/covenant#90): this file can go once DuckDB releases them (duckdb/duckdb#26955).
 """
 
+import re
 from collections.abc import Iterable, Iterator, Mapping
 from pathlib import Path
 
 import duckdb
 
-from covenant.sqltext import DIGITS, WIDER, UnsupportedPrecision, file_literal
+from covenant.sqltext import DIGITS, WIDER, UnsupportedPrecision, file_literal, quote
 
 MAGIC = (b"PAR1", b"PARE")  # with which every Parquet file begins; the second is encrypted
 _UNKNOWN = (
@@ -49,6 +50,27 @@ def rounded(con: duckdb.DuckDBPyConnection, files: Iterable[Path]) -> dict[tuple
             return {(listed[0], ""): _UNKNOWN}
         return {at: said for one in listed for at, said in rounded(con, [one]).items()}
     return {at: said for (name,) in found for at, said in _columns(con, Path(name))}
+
+
+def kept_whole(columns: Mapping[str, str], what: str) -> str:
+    """The columns of a relation, given with their types, as a query selects them for a copy in
+    Parquet. It has no type for a whole number of 128 bits, which DuckDB would write as a DOUBLE,
+    nor for a zone beside a time of day, and holds an interval to the thousandth of a second."""
+    return ", ".join(_whole_in(name, kind, what) for name, kind in columns.items())
+
+
+def _whole_in(name: str, kind: str, what: str) -> str:
+    own = quote(name)
+    if kind in ("HUGEINT", "UHUGEINT"):
+        return f"CAST({own} AS DECIMAL({DIGITS}, 0)) AS {own}"
+    if kind in ("INTERVAL", "TIME WITH TIME ZONE"):
+        return f"CAST({own} AS VARCHAR) AS {own}"
+    if found := re.search("U?HUGEINT|INTERVAL|TIME WITH TIME ZONE", kind.replace("STAMP WITH", "")):
+        raise ValueError(
+            f"{what}.{name} is {kind}, and a copy in Parquet can't hold its {found[0]} as it is. "
+            "Give it a type such as BIGINT or DECIMAL(38, 0)"
+        )
+    return own
 
 
 def _is_parquet(file: Path) -> bool:

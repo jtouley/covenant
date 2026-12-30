@@ -36,19 +36,19 @@ import json
 import math
 import operator
 import re
-from collections.abc import Callable, Collection, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from functools import cache
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal, get_args
+from typing import TYPE_CHECKING, Annotated, Any, Literal, get_args
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, BeforeValidator, ConfigDict
 
 from covenant import bands, latency
 from covenant.build.manifest import node_name
-from covenant.column_types import differences
+from covenant.column_types import differences, hashed, is_number
 from covenant.contracts import (
     OPERATORS,
     Column,
@@ -58,14 +58,16 @@ from covenant.contracts import (
     Table,
     Tables,
     model_named,
+    same_kind,
 )
 from covenant.history import history_of
 from covenant.history_steps import ended_at_once
 from covenant.incremental import incremental_of
 from covenant.latest import may_tie
-from covenant.promises import among
-from covenant.sqltext import NO_VALUE, exact, literal, number, quote, recorded
+from covenant.promises import among, fault_of
+from covenant.sqltext import APART, IN_UTC, NO_VALUE, exact, literal, number, quote, recorded, shown
 from covenant.staging import problem_select, raw_relation, typed
+from covenant.written import pattern
 
 if TYPE_CHECKING:
     import duckdb
@@ -228,6 +230,11 @@ def relations(tables: Tables) -> dict[str, str]:
 
 # ------------------------------------------------------------- a rule as a query
 
+# The name of a table that a query reads. What stands in quotes and comments is matched first.
+_READS = re.compile(
+    rf"(?:{APART.pattern})|(\b(?:from|join)\s+)([a-z_][a-z0-9_]*)\b", re.IGNORECASE | re.DOTALL
+)
+
 
 def _is_invalid(args: dict[str, Any], column: Column) -> str:
     """The condition of a value that is none of those that are allowed."""
@@ -247,10 +254,20 @@ def _invalid(args: dict[str, Any], column: Column) -> str:
     return f"CASE WHEN count(*) = 0 OR count({quote(column.name)}) > 0 THEN {count} END"
 
 
+def _may_be(code: Any, kind: str) -> bool:
+    """Whether a column of the type can hold a code. DuckDB reads 'no' as false, 'epoch' as 1970,
+    and stops at a backslash in a BLOB."""
+    if kind == "BOOLEAN":
+        return isinstance(code, bool) or code in ("true", "false")
+    if isinstance(code, str) and (said := pattern(kind)) and not is_number(kind):
+        return re.fullmatch(said, code) is not None
+    return kind != "BLOB" or "\\" not in str(code)
+
+
 def _is_missing(args: dict[str, Any], column: Column | None) -> str:
     """A code that the column's type can't hold, such as '' for a number, is in no row of it."""
     col, kind = (quote(column.name), column.kind) if column else ("None", "VARCHAR")
-    given = [v for v in args.get("missingValues") or () if v is not None]
+    given = [v for v in args.get("missingValues") or () if v is not None and _may_be(v, kind)]
     values = [
         f"TRY_CAST({said} AS {kind})" if said.startswith("'") and kind != "VARCHAR" else said
         for said in among(given, kind)
@@ -340,13 +357,14 @@ def _other_tables(query: str, table: Table, tables: Tables) -> tuple[str, dict[s
             reads[f"{{{name}}}"] = ref.model
 
     def named(match: re.Match[str]) -> str:
-        other = tables.get(match[2])
+        # What stands in quotes is a value or a column, also where it says `from orders`.
+        other = tables.get(match[2] or "")
         if other is None:
             return match[0]
         reads[f"{{{other.id}}}"] = other.model_name
         return f"{match[1]}{{{other.id}}}"
 
-    return re.sub(r"(\b(?:from|join)\s+)([a-z_][a-z0-9_]*)\b", named, query, flags=re.I), reads
+    return _READS.sub(named, query), reads
 
 
 def own_checks(table: Table, tables: Tables) -> list[Check]:
@@ -357,6 +375,7 @@ def own_checks(table: Table, tables: Tables) -> list[Check]:
             continue
         query, reads = rule_query(rule, column), dict[str, str]()
         rows = _rows_of(rule, column, table)
+        _check_values(table, rule, column)
         if rule.kind == "sql":
             query, reads = _other_tables(query, table, tables)
             rows = rows and _other_tables(rows, table, tables)[0]
@@ -380,6 +399,14 @@ def own_checks(table: Table, tables: Tables) -> list[Check]:
             )
         )
     return found
+
+
+def _check_values(table: Table, rule: Rule, column: Column | None) -> None:
+    """Refuse a list of values that DuckDB can't look for in the column."""
+    if column and rule.metric == "invalidValues":
+        _check_asked(table, rule.name, _is_invalid(rule.arguments, column), column)
+    elif column and rule.metric in ("nullValues", "missingValues"):
+        _check_asked(table, rule.name, _is_missing(rule.arguments, column), column)
 
 
 # -------------------------------------------------------------- generated checks
@@ -492,10 +519,19 @@ def _read_checks(table: Table, name: str, said: str, listings: list[str | None])
     ]
 
 
+def _check_asked(table: Table, name: str, broken: str, column: Column) -> None:
+    """Refuse by its name what DuckDB could ask of no value, and would stop every build at."""
+    if why := fault_of(broken, quote(column.name), column.kind):
+        raise ContractError(
+            f"{table.id}, {name}: DuckDB can't ask that of {column.name}, a {column.kind}: {why}"
+        )
+
+
 def _none_where(
     table: Table, name: str, broken: str, said: str, column: Column, severity: Severity = "error"
 ) -> Check:
     """The check that no row holds what breaks a promise of a column."""
+    _check_asked(table, name, broken, column)
     query = f"select count(*) FILTER (WHERE {broken}) from {TABLE}"
     return replace(
         _none(table, name, query, "conformity", said, column=column.name, severity=severity),
@@ -511,28 +547,51 @@ def _column_checks(table: Table, column: Column) -> list[Check]:
     def ask(name: str, broken: str, said: str, severity: Severity = "error") -> None:
         found.append(_none_where(table, name, broken, said, column, severity))
 
-    severity = table.project.config.enum_severity
-    said = "one the contract lists; another is new, to review."
     own = [r for r in column.rules if r.metric == "invalidValues"]
-    if column.enum and all("pattern" in r.arguments for r in own):
+    # A rule without a list of its own reads the enum, and says how it is judged.
+    if column.enum and all(r.arguments for r in own):
         other = _is_invalid({}, column)
-        ask(f"enum_{column.name}", other, f"Every {column.name} is {said}", severity)
+        said, severity = f"Every {column.name} is {_LISTED}", table.project.config.enum_severity
+        ask(f"enum_{column.name}", other, said, severity)
     for limit in column.limits:
         if limit.option in _asked_as_bounds(column):
             continue
         name = f"{re.sub('([A-Z])', r'_\1', limit.option).lower()}_{column.name}"
         ask(name, limit.broken, f"Every {column.name} {limit.said}.")
-    inside: Severity = "warning" if column.custom("tolerateUnreadable") else "error"
+    for name, broken, said, at in _asked_inside(table, column):
+        ask(name, broken, said, at)
+    return found
+
+
+_LISTED = "one the contract lists; another is new, to review."
+
+
+def _asked_inside(table: Table, column: Column) -> Iterator[tuple[str, str, str, Severity]]:
+    """What each part of a column promises: a name, what breaks it, how it is said, and how it is
+    judged."""
+    may_break = column.custom("tolerateUnreadable")
+    inside: Severity = "warning" if may_break else "error"
+    listed: Severity = "warning" if may_break else table.project.config.enum_severity
+    taken = set[str]()
     for part in column.parts:
         name = "__".join(re.findall(r"\w+", part.path))
+        broken = part.broken(" OR ".join(f"({x.broken})" for x in part.limits))
+        promised = " and ".join(limit.said for limit in part.limits)
+        if part.path == column.name:  # the JSON itself
+            yield f"type_{name}", broken, f"Every {part.path} {promised}.", inside
+            continue
+        while name in taken:  # the items of a list of lists have the same words in their path
+            name += "__inside"
         if part.listed:
-            at = "warning" if inside == "warning" else severity
-            ask(f"enum_{name}", part.broken(part.listed), f"Every {part.path} is {said}", at)
+            yield (
+                f"enum_{name}",
+                part.broken(part.listed),
+                f"Every {part.path} is {_LISTED}",
+                listed,
+            )
         if part.limits:
-            broken = part.broken(" OR ".join(f"({x.broken})" for x in part.limits))
-            promised = " and ".join(limit.said for limit in part.limits)
-            ask(f"inside_{name}", broken, f"Every {part.path} {promised}.", inside)
-    return found
+            yield f"inside_{name}", broken, f"Every {part.path} {promised}.", inside
+        taken |= {name} if part.listed or part.limits else set()
 
 
 def _asked_as_bounds(column: Column) -> tuple[str, ...]:
@@ -544,9 +603,11 @@ def _key_check(table: Table, tables: Tables) -> Check:
     """One row per key. Where a part of it may be empty, no other part may."""
     key = ", ".join(quote(c.name) for c in table.key)
     broken, said = "count(*) > 1", f"One row per {key}."
-    if empty := [c.name for c in table.key if c.may_be_empty]:
+    empty = [c.name for c in table.key if c.may_be_empty]
+    if table.asks_whole_key:
         broken += "".join(f" or {quote(c.name)} is null" for c in table.key if not c.may_be_empty)
-        said += f" Only {' and '.join(empty)} may be empty, which counts as a value."
+        only = f"Only {' and '.join(empty)} may be empty, which counts as a value."
+        said += f" {only}" if empty else " No part of it is empty."
     if table.custom("latest") and may_tie(table, model_named(tables, table.source)):
         said += " More of one key are rows that tie in the order of latest, and differ."
     query = f"select count(*) from (select 1 from {TABLE} group by {key} having {broken})"
@@ -620,7 +681,7 @@ def late(warehouse: Path, tables: Tables) -> list[tuple[Severity, str]]:
         (
             table.weighed(check.severity),
             f"{table.id}: {check.description} It is "
-            + ("older." if hidden else f"{value:.4g} by now."),
+            + ("older." if hidden else f"{shown(value)} by now."),
         )
         for table, check in asked
         if (value := values.get(check.test_name)) is not None and check.judged(value) != "pass"
@@ -650,8 +711,16 @@ def _promises(table: Table, tables: Tables) -> list[Check]:
             said = " and ".join(limit.said for limit in bounds).replace("and is", "and")
             said = f"Every {name} {said}."
             found.append(_none_where(table, f"between_{name}", broken, said, column))
-        for to in column.parents:
-            found += _reference(table, ((name, to),), tables, column.severity("relationships"))
+        asked = [
+            _reference(table, ((name, to),), tables, column.severity("relationships"))
+            for to in column.parents
+        ]
+        parents = [to.partition(".")[0] for to in column.parents]
+        for (parent, _, to), held in zip(
+            (to.partition(".") for to in column.parents), asked, strict=True
+        ):
+            twice = parents.count(parent) > 1  # it names two columns of one parent
+            found += [replace(one, name=f"{one.name}_as_{to}") if twice else one for one in held]
     return found
 
 
@@ -665,8 +734,8 @@ def _reference(
     if tables[parent].folder is None:
         return []
     named = [(own, to.partition(".")[2]) for own, to in pairs]
-    for _, column in named:
-        tables[parent].column(column)
+    for own, column in named:
+        same_kind(table, own, tables[parent], column)
     given = " and ".join(f"child.{quote(own)} is not null" for own, _ in named)
     same = " and ".join(f"parent.{quote(to)} = child.{quote(own)}" for own, to in named)
     orphans = (
@@ -696,7 +765,7 @@ def _latest_check(table: Table) -> list[Check]:
     if not table.custom("latestBy") or not table.reads_text:
         return []
     order = f"{quote(table.custom('latestBy'))} desc"
-    every = ", ".join(quote(c.name) for c in table.columns)
+    every = ", ".join(hashed(c.name, c.kind) for c in table.columns)
     by = ", ".join(quote(c.name) for c in table.key)
     listed = ", ".join(f"{typed(c)} as {quote(c.name)}" for c in table.columns)
     first = (
@@ -778,6 +847,8 @@ def checks(table: Table, tables: Tables, promises: bool | None = None) -> list[C
         found += _column_checks(table, column)
     for pairs in table.foreign_keys:
         found += _reference(table, pairs, tables, table.severity("relationships"))
+    for check in found:
+        _refuse_filled(table, check)
     names = [check.name for check in found]
     if twice := sorted({name for name in names if names.count(name) > 1}):
         raise ContractError(
@@ -785,6 +856,32 @@ def checks(table: Table, tables: Tables, promises: bool | None = None) -> list[C
             "that name. Take the rule out if it asks the same, or give it another name"
         )
     return found
+
+
+def _refuse_filled(table: Table, check: Check) -> None:
+    """dbt fills in a placeholder wherever it stands, so in quotes it would change a value."""
+    for quoted in APART.findall(f"{check.query}\n{check.rows or ''}"):
+        if held := next((one for one in (TABLE, *check.reads) if one in quoted), None):
+            raise ContractError(
+                f"{table.id}, {check.name}: {quoted} holds {held}, which stands for a table, also "
+                "in quotes and comments. Write that value in two parts: '{' || '...'"
+            )
+
+
+def names_twice(tables: Tables) -> None:
+    """Refuse two checks of two tables with one name: rule b__c of x, and rule c of x__b. dbt and
+    the build's record know a check by it, so one would be told as the other."""
+    near = [t for t in tables.values() if any(f"{t.id}__" in f"{o}__" for o in tables if o != t.id)]
+    near += [t for t in tables.values() if any(f"{t.id}__".startswith(f"{o.id}__") for o in near)]
+    named: dict[str, tuple[str, str]] = {}
+    for table in {t.id: t for t in near}.values():
+        for check in checks(table, tables, promises=True):
+            other = named.setdefault(check.test_name, (table.id, check.name))
+            if other != (table.id, check.name):
+                raise ContractError(
+                    f"rule {check.name} of {table.id} and rule {other[1]} of {other[0]} are both "
+                    f"the test {check.test_name}. Give one of them another name"
+                )
 
 
 def _unseen(table: Table, tables: Tables) -> Callable[[Check], bool]:
@@ -826,6 +923,11 @@ def expected_tests(tables: Tables) -> dict[str, str]:
 # ------------------------------------------------------------- after a dbt build
 
 
+def _every_digit(value: Any) -> Any:
+    """A number that a record keeps as text, which a float would round when it is read again."""
+    return Decimal(value) if isinstance(value, str) else value
+
+
 class QualityResult(BaseModel):
     """One rule's outcome in one build, as dbt decided it, with its measured value."""
 
@@ -839,7 +941,7 @@ class QualityResult(BaseModel):
     condition: str
     status: Status
     # A whole number stays one. A decimal that no float says is written as text, with its digits.
-    value: int | float | Decimal | None
+    value: Annotated[int | float | Decimal | None, BeforeValidator(_every_digit)]
     # Of a table that says reportOnly: it was written down, and decided nothing.
     reported: bool = False
     # It has a value that is not written down, since it can be a row's own (hides_values).
@@ -898,6 +1000,7 @@ def _measured(warehouse: Path, tables: Tables, asked: Iterable[tuple[Table, Chec
         return values
     known = relations(tables)
     with duckdb.connect(str(warehouse), read_only=True) as connection:
+        connection.execute(IN_UTC)
         for table, check in asked:
             try:
                 sql = check.sql({**known, TABLE: relation(table)})
@@ -924,6 +1027,7 @@ def without_rows(warehouse: Path, tables: Tables) -> set[str]:
     if not warehouse.exists():
         return found
     with duckdb.connect(str(warehouse), read_only=True) as connection:
+        connection.execute(IN_UTC)
         for table in built(tables):
             try:
                 if not connection.execute(f"select 1 from {relation(table)} limit 1").fetchall():
@@ -942,6 +1046,7 @@ def without_a_past(warehouse: Path, tables: Tables) -> set[str]:
     import duckdb
 
     with duckdb.connect(str(warehouse), read_only=True) as connection:
+        connection.execute(IN_UTC)
         for table, check in banded:
             asked = str(check.asks).replace(TABLE, relation(table))
             with suppress(duckdb.Error):
@@ -1039,6 +1144,7 @@ def unreadable(warehouse: Path, table: Table, listing: str | None = None) -> lis
     private = _is_private(table)
     listing = listing or problem_select(table, tolerated=False)
     with duckdb.connect(str(warehouse), read_only=True) as connection:
+        connection.execute(IN_UTC)
         rows = connection.execute(
             "select column_name, reason, count(*), "
             "(list(DISTINCT coalesce(value_as_sent, '') order by "
@@ -1059,6 +1165,7 @@ def _shape(warehouse: Path, table: Table) -> str:
     import duckdb
 
     with duckdb.connect(str(warehouse), read_only=True) as connection:
+        connection.execute(IN_UTC)
         held = connection.execute(f"describe {relation(table)}").fetchall()
     asked = {c.name: c.kind for c in table.columns}
     return "; ".join(differences(asked, {row[0]: row[1] for row in held}, "the model"))
@@ -1087,7 +1194,7 @@ def broken_checks(quality: list[QualityResult], tables: Tables) -> list[tuple[Ta
 
 def _broken(check: Check, value: float | Decimal) -> str:
     """What was promised, in the contract's words, and what was found instead."""
-    said = f"{value:,g}" if isinstance(value, float) else f"{value:,}"
+    said = shown(value)
     if check.operator == "mustBe" and check.threshold == (0,):
         return f"{check.description} {said} {'breaks' if value == 1 else 'break'} this."
     return f"{check.description} Measured {said}; needs {check.condition}."

@@ -28,7 +28,7 @@ from covenant.lake.sources import Context
 from covenant.lake.store import Load, manifests
 from covenant.project import Project, Reference, read_yaml
 from covenant.quality import TABLE, Check, answered, checks, relation, relations
-from covenant.sqltext import file_literal, literal, quote
+from covenant.sqltext import IN_UTC, file_literal, literal, quote
 from covenant.staging import raw_relation
 
 
@@ -44,7 +44,7 @@ def typed(context: Context, entry: Load) -> Iterator[duckdb.DuckDBPyConnection]:
     ):
         # As a build has it: text that names no time zone is read as UTC on every machine. Given to
         # connect(), it would have DuckDB download the extension that is already in it.
-        con.execute("SET TimeZone = 'UTC'")
+        con.execute(IN_UTC)
         con.execute("create schema raw")
         for table in context.tables:
             _load(con, context, table, entry, Path(folder))

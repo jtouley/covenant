@@ -469,7 +469,6 @@ def test_a_number_that_a_float_would_round_is_refused(said) -> None:
         ("9007199254740993", 2**53 + 1),
         ("0.30000000000000004", 0.30000000000000004),
         ("1.0e+3", 1000.0),
-        ("1:30.5", 90.5),
         (".inf", float("inf")),
         ('"0.30000000000000001"', "0.30000000000000001"),
     ],
@@ -478,7 +477,15 @@ def test_a_number_that_a_float_holds_is_read_as_it_is(said, value) -> None:
     assert parse_yaml(f"maximum: {said}", "c.yaml") == {"maximum": value}
 
 
-@pytest.mark.parametrize("keys", [("1", "1.0"), ("a", '"a"'), ("0x10", "16"), ("true", "1")])
+@pytest.mark.parametrize("said", ["010", "00", "0x1F", "0b11", "1:30", "1:30.5", "-010"])
+def test_a_number_that_yaml_counts_to_another_base_is_refused(said) -> None:
+    """A code 010 was the number 8, and a time 1:30 was 90."""
+    with pytest.raises(ValueError, match=f"line 1: {said} would be read as .* another base"):
+        parse_yaml(f"value: {said}", "c.yaml")
+    assert parse_yaml(f'value: "{said}"', "c.yaml") == {"value": said}
+
+
+@pytest.mark.parametrize("keys", [("1", "1.0"), ("a", '"a"'), ("true", "1")])
 def test_two_keys_that_python_holds_as_one_are_refused(keys) -> None:
     with pytest.raises(ValueError, match="line 3: .* is given twice"):
         parse_yaml(f"map:\n  {keys[0]}: one\n  {keys[1]}: two\n", "a.yaml")

@@ -76,8 +76,9 @@ read_parquet([{% for path in paths %}'{{ covenant_file_path(path) }}'{{ ", " if 
 {#
   DuckDB reads files of several types as the widest, before any cast is checked: a BIGINT beside a
   DOUBLE becomes one, and loses its last digit. So a column that some files hold as FLOAT or DOUBLE
-  and others as an exact number stops the build. In a list or a struct its numbers are compared,
-  and one that would change stops it. Files in which such a column is empty say nothing of its
+  and others as an exact number stops the build. Two DECIMAL types become one with the digits of the
+  longer, which may lack the decimals of the other. So there, and in a list or a struct, the values
+  are compared, and one that would change stops it. Files in which such a column is empty say nothing of its
   type: they are read apart, and what is given back says which columns are empty in which files.
 #}
 {% macro covenant_apart(table, columns, shapes) -%}
@@ -87,7 +88,8 @@ read_parquet([{% for path in paths %}'{{ covenant_file_path(path) }}'{{ ", " if 
 {%- for shape in shapes %}{% for name, type in shape["types"].items() if name | lower == column | lower -%}
 {%- do by_type.setdefault(type, []).extend(shape["files"]) -%}
 {%- endfor %}{% endfor -%}
-{%- if by_type | length > 1 and ("FLOAT" in by_type | join or "DOUBLE" in by_type | join) -%}
+{%- set types = by_type | join -%}
+{%- if by_type | length > 1 and ("FLOAT" in types or "DOUBLE" in types or "DECIMAL" in types or "TIME" in types) -%}
 {%- set quoted = '"' ~ column | replace('"', '""') ~ '"' -%}
 {%- set filled, samples = {}, [] -%}
 {%- for type, files in by_type.items() -%}
@@ -99,14 +101,14 @@ read_parquet([{% for path in paths %}'{{ covenant_file_path(path) }}'{{ ", " if 
 {%- endif -%}
 {%- endfor -%}
 {%- set widest = (covenant_types("select " ~ quoted ~ " as c from " ~ covenant_these_files(samples)) if samples else {}).get("c", "") -%}
-{%- for type, files in filled.items() if type != widest and ("FLOAT" in widest or "DOUBLE" in widest) -%}
+{%- for type, files in filled.items() if type != widest and ("FLOAT" in widest or "DOUBLE" in widest or "DECIMAL" in widest or "TIME" in widest) -%}
 {%- if widest not in ("FLOAT", "DOUBLE") -%}
 {%- set changed = run_query("select count(*) from " ~ covenant_these_files(files) ~ " where try(cast_to_type(cast(" ~ quoted ~ " as " ~ widest ~ "), " ~ quoted ~ ")) is distinct from " ~ quoted).rows[0][0] | int -%}
 {%- else -%}
 {%- set changed = type not in ("FLOAT", "DOUBLE") -%}
 {%- endif -%}
 {%- if changed -%}
-{{ exceptions.raise_compiler_error(table ~ "." ~ column ~ ": its files hold it as " ~ filled | join(" and as ") ~ ". Read together they are " ~ widest ~ ", which changes an exact number. Write the column with one type in every file") }}
+{{ exceptions.raise_compiler_error(table ~ "." ~ column ~ ": its files hold it as " ~ filled | join(" and as ") ~ ". Read together they are " ~ widest ~ ", which changes a value. Write the column with one type in every file") }}
 {%- endif -%}
 {%- endfor -%}
 {%- endif -%}

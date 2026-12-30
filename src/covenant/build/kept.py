@@ -58,7 +58,7 @@ from covenant.ask import FOLDER
 from covenant.build import manifest as build_manifest
 from covenant.build import release
 from covenant.lake.store import atomic_write
-from covenant.sqltext import file_literal, literal, quote
+from covenant.sqltext import IN_UTC, file_literal, literal, quote
 
 WAREHOUSE = "warehouse.duckdb"
 # What a pull made of the files below, on this machine alone.
@@ -280,7 +280,7 @@ def write_incremental(directory: Path, memory_limit: str) -> None:
         made = Path(folder) / INCREMENTAL
         made.mkdir()
         with duckdb.connect() as con:
-            con.execute("SET TimeZone = 'UTC'")
+            con.execute(IN_UTC)
             con.execute(f"SET memory_limit = '{memory_limit}'")
             con.execute(f"ATTACH {literal(str(directory / WAREHOUSE))} AS build (READ_ONLY)")
             for name, recorded in sorted(tables.items()):
@@ -376,7 +376,7 @@ def put_together(
     import duckdb
 
     with duckdb.connect(str(target)) as con:
-        con.execute("SET TimeZone = 'UTC'")
+        con.execute(IN_UTC)
         con.execute(f"SET memory_limit = '{limit}'")
         if older:
             con.execute(f"ATTACH {literal(str(older))} AS older (READ_ONLY)")
@@ -417,7 +417,7 @@ def _write(directory: Path, tables: Mapping[str, Any], memory_limit: str) -> Non
         made = Path(folder) / TABLES
         made.mkdir()
         with duckdb.connect(str(tables_file(directory)), read_only=True) as con:
-            con.execute("SET TimeZone = 'UTC'")
+            con.execute(IN_UTC)
             con.execute(f"SET memory_limit = '{memory_limit}'")
             for table in sorted(tables):
                 schema, name = map(quote, table.split(".", 1))

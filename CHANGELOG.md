@@ -101,12 +101,39 @@ and the same for the kinds that `covenant lint sql` prints.
   and after a pull that failed. Before, it was compared with nothing and served. The refusal says how to go on.
 - `covenant push` refuses a build that was served here without being compared with the one in use in the dataset.
 
+- **What a contract could mean in two ways** ([docs](docs/contracts.md#what-a-promise-means-where-it-could-mean-two-things)). Each of these let
+  a wrong row through, or stopped at a right one:
+  - A part of a key without a value, where the column wasn't `required`. A foreign key of another type than what it names. `NaN` above a `minimum`.
+  - Inside a JSON, a number for a text and a text for a number, a `null` in the place of a required value, and an object where the column says an array.
+    A `physicalType` there, `uniqueItems` of anything but texts, and a JSON as a key are refused.
+  - A time in another zone, or finer than its type: in an `enum`, a bound, a fixed value, a setting, and text in files that are read `typed`.
+    It was moved or cut off without a word. A day as the bound of a `TIMESTAMP` is refused too.
+  - `010`, `0x1F` and `1:30` without quotes in any YAML file. A code with a point under `missingCodes` or `booleanValues` without quotes. A `dateFormat`
+    without a month or a day, or with `%M`, which are minutes.
+  - `validValues: placed` and other lists that are none. An `enum` whose values are of another kind than the column.
+  - A name of a table inside the quotes of a rule was replaced as if it were the table. `{object}` in quotes or a comment is refused, and so is a rule
+    that returns a text or a yes/no ([#61](https://github.com/jtouley/covenant/issues/61), [#66](https://github.com/jtouley/covenant/issues/66)),
+    or that takes the name of a table for a part of its `with`.
+  - Two rules that would have one test name, such as `c` of `x__b` and `b__c` of `x`. One was told as the other.
+- **A DuckDB profile without `settings: {TimeZone: UTC}`.** A time without a zone was another moment on another machine.
+- **A sum with fewer decimals than what it adds up**, and a history over files that has fewer than they have. Say it with an `expression`.
+- **Files of one column with two decimal types, or two of time**, where a value would change. DuckDB takes one type for both, which may
+  lack the cents of the other.
+- **A number with a fraction of more than 15 digits in the text of a JSON, a list or an object**, unless the type is a `DOUBLE`. It was read as one first.
+- **A list or a struct that holds a `HUGEINT`, an `INTERVAL` or a `TIME WITH TIME ZONE`** in what is copied as Parquet, which has no type for them.
+
 - With `raw.read: typed`, a value that the contract's `DECIMAL`, `DOUBLE`, `FLOAT`, list or struct would change stops the build, as it
   did for whole numbers and dates: a `DOUBLE` of `1.239` for `DECIMAL(9, 2)` became `1.24`. So does a sum such as
   `0.30000000000000004`: round it where the file is written.
 
 **What changes by itself**
 
+- **The comparison with the build in use sees more.** An empty list that becomes no value, 30 days that become a month and two whole numbers
+  in a `DOUBLE` that are one apart are changes. A limit of `29%` lets 29 of 100 rows through; it was 28. A table whose key only warns is
+  compared by whole rows.
+- **A copy in Parquet keeps a `HUGEINT`** as `DECIMAL(38, 0)`, and an `INTERVAL` and a `TIME WITH TIME ZONE` as text. DuckDB wrote the first as a
+  `DOUBLE`, so an id of 16 digits could come back one less.
+- A message shows a number with all of its digits: `99.9999999` was told as `100`.
 - `covenant push` leaves out a draft, a held or an earlier build that was made from a source with `may_store: false`, or from one
   that the catalog no longer has, and names it. Before, only the build in use was asked.
 - `covenant push` looks through every row and file for keys and tokens first, and refuses where it finds what looks like one

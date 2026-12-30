@@ -52,7 +52,7 @@ from typing import Any
 
 from covenant.contracts import read_contract
 from covenant.project import Project, read_yaml
-from covenant.sqltext import literal, quote
+from covenant.sqltext import IN_UTC, literal, quote
 
 MANIFEST_VERSION = 3
 OUTPUTS_VERSION = 1
@@ -553,7 +553,7 @@ def digests(
         ) from e
     try:
         # Timestamps with a time zone are written out in UTC, wherever this runs.
-        con.execute("SET TimeZone = 'UTC'")
+        con.execute(IN_UTC)
         con.execute(f"SET memory_limit = '{memory_limit}'")
         held = con.execute(
             "SELECT schema_name, table_name, false FROM duckdb_tables() "

@@ -102,6 +102,22 @@ def is_nested(kind: str) -> bool:
     return kind.endswith("]") or kind.startswith(("STRUCT", "MAP"))
 
 
+def hashed(name: str, kind: str) -> str:
+    """A column as it is given to hash(). DuckDB hashes an empty list, or a struct of nothing, as it
+    does no value at all, and 30 days as a month, so those are hashed as they are written."""
+    if kind == "INTERVAL" or is_nested(kind):
+        return f"cast({quote(name)} as varchar)"
+    return quote(name)
+
+
+def compared_exactly(one: str, other: str) -> bool:
+    """Whether DuckDB compares two types value by value: one type, or two of whole numbers. Of a
+    text and a number it casts the text, so that 2.4 is 2, and of a DOUBLE and a BIGINT the second.
+    It has no exact type for a UHUGEINT beside a number below 0."""
+    whole = {one, other} <= {*_WHOLE, *(f"U{kind}" for kind in _WHOLE)} - {"UHUGEINT"}
+    return one == other or whole
+
+
 _DIGITS_OF = {"TINYINT": 3, "SMALLINT": 5, "INTEGER": 10, "BIGINT": 20, "HUGEINT": 39}
 _WHOLE = tuple(_DIGITS_OF)
 

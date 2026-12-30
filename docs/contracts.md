@@ -55,10 +55,12 @@ schema:
 
 How the publisher's text is read is said per column: `dateFormat`, `booleanValues`, `missingCodes` (codes that mean
 "nothing", each as the publisher spells it: `-999` is not `-999.0`) and `mayBeAbsent`. With `tolerateUnreadable` and a
-reason, a value that can't be read, or a part of it that breaks its promise, only warns. A year of `%Y` has four digits:
+reason, a value that can't be read, or a part of it that breaks its promise, only warns. A `dateFormat` has a year, a month and a day,
+each once. A year of `%Y` has four digits:
 `26` can't be read, and `0024`, a slip of whoever wrote it, is the year 24, for a rule to judge. A `sourceField` may
 also be a fact about the file: `file:last_modified` or `file:retrieved_at`. A number with more decimals than its column
-has is rounded to them, so give a `DECIMAL` as many as you need.
+has is rounded to them, so give a `DECIMAL` as many as you need. In the text of a JSON, a list or an object DuckDB reads a number with a
+fraction as a `DOUBLE`. One of more than 15 digits can't be read there, unless it stands in quotes or the type is a `DOUBLE`.
 
 A contract for a later table names its `layer` and the `source` it is built from, and says what a row is and what each column
 holds, in [the words of a model](models.md). From those covenant writes the dbt model, its enforced types, its tests and its documentation. Leave
@@ -133,6 +135,25 @@ more than the 38 digits that DuckDB's decimals have, by itself or beside its col
 The same goes for the numbers of an `enum`, `validValues` and `missingValues`.
 A number in a `DOUBLE` or inside a JSON is compared as a `DOUBLE`, which holds 15 digits. It has no `multipleOf`: that is asked of whole
 types and decimals alone.
+
+### What a promise means where it could mean two things
+
+- **A key part** always has a value, also where the column isn't `required`, unless it says `keyMayBeEmpty`.
+- **A foreign key** has the type of the column that it names. DuckDB would cast one of them, and find `2.4` on shelf 2.
+- **What is no number** (`NaN`, as 0/0 gives) breaks a `minimum` as well as a `maximum`. It is a value for `required`. In a band it is no number.
+- **A `pattern`** under `logicalTypeOptions` may be found anywhere in the text, as in JSON Schema: write `^` and `$` for all of it. The
+  `pattern` of a rule on `invalidValues` has to match the whole text.
+- **Inside a JSON** a value has the type that its `logicalType` says: `"5"` is no number, and `5` no text. `null` counts as no value. The
+  JSON itself has to be the object or the array that the column says. It takes no `physicalType`, and says `logicalType` beside an `enum` or an
+  option. `uniqueItems` is asked of texts alone. A JSON is no key, neither its own nor another's. Of a name that an object has twice, DuckDB reads the first.
+- **A moment** is written as `2026-01-31T10:00:00Z`. One with another zone is refused where its type has none, and so is one that is finer
+  than its type. A day as a bound goes with a `DATE`: for a `TIMESTAMP` it would be the midnight, so give the time.
+- **Numbers in YAML** are counted by ten. `010`, `0x1F` and `1:30` are refused, as YAML makes 8, 31 and 90 of them. A code that is no plain whole number
+  stands in quotes, since of `1.10` YAML keeps `1.1`.
+- **A table named in a rule** is found after `from` and `join`. Inside quotes and comments it stays text, and `{object}` there is refused.
+
+All of it is worked out in UTC. So is what dbt builds: `covenant generate` refuses a DuckDB profile without `settings: {TimeZone: UTC}`,
+where a time without a zone would be another moment on another machine.
 
 ## 3. A product
 

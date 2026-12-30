@@ -367,7 +367,7 @@ def _changes(one: Incremental) -> str:
             moved.Side(f"{{{{ covenant_beside('{one.name}{BEFORE}') }}}}", names),
             moved.Side(own, names, worked_out),
             [c.name for c in one.table.key],
-            [c.name for c in rest if c.kind not in LOOSE],
+            {c.name: c.kind for c in rest if c.kind not in LOOSE},
             [c.name for c in rest if c.kind in LOOSE],
         )
     return "\n".join(

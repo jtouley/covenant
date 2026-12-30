@@ -32,7 +32,7 @@ from covenant.contracts import (
 from covenant.keep import is_window
 from covenant.project import NAME
 from covenant.sqlread import parsed
-from covenant.sqltext import quote
+from covenant.sqltext import IN_UTC, quote
 
 SHAPE = (
     "pairs is {<name>: {model: <model>, on: {<its column>: <the source's column>}}}, with one name"
@@ -172,6 +172,7 @@ def counted(
     if not paired:
         return found
     with duckdb.connect(str(warehouse), read_only=True) as con:
+        con.execute(IN_UTC)
         for table in paired:
             source = model_named(tables, table.source)
             if table.is_ephemeral or source.is_ephemeral:  # there are no rows to count

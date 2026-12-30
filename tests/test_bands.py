@@ -474,10 +474,10 @@ def test_a_private_project_writes_no_number_of_a_row_into_its_log(counted) -> No
         counted.generate()
 
 
-def test_a_number_without_end_is_judged_like_any_other(cups, tmp_path) -> None:
+def test_a_number_without_end_is_none(cups, tmp_path) -> None:
     ten = {"a": 10}
     past(tmp_path, ("b1", "serve", ten), ("b2", "serve", ten), ("now", "", {"a": float("inf")}))
-    assert told(cups, tmp_path) == [("int_t.in_band: a is inf, where 10 is usual", True)]
+    assert told(cups, tmp_path) == [("int_t.in_band: a has no number, where 10 is usual", True)]
 
 
 def test_a_series_without_a_name_is_told_like_any_other(cups, tmp_path) -> None:
@@ -653,7 +653,7 @@ def test_each_series_is_compared_as_its_own_numbers_are(cups, tmp_path) -> None:
     said = "int_t.in_band: b has a number too long to compare exactly with the factor of the band"
     assert told_of(cups, tmp_path, before, now) == [
         (said, False),
-        ("int_t.in_band: c is 1e+12, where 1e+12 is usual", True),
+        ("int_t.in_band: c is 1,000,000,000,001, where 1,000,000,000,000 is usual", True),
     ]
 
 

@@ -99,6 +99,7 @@ rule is worked out once, in a true or false column with a name.
   varchar)}`. A wider number is fine, and in a narrower one a value that doesn't fit stops the build. A `DOUBLE` is not wider than
   every number: it holds 15 digits, so a `BIGINT`, or a `DECIMAL` of 16 digits or more, may come out as its neighbour and is refused. An
   `INTEGER` is fine. A `FLOAT` holds 6: a `SMALLINT` is fine. Where that is what you want, say `cast(n as double)`.
+- **A sum** has at least the decimals of what it adds up, or is refused.
 - **An average, a median or a quantile in a `DECIMAL` column** is rounded from the exact figure, so no half cent goes
   [the wrong way](contracts.md#rounding). In a `DOUBLE` one, `rounded` says the decimals. A median or a quantile of a `DECIMAL` column keeps its half cents in a `DOUBLE` too.
 

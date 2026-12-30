@@ -24,7 +24,7 @@ from covenant.ask import EMPTY, FOLDER, GIVEN, AskError, Input, Query, described
 from covenant.contracts import Table, Tables
 from covenant.lake.store import atomic_write
 from covenant.project import Project, ServedRows
-from covenant.sqltext import literal, quote
+from covenant.sqltext import IN_UTC, literal, quote
 
 
 class QueryRefused(ValueError):
@@ -109,7 +109,7 @@ def _named(table: Table) -> str:
 def _check_alone(query: Query) -> None:
     """Whether it runs where there is nothing but the tables that it names."""
     with duckdb.connect(config={"enable_external_access": "false"}) as con:
-        con.execute("SET TimeZone = 'UTC'")
+        con.execute(IN_UTC)
         stands: dict[str, dict[str, str]] = {}
         for one in query.inputs.values():
             if one.source not in (GIVEN, EMPTY):
@@ -151,7 +151,7 @@ def _check_same(
     """Whether it gives the rows of its model, from the rows that this one was made from."""
     model = [*query.steps][-1]
     with duckdb.connect(str(warehouse), read_only=True) as con:
-        con.execute("SET TimeZone = 'UTC'")
+        con.execute(IN_UTC)
         con.execute(f"SET memory_limit = {literal(limit)}")
         relations = {table: ".".join(map(quote, table.split(".", 1))) for table in query.reads}
         own = {

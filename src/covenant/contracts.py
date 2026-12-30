@@ -123,7 +123,13 @@ from typing import Any, Literal
 
 from covenant import handed_on, promises, served
 from covenant.changes import flatten
-from covenant.column_types import dbt_spelling, differences, duckdb_type, is_nested
+from covenant.column_types import (
+    compared_exactly,
+    dbt_spelling,
+    differences,
+    duckdb_type,
+    is_nested,
+)
 from covenant.project import (
     EARLIER,
     EPHEMERAL,
@@ -134,7 +140,7 @@ from covenant.project import (
     Seeds,
     read_yaml,
 )
-from covenant.sqltext import exact, number, quote
+from covenant.sqltext import exact, number, plainly, quote
 from covenant.standards import conform
 
 OPERATORS = {
@@ -244,7 +250,7 @@ class Allowance:
     of them, a number, or, with neither, as many as it likes, as in a window that rolls on."""
 
     reason: str
-    share: float | None = None
+    share: Decimal | None = None
     rows: int | None = None
 
     @classmethod
@@ -258,9 +264,9 @@ class Allowance:
                 return cls(reason.strip(), rows=limit)
             if limit == "not judged":
                 return cls(reason.strip())
-            share = re.fullmatch(r"([0-9]+(?:\.[0-9]+)?)%", str(limit))
-            if share and float(share[1]) <= 100:
-                return cls(reason.strip(), share=float(share[1]) / 100)
+            share = re.fullmatch(r"([0-9]{1,3}(?:\.[0-9]{1,9})?)%", str(limit))
+            if share and Decimal(share[1]) <= 100:
+                return cls(reason.strip(), share=Decimal(share[1]) / 100)
         raise ContractError(
             f"{name} gives a limit and a reason: {{limit: 5%, reason: ...}}. The limit is a "
             "percentage of the rows, a number of rows, or the words not judged"
@@ -274,7 +280,12 @@ class Allowance:
     def __str__(self) -> str:
         if self.rows is not None:
             return f"{self.rows:,} row{'' if self.rows == 1 else 's'}"
-        return "any number of rows" if self.share is None else f"{self.share * 100:.4g}%"
+        return "any number of rows" if self.share is None else f"{plainly(self.share * 100)}%"
+
+    def most_of(self, held: str) -> str:
+        """The most of the rows that `held` counts, in SQL. A decimal times a whole number is
+        exact there, as it is in `covers`."""
+        return str(self.rows) if self.share is None else f"{plainly(self.share)} * {held}"
 
 
 def refuse_templates(document: Any) -> None:
@@ -319,14 +330,20 @@ def _check_fields(what: str, holder: Mapping[str, Any], fields: Iterable[str]) -
             raise ContractError(f"{what} has no {field}")
 
 
+def _names_a_day(layout: str) -> bool:
+    """Whether a layout has one year, one month and one day: what it lacks would be the first."""
+    parts = re.findall("%.", layout)
+    return all(sum(part in one for part in parts) == 1 for one in ("%Y %y", "%m %b %B", "%d"))
+
+
 def _codes(given: Any) -> bool:
-    """A list of words or numbers: text alone would be read letter by letter, and true is a flag."""
+    """A list of words or whole numbers: text alone would be read letter by letter, true is a flag,
+    and of 1.10 YAML keeps 1.1."""
     return (
         isinstance(given, list)
         and bool(given)
         and all(
-            isinstance(code, str | int | float) and code is not True and code is not False
-            for code in given
+            isinstance(code, str | int) and code is not True and code is not False for code in given
         )
     )
 
@@ -502,7 +519,12 @@ class Rule:
             (said, self.arguments.get(said) or ()) for said in ("missingValues", "validValues")
         )
         for said, values in listed:
-            _check_among([v for v in values if v is not None], column, f"{self.name}: {said}")
+            if said in self.arguments and not (isinstance(values, list) and values):
+                raise ContractError(
+                    f"{self.name}: {said} is a list of one value or more, such as [{values!r}]"
+                )
+            if said == "validValues":  # a code that the type can't hold is in no row of it
+                _check_among([v for v in values if v is not None], column, f"{self.name}: {said}")
             wrong = [v for v in values if v is not None and not isinstance(v, str)]
             if wrong and column.kind == "VARCHAR":
                 raise ContractError(
@@ -675,6 +697,7 @@ class Column:
                 "such as DECIMAL(18, 2)"
             )
         _ = self.limits, self.parts, self.parents
+        self._check_compared()
         self._check_enum()
         self._check_date_format()
         self._check_boolean_values()
@@ -767,23 +790,36 @@ class Column:
         listed = [e.value for e in self.enum]
         if len(set(map(repr, listed))) != len(listed):
             raise ContractError(f"{self.name}: enum repeats a value")
-        wrong = str if self.logical in ("integer", "number") else int | float
-        if any(isinstance(value, wrong) for value in listed):
-            raise ContractError(f"{self.name}: enum values are not of the column's type")
+        try:
+            promises.check_listed(listed, self.logical, "enum")
+        except ValueError as exc:
+            raise ContractError(f"{self.name}: {exc}") from None
         _check_among(listed, self, f"{self.name}: enum")
         if any(str(e.label).strip() == "" for e in self.enum):
             raise ContractError(f"{self.name}: an enum label is empty")
+
+    def _check_compared(self) -> None:
+        """DuckDB compares two JSON values as the texts that they are."""
+        asked = [said for said in ("primaryKey", "unique", "relationships") if self.doc.get(said)]
+        if self.kind == "JSON" and (
+            asked or any(r.metric == "duplicateValues" for r in self.rules)
+        ):
+            raise ContractError(
+                f'{self.name}: {(*asked, "duplicateValues")[0]} of a JSON would hold {{"a": 1}} '
+                'and {"a":1} for two values. Take what tells them apart out into a column'
+            )
 
     def _check_date_format(self) -> None:
         layout = self.custom("dateFormat")
         if layout is not None and (
             self.kind != "DATE"
             or not _DATE_LAYOUT.fullmatch(str(layout))
-            or not {"%Y", "%y"} & set(re.findall("%.", str(layout)))
+            or not _names_a_day(str(layout))
         ):
             raise ContractError(
                 f"{self.name}: dateFormat applies to DATE columns: a year (%Y, %y), %m, %b or %B "
-                "and %d, with plain separators between them, and a time of day if one is sent"
+                "and %d, each once, with plain separators between them, and a time of day if one "
+                "is sent. %M are minutes"
             )
 
     def _check_boolean_values(self) -> None:
@@ -797,14 +833,15 @@ class Column:
             or set(flags["true"]) & set(flags["false"])
         ):
             raise ContractError(
-                f"{self.name}: booleanValues gives a BOOLEAN disjoint true and false lists"
+                f"{self.name}: booleanValues gives a BOOLEAN disjoint true and false lists of "
+                "codes as the publisher writes them, in quotes where one is no plain whole number"
             )
 
     def _check_missing_codes(self) -> None:
         if (codes := self.custom("missingCodes")) is not None and not _codes(codes):
             raise ContractError(
                 f"{self.name}: missingCodes is a list of codes as the publisher writes them, "
-                'such as ["NA", "-999"]'
+                'such as ["NA", "-999"], in quotes where it is no plain whole number'
             )
 
     def _check_leniency(self) -> None:
@@ -859,6 +896,12 @@ class Table:
             if isinstance(value, dict) and is_build_id(value.get("expression"))
         }
         return tuple(Column(p, p["name"] in built) for p in self.doc.get("properties") or [])
+
+    @property
+    def asks_whole_key(self) -> bool:
+        """Whether the check of the key asks each part for a value, as it does unless the part may
+        be empty: where `required` asks it of all of them, that is enough."""
+        return not all(c.required for c in self.key)
 
     @cached_property
     def _by_name(self) -> dict[str, Column]:
@@ -1120,6 +1163,8 @@ class Table:
         config = self.project.config
         if not re.fullmatch(NAME, self.id):
             raise ContractError("a table name is snake_case")
+        if self.id == "object":
+            raise ContractError("in a quality rule {object} is the table itself: name it otherwise")
         self._check_texts()
         if not self.columns:
             raise ContractError("the table lists no properties")
@@ -1843,3 +1888,14 @@ def not_run(tables: Tables) -> list[str]:
         for _, rule in table.rules()
         if not (rule.runs_here or rule.is_covenants)
     ]
+
+
+def same_kind(table: Table, own: str, parent: Table, theirs: str) -> None:
+    """Refuse a foreign key whose two columns DuckDB would only compare after a cast, which makes
+    2.4 the shelf 2."""
+    one, other = table.column(own).kind, parent.column(theirs).kind
+    if not compared_exactly(one, other):
+        raise ContractError(
+            f"{own} is {one}, and {parent.id}.{theirs}, which it names, is {other}. DuckDB would "
+            "cast one of them, and so find rows that are not the same: give both one type"
+        )

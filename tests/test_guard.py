@@ -49,7 +49,7 @@ def test_a_read_of_declared_columns_passes(shop, query) -> None:
         ("select count(*) from {object} using sample 1", "sample"),
         ("select 0 from {object}; drop table x", "not one SELECT"),
         ("COPY {object} TO '/tmp/x'", "not one SELECT"),
-        ("INSTALL httpfs -- {object}", "not one SELECT"),
+        ("INSTALL httpfs from {object}", "not one SELECT"),
         ("delete from {object}", "not one SELECT"),
         ("select count(nope) from {object}", "nope"),
         ("select count(list_filter([status], lambda s: getenv(s) = '')) from {object}", "getenv"),

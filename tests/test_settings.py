@@ -1,6 +1,7 @@
 """A value of the project's own that a contract names, such as a tolerance or the day of a build."""
 
 import datetime as dt
+import re
 from decimal import Decimal
 from types import SimpleNamespace
 
@@ -223,7 +224,7 @@ def as_dbt_writes(kind: str, value: object) -> str:
         autoescape=jinja2.select_autoescape(default_for_string=False, default=False)
     )
     env.globals |= {"execute": True, "exceptions": SimpleNamespace(raise_compiler_error=refuse)}
-    env.globals |= {"value": value, "kind": kind}
+    env.globals |= {"value": value, "kind": kind, "modules": SimpleNamespace(re=re)}
     macro = (MACROS / "setting.sql").read_text()
     return env.from_string(macro + "{{ covenant_setting(value, 'x', kind) }}").render().strip()
 
@@ -239,6 +240,19 @@ WHOLE = [f"{sign}{size}" for sign in ("", "U") for size in ("TINYINT", "SMALLINT
         ("DATE", "2026-01-01 10:00:00", "DATE would cut off the time; give the day alone"),
         ("DATE", dt.datetime(2026, 1, 1, 10), "DATE would cut off the time"),
         ("DATE", "2026-01-01T10:00", "DATE would cut off the time"),
+        # Each of these was cut short or moved without a word.
+        ("TIMESTAMP_S", "2026-01-01 10:00:00.5", "TIMESTAMP_S"),
+        ("TIMESTAMP_MS", "2026-01-01 10:00:00.0005", "TIMESTAMP_MS"),
+        ("TIMESTAMP", "2026-01-01 10:00:00.0000005", "TIMESTAMP"),
+        ("TIMESTAMP", "2026-01-01 10:00:00+05:00", "TIMESTAMP"),
+        ("TIME", "10:00 PM", "TIME"),
+        ("DOUBLE", 9007199254740993, "DOUBLE"),
+        ("FLOAT", 0.1234567891, "FLOAT"),
+        ("DOUBLE", "0.12345678901234567891", "DOUBLE"),
+        ("DOUBLE", "1e-400", "DOUBLE"),
+        ("DOUBLE", "nan", "DOUBLE"),
+        ("FLOAT", "1e-50", "FLOAT"),
+        ("FLOAT", 16777217, "FLOAT"),
     ],
 )
 def test_a_value_that_its_type_would_change_stops_the_build(kind, value, said) -> None:
@@ -255,6 +269,12 @@ def test_a_value_that_its_type_would_change_stops_the_build(kind, value, said) -
         ("DATE", dt.date(2026, 1, 1), dt.date(2026, 1, 1)),
         ("TIMESTAMP", "2026-01-01 10:00:00", dt.datetime(2026, 1, 1, 10)),
         ("DECIMAL(9,2)", 1.05, Decimal("1.05")),
+        ("DOUBLE", 9007199254740992, 9007199254740992.0),
+        ("DOUBLE", 0.1 + 0.2, 0.1 + 0.2),
+        ("DOUBLE", -1e-300, -1e-300),
+        ("DOUBLE", 0, 0.0),
+        ("FLOAT", 16777216, 16777216.0),
+        ("FLOAT", 0.5, 0.5),
     ],
 )
 def test_a_value_that_its_type_holds_is_that_value(kind, value, held) -> None:

@@ -45,8 +45,9 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from covenant.build import kept, release
+from covenant.parquet import kept_whole
 from covenant.project import Export, load_named
-from covenant.sqltext import literal, quote
+from covenant.sqltext import IN_UTC, literal, quote
 
 
 @dataclass(frozen=True)
@@ -142,10 +143,13 @@ def _written(
         target = folder / f"{name}.parquet"
         try:
             with duckdb.connect(str(source), read_only=True) as con:
-                con.execute("SET TimeZone = 'UTC'")
+                con.execute(IN_UTC)
                 con.execute(f"SET memory_limit = '{limit}'")
+                relation = f"{quote(schema)}.{quote(table)}"
+                columns = {row[0]: row[1] for row in con.execute(f"DESCRIBE {relation}").fetchall()}
                 con.execute(
-                    f"COPY (FROM {quote(schema)}.{quote(table)}) TO {literal(str(target))} "
+                    f"COPY (SELECT {kept_whole(columns, name)} FROM {relation}) "
+                    f"TO {literal(str(target))} "
                     "(FORMAT parquet, COMPRESSION zstd)"
                 )
         except duckdb.Error as exc:

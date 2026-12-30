@@ -403,3 +403,11 @@ def test_a_served_history_goes_on_from_build_to_build(shop) -> None:
     store.decide(shop.project.lake(), "shop-orders", first.dataset_version, "reject", "by hand")
     with pytest.raises(run.BuildHeld, match="int_order_history lost 9 of 18 rows"):
         run.build(shop.project)
+
+
+def test_a_history_over_files_that_may_change_a_value_is_refused(shop) -> None:
+    """5.04 and 4.95 are both 5.0 with one decimal, so a change of price was none."""
+    fields = ["order_id VARCHAR*", "valid_from TIMESTAMP*", "amount DECIMAL(9,1)"]
+    history(shop, {"from": "snapshots"}, [*fields, *[one.format("TIMESTAMP") for one in MADE]])
+    with pytest.raises(ContractError, match=r"amount is DECIMAL\(9,1\), and .*amount, which it"):
+        shop.generate()

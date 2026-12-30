@@ -52,7 +52,6 @@ def broken_by(doc: dict, kind: str, value) -> list[str]:
         ("array", "VARCHAR[]", {"minItems": 1}, ["a"], []),
         ("array", "JSON", {"maxItems": 1}, "[1]", "[1, 2]"),
         ("array", "INTEGER[]", {"uniqueItems": True}, [1, 2, None, None], [1, 1]),
-        ("array", "JSON", {"uniqueItems": True}, '["a", "b"]', '["a", "a"]'),
         ("vector", "FLOAT[]", {"dimensions": 2}, [1, 2], [1, 2, 3]),
         ("object", "JSON", {"required": ["a"]}, '{"a": 0}', '{"a": null}'),
         ("object", "STRUCT(b INTEGER)", {"required": ["b"]}, {"b": 2}, {"b": None}),
@@ -67,6 +66,17 @@ def test_each_limit_of_the_standard_is_asked_of_a_value(
     assert broken_by(doc, kind, kept) == []
     assert breaks is None or broken_by(doc, kind, breaks) == list(options)
     assert broken_by(doc, kind, None) == [], "a missing value is for `required` to judge"
+
+
+def test_the_items_of_a_json_are_told_apart_where_they_are_texts() -> None:
+    """1 and 1.0 are one number, and {"a": 1, "b": 2} is {"b": 2, "a": 1}: as texts they are not."""
+    doc = {"logicalType": "array", "logicalTypeOptions": {"uniqueItems": True}}
+    texts = doc | {"items": {"logicalType": "string"}}
+    assert broken_by(texts, "JSON", '["a", "b"]') == []
+    assert broken_by(texts, "JSON", r'["a", "\u0061"]') == ["uniqueItems"]
+    for items in ({}, {"items": {"logicalType": "number"}}):
+        with pytest.raises(ValueError, match="uniqueItems in a JSON is asked of texts"):
+            broken_by(doc | items, "JSON", "[1, 1.0]")
 
 
 @pytest.mark.parametrize("kind", ["BIGINT", "HUGEINT", "DECIMAL(18, 2)", "DECIMAL(38, 0)"])
@@ -186,7 +196,7 @@ def test_a_list_that_can_only_be_compared_nearly_is_refused(kind, values, said) 
 
 def test_a_whole_number_inside_a_json_is_whole() -> None:
     field = {"name": "n", "logicalType": "integer", "logicalTypeOptions": {"minimum": 0}}
-    (part,) = parts({"name": "c", "logicalType": "object", "properties": [field]}, "c", "JSON")
+    _, part = parts({"name": "c", "logicalType": "object", "properties": [field]}, "c", "JSON")
     told = next(limit for limit in part.limits if limit.option == "type")
     for given, broken in (("3", False), ("-7.0", False), ("1e3", False), ("1.5", True)):
         asked = f"select {told.broken} from (select '{given}'::json as part)"
@@ -205,7 +215,10 @@ def test_a_number_listed_inside_a_json_is_one_that_a_double_holds(value, said) -
     with pytest.raises(ValueError, match=said):
         listed("number", "JSON", value)
     (inside,) = listed("number", "JSON", 0.1)
-    assert inside.endswith("AS DOUBLE) NOT IN (0.1)")
+    given = [("0.1", False), ("0.2", True), ("1e-1", False), ('"0.1"', None), ("null", None)]
+    for text, broken in given:  # a text is no number, which is for its type to say
+        asked = f"select {inside} from (select '{text}'::json as part)"
+        assert duckdb.sql(asked).fetchall() == [(broken,)], text
     assert listed("integer", "STRUCT(n BIGINT)", 2**53 + 1)
     assert listed("string", "JSON", "a")
 
@@ -233,7 +246,7 @@ def test_a_whole_number_inside_a_json_is_bounded_where_a_double_is_exact() -> No
     def bounded(logical: str, most: int, *listed: int) -> tuple:
         field = {"name": "n", "logicalType": logical, "logicalTypeOptions": {"maximum": most}}
         field["enum"] = [{"value": one} for one in listed]
-        (part,) = parts({"name": "c", "logicalType": "object", "properties": [field]}, "c", "JSON")
+        _, part = parts({"name": "c", "logicalType": "object", "properties": [field]}, "c", "JSON")
         return part.limits
 
     said = (

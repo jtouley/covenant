@@ -46,6 +46,11 @@ AT_COLUMN = re.compile(
 )
 
 
+# A time without a zone, and the day of one with it, are what they are in the zone of the session,
+# which is the machine's own unless it is said. Each connection that reads data says it first.
+IN_UTC = "SET TimeZone = 'UTC'"
+
+
 def without_values(message: str) -> str:
     """What dbt or DuckDB says of a node, without any value of a row: the kind of error and the
     column. What speaks of the SQL alone stays whole."""
@@ -113,6 +118,24 @@ def recorded(value: float | Decimal) -> float | Decimal:
         return value
     near = float(value)
     return near if Decimal(repr(near)) == value else value
+
+
+def shown(value: float | Decimal) -> str:
+    """A number for a person, with all of its digits: what was judged, and not one near it."""
+    if isinstance(value, float) and value.is_integer() and abs(value) < 1e15:
+        value = int(value)
+    if isinstance(value, Decimal) and value.is_finite():
+        whole, dot, behind = plainly(value).partition(".")
+        return f"{Decimal(whole):,}{dot}{behind}" if whole != "-0" else f"-0{dot}{behind}"
+    return f"{value:,}"
+
+
+def plainly(value: Decimal) -> str:
+    """An exact number as it is written in SQL and read by a person, without zeros at its end. Not
+    by `normalize`, as Python's arithmetic keeps 28 digits and rounds what is longer."""
+    whole, _, behind = f"{value:f}".partition(".")
+    behind = behind.rstrip("0")
+    return f"{whole}.{behind}" if behind else "0" if whole == "-0" else whole
 
 
 class UnsupportedPrecision(ValueError):

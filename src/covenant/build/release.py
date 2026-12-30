@@ -36,6 +36,7 @@ import re
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -1024,6 +1025,7 @@ def _moved(
     excuses a row that is gone or an empty column, and nothing a table that lost all its rows.
     `served` names the tables served now: one whose contract was removed is not a shrink, since the
     contract-version check judges that."""
+    most = Decimal(str(limit))  # 0.29 as a float is a little less, and 29 of 100 would be more
     for table, change in changes["tables"].items():
         before, past = change["rows"]["old"], change.get("past") or {}
         if table not in served or not before:
@@ -1034,10 +1036,10 @@ def _moved(
             ("changed", past.get("changed", 0), _why(change), served[table].get("mayChange")),
         )
         for what, n, explained, own in found:
-            if n <= limit * before and not own:
+            if n <= most * before and not own:
                 continue
             said = f"{table} {what} {n:,} of {before:,} rows ({n / before:.1%})"
-            yield from _judged(said, n, before, limit, explained, own)
+            yield from _judged(said, n, before, most, explained, own)
         yield from _empty(table, change)
 
 
@@ -1059,14 +1061,14 @@ def _why(change: Mapping[str, Any]) -> str | None:
 
 
 def _judged(
-    said: str, n: int, before: int, limit: float, explained: str | None, own: Allowance | None
+    said: str, n: int, before: int, most: Decimal, explained: str | None, own: Allowance | None
 ) -> Iterator[tuple[str, str | None]]:
     """One such number, by the limit for all tables or by the one that its contract gives."""
     if own is None:
         yield said, explained
     elif not own.covers(n, before):
         yield f"{said}, where its contract allows {own}", explained
-    elif n > limit * before:
+    elif n > most * before:
         yield said, f"its contract allows {own}: {own.reason}"
 
 

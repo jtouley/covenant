@@ -13,6 +13,7 @@ from functools import cached_property
 from typing import Any
 
 from covenant.sqlread import MACRO, VAR, Rendered
+from covenant.sqltext import plainly
 
 Node = dict[str, Any]
 QUERIES = frozenset({"SELECT_NODE", "SET_OPERATION_NODE", "RECURSIVE_CTE_NODE"})
@@ -148,7 +149,7 @@ class Model:
             return self._ctes.get(name, f"table {name}")
         if kind == "VALUE_CONSTANT" and node["literal"]["kind"] in ("INTEGER", "NUMERIC"):
             # 10, 10.0 and 1e1 are one limit.
-            return f"number {Decimal(node['literal']['text']).normalize()}"
+            return f"number {plainly(Decimal(node['literal']['text']))}"
         if unordered := self._in_any_order(kind, node):
             return unordered
         if kind in _EITHER_WAY:

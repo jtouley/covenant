@@ -17,28 +17,10 @@ from duckdb.sqltypes import DuckDBPyType
 
 from covenant.contracts import Column, Table
 from covenant.sqltext import literal, quote
+from covenant.written import UTC, clock, pattern
 
-# Numbers as a publisher writes them. DuckDB's own casts also read 'nan', 'inf', '1e999' (as
-# infinity) and '1_000', which no publisher means as a number, and round "1.5" to 2 as a whole
-# number.
-_POWER = "([eE][-+]?([0-9]{1,2}|[0-2][0-9]{2}|30[0-8]))?"  # what a DOUBLE holds
-_NUMBER = f"[-+]?([0-9]{{1,40}}([.][0-9]*)?|[.][0-9]+){_POWER}"
-_WHOLE = "[-+]?[0-9]{1,40}([.]0*)?"
 _ISO_DATE = "%Y-%m-%d"
-# Dates and times likewise. DuckDB's casts read 'epoch', '26-01-02' as the year 26, and 10:00 out
-# of '10:00 PM'. A type without a zone also drops the one it is sent, and with it the moment: only
-# UTC, which changes nothing, is let through.
-_DAY, _CLOCK = "[0-9]{4}[-/][0-9]{1,2}[-/][0-9]{1,2}", "[0-9]{1,2}:[0-9]{2}(:[0-9]{2}([.][0-9]*)?)?"
-_UTC = "( ?(Z|UTC|[-+]00(:?00)?))"
-_MOMENT = f"{_DAY}([T ]{_CLOCK}{_UTC}?)?"
 _ZONED = ":[0-9.]+ ?([-+][0-9:]+|[A-Za-z].*)$"
-_WRITTEN = (
-    (re.compile(r"U?(TINY|SMALL|BIG|HUGE)INT|U?INTEGER"), _WHOLE),
-    (re.compile(r"FLOAT|DOUBLE|DECIMAL.*"), _NUMBER),
-    (re.compile(r"TIMESTAMP(_S|_MS|_NS)?"), _MOMENT),
-    (re.compile(r"TIMESTAMP WITH TIME ZONE"), "[0-9]{4}[-/].*"),
-    (re.compile(r"TIME(_NS)?"), _CLOCK),
-)
 # Text these types always read, asked first: a cast to a wide DECIMAL is far slower.
 _PLAIN = {
     "BIGINT": "[0-9]{1,18}",
@@ -79,7 +61,8 @@ def typed(column: Column) -> str:
         value = f"TRY_CAST({raw} AS JSON)"
         if kind == "JSON":
             return value
-        return f"CASE WHEN {_fits(value, duckdb.type(kind))} THEN TRY_CAST({value} AS {kind}) END"
+        fits = f"{_kept_digits(raw, kind)}{_fits(value, duckdb.type(kind))}"
+        return f"CASE WHEN {fits} THEN TRY_CAST({value} AS {kind}) END"
     read = _scalar(raw, kind, column.type)
     if kind != _WIDE:
         return read
@@ -111,9 +94,16 @@ def keeps_the_moment(name: str, kind: str) -> str:
     """Whether a value reads as the same moment, or time of day, in a type that holds no zone."""
     sent = f"CAST({name} AS VARCHAR)"
     if kind.startswith("TIMESTAMP"):
-        zoned, utc = literal(_ZONED), literal(f"{_UTC}$")
+        zoned, utc = literal(_ZONED), literal(f"{UTC}$")
         return f"(NOT regexp_matches({sent}, {zoned}) OR regexp_matches({sent}, {utc}))"
-    return f"regexp_full_match({sent}, {literal(f'{_CLOCK}{_UTC}?')})"
+    return f"regexp_full_match({sent}, {literal(f'{clock(kind)}{UTC}?')})"
+
+
+def is_written(name: str, kind: str) -> str | None:
+    """Whether a value that a file holds as text is written as one of the type, if a pattern says
+    that of the type."""
+    said = pattern(kind)
+    return said and f"regexp_full_match(trim(CAST({name} AS VARCHAR)), {literal(said)})"
 
 
 def _with_a_whole_year(layout: str) -> str:
@@ -129,9 +119,8 @@ def _scalar(raw: str, kind: str, spelled: str = "") -> str:
     """Text as a type DuckDB casts to, where it is written as such a value is."""
     if kind == "VARCHAR":
         return raw
-    written = next((pattern for types, pattern in _WRITTEN if types.fullmatch(kind)), None)
-    if written:
-        raw = f"CASE WHEN regexp_full_match({raw}, {literal(written)}) THEN {raw} END"
+    if said := pattern(kind):
+        raw = f"CASE WHEN regexp_full_match({raw}, {literal(said)}) THEN {raw} END"
     read = f"TRY_CAST({raw} AS {spelled or kind})"
     # 1e39 is a number, and infinity as a FLOAT, as 9e308 is as a DOUBLE.
     finite = kind in ("FLOAT", "DOUBLE")
@@ -162,6 +151,21 @@ def _fits(value: str, kind: DuckDBPyType, depth: int = 1) -> str:
     if kind.id == "array":
         said.append(f"json_array_length({value}) = {named['size']}")
     return f"({' AND '.join(said)})"
+
+
+def _kept_digits(raw: str, kind: str) -> str:
+    """That no number in JSON text has more digits than a DOUBLE holds, where the type has a place
+    for them: DuckDB reads each one with a fraction as a DOUBLE, before any cast to a decimal."""
+    if not re.search("INT|DECIMAL|VARCHAR", kind):
+        return ""
+    bare = f"regexp_replace({raw}, {literal(_IN_QUOTES)}, '', 'g')"
+    digits = "ltrim(replace(split_part(lower(n), 'e', 1), '.', ''), '0')"
+    found = f"regexp_extract_all({bare}, {literal(_FRACTION)})"
+    return f"len(list_filter({found}, lambda n: length({digits}) > 15)) = 0 AND "
+
+
+_IN_QUOTES = r'"([^"\\]|\\.)*"'
+_FRACTION = "[0-9]+([.][0-9]+([eE][-+]?[0-9]+)?|[eE][-+]?[0-9]+)"
 
 
 def _absent(value: str) -> str:

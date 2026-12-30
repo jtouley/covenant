@@ -62,7 +62,16 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 from covenant.build import release
 from covenant.contracts import ContractError, Rule, Severity, Table, Tables
 from covenant.files import read_records
-from covenant.sqltext import DIGITS, UnsupportedPrecision, check_digits, literal, quote
+from covenant.sqltext import (
+    DIGITS,
+    IN_UTC,
+    UnsupportedPrecision,
+    check_digits,
+    literal,
+    plainly,
+    quote,
+    shown,
+)
 
 BUILDS = "builds"
 ROWS = "rows"
@@ -135,14 +144,14 @@ class Band(BaseModel):
     @property
     def digits(self) -> int:
         """The most digits that one of the factors has."""
-        return max(sum(_places(_written(factor))) for factor in self._factors.values())
+        return max(sum(_places(plainly(factor))) for factor in self._factors.values())
 
     def needs(self, whole: int, scale: int) -> int:
         """The digits that a decimal has to have, to compare numbers of so many before the point
         and behind it. `least` is an amount: no number is multiplied by what it has before it."""
         needed = []
         for of, factor in self._factors.items():
-            before, behind = _places(_written(factor))
+            before, behind = _places(plainly(factor))
             apart = whole + _APART
             wide = max(apart, before) if of == "least" else apart + before
             needed.append(wide + scale + _MIDDLES + behind)
@@ -182,7 +191,7 @@ class Band(BaseModel):
         names = ", ".join(f"cast({quote(name)} as varchar)" for name in self.per)
         step = "null" if self.over == BUILDS else quote(self.over)
         value = "count(*)" if self.of == ROWS else f"sum({quote(self.of)})"
-        where = f" where {self.filter}" if self.filter else ""
+        where = f" where ({self.filter})" if self.filter else ""
         series = f"[{names}]" if names else "cast([] as varchar[])"
         return (
             f"select {series} as series, {step} as step, {value} as value "
@@ -208,7 +217,8 @@ class Band(BaseModel):
             "select series, step, value as given, "
             f"count(value) over past as n, {_two('value', 'past')}, {held}"
             "step is not null and lead(step) over "
-            f"(partition by series order by step) is null as newest from ({points}) window past as "
+            f"(partition by series order by step) is null as newest from ({_finite(points)}) "
+            "window past as "
             f"(partition by series order by step rows between {frame})"
         )
         middles = f"select * exclude (low, high), {_MIDDLE} as half from ({steps})"
@@ -231,16 +241,20 @@ class Band(BaseModel):
         return f"select series, step, value, middle, {off} as off from ({ready})"
 
 
+def _finite(points: str) -> str:
+    """The steps with what is no number, such as a share of nothing, as one without a value."""
+    return (
+        "select series, step, case when isfinite(value) then value end as value "
+        f"from ({points}) as given"
+    )
+
+
 def _two(value: str, over: str) -> str:
     """The two numbers in the middle of a window, counted from either end."""
     return (
         f"quantile_disc({value}, 0.5) over {over} as low, "
         f"quantile_disc({value}, -0.5) over {over} as high"
     )
-
-
-def _written(factor: Decimal) -> str:
-    return format(factor.normalize(), "f")
 
 
 def _digits(said: Decimal) -> tuple[int, int]:
@@ -263,9 +277,9 @@ def _factor(said: Decimal) -> tuple[str, str]:
     """A number of the contract as SQL's decimal, and a 1 with as many digits behind the point.
     What is multiplied by the one and by the other has the same scale, and DuckDB compares two
     wide decimals of one scale without rounding either."""
-    whole, scale = _places(_written(said))
+    whole, scale = _places(plainly(said))
     return (
-        f"{_written(said)}::decimal({whole + scale}, {scale})",
+        f"{plainly(said)}::decimal({whole + scale}, {scale})",
         f"1::decimal({scale + 1}, {scale})",
     )
 
@@ -378,6 +392,7 @@ def measured(tables: Tables, warehouse: Path) -> dict[str, dict[str, Any]]:
         return {}
     found: dict[str, dict[str, Any]] = {}
     with duckdb.connect(str(warehouse), read_only=True) as con:
+        con.execute(IN_UTC)
         for one in asked:
             at = f"{one.table.schema}.{quote(one.table.model_name)}"
             try:
@@ -504,7 +519,7 @@ def _judge(one: Banded, past: list[_Numbers], last: _Numbers, now: _Numbers) -> 
         Off(
             one.name,
             severity,
-            f"{one.name}: {_found(series, value)}, where {float(middle):.6g} is usual",
+            f"{one.name}: {_found(series, value)}, where {shown(middle)} is usual",
         )
         for series, value, middle, off in sorted(said)
         if off
@@ -564,7 +579,7 @@ def _numbered(values: _Numbers) -> set[str]:
 def _found(series: str, value: Decimal | float | None) -> str:
     if value is None:
         return f"{_called(series, ' has ')}no number"
-    return f"{_called(series)}{float(value):.6g}"
+    return f"{_called(series)}{shown(value)}"
 
 
 def _called(series: str, end: str = " is ") -> str:
