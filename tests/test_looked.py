@@ -9,7 +9,7 @@ import pytest
 import yaml
 from builds import HEADER, land, log, row, served, settings, singular
 from conftest import Shop, columns
-from plain_dbt import Plain
+from plain_dbt import PROJECT, Plain
 
 from covenant.build import looked, release, run
 from covenant.build.looked import Asking, at_nothing
@@ -89,6 +89,11 @@ TESTS = {
         "select * from {{ ref('prices') }} semi join {{ ref('nobody') }} using (price)",
         None,
     ),
+    # A macro that the project made in DuckDB is not there where the query is planned.
+    "by_a_macro_of_duckdb": (
+        "select * from {{ ref('prices') }} where is_low(price) and false",
+        "could_not_be_told",
+    ),
     "has_what_it_needs": (
         "{{ covenant_judges_if('(select count(*) from ' ~ ref('prices') ~ ') > 1', 'no prices') }}"
         "select * from {{ ref('prices') }} where price < 0",
@@ -108,7 +113,9 @@ def ran(tmp_path_factory) -> Plain:
     }
     files = {f"models/{name}.sql": text for name, text in models.items()}
     files |= {f"tests/{name}.sql": sql for name, (sql, _) in TESTS.items()}
-    plain = Plain(tmp_path_factory.mktemp("plain"), {**files, "macros/looked.sql": macros})
+    low = 'on-run-start: ["create or replace macro is_low(p) as p < 0"]\n'
+    files |= {"macros/looked.sql": macros, "dbt_project.yml": PROJECT + low}
+    plain = Plain(tmp_path_factory.mktemp("plain"), files)
     ended = plain.build()
     assert {ended[name] for name in TESTS} == {"pass"}, plain.said  # dbt tells none apart
     return plain
@@ -128,6 +135,8 @@ def test_it_says_why(ran) -> None:
     assert found["nothing_to_do_yet"] == "the first"
     assert "could not be asked (CatalogException): no shops" in found["asks_wrongly"]
     assert "can give no row" in found["plain"]
+    asked = "its query could not be planned after the run (CatalogException)"
+    assert found["by_a_macro_of_duckdb"] == asked
     assert found["over_an_empty_table"] == "no row stands in small.main.nobody"
 
 
@@ -145,6 +154,7 @@ def test_without_the_database_the_query_alone_still_tells(ran) -> None:
     # Whether there are shops is not known, so nobody says that there were.
     assert found["has_what_it_needs"] == "not_evaluated"
     assert "claims" not in found and "over_an_empty_table" not in found
+    assert "could_not_be_told" not in found.values()  # else it would be every test
     assert at_nothing(ran.root / "none", Asking(None)) == {}
 
 
@@ -211,6 +221,18 @@ def test_one_that_only_warns_is_told_and_holds_nothing(landed, capsys) -> None:
     err = capsys.readouterr().err
     assert "WARN warns passed, and was not evaluated" in err
     assert "\ncheap passed, and judged no row: no row stands in" in err
+
+
+def test_one_that_could_not_be_asked_is_a_pass_that_says_so(landed, capsys) -> None:
+    low = "create or replace macro is_low(p) as p < 0"
+    landed.edit("transform/dbt_project.yml", lambda d: d["on-run-start"].append(low))
+    singular(landed, "none_is_low", "select * from {{ ref('stg_orders') }} where is_low(amount)")
+    settings(landed, servable_if=["none_is_low"])
+    made = build(landed.project)
+    assert served(landed) == made.build_id
+    assert made.not_judged["none_is_low"]["outcome"] == "could_not_be_told"
+    said = "none_is_low passed, and whether it looked at anything could not be told: its query"
+    assert f"\n{said} could not be planned" in capsys.readouterr().err
 
 
 def test_no_build_is_served_before_a_named_test_has_looked(landed) -> None:

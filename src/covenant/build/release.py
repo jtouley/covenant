@@ -106,7 +106,8 @@ class Verdict:
     # dbt's unit tests, where the project has its builds leave them out.
     unit_tests_left_out: list[str] = field(default_factory=list)
     # The tests that dbt passed and that had nothing to judge, with how that came: each of
-    # `not_evaluated` too, those that only warn, those skipped on purpose, those without a row.
+    # `not_evaluated` too, those that only warn, those skipped on purpose, those without a row, and
+    # those of which that could not be told, which passed.
     not_judged: dict[str, dict[str, str]] = field(default_factory=dict)
     # How each test ended that the project asks for before it serves a build.
     asked: dict[str, str] = field(default_factory=dict)
@@ -210,6 +211,8 @@ def _not_judged(verdict: Verdict, unjudged: Unjudged, node: Mapping[str, Any]) -
     severity = "warning" if warns else "error"
     said = {"outcome": unjudged.outcome, "why": unjudged.why, "severity": severity}
     verdict.not_judged[unjudged.test] = said
+    if unjudged.outcome == "could_not_be_told":
+        verdict.tests_passed += 1
     if unjudged.outcome == "not_evaluated" and not warns:
         verdict.not_evaluated.append(
             {"node": unjudged.test, "status": "not evaluated", "message": unjudged.why}
@@ -316,7 +319,11 @@ def _asked(verdict: Verdict, rows: Collection[Any], nodes: Mapping[str, Any], na
         for row in rows
         if (uid := str(row.get("unique_id", "")))
     }
-    ended |= {name: said["outcome"].replace("_", " ") for name, said in verdict.not_judged.items()}
+    ended |= {
+        name: said["outcome"].replace("_", " ")
+        for name, said in verdict.not_judged.items()
+        if said["outcome"] != "could_not_be_told"
+    }
     verdict.asked = {name: ended.get(name, "never ran") for name in names}
 
 
