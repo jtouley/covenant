@@ -412,3 +412,36 @@ def test_the_values_and_keys_of_a_map_are_asked_too() -> None:
 def test_a_promise_inside_a_column_that_nothing_would_check_is_refused(field, kind, said) -> None:
     with pytest.raises(ValueError, match=said):
         list(parts({"name": "c", "logicalType": "object", "properties": [field]}, "c", kind))
+
+
+@pytest.mark.parametrize(
+    ("values", "kind", "written"),
+    [
+        ([0], "UHUGEINT", ["0"]),
+        ([5, 0.25], "DECIMAL(9, 2)", ["5", "0.25"]),  # a whole number as the contract says it
+        # A text of as many decimals as the column has is cast to it, and a longer one would round.
+        (["1.00", "1.005"], "DECIMAL(9, 2)", ["'1.00'", "1.005"]),
+        (["n/a", "1.5"], "INTEGER", ["'n/a'", "1.5"]),
+    ],
+)
+def test_a_list_is_written_so_that_no_value_becomes_another(values, kind, written) -> None:
+    assert among(values, kind) == written
+
+
+def test_a_number_below_nothing_is_in_no_type_without_a_sign() -> None:
+    with pytest.raises(ValueError, match="-1 is no UHUGEINT"):
+        among([0, -1], "UHUGEINT")
+
+
+def test_a_bound_is_no_finer_than_the_type_of_its_column() -> None:
+    doc = {"logicalType": "timestamp", "logicalTypeOptions": {"maximum": "2026-01-01T10:00:00.5"}}
+    assert limits(doc, "c", "TIMESTAMP")
+    with pytest.raises(ValueError, match=r"2026-01-01T10:00:00.5 is no TIMESTAMP_S, which would"):
+        limits(doc, "c", "TIMESTAMP_S")
+
+
+def test_a_listed_value_of_another_kind_is_told_as_one_of_the_enum() -> None:
+    doc = {"logicalType": "object", "properties": [
+        {"name": "n", "logicalType": "integer", "enum": [{"value": "1"}]}]}  # fmt: skip
+    with pytest.raises(ValueError, match="enum values are not of the column's type: '1' is no int"):
+        list(parts({"name": "c", **doc}, "c", "JSON"))

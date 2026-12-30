@@ -280,14 +280,15 @@ def test_files_of_several_types_are_read_where_no_value_changes(typed) -> None:
 
 
 @pytest.mark.parametrize(
-    ("kind", "one", "other", "passes"),
+    ("kind", "one", "other", "refused"),
     [
-        ("DECIMAL(38, 2)", f"{'1' * 38}::decimal(38, 0)", "0.05::decimal(18, 2)", False),
-        ("DECIMAL(38, 2)", f"{'1' * 36}::decimal(36, 0)", "0.05::decimal(18, 2)", True),
-        ("DECIMAL(18, 2)", "5::bigint", "1.23::decimal(9, 2)", True),
+        ("DECIMAL(38, 2)", f"{'1' * 38}::decimal(38, 0)", "0.05::decimal(18, 2)",
+         "its files hold it as"),
+        ("DECIMAL(38, 2)", f"{'1' * 36}::decimal(36, 0)", "0.05::decimal(18, 2)", None),
+        ("DECIMAL(18, 2)", "5::bigint", "1.23::decimal(9, 2)", None),
         ("TIMESTAMP", "timestamp_ns '2026-01-01 10:00:00.123456789'",
-         "timestamp '2026-01-01 10:00:00'", False),
-        ("TIMESTAMP", "date '2026-01-01'", "timestamp '2026-01-01 10:00:00'", True),
+         "timestamp '2026-01-01 10:00:00'", "a value that is no TIMESTAMP"),
+        ("TIMESTAMP", "date '2026-01-01'", "timestamp '2026-01-01 10:00:00'", None),
     ],
 )  # fmt: skip
 def test_two_files_whose_types_become_one_keep_their_values(
@@ -296,13 +297,14 @@ def test_two_files_whose_types_become_one_keep_their_values(
     kind,
     one,
     other,
-    passes,
+    refused,
 ) -> None:
     """DuckDB takes the type of both before any cast of ours: of two decimals the one with more
     digits before the point, and the cents of the other are gone."""
     done = read_as(typed, {"v": kind}, f"{one} as v", f"{other} as v")
-    assert done.passed is passes, capfd.readouterr().out
-    assert passes or "orders.v: its files hold it as" in capfd.readouterr().out
+    said = capfd.readouterr().out
+    assert done.passed is (refused is None), said
+    assert refused is None or refused in said
 
 
 @pytest.mark.parametrize("macro", ["lake", None], ids=["its own macro", "covenant's"])
