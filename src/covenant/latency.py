@@ -13,8 +13,9 @@ holds the build. A value of tomorrow or later is a slip of the source's and make
 A source that has stopped sends no file, and a build of the same files is not made again, so
 `covenant build` and `covenant status` ask the build in use too, whatever its own checks said.
 
-The other levels of service (`frequency`, `retention` and so on), and a latency that names no
-column, are for people: `covenant generate` counts them.
+An `element` that is no column of the contract is refused, each of a list by itself. The other
+levels of service (`frequency`, `retention` and so on), and a latency without an element, are for
+people: `covenant generate` names them. A severity there is refused, as nothing could be held to it.
 """
 
 from collections.abc import Iterator, Mapping
@@ -56,15 +57,68 @@ class Latency:
         return f"The newest {self.column.name} is at most {self.limit:g} {self.unit}{many} old."
 
 
+def _is_latency(entry: Mapping[str, Any]) -> bool:
+    return str(entry["property"]).lower() == "latency"
+
+
+def _elements(entry: Mapping[str, Any]) -> list[str]:
+    given = str(entry.get("element") or "").strip()
+    return [element.strip() for element in given.split(",")] if given else []
+
+
 def _entries(table: Table) -> Iterator[tuple[Mapping[str, Any], str]]:
     """The entries on the latency of one of a table's columns, and that column."""
-    for entry in table.contract.get("slaProperties") or []:
-        if str(entry["property"]).lower() != "latency":
-            continue
-        for element in str(entry.get("element") or "").split(","):
-            named, _, column = element.strip().partition(".")
+    for entry in filter(_is_latency, table.contract.get("slaProperties") or []):
+        for element in _elements(entry):
+            named, _, column = element.partition(".")
             if column and named == table.id:
                 yield entry, column
+
+
+def check(tables: Tables) -> None:
+    """Refuse a latency that nothing would measure, though it reads as if a build were held to it:
+    one of no column of its contract, and one with a severity that no table here can be held to."""
+    faults = [
+        f"{table.relative_path}: slaProperties, latency: {fault}"
+        for table in _contracts(tables)
+        for entry in filter(_is_latency, table.contract.get("slaProperties") or [])
+        for fault in _faults(table, entry, tables)
+    ]
+    if faults:
+        raise ContractError("\n".join(faults))
+
+
+def _faults(table: Table, entry: Mapping[str, Any], tables: Tables) -> list[str]:
+    columns = {
+        f"{declared['name']}.{column['name']}"
+        for declared in table.contract.get("schema") or []
+        for column in declared.get("properties") or []
+    }
+    asked = _elements(entry)
+    found = [
+        f"{element or 'an empty element'} is no <table>.<column> of this contract"
+        for element in asked
+        if element not in columns
+    ]
+    if found or "severity" not in customs_of(entry):
+        return found
+    if not asked:
+        return ["severity goes with an element, the <table>.<column> whose age is measured"]
+    return [
+        f"{element} is of no table that a build checks, so it can't have a severity"
+        for element in _unheld(table, entry, tables)
+    ]
+
+
+def _contracts(tables: Tables) -> list[Table]:
+    """A table of each contract."""
+    return [*{table.contract_id: table for table in tables.values()}.values()]
+
+
+def _unheld(table: Table, entry: Mapping[str, Any], tables: Tables) -> list[str]:
+    """The elements of what the contract declares and no build checks, such as a topic."""
+    held = {one.id for one in tables.values() if one.contract_id == table.contract_id}
+    return [element for element in _elements(entry) if element.partition(".")[0] not in held]
 
 
 def of(table: Table) -> list[Latency]:
@@ -90,11 +144,12 @@ def _read(table: Table, entry: Mapping[str, Any], column: Column) -> Latency:
 
 def for_people(tables: Tables) -> list[str]:
     """The levels of service that no check holds."""
-    contracts = {table.contract_id: table for table in tables.values()}
-    checked = {id(entry) for table in tables.values() for entry, _ in _entries(table)}
-    return [
-        f"{name}: {entry['property']}"
-        for name, table in contracts.items()
-        for entry in table.contract.get("slaProperties") or []
-        if id(entry) not in checked
-    ]
+    found = []
+    for table in _contracts(tables):
+        for entry in table.contract.get("slaProperties") or []:
+            said = f"{table.contract_id}: {entry['property']}"
+            if _is_latency(entry) and _elements(entry):
+                found += [f"{said} of {element}" for element in _unheld(table, entry, tables)]
+            else:
+                found.append(said)
+    return found

@@ -255,7 +255,9 @@ A source that stopped sends no file, and covenant makes no second build of the s
 `current_date` is not asked when it matters. `covenant build` and `covenant status` therefore ask a latency of the build in use
 too, and `covenant build` ends with an error where one of severity `error` is over.
 
-`covenant generate` names the other entries of `slaProperties`, which no check holds.
+An `element` that is no `<table>.<column>` of the contract is refused. In a list, as in `orders.ordered_on, orders.sent_on`, each is
+judged by itself. A latency without an `element` is a statement for people, so with a severity it is refused too. `covenant generate` names it, and the
+other entries of `slaProperties`, which no check holds.
 
 ### A number held against its own past
 
