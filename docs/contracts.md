@@ -226,7 +226,8 @@ never run. A rule that measures nothing (no row, NULL or NaN) was
 ### A table without a key
 
 `covenant check` refuses a table that says neither a `primaryKey`, a `grain` nor a column that is `unique` and `required`: a row that
-came twice would be in every total, and no check would see it. Give the key, or say why there is none:
+came twice would be in every total, and no check would see it. A rule of the table on `duplicateValues` stands in for them if it says
+`mustBe: 0` and is an error, since any other lets such a row through. Give the key, or say why there is none:
 
 ```yaml
 customProperties:

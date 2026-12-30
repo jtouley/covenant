@@ -14,7 +14,7 @@ It is an error, or a warning up to a day that covenant.yaml gives:
 
 import datetime as dt
 
-from covenant.contracts import Table, Tables
+from covenant.contracts import Rule, Table, Tables
 from covenant.project import Project
 from covenant.quality import built
 
@@ -25,9 +25,14 @@ def says_its_rows(table: Table) -> bool:
         return True
     if any(column.unique and column.never_empty for column in table.columns):
         return True
-    return any(
-        rule.metric == "duplicateValues" and column is None for column, rule in table.rules()
-    )
+    return any(_allows_no_double(rule) for rule in table.table_rules)
+
+
+def _allows_no_double(rule: Rule) -> bool:
+    """Whether it holds a build for a single row that is there twice, as a key does."""
+    if rule.metric != "duplicateValues" or rule.severity != "error":
+        return False
+    return rule.operator == "mustBe" and rule.threshold == (0,)
 
 
 def found(tables: Tables) -> list[str]:
