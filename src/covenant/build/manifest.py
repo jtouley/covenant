@@ -52,7 +52,7 @@ from typing import Any
 
 from covenant.contracts import read_contract
 from covenant.project import Project, read_yaml
-from covenant.sqltext import quote
+from covenant.sqltext import IN_UTC, literal, quote
 
 MANIFEST_VERSION = 3
 OUTPUTS_VERSION = 1
@@ -68,7 +68,7 @@ OWN_ENV = frozenset(
     f"COVENANT_{name}"
     for name in (
         *("PROJECT", "CONFIG", "LAKE", "MEMORY_LIMIT", "WAREHOUSE", "BUILD_PIN", "BUILD_ID"),
-        *("STAGED", "CARRIED", "SEEDS", "SERVED"),
+        *("STAGED", "STAGED_FILES", "CARRIED", "SEEDS", "SERVED"),
     )
 )
 # dbt's record of every file a run parsed, packed with msgpack.
@@ -447,6 +447,7 @@ def not_as_read(target: Path, files: Mapping[str, str]) -> list[str]:
 # The alias each row is read under; a table with a column of this name is
 # refused, since DuckDB would read the column instead of the row.
 _ROW = "__covenant_digest_row__"
+# And the one its hash is read under.
 # Named in every table hash, so a change of method is never read as other data.
 HASH_METHOD = "md5-of-row-json-summed-v1"
 
@@ -456,45 +457,54 @@ _SWAPS = ((8, 0x00FF00FF00FF00FF), (16, 0x0000FFFF0000FFFF), (32, 0x00000000FFFF
 
 
 def _halves(hashes: str) -> str:
-    """The two halves of each md5 `h`, as numbers. DuckDB's number of an md5 has the first byte
-    last, and HASH_METHOD reads the md5 as it is written. To turn the bytes is cheaper than to
-    write each md5 out and read two numbers from the text."""
+    """The two halves of each md5 `h`, as numbers, beside its row `r`. DuckDB's number of an md5
+    has the first byte last, and HASH_METHOD reads the md5 as it is written. To turn the bytes is
+    cheaper than to write each md5 out and read two numbers from the text."""
     first = f"(h & {0xFFFFFFFFFFFFFFFF}::UHUGEINT)::UBIGINT"
-    query = f"SELECT {first} AS high, (h >> 64)::UBIGINT AS low FROM ({hashes})"
+    query = f"SELECT {first} AS high, (h >> 64)::UBIGINT AS low, r FROM ({hashes})"
     for by, mask in _SWAPS:
         high, low = (
             f"((({half} & {mask}::UBIGINT) << {by}) | (({half} >> {by}) & {mask}::UBIGINT))"
             for half in ("high", "low")
         )
-        query = f"SELECT {high} AS high, {low} AS low FROM ({query})"
+        query = f"SELECT {high} AS high, {low} AS low, r FROM ({query})"
     return query
+
+
+def _filled(name: str, kind: str) -> str:
+    """The value of a column in the row `r`. The null that a JSON holds is none."""
+    value = f"struct_extract(r, {literal(name)})"
+    return f"nullif({value}, 'null')" if kind == "JSON" else value
 
 
 def _rows_hash(
     con: Any, relation: str, shape: list[list[str]], without: Sequence[str] = ()
-) -> tuple[int, str]:
-    """How many rows a table has, and a hash of them that ignores their order. Each row is hashed
-    as its JSON (so NULL and the text 'NULL' differ) and the hashes are summed, as two 64-bit
-    halves, so every row counts, duplicates included."""
+) -> tuple[int, str, list[int]]:
+    """How many rows a table has, a hash of them that ignores their order, and how many of them
+    have a value in each column. Each row is hashed as its JSON (so NULL and the text 'NULL'
+    differ) and the hashes are summed, as two 64-bit halves, so every row counts, duplicates
+    included."""
     picked = f"* EXCLUDE ({', '.join(map(quote, without))})" if without else "*"
-    rows, high, low = con.execute(
-        "SELECT count(*), coalesce(sum(high), 0), coalesce(sum(low), 0) FROM ("
+    values = "".join(f", count({_filled(name, kind)})" for name, kind in shape)
+    rows, high, low, *filled = con.execute(
+        f"SELECT count(*), coalesce(sum(high), 0), coalesce(sum(low), 0){values} FROM ("
         + _halves(
-            f"SELECT md5_number(CAST(to_json({_ROW}) AS VARCHAR)) AS h "
+            f"SELECT md5_number(CAST(to_json({_ROW}) AS VARCHAR)) AS h, {_ROW} AS r "
             f"FROM (SELECT {picked} FROM query_table($1)) AS {_ROW}"
         )
         + ")",
         [relation],
     ).fetchone()
     content = canonical([HASH_METHOD, shape, int(rows), str(high), str(low)])
-    return int(rows), hashlib.sha256(content).hexdigest()
+    return int(rows), hashlib.sha256(content).hexdigest(), filled
 
 
 def table_digest(
     con: Any, schema: str, table: str, expected: Collection[str] = ()
 ) -> dict[str, Any]:
-    """One table's row count, its columns, and the hash of its rows. Of a table with columns that
-    are `expected` to change with every build, their names too, and the hash without them."""
+    """One table's row count, its columns, the hash of its rows, and how many rows are `filled` in
+    each column that some row lacks. Of a table with columns that are `expected` to change with
+    every build, their names too, and the hash without them."""
     columns = con.execute(
         "SELECT column_name, data_type FROM duckdb_columns() "
         "WHERE database_name = current_database() "
@@ -508,8 +518,9 @@ def table_digest(
         )
     relation = f"{quote(schema)}.{quote(table)}"
     shape = [[str(name), str(kind)] for name, kind in columns]
-    rows, sha256 = _rows_hash(con, relation, shape)
-    found = {"rows": rows, "columns": shape, "sha256": sha256}
+    rows, sha256, counts = _rows_hash(con, relation, shape)
+    filled = {name: n for (name, _), n in zip(shape, counts, strict=True) if n < rows}
+    found = {"rows": rows, "columns": shape, "sha256": sha256, "filled": filled}
     if apart := [name for name, _ in shape if name in expected]:
         rest = [column for column in shape if column[0] not in apart]
         found |= {"expected": apart, "steady_sha256": _rows_hash(con, relation, rest, apart)[1]}
@@ -548,7 +559,7 @@ def digests(
         ) from e
     try:
         # Timestamps with a time zone are written out in UTC, wherever this runs.
-        con.execute("SET TimeZone = 'UTC'")
+        con.execute(IN_UTC)
         con.execute(f"SET memory_limit = '{memory_limit}'")
         held = con.execute(
             "SELECT schema_name, table_name, false FROM duckdb_tables() "

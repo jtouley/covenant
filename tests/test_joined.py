@@ -94,6 +94,31 @@ def test_a_group_counts_by_the_rows_of_the_join(said) -> None:
         "shelves": ("BIGINT", {"expression": "count(distinct of_said.shelf)"}),
     }
     assert made(said, fields, grain=["shop"]) == [("a", 1, 1, 2, 1), ("b", 1, 0, 5, 0)]
+    kept_in = {"count": "rows", "where": {"of_said.act": "in", "shop": "a"}}
+    paid = {"sum": "price", "where": {"of_said.shelf": 7}}
+    fields = {
+        "shop": "VARCHAR!",
+        "kept_in": ("BIGINT", {"measure": kept_in}),
+        "paid": ("DECIMAL(9, 2)", {"measure": paid}),
+    }
+    assert made(said, fields, grain=["shop"]) == [("a", 1, 5), ("b", 0, None)]
+    assert built(said, "int_made").count("left join") == 1
+
+
+@pytest.mark.parametrize(
+    ("where", "why"),
+    [
+        ({"of_said.act": 7}, "of_said.act|act: 7 is no VARCHAR"),
+        ({"of_said.shelf": "in"}, "shelf: 'in' is no INTEGER"),
+        ({"of_said.acts": "in"}, "int_said has no column acts"),
+        ({"of_other.act": "in"}, "this table has no join of_other"),
+        ({"of_said.is_sure": True}, "is_sure is true or false, so its name says it"),
+        ({"of_said.act": None}, "an empty value equals none"),
+    ],
+)
+def test_a_value_of_the_join_is_one_that_its_column_may_hold(said, where, why) -> None:
+    fields = {"shop": "VARCHAR!", "n": ("BIGINT", {"measure": {"count": "rows", "where": where}})}
+    refused(said, why, fields, grain=["shop"])
 
 
 def test_a_key_that_a_contract_declares_has_one_name_in_a_table(cups) -> None:
@@ -173,3 +198,18 @@ def test_a_table_that_keeps_its_rows_reads_no_join(shop, word) -> None:
     shop.edit(path, lambda d: custom(d["schema"][0]["properties"][1], "expression", asked))
     with pytest.raises(ValueError, match=f"incremental: {word} reads another model than the so"):
         shop.generate()
+
+
+@pytest.mark.parametrize(
+    "asked",
+    [["of_said.is_sure"], "not of_said.is_sure", ["has of_said.act"], {"of_said.act": "in"}],
+)
+def test_the_where_of_a_measure_reads_the_model_of_the_join(said, asked) -> None:
+    said.edit("covenant.yaml", lambda d: d.update(layering="enforce"))
+    path = "contracts/models/int_said.odcs.yaml"
+    said.edit(path, lambda d: d["customProperties"][0].update(value="marts"))
+    count = ("BIGINT", {"measure": {"count": "rows", "where": asked}})
+    fields = {"shop": "VARCHAR!", "n": count}
+    table(said, "int_made", fields, source="int_cups", joins=OF_SAID, grain=["shop"])
+    assert set(words.models(said.tables["int_made"])) == {"int_said"}
+    assert any("int_said" in problem for problem in Medallion(said.project, said.tables).problems())

@@ -11,6 +11,7 @@ from builds import land, served
 from covenant.build import moved, rows
 from covenant.build.run import BuildHeld, build
 from covenant.cli import main
+from covenant.sqltext import file_literal
 
 TABLE = "marts.t"
 
@@ -25,7 +26,7 @@ def listed(tmp_path, old: str, new: str, key=("id",), apart=()) -> list[tuple]:
     target = tmp_path / "moved.parquet"
     files = (warehouse(tmp_path / "a.duckdb", old), warehouse(tmp_path / "b.duckdb", new))
     moved.write(*files, TABLE, [*key], target, apart=apart)
-    return duckdb.sql(f"from read_parquet('{target}')").fetchall()
+    return duckdb.sql(f"from read_parquet({file_literal(target)})").fetchall()
 
 
 def values(*rows_: str) -> str:
@@ -48,6 +49,16 @@ def test_each_row_is_listed_as_what_happened_to_it(tmp_path) -> None:
     assert "changed id=2: name: b -> B" in said and "added id=4" in said
     short = [*moved.describe(tmp_path / "moved.parquet", ["id"], limit=1)]
     assert short[-1] == "  and 3 more: --out FILE.parquet writes them all"
+
+
+def test_a_list_in_a_folder_named_as_a_pattern_is_read_itself(tmp_path) -> None:
+    """To DuckDB a[1] is a pattern, which the folder a1 beside it fits."""
+    for folder, old, new in (("a1", "(1, 'a', 1)", "(1, 'b', 1)"), ("a[1]", "(1, 'a', 1)", "")):
+        (tmp_path / folder).mkdir()
+        gone = "SELECT 1 AS id, 'a' AS name, 1 AS price WHERE false"
+        listed(tmp_path / folder, values(old), values(new) if new else gone)
+    said = [*moved.describe(tmp_path / "a[1]/moved.parquet", ["id"])]
+    assert said[0] == "1 removed, 0 changed, 0 added"
 
 
 def test_a_last_digit_and_a_column_that_always_moves_are_no_change(tmp_path) -> None:
@@ -84,7 +95,9 @@ def test_the_list_agrees_with_the_guard(tmp_path, seed) -> None:
 
     found = [line[0] for line in listed(tmp_path, some(), some())]
     changes = {"tables": {TABLE: {"same": False, "rows": {"old": 200, "new": 200}}}}
-    contract = SimpleNamespace(key=[SimpleNamespace(name="id")], custom=lambda name: None)
+    contract = SimpleNamespace(
+        key=[SimpleNamespace(name="id")], custom=lambda name: None, severity=lambda rule: "error"
+    )
     rows.add(changes, tmp_path / "a.duckdb", tmp_path / "b.duckdb", {TABLE: contract})
     past = changes["tables"][TABLE]["past"]
     assert found.count("delete") == past["gone"] > 0
@@ -107,3 +120,77 @@ def test_a_held_build_says_how_to_see_its_rows(built, capsys, tmp_path) -> None:
     assert main(["--root", str(built.root), "diff", "--out", str(out)]) == 1
     assert main(["--root", str(built.root), *args[:-1], "marts.none"]) == 1
     assert "no contract promises marts.none" in capsys.readouterr().err
+
+
+def guard(tmp_path, old: str, new: str, key=("id",), ends=False, severity="error") -> dict:
+    """What the guard counts of two tables."""
+    files = (warehouse(tmp_path / "a.duckdb", old), warehouse(tmp_path / "b.duckdb", new))
+    held = {}
+    for side, file in zip(("old", "new"), files, strict=True):
+        with duckdb.connect(str(file), read_only=True) as con:
+            ((held[side],),) = con.execute(f"select count(*) from {TABLE}").fetchall()
+    changes = {"tables": {TABLE: {"same": False, "rows": held}}}
+    contract = SimpleNamespace(
+        key=[SimpleNamespace(name=one) for one in key],
+        custom=lambda name: {"history": ends}.get(name),
+        severity=lambda rule: severity,
+    )
+    rows.add(changes, *files, {TABLE: contract})
+    return changes["tables"][TABLE]["past"]
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "gone"),
+    [
+        # The key of now stands for three rows of before: another grain, or another type.
+        ("select i // 3 as id, i as n from range(30) t(i)",
+         "select i as id, i * 3 as n from range(10) t(i)", 20),
+        ("select timestamp '2026-01-01' + to_hours(i::int) as id from range(240) t(i)",
+         "select date '2026-01-01' + i::int as id from range(10) t(i)", 230),
+        ("select (i / 100)::decimal(9, 2) as id from range(400) t(i)",
+         "select i::decimal(9, 0) as id from range(5) t(i)", 395),
+        ("select unnest(['1', '01', '001']) as id", "select 1 as id", 2),
+        ("select i % 10 as id from range(100) t(i)", "select i as id from range(10) t(i)", 90),
+        # As many rows as before, and none of them the same one.
+        ("select unnest(['01'] || range(1, 201)::varchar[]) as id",
+         "select i as id from range(101, 302) t(i)", 101),
+    ],
+    ids=["grain", "day", "digits", "text", "doubled", "others"],
+)  # fmt: skip
+@pytest.mark.parametrize("severity", ["error", "warning"])
+def test_no_row_is_lost_behind_a_key_that_stands_for_several(
+    tmp_path, old, new, gone, severity
+) -> None:
+    """Each old row found the one that was left by its key, and so none was gone."""
+    assert guard(tmp_path, old, new, severity=severity)["gone"] == gone
+
+
+def test_a_key_that_only_warns_still_says_which_row_is_which(tmp_path) -> None:
+    """It went by whole rows, and every version that a load had ended was a changed one."""
+    old = "select i as id, i as n, null::date as valid_to from range(10) t(i)"
+    new = "select i as id, i as n, date '2026-01-01' as valid_to from range(10) t(i)"
+    found = guard(tmp_path, old, new, ends=True, severity="warning")
+    assert (found["gone"], found["changed"], found["ended"]) == (0, 0, 10)
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "changed"),
+    [
+        ("10000000000", "10000000001", 1),  # two ids
+        ("0.1 + 0.2", "0.3", 0),
+        ("99.99999999999999", "100", 0),
+        ("4000.0000000001", "4000", 0),
+        ("100.00000001", "100", 0),
+        ("4000.1", "4000", 1),
+        ("0.5", "0.6", 1),
+        ("'nan'", "'inf'", 1),
+        ("0", "-0.0::double", 0),
+    ],
+)
+def test_numbers_without_a_key_are_told_apart_as_with_one(tmp_path, old, new, changed) -> None:
+    sides = [f"select 1 as id, ({one})::double as n" for one in (old, new)]
+    with_a_key, without = tmp_path / "k", tmp_path / "w"
+    with_a_key.mkdir()
+    without.mkdir()
+    assert guard(with_a_key, *sides)["changed"] == changed
+    assert guard(without, *sides, key=())["changed"] == changed

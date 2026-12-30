@@ -10,8 +10,8 @@ An expression is read as DuckDB reads it, and is left alone if a word would say 
 is one whose word would be refused, such as a figure `where` a condition that no column holds.
 
 `covenant lint --fix contracts` writes the words only where no figure can change. A word that is
-worked out another way, such as an average that is made a decimal before it is rounded, is told and
-left for a person to put.
+worked out another way, such as an average or a median that is rounded from the exact figure, is
+told and left for a person to put.
 """
 
 import datetime as dt
@@ -28,13 +28,23 @@ import yaml
 
 from covenant import rules, words
 from covenant.column_types import holds_every
-from covenant.contracts import Column, ContractError, Table, Tables, load_tables, model_named
+from covenant.contracts import (
+    AFTER,
+    WAYS,
+    Column,
+    ContractError,
+    Table,
+    Tables,
+    load_tables,
+    model_named,
+)
 from covenant.guard import takes_rules
 from covenant.handed_on import repeated
 from covenant.project import Project, read_yaml
 from covenant.respell import end
 from covenant.respell import fix as respelled
 from covenant.settings import named, typed
+from covenant.sqlread import cursor
 from covenant.sqltext import quote
 
 Node = Mapping[str, Any]
@@ -84,7 +94,7 @@ def found(tables: Tables) -> list[Road]:
     return [
         road
         for table in tables.values()
-        if table.source is not None and table.custom("history") is None
+        if table.source is not None and table.custom("history") is None and not table.calls_python
         for road in _of(table, model_named(tables, table.source))
     ]
 
@@ -205,6 +215,34 @@ def _part(sql: str, node: Node) -> str | None:
     return text if tree and _alike(tree, node) else None
 
 
+def _rounded(sql: str, node: Node) -> tuple[Node, int] | None:
+    """What an expression rounds just as the word does (macros/round.sql), and to how many
+    decimals. It may give the result as a DOUBLE, as that macro does."""
+    if node["type"] == "OPERATOR_CAST" and _alike(node, _tree(_double(_part(sql, node["child"])))):
+        node = node["child"]
+    if str(node.get("function_name")).lower() != "round" or len(_arguments(node)) != 2:
+        return None
+    value, places = _arguments(node)[0], _value(_arguments(node)[1])
+    for _ in range(2):  # the cast to a decimal, and to a text
+        value = value.get("child") or {}
+    if not value or type(places) is not int or places < 0:
+        return None
+    given = _part(sql, value)
+    same = given is not None and _alike(node, _tree(words.rounding(given, places)))
+    return (value, places) if same else None
+
+
+def _double(text: str | None) -> str:
+    return f"cast({text or 'null'} as double)"
+
+
+def _keeps(default: Any, places: int) -> bool:
+    """Whether what a default gives is the same once it is rounded."""
+    if isinstance(default, bool) or not isinstance(default, int | float):
+        return False
+    return round(Decimal(repr(default)), places) == Decimal(repr(default))
+
+
 def _alike(one: Any, other: Any) -> bool:
     """Whether two trees say the same, wherever their parts stand in the text."""
     return bool(_bare(one) == _bare(other))
@@ -225,6 +263,19 @@ def _bare(node: Any) -> Any:
     }
 
 
+def _rounds(figure: str, of: Column, column: Column) -> str:
+    """How a word and the plain aggregate come to another last digit, if they can."""
+    if figure != "average" and of.kind.startswith("DECIMAL"):
+        return (
+            f"{figure} keeps every digit between two values, and the expression cuts off what "
+            f"a {of.kind} can't hold"
+        )
+    if not column.kind.startswith("DECIMAL"):
+        return ""
+    exact = "mean" if figure == "average" else figure
+    return f"{figure} rounds from the exact {exact}, and the expression from the nearest DOUBLE"
+
+
 class _Reader:
     """Reads an expression over one source as the words that say it."""
 
@@ -240,7 +291,32 @@ class _Reader:
         said = self._said(tree, column) if tree else None
         if tree is None or said is None:
             return None
+        if any(column.custom(word) is not None for word in AFTER if word in said):
+            return None  # the word stands there already, with another value
+        if self._rounds_a_default(said, column, tree):
+            return None
         return said if self._holds(said, column, tree) else None
+
+    def _rounds_a_default(self, said: Said, column: Column, tree: Node) -> bool:
+        """Whether the word would round a default that the expression leaves as it is."""
+        default = said.get("default", column.custom("default"))
+        if "rounded" not in said or default is None:
+            return False
+        rounds_it = "default" in said and _rounded(self._sql(column), tree) is not None
+        return not rounds_it and not _keeps(default, said["rounded"])
+
+    @staticmethod
+    def _sql(column: Column) -> str:
+        return str(column.custom("expression"))
+
+    def _core(self, said: Said, column: Column, tree: Node) -> Node:
+        """The part of an expression without the default and the decimals that `said` gives it."""
+        for _ in {*said} & {*AFTER}:
+            if "rounded" in said and (found := _rounded(self._sql(column), tree)):
+                tree = found[0]
+            elif "default" in said and tree["type"] == "OPERATOR_COALESCE":
+                tree = tree["children"][0]
+        return tree
 
     def _holds(self, said: Said, column: Column, tree: Node) -> bool:
         """Whether covenant takes the words, and works out what the expression did."""
@@ -258,9 +334,8 @@ class _Reader:
         if {"last", "first"} & {*(said.get("measure") or {})}:
             return True  # written another way (_last), and `changes` says where it differs
         if there.custom("measure") or there.custom("previous") or there.custom("next"):
-            whole = tree["children"][0] if "default" in said else tree
             text = words.text(there)
-            return text is not None and _alike(_tree(text), whole)
+            return text is not None and _alike(_tree(text), self._core(said, column, tree))
         return True
 
     def changes(self, said: Said, column: Column) -> str:
@@ -272,15 +347,8 @@ class _Reader:
                 f"for last and the smallest for first, so {column.name} can change"
             )
         figure = next((word for word in words.MADE_EXACT if word in measure), None)
-        if figure and column.kind.startswith("DECIMAL"):
-            of = self.source.column(measure[figure])
-            # Between two decimals DuckDB takes a decimal, and an average is always a DOUBLE.
-            if figure == "average" or not of.kind.startswith("DECIMAL"):
-                exact = "mean" if figure == "average" else figure
-                return (
-                    f"{figure} rounds from the exact {exact}, and the expression from the nearest "
-                    f"DOUBLE, so the last digit of {column.name} can change"
-                )
+        if figure and (why := _rounds(figure, self.source.column(measure[figure]), column)):
+            return f"{why}, so the last digit of {column.name} can change"
         if "default" in said and not self._keeps_types(column):
             return (
                 "The expression gives all its parts one type first, which may round them, and "
@@ -290,46 +358,61 @@ class _Reader:
 
     def _settled(self, measure: Mapping[str, Any], column: Column) -> bool:
         """Whether an arg_max has one answer: its order holds the key of the rows, or the value."""
-        key = {c.name for c in self.source.key}
-        if key and key <= {*measure["by"], *(self.table.custom("grain") or [])}:
+        key = {c.name.lower() for c in self.source.key}
+        if key and key <= {name.lower() for name in measure["by"]} | self._of_the_group():
             return True
-        tree = _tree(str(column.custom("expression"))) or {}
-        taken = tree["children"][0] if tree.get("children") else tree
+        if (tree := _tree(self._sql(column))) is None:
+            return False
+        taken = self._core({"default": 0, "rounded": 0}, column, tree)
         return self._column(_order_of(taken)[-1]) == self._column(_arguments(taken)[0])
+
+    def _of_the_group(self) -> set[str]:
+        """The source's columns that hold one value in all rows of a group."""
+        grain = self.table.custom("grain") or []
+        own = [column for column in self.table.columns if column.name in grain]
+        return {c.source_field.lower() for c in own if is_taken_whole(c, self.source)}
 
     def _keeps_types(self, column: Column) -> bool:
         """Whether no part of a coalesce is another value once DuckDB gave them all one type."""
-        text = str(column.custom("expression"))
-        parts = (_tree(text) or {"children": [None]})["children"]
+        text = self._sql(column)
+        tree = _tree(text) or {}
+        if tree and (found := _rounded(text, tree)):
+            tree = found[0]
+        parts = tree.get("children") or [None]
         written = [part and _part(text, part) for part in parts]
         if None in written:
             return False
-        shared = self._type(text)
+        if (shared := self._type(str(_part(text, tree)))) is None:
+            return False
 
         def keeps(part: Node, sql: str) -> bool:
             if shared in (self._type(sql), column.kind):
                 return True
-            if column.kind == "VARCHAR" or shared in (None, "FLOAT"):
+            if column.kind == "VARCHAR" or shared == "FLOAT":
                 return False
             return shared != "DOUBLE" or bool(_kind(part))  # a DOUBLE holds 15 digits of a decimal
 
         return all(map(keeps, parts, map(str, written)))
 
     def _type(self, text: str) -> str | None:
-        """The type of a part, over the source's columns without a row."""
+        """The type of a part, over the source's columns without a row, or None where it can't be
+        told. The guard has not judged it yet, so it is asked where it reaches nothing else."""
         columns = [f"CAST(NULL AS {c.type}) AS {quote(c.name)}" for c in self.source.columns]
         by = ", ".join(f"src.{quote(c.name)}" for c in self.source.columns)
         sql = f"SELECT {typed(text, self.table.project.config.settings)} FROM "
         sql += f"(SELECT {', '.join(columns)}) AS src"
-        try:
-            asked = duckdb.execute(f"{sql} GROUP BY {by}" if self.grouped else sql)
-        except duckdb.Error:
-            return None
-        return str(asked.description[0][1])
+        with cursor() as connection:
+            try:
+                asked = connection.execute(f"{sql} GROUP BY {by}" if self.grouped else sql)
+            except duckdb.Error:
+                return None
+            return str(asked.description[0][1])
 
     def _said(self, tree: Node, column: Column) -> Said | None:
         if name := self._column(tree):
             return self._taken(name, column)
+        if column.kind == "DOUBLE" and (found := _rounded(self._sql(column), tree)):
+            return self._rounding(*found, column)
         if tree["type"] == "OPERATOR_COALESCE":
             return self._default(tree, column)
         if tree["class"] == "CASE":
@@ -354,9 +437,17 @@ class _Reader:
             return None  # it stands alone only in a group, where DuckDB refuses it
         return {} if name == column.name else {"sourceField": name}
 
+    def _rounding(self, tree: Node, places: int, column: Column) -> Said | None:
+        said = self._said(tree, column) or {}
+        if "rounded" in said:
+            return None
+        if not {*said} & {*WAYS}:  # `rounded` goes with a word that works the value out
+            said = {"expression": _part(self._sql(column), tree)}
+        return {**said, "rounded": places}
+
     def _default(self, tree: Node, column: Column) -> Said | None:
         first, *rest = tree["children"]
-        sql = str(column.custom("expression"))
+        sql = self._sql(column)
         parts: list[Any] = []
         for at, part in enumerate(rest, 1):
             name = self._column(part)
@@ -367,6 +458,8 @@ class _Reader:
             else:
                 return None
         said = self._said(first, column)
+        if said and "default" in said:
+            return None  # a coalesce in a coalesce: the first default would be lost
         if said is None:
             if (written := _part(sql, first)) is None:
                 return None
@@ -395,7 +488,8 @@ class _Reader:
         """`arg_max(x, y)` is the last that is there: it passes over a row without a value, and so
         does the word if `where` says it."""
         word, passes = _ENDS[str(tree["function_name"]).lower()]
-        where = self._rules(tree["filter"]) if tree["filter"] else []
+        equal = self._equals(tree["filter"])
+        where = self._rules(tree["filter"]) if tree["filter"] and not equal else []
         given, terms = _arguments(tree), _order_of(tree)
         if len(given) > 2 or not terms or where is None or tree["distinct"]:
             return None
@@ -406,14 +500,32 @@ class _Reader:
             by.pop()  # the word ends with it anyway
         has = f"{words.HAS}{of}"
         if passes and not self.source.column(of).never_empty and has not in where:
+            if equal:
+                return None  # a value and `has` are two forms, and `where` takes one
             where = [*where, has]
-        return {"measure": {word: of, "by": by, **({"where": where} if where else {})}}
+        only = equal or where
+        return {"measure": {word: of, "by": by, **({"where": only} if only else {})}}
 
-    def _where(self, tree: Node) -> list[str] | None:
-        """The names that a figure is of. `filter (where x is not null)` is no worse than `has x`,
+    def _where(self, tree: Node) -> list[str] | dict[str, Any] | None:
+        """The rows that a figure is of. `filter (where x is not null)` is no worse than `has x`,
         and may stay."""
+        if equal := self._equals(tree["filter"]):
+            return equal
         where = self._rules(tree["filter"]) if tree["filter"] else []
         return None if any(rule.startswith(words.HAS) for rule in where or []) else where
+
+    def _equals(self, node: Node | None) -> dict[str, Any]:
+        """The column and the value of each part of `a = 'x' and b = 2`, or nothing where a part is
+        something else, or a column stands there twice."""
+        if not node:
+            return {}
+        parts = node["children"] if node["type"] == "CONJUNCTION_AND" else [node]
+        if any(part["type"] != "COMPARE_EQUAL" for part in parts):
+            return {}
+        found = {self._column(part["left"]): _value(part["right"]) for part in parts}
+        if len(found) < len(parts) or None in (*found, *found.values()):
+            return {}
+        return {str(of): held for of, held in found.items()}
 
     def _rules(self, node: Node) -> list[str] | None:
         """The names in `a and not b`."""
@@ -521,9 +633,9 @@ def _line(one: Said) -> str:
     return str(text).strip()
 
 
-def fix(root: Path) -> None:
+def fix(root: Path, config: Path | None = None) -> None:
     """Put the words where the expressions stand, and leave the rest of each file as it is."""
-    project = Project.load(root)
+    project = Project.load(root, config)
     older = respelled(project)
     by_file: dict[Path, list[Road]] = {}
     for road in found(load_tables(project)):

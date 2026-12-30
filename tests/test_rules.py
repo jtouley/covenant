@@ -37,6 +37,8 @@ MACROS = """
 
 {% macro without(items, word) %}list_filter({{ items }}, lambda note: note <> {{ word }}){% endmacro %}
 
+{% macro numbered(items) %}list_transform({{ items }}, lambda note, place: note || place){% endmacro %}
+
 {% macro clean(text) %}nullif(trim({{ text }}), ''){% endmacro %}
 
 {% macro half(amount) %}cast({{ amount }} / 2 as decimal(9, 2)){% endmacro %}
@@ -51,6 +53,8 @@ RULES = {
              "description": WHY},
     "without": {"arguments": ["VARCHAR[]", "VARCHAR"], "returns": "VARCHAR[]", "macro": "without",
                 "description": WHY},
+    "numbered": {"arguments": ["VARCHAR[]"], "returns": "VARCHAR[]", "macro": "numbered",
+                 "description": WHY},
     "clean": {"arguments": ["VARCHAR"], "returns": "VARCHAR", "macro": "clean",
               "description": WHY},
     "half": {"arguments": ["DECIMAL(18, 2)"], "returns": "DECIMAL(9, 2)", "macro": "half",
@@ -250,6 +254,13 @@ def test_a_column_named_as_a_value_of_the_macros_own_is_refused(named) -> None:
     given = {"int_cups": "(1, 'a', ['a', 'b'])) t(cup, note, notes)"}
     sql = named.generate()["models/intermediate/int_made.sql"]
     assert run(written(named, sql, {}), given) == [(1, ["b"])]
+
+
+def test_a_macro_may_count_the_values_of_a_list(named) -> None:
+    """DuckDB's parse gives the two names of a lambda as a call of `row`, which it is not."""
+    with_rules(named, "numbered")
+    fields = {**ONE, "kept": ("VARCHAR[]", {"expression": "numbered(src.notes)"})}
+    assert rows(named, fields)[0] == (1, ["sour1", "sweet2"])
 
 
 BODY = "lower({{ text }})"

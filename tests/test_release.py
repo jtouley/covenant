@@ -969,6 +969,13 @@ BACK = ("rollback", "b", "a", {"a": A, "b": B})
         # So does an approval of another build that was held for holding the same.
         ([BACK, ("hold", "a", "c", {}), ("rollback", "a", "c", {"a": A, "c": B})], B, None),
         ([("hold", "b", "c", {}), ("rollback", "b", "c", {"b": B, "c": C})], B, None),
+        # But one that was held before the build that is left came into use is older than that.
+        (
+            [("hold", "b", "h", {}), ("serve", "b", "c", {})]
+            + [("rollback", "c", "h", {"c": C, "h": A})],
+            C,
+            "x, y hold",
+        ),
     ],
 )
 def test_a_table_that_was_rolled_back_stays_out_until_the_owner_serves_it(
@@ -1092,3 +1099,11 @@ def test_a_build_is_accepted_only_by_its_id_and_with_a_reason(
     with pytest.raises(ValueError, match="by its id and with a reason"):
         run.build(shop.project, **given)
     assert not shop.project.lake().exists()
+
+
+@pytest.mark.parametrize(("limit", "gone", "held"), [(0.29, 29, False), (0.29, 30, True)])
+def test_the_shrink_limit_is_counted_exactly(limit: float, gone: int, held: bool) -> None:
+    """0.29 as a float is a little less, and 29 of 100 rows were more than that."""
+    change = {"rows": {"old": 100, "new": 100 - gone}, "past": {"gone": gone, "changed": 0}}
+    changes = {"tables": {BARS: change | {"same": False}}}
+    assert bool(release.shrunk(changes, limit, {BARS: {}})) is held

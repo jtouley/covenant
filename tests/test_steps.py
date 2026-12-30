@@ -9,7 +9,7 @@ from datetime import date
 from pathlib import Path
 
 import pytest
-from builds import HEADER, ask, land, row, served
+from builds import HEADER, ask, land, log, row, served, settings, singular
 from conftest import Shop, custom
 from models import table
 
@@ -23,27 +23,8 @@ MART = "marts.fct_daily_sales"
 PER_DAY = "contracts/models/fct_daily_sales.odcs.yaml"
 
 
-def settings(shop: Shop, **given) -> None:
-    shop.edit("covenant.yaml", lambda d: d.update(build={**d.get("build", {}), **given}))
-
-
-def singular(shop: Shop, name: str, sql: str) -> None:
-    shop.write(f"transform/tests/{name}.sql", sql)
-
-
-def log(shop: Shop) -> list[dict]:
-    return release.serving_log(shop.project.lake() / "builds")
-
-
 def _read(said: BuildFailed) -> str:
     return Path(re.search(r"Record: (\S+)", str(said))[1]).read_text()
-
-
-@pytest.fixture
-def landed(shop: Shop) -> Shop:
-    land(shop, shop.sample)
-    shop.edit("covenant.yaml", lambda d: d.update(handwritten="allow"))
-    return shop
 
 
 # Tests after all models --------------------------------------------------------
@@ -235,15 +216,8 @@ def checked(landed: Shop) -> Shop:
     return landed
 
 
-def test_pairs_that_only_report_and_were_not_built_stop_no_build(landed, monkeypatch) -> None:
-    """dbt can't start the step that reports, so the table is not there to be counted."""
-    settings(landed, report_only="report")
-    key = {"order_id": "VARCHAR!", "other_id": ("VARCHAR!", {"from": "other.order_id"})}
-    other = {"other": {"model": "int_orders", "on": {"status": "status"}}}
-    asked = {"filter": "order_id <> other.order_id", "reportOnly": "a person reads it"}
-    table(landed, "int_alike", key, source="int_orders", pairs=other, **asked)
-    tagged(landed, "int_alike", ["report"])
-    landed.sync()
+def without_reports(monkeypatch) -> None:
+    """dbt can't start the step that reports."""
     real = steps.subprocess.run
 
     def broken(command, **given):
@@ -251,9 +225,42 @@ def test_pairs_that_only_report_and_were_not_built_stop_no_build(landed, monkeyp
         return real([*command, "--vars", "{"] if reports else command, **given)
 
     monkeypatch.setattr(steps.subprocess, "run", broken)
+
+
+def test_pairs_that_only_report_and_were_not_built_stop_no_build(landed, monkeypatch) -> None:
+    """The table is not there to be counted."""
+    settings(landed, report_only="report")
+    key = {"order_id": "VARCHAR!", "other_id": ("VARCHAR!", {"from": "other.order_id"})}
+    other = {"other": {"model": "int_orders", "on": {"status": "status"}}}
+    asked = {"filter": "order_id <> other.order_id", "reportOnly": "a person reads it"}
+    table(landed, "int_alike", key, source="int_orders", pairs=other, **asked)
+    tagged(landed, "int_alike", ["report"])
+    landed.sync()
+    without_reports(monkeypatch)
     made = build(landed.project)
     assert served(landed) == made.build_id
     assert (made.report["status"], made.pairs) == ("did not run", {})
+
+
+@pytest.mark.parametrize("source", ["int_orders", "int_known"])
+def test_pairs_with_a_report_that_failed_stop_no_build(landed, source) -> None:
+    """dbt skips what reads a table that was not made, also where the pairs begin with it."""
+    limit = {"limit": {"type": "DOUBLE"}}
+    settings(landed, report_only="report")
+    landed.edit("covenant.yaml", lambda d: d.update(settings=limit))
+    landed.edit("transform/dbt_project.yml", lambda d: d.update(vars={"limit": ""}))
+    told = {"told": ("DOUBLE", {"expression": "$limit"})}
+    fields = {"order_id": "VARCHAR!", "status": "VARCHAR", **told}
+    table(landed, "int_known", fields, source="int_orders", reportOnly="a person reads it")
+    other = {"other": {"model": "int_known", "on": {"status": "status"}}}
+    key = {"order_id": "VARCHAR!", "other_id": ("VARCHAR!", {"from": "other.order_id"})}
+    table(landed, "int_alike", key, source=source, pairs=other, reportOnly="a person reads it")
+    for model in ("int_known", "int_alike"):
+        tagged(landed, model, ["report"])
+    landed.sync()
+    made = build(landed.project)
+    assert served(landed) == made.build_id
+    assert (made.report["status"], made.pairs) == ("failed", {})
 
 
 @pytest.mark.parametrize("tests", ["with", "after"])
@@ -271,12 +278,50 @@ def test_a_contracted_table_that_only_reports_decides_nothing(checked, tests) ->
     written = json.loads((folder / "quality.json").read_text())
     assert {r["contract"] for r in written if r["reported"]} == {"int_checks"}
     said = "\n".join(lines(checked.project, date(2026, 3, 1)))
-    assert "  reported int_checks.nothing_to_look_at: 73.0" in said
+    assert "  reported int_checks.nothing_to_look_at: 73" in said
     # Where it did not run either, or another table holds the build, it is no reason.
     checked.write("transform/tests/late.sql", "select * from {{ ref('stg_orders') }}")
     with pytest.raises(BuildFailed) as refused:
         build(checked.project)
     assert "late" in str(refused.value) and "int_checks" not in str(refused.value)
+
+
+def banded(shop: Shop) -> None:
+    """The table that only reports, with a band over builds and a latency, both of them errors."""
+    band = {"of": "rows", "over": "builds", "last": 3, "atLeast": 1, "times": 2}
+    rule = {"name": "in_band", "description": "d", "type": "custom", "engine": "covenant",
+            "implementation": {"band": band}, "severity": "error"}  # fmt: skip
+    day = {"name": "ordered_on", "physicalType": "DATE", "logicalType": "date", "description": "d"}
+    late = {"property": "latency", "element": "int_checks.ordered_on", "value": 1,
+            "customProperties": [{"property": "severity", "value": "error"}]}  # fmt: skip
+
+    def change(d) -> None:
+        d["schema"][0]["quality"].append(rule)
+        d["schema"][0]["properties"].append(day)
+        d["slaProperties"] = [late]
+
+    shop.edit(CONTRACT, change).sync()
+
+
+def test_a_band_and_a_latency_of_what_only_reports_decide_nothing(checked, capsys) -> None:
+    banded(checked)
+    asked = ["--root", str(checked.root), "build"]
+    assert main(asked) == 0
+    capsys.readouterr()
+    assert main(asked) == 0  # nothing is built again, and the latency is asked all the same
+    assert "LATE int_checks: The newest ordered_on" in capsys.readouterr().err
+    land(checked, checked.sample + b"".join(row(f"b{i}") for i in range(80)))
+    made = build(checked.project)
+    assert "WARN int_checks.in_band: 153, where 73 is usual" in capsys.readouterr().err
+    assert served(checked) == made.build_id
+
+
+def test_a_band_of_a_report_that_was_not_made_stops_no_build(checked, monkeypatch, capsys) -> None:
+    banded(checked)
+    without_reports(monkeypatch)
+    made = build(checked.project)
+    assert (served(checked), made.report["status"]) == (made.build_id, "did not run")
+    assert "WARN int_checks.in_band found no number to judge" in capsys.readouterr().err
 
 
 def test_a_report_that_never_ran_holds_no_build(checked, monkeypatch) -> None:
@@ -377,7 +422,7 @@ def test_a_build_may_leave_out_the_unit_tests(landed, capsys, tests) -> None:
 # Tests that must have passed ---------------------------------------------------
 
 VERDICTS = """{{ config(severity='warn' if var('off', false) else 'error') }}
-select 1 as x where {{ var('off', false) }}"""
+select * from {{ ref('stg_orders') }} where {{ var('off', false) }} or amount < 0"""
 
 
 def test_a_build_is_not_served_before_the_named_tests_passed(landed, capsys) -> None:
@@ -646,6 +691,11 @@ def test_an_error_names_the_model_the_column_and_its_kind_and_no_value(landed, w
         ("Invalid Input Error: Catalog Error of Ann", "Invalid Input Error"),
         ("Out of Range Error: Overflow in addition of INT32 (7 + 5)!", "Out of Range Error"),
         ("Compilation Error in model x\n  Ann is no number", "Compilation Error"),
+        ("Compilation Error in model x\n  Ann Error", "Compilation Error"),
+        (
+            "Runtime Error in model x\n  Python model failed:\n  Binder Error: Ann",
+            "Python model failed",
+        ),
         ("Ann", "Unknown Error"),
         ("", ""),
         ('Binder Error: Referenced column "nope" not found', None),

@@ -7,12 +7,16 @@ Arrow types are read from the column's own items and properties, as the contract
 The Arrow table is ported from coffee-data-tracker's dbt_codegen.py.
 """
 
+import json
 import re
 from collections.abc import Mapping
 from functools import cache
 from typing import Any
 
 import duckdb
+from duckdb.sqltypes import DuckDBPyType
+
+from covenant.sqltext import quote
 
 ARROW = {
     "int8": "TINYINT", "int16": "SMALLINT", "int32": "INTEGER", "int64": "BIGINT",
@@ -44,15 +48,26 @@ _FITS = {
 def canonical(text: str) -> str:
     """DuckDB's own spelling of a type, or ValueError when it is not one."""
     if _TYPE_TEXT.fullmatch(text):
-        with duckdb.connect() as con:
+        # One that reaches nothing outside itself.
+        with duckdb.connect(config={"enable_external_access": "false"}) as con:
             try:
-                row = con.execute(f"SELECT typeof(CAST(NULL AS {text}))").fetchone()
-                described = con.execute(f"DESCRIBE SELECT CAST(NULL AS {text}) AS c").fetchone()
+                if _is_all_of(con, sql := f"CAST(NULL AS {text})"):
+                    described = con.execute(f"DESCRIBE SELECT {sql} AS c").fetchall()
+                    return str(described[0][1])
             except duckdb.Error:
-                row = described = None
-        if row and described:
-            return str(described[1])
+                pass
     raise ValueError(f"{text!r} is not a DuckDB type")
+
+
+def _is_all_of(con: duckdb.DuckDBPyConnection, cast: str) -> bool:
+    """Whether a text is one cast from its first letter to its last, so that what it casts to is a
+    type and nothing more."""
+    ((told,),) = con.execute("SELECT json_serialize_sql(?)", [f"SELECT {cast}"]).fetchall()
+    read = json.loads(told)
+    if read["error"]:
+        return False
+    (whole, *_) = read["statements"][0]["node"].get("select_list") or [{}]
+    return bool(whole.get("class") == "CAST" and whole["query_location_length"] == len(cast))
 
 
 def duckdb_type(prop: Mapping[str, Any]) -> str:
@@ -66,7 +81,7 @@ def duckdb_type(prop: Mapping[str, Any]) -> str:
     if physical.startswith(("list<", "large_list<")):
         return duckdb_type(prop["items"]) + "[]"
     if physical.startswith("struct<"):
-        fields = ", ".join(f'"{p["name"]}" {duckdb_type(p)}' for p in prop["properties"])
+        fields = ", ".join(f"{quote(p['name'])} {duckdb_type(p)}" for p in prop["properties"])
         return canonical(f"STRUCT({fields})")
     if not physical:
         raise ValueError("no physicalType")
@@ -88,7 +103,33 @@ def is_nested(kind: str) -> bool:
     return kind.endswith("]") or kind.startswith(("STRUCT", "MAP"))
 
 
-_WHOLE = ("TINYINT", "SMALLINT", "INTEGER", "BIGINT", "HUGEINT")
+@cache
+def holds_json(kind: str) -> bool:
+    """Whether a value of the type is a JSON or has one in it, which DuckDB compares as its text."""
+    if not is_nested(kind):
+        return kind == "JSON"
+    inside = duckdb.type(kind).children
+    return any(holds_json(str(one)) for _, one in inside if isinstance(one, DuckDBPyType))
+
+
+def hashed(name: str, kind: str) -> str:
+    """A column as it is given to hash(). DuckDB hashes an empty list, or a struct of nothing, as it
+    does no value at all, and 30 days as a month, so those are hashed as they are written."""
+    if kind == "INTERVAL" or is_nested(kind):
+        return f"cast({quote(name)} as varchar)"
+    return quote(name)
+
+
+def compared_exactly(one: str, other: str) -> bool:
+    """Whether DuckDB compares two types value by value: one type, or two of whole numbers. Of a
+    text and a number it casts the text, so that 2.4 is 2, and of a DOUBLE and a BIGINT the second.
+    It has no exact type for a UHUGEINT beside a number below 0."""
+    whole = {one, other} <= {*_WHOLE, *(f"U{kind}" for kind in _WHOLE)} - {"UHUGEINT"}
+    return one == other or whole
+
+
+_DIGITS_OF = {"TINYINT": 3, "SMALLINT": 5, "INTEGER": 10, "BIGINT": 20, "HUGEINT": 39}
+_WHOLE = tuple(_DIGITS_OF)
 
 
 def holds_every(given: str, asked: str) -> bool:
@@ -116,17 +157,49 @@ def carries(given: str, asked: str) -> bool:
         return given == "UUID" or given.startswith("ENUM")
     if asked == "TIMESTAMP":
         return given in ("TIMESTAMP_S", "TIMESTAMP_MS")
-    before, after = _places(given), _places(asked)
-    return before is not None and after is not None and before <= after
+    if given in _EXACT:
+        return asked == "DOUBLE"  # which holds each FLOAT; no other type holds all of either
+    before, after = places(given), places(asked)
+    if before is None:
+        return False
+    if asked in _EXACT:
+        return digits(given) <= _EXACT[asked]
+    return after is not None and before <= after
 
 
-def _places(kind: str) -> float | None:
-    """How much a type of numbers holds behind the point: a DOUBLE anything, a FLOAT less."""
-    if kind.lstrip("U") in _WHOLE:
+# The types that are binary fractions, and hold a number only nearly: how many digits one may have
+# and still be the same when it is read back.
+_EXACT = {"FLOAT": 6, "DOUBLE": 15}
+
+
+def digits(kind: str) -> int:
+    """How many digits a value of a type of whole numbers or DECIMAL may have."""
+    if of := re.fullmatch(r"DECIMAL\((\d+), ?\d+\)", kind):
+        return int(of[1])
+    return _DIGITS_OF[_signed(kind)]
+
+
+def _signed(kind: str) -> str:
+    return kind.removeprefix("U")
+
+
+_NUMBERS = frozenset(
+    "TINYINT SMALLINT INTEGER BIGINT HUGEINT UTINYINT USMALLINT UINTEGER UBIGINT UHUGEINT "
+    "FLOAT DOUBLE".split()
+)
+
+
+def is_number(kind: str) -> bool:
+    return kind in _NUMBERS or (kind.startswith("DECIMAL") and not is_nested(kind))
+
+
+def places(kind: str) -> int | None:
+    """How many decimals each value of a type has. None: it is no exact number."""
+    if _signed(kind) in _WHOLE:
         return 0
     if of := re.fullmatch(r"DECIMAL\(\d+, ?(\d+)\)", kind):
         return int(of[1])
-    return {"FLOAT": 39, "DOUBLE": 40}.get(kind)  # a DECIMAL has 38 at most
+    return None
 
 
 def dbt_spelling(kind: str) -> str:

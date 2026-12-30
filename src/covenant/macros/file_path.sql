@@ -1,0 +1,7 @@
+{#
+  A path of this machine, for the text in which DuckDB is told what to read. It takes [, * and ? for
+  a pattern, so that a folder named shop[1] would be looked for as shop1.
+#}
+{% macro covenant_file_path(path) -%}
+{{ path | replace("[", "[[]") | replace("*", "[*]") | replace("?", "[?]") | replace("'", "''") }}
+{%- endmacro %}

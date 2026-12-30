@@ -7,9 +7,9 @@ only its name.
 
 Its type, with its scale and inner fields, its description, its allowed values and its
 classification are said once, where the column is first made. That goes for a column that the table
-takes as it is, by its name, `sourceField` or a plain `from`. One that is worked out, mapped or
-given a default says its own, and what is said here is never written over. Of a `source` of several
-models, all parts have to agree.
+takes as it is, by its name, `sourceField` or a plain `from`. One that is worked out, mapped,
+rounded or given a default says its own, and what is said here is never written over. Of a `source`
+of several models, all parts have to agree.
 
 `required` is not taken over, since a join can leave a column empty. Neither are keys,
 relationships, quality rules and limits such as a minimum: each is a check of the table it is on. A
@@ -36,7 +36,7 @@ GROUPS = {
 }
 # What an inner field says of itself. Its own promises are checks of the table it stands in.
 _INNER = (*TYPE, "name", "description", "enum", "classification")
-_MAKES = ("expression", "measure", "previous", "next", "mapped", "matching", "default")
+_MAKES = ("expression", "measure", "previous", "next", "mapped", "matching", "default", "rounded")
 
 
 def _mappings(listed: Any) -> list[Doc]:
@@ -168,7 +168,8 @@ class _Reader:
 def _targets(table: _Table, name: str, own: Doc) -> Iterator[tuple[str, str]]:
     """The model and the column that a column is taken from, where it is taken as it is."""
     said, source = _customs(own), table.said.get("source")
-    if source is None or name in table.given or {*said} & {*_MAKES}:
+    made = "transform" in table.said  # by a function, which gives every column
+    if source is None or made or name in table.given or {*said} & {*_MAKES}:
         return
     if isinstance(source, list):
         for part in _mappings(source):

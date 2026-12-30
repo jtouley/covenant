@@ -46,7 +46,8 @@ another kind of project. Read it for changed contracts, models by hand and catal
 ## DuckDB in SQL by hand
 
 - `/` on whole numbers gives a `DOUBLE`; `//` cuts. `0 / 0` is NaN, which sorts above every number.
-- A cast rounds a decimal, and an `avg` of decimals is a `DOUBLE`. A `sum` of `DOUBLE`s depends on the order of the rows.
+- A cast rounds a decimal, and an `avg` of decimals is a `DOUBLE`. A `median` or a quantile of decimals is cut off at their own last digit:
+  that of 6.79 and 6.80 is 6.79. A `sum` of `DOUBLE`s depends on the order of the rows.
 - `try_cast` and `try_strptime` turn what they can't read into nothing, without a word.
 - `arg_max(x, t)` passes over rows whose `x` is empty, so it may not be the value of the last row.
 - `list`, `string_agg` and `first` have no order unless you give one. `limit` without an order picks any rows.

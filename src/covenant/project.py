@@ -6,8 +6,10 @@ contracts, never a branch in the library. Unknown keys are refused, so a typo is
 
 import datetime as dt
 import json
+import math
 import os
 import re
+from decimal import Decimal
 from functools import cached_property
 from importlib import import_module, metadata
 from importlib.resources import files
@@ -32,6 +34,7 @@ if TYPE_CHECKING:
 
 NAME = r"^[a-z][a-z0-9_]*$"
 Materialized = Literal["view", "table"]
+EPHEMERAL = "ephemeral"
 Share = Annotated[float, Field(gt=0, lt=1)]
 # A folder under models/: names with one slash between them, so none is written in two ways and
 # none leads out of the dbt project.
@@ -47,9 +50,19 @@ Folder = Annotated[str, AfterValidator(_folder)]
 
 
 # libyaml's safe loader where PyYAML has it, as its wheels do: the same rules, much faster.
+def _of_another_base(node: yaml.ScalarNode, held: float) -> yaml.MarkedYAMLError:
+    return yaml.MarkedYAMLError(
+        problem=f"{node.value} would be read as {held}, since YAML takes it for a number of "
+        "another base. Write the number as it is counted, or in quotes if it is a code or a time",
+        problem_mark=node.start_mark,
+    )
+
+
 class _Loader(getattr(yaml, "CSafeLoader", yaml.SafeLoader)):  # type: ignore[misc]
     """YAML as people write it: a key given twice is refused, where PyYAML keeps the last one, and
-    only true and false are flags, as in YAML 1.2, so `off`, `no` and a code `NO` are words."""
+    only true and false are flags, as in YAML 1.2, so `off`, `no` and a code `NO` are words. A
+    number that a float can't hold is refused too, where PyYAML rounds it: it may be a limit. So is
+    one that YAML counts to another base: 010 is 8 there, and 1:30 is 90."""
 
     def construct_mapping(self, node: yaml.MappingNode, deep: bool = False) -> dict[Any, Any]:
         seen: set[Any] = set()
@@ -63,6 +76,40 @@ class _Loader(getattr(yaml, "CSafeLoader", yaml.SafeLoader)):  # type: ignore[mi
                 seen.add(held)
         made: dict[Any, Any] = super().construct_mapping(node, deep)
         return made
+
+    def exact_float(self, node: yaml.ScalarNode) -> float:
+        held: float = self.construct_yaml_float(node)
+        written = node.value.replace("_", "")
+        # .inf is none that has digits.
+        if ":" in written:  # 1:30.5 is one to the base of 60
+            raise _of_another_base(node, held)
+        if math.isfinite(held) and Decimal(written) != Decimal(repr(held)):
+            raise yaml.MarkedYAMLError(
+                problem=f"{node.value} has more digits than a number here can hold, and would be "
+                f"read as {held!r}. Write it with fewer, or in quotes where text may stand",
+                problem_mark=node.start_mark,
+            )
+        return held
+
+    def plain_int(self, node: yaml.ScalarNode) -> int:
+        held: int = self.construct_yaml_int(node)
+        if not re.fullmatch("[-+]?(0|[1-9][0-9_]*)", node.value):
+            raise _of_another_base(node, held)
+        return held
+
+    def whole_moment(self, node: yaml.ScalarNode) -> Any:
+        if re.search(r"[.][0-9]{6}[0-9]*[1-9]", node.value):
+            raise yaml.MarkedYAMLError(
+                problem=f"{node.value} is finer than a microsecond, which YAML would cut off. "
+                "Write it in quotes",
+                problem_mark=node.start_mark,
+            )
+        return self.construct_yaml_timestamp(node)
+
+
+_Loader.add_constructor("tag:yaml.org,2002:timestamp", _Loader.whole_moment)
+_Loader.add_constructor("tag:yaml.org,2002:float", _Loader.exact_float)
+_Loader.add_constructor("tag:yaml.org,2002:int", _Loader.plain_int)
 
 
 _BOOL = "tag:yaml.org,2002:bool"
@@ -89,7 +136,8 @@ class RawLayer(Strict):
     # text: every field arrives as the publisher's text and is typed here, with TRY_CAST.
     # typed: the files already carry types (Parquet written by the project itself).
     read: Literal["text", "typed"] = "text"
-    # With `typed`, the dbt macro that gives a table's relation: {{ <macro>('<table>') }}.
+    # With `typed`, a dbt macro of your own that gives a table's relation: {{ <macro>('<table>') }}.
+    # Without one, covenant reads the Parquet files that the build was given for the table.
     macro: str | None = None
     # Set, the generated schema file gives each model this and its schema. Unset, dbt_project.yml
     # decides both, and its schema must be the one named here.
@@ -102,7 +150,7 @@ class RawLayer(Strict):
 
     @model_validator(mode="after")
     def reader(self) -> "RawLayer":
-        if (self.read == "typed") != (self.macro is not None):
+        if self.read != "typed" and self.macro is not None:
             raise ValueError("raw.macro goes with read: typed, and only with it")
         _tables_only(self)
         return self
@@ -114,7 +162,8 @@ class ModelLayer(Strict):
     dir: Folder | None
     schema_: str | None = Field(default=None, alias="schema")
     prefix: str = ""
-    materialized: Materialized | None = None
+    # ephemeral: never stored (ephemeral.py).
+    materialized: Literal["view", "table", "ephemeral"] | None = None
     # Whether hand-written models here may read the lake, as a second staging layer does.
     reads_lake: bool = False
     # As under raw.
@@ -140,8 +189,9 @@ EARLIER = Seeds(dir="covenant_served", schema="covenant_served")
 
 
 def _tables_only(layer: RawLayer | ModelLayer) -> None:
-    if layer.constraints and layer.materialized == "view":
-        raise ValueError("a view holds no constraints; set materialized: table, or leave them out")
+    if layer.constraints and layer.materialized in ("view", EPHEMERAL):
+        said = "a view" if layer.materialized == "view" else "a model that is never stored"
+        raise ValueError(f"{said} holds no constraints; set materialized: table, or leave them out")
 
 
 class Reference(Strict):
@@ -186,6 +236,9 @@ class Ingest(Strict):
 class Build(Strict):
     # A served table that loses more than this share of its rows waits for the owner.
     shrink_limit: Share = 0.01
+    # An optional column of a served table warns when the share of rows that it is filled in fell by
+    # this much of itself: a quarter, as when one of four sources stops giving it.
+    fill_limit: Share = 0.25
     # The layers whose tables are served, so guarded against shrinking. Unset, the last one of
     # `layers:` that dbt builds.
     served_layers: list[str] = []
@@ -203,11 +256,16 @@ class Build(Strict):
     # dbt tests that must have run and passed before a build is served. One that warned, or was
     # turned off, leaves the build recorded and not servable.
     servable_if: list[str] = []
+    # Tests of the project's own that a build may do without where they can't be evaluated, such as
+    # by hand without the day of the build, and why. Any other one that fails a build holds it then.
+    may_skip: dict[str, Annotated[str, Field(min_length=10)]] = {}
     # The environment variable that names the commit where no git checkout is, as in an image.
     commit_from: str | None = Field(default=None, pattern=r"^[A-Za-z_][A-Za-z0-9_]*$")
     # Whether what is printed holds names and numbers only: dbt's own words, which may repeat a
     # value, then go to a file beside the build.
     private: bool = False
+    # The only databases that dbt may write, and folders in which covenant may build (only_into.py).
+    only_into: list[Annotated[str, Field(pattern=r"^[\w-][\w.-]*(/[\w-][\w.-]*)*$")]] = []
     # The project's own Python packages, whose code is part of what a build is.
     packages: list[Annotated[str, Field(pattern=NAME)]] = []
     # Other folders whose files decide what a build is, such as a semantic layer.
@@ -274,6 +332,55 @@ class Dataset(Strict):
         return self
 
 
+class NotSecret(Strict):
+    """A place whose text looks like a key and is none (lake/secrets.py)."""
+
+    # `schema.table.column`, or the path of a file there; a `*` stands for any text, as in
+    # `builds/*/manifest.json`.
+    place: str = Field(pattern=r"^[^*?\[]{3}")
+    # As the refusal calls it, such as `a password by its name`.
+    kind: str
+    reason: str = Field(min_length=10)
+
+
+class SecretShape(Strict):
+    """What a key looks like that only this project knows (lake/secrets.py)."""
+
+    # As the refusal is to call it, such as `a till's key`.
+    kind: str = Field(pattern=r"^\w[\w' -]+$")
+    # A regular expression as DuckDB reads them (RE2).
+    shape: str
+
+    @field_validator("kind")
+    @classmethod
+    def is_new(cls, given: str) -> str:
+        from covenant.lake.secrets import KINDS
+
+        if given in KINDS:
+            raise ValueError(f"{given!r} is a kind that covenant looks for already")
+        return given
+
+    @field_validator("shape")
+    @classmethod
+    def tells_something(cls, given: str) -> str:
+        import duckdb
+
+        # A file is read a byte to a letter, so another letter would be found in tables alone.
+        if not given.isascii():
+            raise ValueError(f"{given!r}: a shape is written in plain letters (ASCII)")
+        try:
+            with duckdb.connect() as con:
+                (fits,) = con.execute("SELECT regexp_matches('', ?)", [given]).fetchall()[0]
+        except duckdb.Error as exc:
+            raise ValueError(
+                f"{given!r} is no regular expression that DuckDB reads (RE2, so without (?=...)): "
+                f"{exc}"
+            ) from None
+        if fits:
+            raise ValueError(f"{given!r} fits a text without a letter, so it would find all")
+        return given
+
+
 class Remote(Strict):
     """Where the lake is kept off this machine (lake/remote.py). Always private."""
 
@@ -282,6 +389,24 @@ class Remote(Strict):
     # The account that holds the datasets; unset, the one the key belongs to.
     owner: str | None = Field(default=None, pattern=r"^[\w.-]+$")
     datasets: dict[Annotated[str, Field(pattern=r"^[\w.-]+$")], Dataset] = Field(min_length=1)
+    # What a push may send although it looks like a secret.
+    not_secret: list[NotSecret] = []
+    # What it may not, beside the kinds that covenant knows.
+    secret_shapes: list[SecretShape] = []
+
+    @model_validator(mode="after")
+    def kinds_are_known(self) -> "Remote":
+        from covenant.lake.secrets import KINDS
+
+        own = [one.kind for one in self.secret_shapes]
+        if len(set(own)) != len(own):
+            raise ValueError("secret_shapes: a kind is given twice; join its shapes with |")
+        for excuse in self.not_secret:
+            if excuse.kind not in (*KINDS, *own):
+                raise ValueError(
+                    f"{excuse.kind!r} is no kind of secret: {', '.join((*KINDS, *own))}"
+                )
+        return self
 
     @model_validator(mode="after")
     def each_source_once(self) -> "Remote":
@@ -325,6 +450,8 @@ class SqlException(Strict):
     model: str = Field(min_length=1)
     what: str | None = None
     reason: str = Field(min_length=10)
+    # Who agreed that queries may stack here, and when: that takes a person's word.
+    approved_by: str | None = Field(default=None, min_length=5)
 
     @model_validator(mode="after")
     def says_what(self) -> "SqlException":
@@ -337,7 +464,15 @@ class SqlException(Strict):
             )
         if self.kind == "by_hand" and self.what not in get_args(ByHand):
             raise ValueError(f"{self.what} is no reason to write a model by hand: {asked}")
+        if (self.kind == "stacked") != (self.approved_by is not None):
+            raise ValueError(
+                "an exception of kind stacked says in `approved_by` which owner of the repository "
+                "agreed to it, and when; no other kind does"
+            )
         return self
+
+
+OfContracts = Literal["expression", "untested"]
 
 
 class WarnUntil(Strict):
@@ -349,11 +484,13 @@ class WarnUntil(Strict):
 class SqlRules(Strict):
     """The `sql` gate of `covenant lint` (lint/sql.py)."""
 
-    # How many queries may select one from another below a model's last one.
-    depth: int = Field(default=1, ge=0)
+    # How many queries may select one from another below a model's last one. A project may ask for
+    # fewer; for more, each model takes an exception of its own.
+    depth: int = Field(default=1, ge=0, le=1)
     # `warn` for `by_hand` is the default, until contracts can say all that such a model does.
-    # `expression` is of the contracts, and `covenant check` holds them to it (roads.py).
-    levels: dict[SqlKind | Literal["expression"], Literal["error", "warn"] | WarnUntil] = {}
+    # `expression` and `untested` are of the contracts, and `covenant check` holds them to those
+    # (roads.py, untested.py).
+    levels: dict[SqlKind | OfContracts, Literal["error", "warn"] | WarnUntil] = {}
     # More of sqlfluff's rules, by code.
     more_rules: list[Annotated[str, Field(pattern=r"^[A-Z]{2}\d{2}$")]] = []
     exceptions: list[SqlException] = []
@@ -366,7 +503,7 @@ class SqlRules(Strict):
             )
         return self
 
-    def warns(self, kind: SqlKind | Literal["expression"], today: dt.date) -> bool:
+    def warns(self, kind: SqlKind | OfContracts, today: dt.date) -> bool:
         level = self.levels.get(kind, "warn" if kind == "by_hand" else "error")
         return today <= level.warn_until if isinstance(level, WarnUntil) else level == "warn"
 
@@ -504,6 +641,18 @@ class Config(Strict):
     settings: dict[Annotated[str, Field(pattern=r"^[A-Za-z_]\w*$")], Setting] = {}
     rules: dict[Annotated[str, Field(pattern=NAME)], NamedRule] = {}
     queries: dict[Annotated[str, Field(pattern=NAME)], Query] = {}
+    # The functions of the project's own packages that `transform` in a contract may name, each
+    # as <module>:<function>.
+    transforms: dict[
+        Annotated[str, Field(pattern=NAME)], Annotated[str, Field(pattern=r"^[\w.]+:\w+$")]
+    ] = {}
+
+    @field_validator("references")
+    @classmethod
+    def leaves_the_table_its_name(cls, given: dict[str, Reference]) -> dict[str, Reference]:
+        if "object" in given:
+            raise ValueError("in a quality rule {object} is the table itself; rename yours")
+        return given
 
     @field_validator("settings")
     @classmethod

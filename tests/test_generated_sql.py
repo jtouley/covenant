@@ -426,20 +426,54 @@ def typed_orders(shop, kind: str, logical: str) -> str:
         ("DATE", "date", "timestamp '2026-01-01'", "timestamp '2026-01-01 10:00'"),
         ("DATE", "date", "'2026-01-01'", "'2026-01-01 10:00:00'"),
         ("TIMESTAMP", "timestamp", "'2026-01-01 10:00:00Z'", "'2026-01-01 10:00:00+05:00'"),
-        ("TIMESTAMP", "timestamp", "'infinity'", "'2026-01-01 10:00 Europe/Paris'"),
+        ("TIMESTAMP", "timestamp", "'2026-01-01'", "'2026-01-01 10:00 Europe/Paris'"),
+        ("TIMESTAMP", "timestamp", "'2026-01-01T10:00:00.1234560'", "'infinity'"),
+        ("TIMESTAMP", "timestamp", "'2026-01-01 10:00+00'", "'2026-01-01 10:00:00.1234567'"),
         ("TIMESTAMP_S", "timestamp", "date '2026-01-01'", "timestamp '2026-01-01 10:00:00.9'"),
         ("TIME", "time", "'10:00:00.5'", "'10:00:00-08'"),
-        ("TIME", "time", "'10:00:00+00'", "timestamp '2026-01-01 10:00:00'"),
+        ("TIME", "time", "'10:00'", "timestamp '2026-01-01 10:00:00'"),
+        ("TIME", "time", "'10:00:00'", "'10:00 PM'"),
+        ("TIME", "time", "'10:00:00+00'", "'10:00:00.1234567'"),
+        ("TIME[]", "array", "[time '10:00:00']", "'[10:00:00]'"),
+        ("TIMESTAMP[]", "array", "[timestamp '2026-01-01 10:00:00']", "'[2026-01-01]'"),
+        ("DECIMAL(9, 0)", "number", "'5.0'", "'5.7'"),
+        ("DECIMAL(9, 0)", "number", "5.0::double", "'5e-1'"),
+        ("DECIMAL(9, 2)[]", "array", "[5.77::double]", "'[5.777]'"),
+        ("INTEGER[]", "array", "[5]", "'[5.7]'"),
         ("BOOLEAN", "boolean", "true", "2"),
         ("BOOLEAN", "boolean", "1", "0.5"),
         ("BOOLEAN", "boolean", "'false'", "-1"),
+        ("DECIMAL(9, 2)", "number", "2.01::double", "1.239::double"),
+        ("DECIMAL(9, 2)", "number", "2.01::float", "1.239::float"),
+        ("DECIMAL(9, 2)", "number", "1.200::decimal(18, 3)", "1.239::decimal(18, 3)"),
+        ("DECIMAL(9, 2)", "number", "'+2.0100'", "'1.239'"),
+        ("DECIMAL(9, 2)", "number", "'1.5e1'", "'1.5e-3'"),
+        ("DECIMAL(9, 2)", "number", "7::bigint", "0.001::double"),
+        ("DOUBLE", "number", "9007199254740992", "9007199254740993"),
+        ("DOUBLE", "number", "'0.10'", "0.1234567890123456789::decimal(38, 19)"),
+        ("FLOAT", "number", "0.5::double", "1.1::double"),
+        ("BIGINT[]", "array", "[1.0::double, null]", "[1.5::double]"),
+        ("STRUCT(n BIGINT)", "object", "{'n': 1::double}", "{'n': 1.5::double}"),
+        (
+            "TIMESTAMP WITH TIME ZONE",
+            "timestamp",
+            "timestamp '2026-01-01 10:00:00.5'",
+            "timestamp_ns '2026-01-01 10:00:00.123456789'",
+        ),
     ],
 )
 def test_a_typed_file_holds_what_its_contract_says_or_stops(shop, kind, logical, good, bad) -> None:
     sql = typed_orders(shop, kind, logical)
     assert len(run(sql, {"orders": f"('a', {good}), ('b', null)) t(order_id, amount)"})) == 2
-    with pytest.raises(duckdb.Error, match=f"amount: the file holds a value that is no {kind}"):
+    said = re.escape(f"amount: the file holds a value that is no {kind}")
+    with pytest.raises(duckdb.Error, match=said):
         run(sql, {"orders": f"('a', {bad})) t(order_id, amount)"})
+
+
+def test_a_typed_column_that_is_all_null_is_empty_whatever_its_type(shop) -> None:
+    sql = typed_orders(shop, "DECIMAL(9, 2)", "number")
+    for empty in ("null", "null::double", "null::varchar"):
+        assert run(sql, {"orders": f"('a', {empty})) t(order_id, amount)"}) == [("a", None)]
 
 
 def test_the_latest_typed_row_is_decided_by_its_value_and_not_its_text(shop) -> None:

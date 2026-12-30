@@ -9,6 +9,8 @@ Approved by the owner on 28 December 2026. What is built follows [the spec](0001
 | **1. Wine's seven portrait steps.** The build runs them for the wines in the cellar. The app runs the same SQL when someone asks about any other wine. | They become contracts, and the app runs the SQL that covenant wrote (spec, item 9). Today's SQL stays until that has passed its test in the real app. | Nobody who uses the app notices. There are about 360 fewer lines of SQL by hand. The usual build of a large cellar takes about 2 seconds longer, and wine has to change how it puts new tables into use. |
 | **2. Four features that only health needs:** numbers with commas or percent signs, dates with fractions of a second, joins by a second unique column, and labels taken from a list of allowed values | They are left out now and decided when health moves | Less to build and to test. No model of coffee, wine or QuantFlux needs them. |
 
+| **3. Coffee's handwritten parts, looked at again** on 29 December 2026, after two outside reviews of what was to stay by hand | Every part was built another way and measured. What proved equal goes in before the release (below). | One of coffee's models stays by hand, `int_run_walk`. |
+
 Agreed on 26 December 2026: the 330 tables that health builds only on request wait for health's own ADR, and a slow build only warns.
 
 ## Context
@@ -44,11 +46,24 @@ The counts come from reading each model. For 13 of wine's models, contracts were
 | Repository | Models | Reason |
 | --- | --- | --- |
 | coffee | `int_run_walk` | Each week is judged by the weeks counted before it |
-| coffee | 7 Python models | They run the project's own package, such as deciding what is coffee |
 | wine | `int_buying_families`, `int_taste_versions` | Links followed any number of times |
 | health | `fct_dataset_place_year_coverage` | Walks up through every parent of a place |
 
 Health's row matters only once health moves, and this ADR doesn't authorise that move. Its ADR also decides on the four features left out here, the 330 tables built on request, and six generated staging models that label page text by the first pattern that fits.
+
+### Added on 30 December
+
+These came from trying to replace each part that coffee kept by hand. Each gave the same rows as the code it replaces, on invented data.
+
+| Added | Why |
+| --- | --- |
+| `transform`: covenant writes the dbt model around a function of the project's package | Six Python models needed the same 60 to 100 lines each to read, type and keep their rows. The rules stay Python, because a crawler and jobs call them too. |
+| A layer that is never stored | An address is looked up once and may stand in no table |
+| The nearest row, more than once, and a join by any unique column | Coffee's usage needs two nearest rows. It is one of the four features that decision 2 had left for health. |
+| `rounded`, and a `where` that gives a column its value | The same SQL stood in contracts again and again: about 100 figures of the rows that hold a value, in all four repositories, and about 24 roundings in two |
+| `band`, a checked `latency`, `noKey`, and tests that passed without looking | Coffee did the first two by hand. The other two are faults: a check could be silent, or a table could hold a row twice, and nobody was told. |
+
+Tried and left out: a join by "contains" and a running median, with one use each. So was a trace of one private column through all SQL, which is 573 lines for one column. A function that is given a whole batch, or a group of rows, had no use left once the one that is given a row was there.
 
 ## Alternatives considered
 

@@ -11,6 +11,7 @@ move to a new version, change the file, its name and its hash together.
 
 import hashlib
 import json
+import re
 from collections.abc import Iterator
 from functools import cache
 from pathlib import Path
@@ -39,6 +40,31 @@ def load_schema(kind: Kind, path: Path) -> dict[str, Any]:
         )
     schema: dict[str, Any] = json.loads(data)
     return schema
+
+
+# White space to Python's `\\s` in the pattern of an id, and none to Rust's. A document that holds
+# one is left to Python; tests/test_standards.py asks both about every character there is.
+_READ_APART = re.compile(r"\\u(?:001[c-f]|0085)")
+
+
+@cache
+def _quick(kind: Kind) -> Any:
+    """The same schema in Rust, which takes a fiftieth of the time and is asked first. It only ever
+    says yes: a document that it finds a fault in, or can't take, is judged below, in its words."""
+    from jsonschema_rs import Draft201909Validator
+
+    schema = load_schema(kind, FOLDER / SCHEMAS[kind])
+    return Draft201909Validator(schema, validate_formats=False, offline=True)
+
+
+def is_sound(kind: Kind, text: str) -> bool:
+    """Whether Rust finds a JSON text sound. If not, nothing is said of it yet."""
+    if _READ_APART.search(text):
+        return False
+    try:
+        return bool(_quick(kind).is_valid(json.loads(text)))
+    except ValueError:  # a number that JSON has not, such as an infinity
+        return False
 
 
 @cache
@@ -108,6 +134,8 @@ def problems(kind: Kind, document: Any) -> list[str]:
 def _problems(kind: Kind, text: str) -> tuple[str, ...]:
     """Judged once for each text, whose answer never changes: a build reads every contract several
     times, and this takes nearly all the time of a reading."""
+    if is_sound(kind, text):
+        return ()
     from jsonschema.exceptions import best_match
 
     validator = _validator(kind)

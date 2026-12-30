@@ -18,10 +18,11 @@ covenant lint                  the code gates: complexity, types, sprawl, copies
 
 import argparse
 import json
+import os
 import sys
 from collections import Counter
 from collections.abc import Callable
-from datetime import date
+from datetime import UTC, date, datetime
 from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -33,6 +34,7 @@ from covenant.project import Project
 DESCRIPTION = "Data contracts in, a tested DuckDB warehouse out."
 
 if TYPE_CHECKING:
+    from covenant.build.run import BuildManifest
     from covenant.contracts import Tables
     from covenant.lake.sources import Context
 
@@ -72,6 +74,7 @@ def _draft(args: argparse.Namespace) -> int:
 
 
 def _generate(args: argparse.Namespace) -> int:
+    from covenant import latency
     from covenant.contracts import load_tables, not_run
     from covenant.generate import generate, sync
 
@@ -83,11 +86,13 @@ def _generate(args: argparse.Namespace) -> int:
     _say([f"  {name}" for name in drift])
     if skipped := not_run(tables):
         print(f"{len(skipped)} rules of type custom or text are not run by covenant")
+    if told := latency.for_people(tables):
+        print(f"No check holds these levels of service (slaProperties): {', '.join(told)}")
     return int(args.check and bool(drift))
 
 
 def _check(args: argparse.Namespace) -> int:
-    from covenant import arrow, enforcers, environment, roads, rounding, skills_sync
+    from covenant import arrow, enforcers, environment, roads, rounding, skills_sync, untested
     from covenant.contracts import left_out, load_tables
     from covenant.generate import generate, sync
     from covenant.lake.reading import never_read
@@ -102,8 +107,11 @@ def _check(args: argparse.Namespace) -> int:
     products = load_products(project, tables)
     problems = [f"{name} is out of date; run covenant generate" for name in drift]
     problems += environment.problems(project.root) + enforcers.problems(project)
-    refused, warned = roads.told(project, tables)
-    problems += refused
+    warned = []
+    for judge in (roads, untested):
+        refused, warnings = judge.told(project, tables)
+        problems += refused
+        warned += warnings
     differ, unjudged = arrow.compared(project)
     problems += differ
     if project.config.catalog:
@@ -247,6 +255,7 @@ def _build(args: argparse.Namespace) -> int:
         if path.is_file():
             print("\n".join(release.describe(json.loads(path.read_text()))))
 
+    started = datetime.now(UTC)
     try:
         accept = args.reason if args.accept_shrink else None
         manifest = build(
@@ -273,18 +282,30 @@ def _build(args: argparse.Namespace) -> int:
     judged = [r for r in manifest.quality if not r.reported]
     warned = [r for r in judged if r.status == "warn"]
     print(f"{len(judged)} quality rules, {len(warned)} warned")
-    print("\n".join(f"  {r.contract}.{r.rule}: {r.value} ({r.condition})" for r in warned))
+    print("\n".join(f"  {r.contract}.{r.rule}: {r.shown} ({r.condition})" for r in warned))
     if (listed := project.lake() / "builds" / manifest.build_id / broken_rows.FILE).is_file():
         print(f"  The keys of the first rows that break them: {listed}")
     unread = Counter(r.contract for r in judged if r.status == "no_data")
-    _say(
-        [f"{name}: no file in the lake, so {n} rules judged nothing" for name, n in unread.items()]
-    )
+    nothing = "for want of rows, or of enough steps before the newest"
+    _say([f"{name}: {n} rules judged nothing, {nothing}" for name, n in unread.items()])
     if told := [r for r in manifest.quality if r.reported]:
         print(f"{len(told)} more only report, {sum(r.broken for r in told)} of them broken")
     if units := manifest.unit_tests_left_out:
         print(f"{len(units)} unit tests of dbt were left out (build.unit_tests)")
-    return 0
+    return _late(project, manifest, started)
+
+
+def _late(project: Project, made: "BuildManifest", started: datetime) -> int:
+    """A build of the same files is not made again, and grows older all the same."""
+    from covenant.build.kept import tables_file
+    from covenant.contracts import load_tables
+    from covenant.quality import late
+
+    if made.built_at >= started:
+        return 0  # its own checks have just asked
+    found = late(tables_file(project.lake() / "builds" / made.build_id), load_tables(project))
+    _say([f"LATE {line}" for _, line in found])
+    return int(any(severity == "error" for severity, _ in found))
 
 
 def _diff(args: argparse.Namespace) -> int:
@@ -347,8 +368,16 @@ def _serve(args: argparse.Namespace) -> int:
     return 0
 
 
+def _warehouse(named: Path | None) -> Path | None:
+    """The database that a dbt run built, as far as somebody says where it is."""
+    given = named or Path(os.environ.get("COVENANT_WAREHOUSE") or "none")
+    if named and not named.is_file():
+        raise ValueError(f"no database at {named}")
+    return given if given.is_file() else None
+
+
 def _gate(args: argparse.Namespace) -> int:
-    from covenant.build import release
+    from covenant.build import looked, release
     from covenant.build.manifest import not_as_read
     from covenant.contracts import load_tables
     from covenant.generate import generate, sync
@@ -373,8 +402,10 @@ def _gate(args: argparse.Namespace) -> int:
         project=name,
         report_only=build.report_only,
         reports=[t.model_name for t in built(tables) if t.reports_only],
+        never_stored=[t.model_name for t in built(tables) if t.is_ephemeral],
         unit_tests=build.unit_tests,
         hidden=hides_values(tables),
+        asking=looked.Asking(_warehouse(args.warehouse), build.may_skip),
     )
     if verdict.passed and (other := not_as_read(target, files)):
         verdict.incomplete.append(
@@ -382,6 +413,7 @@ def _gate(args: argparse.Namespace) -> int:
         )
     print(f"{verdict.models_built} models built, {verdict.tests_passed} tests passed")
     _say([f"  warning: {w['node']}: {w['message']}" for w in verdict.warnings])
+    _say(looked.told(verdict.not_judged))
     if not verdict.passed:
         _say([f"HOLD {verdict.reason()}"])
     return int(not verdict.passed)
@@ -390,12 +422,11 @@ def _gate(args: argparse.Namespace) -> int:
 def _lint(args: argparse.Namespace) -> int:
     from covenant import lint
 
-    if args.config:
-        raise ValueError(
-            "lint reads covenant.yaml in the project's folder, as the commit hook and CI do; "
-            "--config is not for it"
-        )
     root = Path(args.root).resolve()
+    if args.config:
+        if args.fix or args.accept_new:
+            raise ValueError("--fix and --accept-new act on every project: leave --config out")
+        return lint.run_on(root, args.config, args.gates)
     lint.prepare(root, args.gates, args.fix, args.accept_new)
     return lint.run(root, args.gates)
 
@@ -407,10 +438,24 @@ def _remote(args: argparse.Namespace) -> int:
     if args.command == "pull" and args.build:
         print(f"Here to go back to: {bring(project, project.lake(), args.build)}")
         return 0
+    if args.command == "pull" and args.newer:
+        return _newer(project, args.datasets)
     if_there = args.command == "pull" and args.if_there
     for line in run(project, project.lake(), args.command, args.datasets, if_there=if_there):
         print(line)
     return 0
+
+
+def _newer(project: Project, datasets: list[str]) -> int:
+    from covenant.lake.follow import Following
+
+    if datasets:
+        raise ValueError("--newer asks the dataset with served: true, so it takes no name")
+    state = Following(project).look()
+    print(f"In use here: {state.build_id or 'no build'}")
+    if state.problem:
+        _say([f"Nothing newer was taken: {state.problem}"])
+    return int(state.problem is not None)
 
 
 def _status(args: argparse.Namespace) -> int:
@@ -480,14 +525,16 @@ def parser() -> argparse.ArgumentParser:
         "--rebuild", action="store_true", help="build twice, and check that every table repeats"
     )
     c.add_argument(
-        "--accept-shrink", metavar="BUILD", help="serve this held build although rows went"
+        "--accept-shrink",
+        metavar="BUILD",
+        help="serve this held build although rows or values went",
     )
     c.add_argument("--reason", help="why, for the serving log")
     c.add_argument("--draft", metavar="WHY", help="build and log it, and don't serve it yet")
     c = add("serve", _serve, "Serve a draft, unless LATEST moved since it was built")
     c.add_argument("build_id", help="a draft, or LATEST to write what is served out once more")
     c.add_argument("--reason", required=True, help="why, for the serving log")
-    c.add_argument("--accept-shrink", action="store_true", help="although served tables lost rows")
+    c.add_argument("--accept-shrink", action="store_true", help="although rows or values went")
     c = add("diff", _diff, "Compare two builds (default: the served one and the one before)")
     c.add_argument("old", nargs="?")
     c.add_argument("new", nargs="?")
@@ -505,14 +552,25 @@ def parser() -> argparse.ArgumentParser:
     )
     c = add("gate", _gate, "Judge a dbt run this project made itself")
     c.add_argument("--target", type=Path, help="dbt's target folder")
+    c.add_argument(
+        "--warehouse",
+        type=Path,
+        metavar="FILE",
+        help="the database that dbt built, to see which tests had something to judge "
+        "(default: $COVENANT_WAREHOUSE)",
+    )
     for name, text in (
         ("push", "Send what the private datasets under remote: lack"),
         ("pull", "Add what this lake lacks from the datasets; overwrites nothing"),
     ):
         c = add(name, _remote, text)
         c.add_argument("datasets", nargs="*", help="only these (default: all)")
-    c.add_argument("--build", metavar="BUILD", help="bring this kept build, or `previous`")
-    c.add_argument(
+    way = c.add_mutually_exclusive_group()
+    way.add_argument("--build", metavar="BUILD", help="bring this kept build, or `previous`")
+    way.add_argument(
+        "--newer", action="store_true", help="take up the build now in use there, if it is newer"
+    )
+    way.add_argument(
         "--if-there", action="store_true", help="a dataset nobody has made yet is no fault"
     )
     c = add("lint", _lint, "Run the code gates every repository passes (default: all)")

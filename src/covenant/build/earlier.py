@@ -22,7 +22,8 @@ from covenant import served
 from covenant.build import kept, release
 from covenant.build.manifest import BuildManifestError, digests, hash_of
 from covenant.contracts import Table, Tables
-from covenant.sqltext import literal, quote
+from covenant.parquet import kept_whole
+from covenant.sqltext import IN_UTC, literal, quote
 
 if TYPE_CHECKING:
     from covenant.build.run import BuildManifest
@@ -116,7 +117,7 @@ def lay(tables: Tables, lake: Path, pinned: Mapping[str, Any], folder: Path, lim
     manifest = _manifest(lake, build_id) if build_id else None
     states: list[tuple[str, str, str | None, str]] = []
     with duckdb.connect() as con:
-        con.execute("SET TimeZone = 'UTC'")
+        con.execute(IN_UTC)
         con.execute(f"SET memory_limit = '{limit}'")
         there = {n: read[n] for n, one in compared["tables"].items() if one["state"] == THERE}
         if there:
@@ -203,7 +204,11 @@ def _write(
         for c in table.columns
     )
     file = _file(folder, served.model(name))
-    con.execute(f"COPY (select {taken}{rows}) TO {file} (FORMAT parquet, COMPRESSION zstd)")
+    whole = kept_whole({c.name: c.kind for c in table.columns}, name)
+    con.execute(
+        f"COPY (select {whole} from (select {taken}{rows})) TO {file} "
+        "(FORMAT parquet, COMPRESSION zstd)"
+    )
 
 
 def _check_types(

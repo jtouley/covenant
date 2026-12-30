@@ -29,10 +29,10 @@ whose input is gone or another one, dbt's own `incremental` materialization adds
 
 import re
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
-from covenant import joined
+from covenant import joined, transform
 from covenant.build import moved
 from covenant.build.rows import LOOSE
 from covenant.contracts import WAYS, Column, ContractError, Table, Tables, model_named
@@ -63,6 +63,8 @@ class Incremental:
     key: tuple[tuple[str, str], ...] = ()
     fingerprint: str | None = None
     history: History | None = None
+    # The whole tables that every row depends on too, each a model and the columns read of it.
+    beside_it: tuple[tuple[str, tuple[str, ...]], ...] = ()
 
     @property
     def name(self) -> str:
@@ -117,6 +119,8 @@ def incremental_of(table: Table, tables: Tables) -> Incremental | None:
     given = table.custom("incremental")
     if given is None:
         return None
+    if table.calls_python:
+        return _of_function(table, tables, given)
     if table.hand_written:
         return _of_rows(table, tables, given)
     if table.custom("latest"):
@@ -162,6 +166,12 @@ def _of_rows(table: Table, tables: Tables, given: object) -> Incremental:
     name = source.model_name if source else str(given["from"])
     pairs = tuple((c, c) for c in key)
     return Incremental(table, "rows", name, pairs, str(given["fingerprint"]))
+
+
+def _of_function(table: Table, tables: Tables, given: object) -> Incremental:
+    beside = transform.of(table).beside.values()
+    whole = tuple((model_named(tables, model).model_name, columns) for model, columns in beside)
+    return replace(_of_rows(table, tables, given), beside_it=whole)
 
 
 def _of_latest(table: Table, tables: Tables, given: object) -> Incremental:
@@ -310,6 +320,9 @@ def _pending(one: Incremental) -> str:
     rows = one.kind == "rows"
     asked = [source, name, str(one.own_key) if rows else pairs, repr(one.fingerprint)]
     asked += [] if rows else [str(_unread(one.table))]
+    if one.beside_it:
+        listed = (f"[ref('{model}'), {[*columns]}]" for model, columns in one.beside_it)
+        asked.append(f"beside=[{', '.join(listed)}]")
     macro = f"covenant_{'rows' if rows else 'keys'}_pending"
     hook = f"{{{{ covenant_make_room({source}, {name}, {pairs}, {str(rows).lower()}) }}}}"
     what = f"rows of {one.source}" if rows else f"keys of {one.source}"
@@ -354,7 +367,7 @@ def _changes(one: Incremental) -> str:
             moved.Side(f"{{{{ covenant_beside('{one.name}{BEFORE}') }}}}", names),
             moved.Side(own, names, worked_out),
             [c.name for c in one.table.key],
-            [c.name for c in rest if c.kind not in LOOSE],
+            {c.name: c.kind for c in rest if c.kind not in LOOSE},
             [c.name for c in rest if c.kind in LOOSE],
         )
     return "\n".join(

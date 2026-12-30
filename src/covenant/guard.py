@@ -15,12 +15,13 @@ import json
 import math
 import re
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
+from decimal import Decimal
 from functools import cache, partial
 from typing import TYPE_CHECKING, Any
 
 import duckdb
 
-from covenant import joined, stacked, words
+from covenant import bands, joined, stacked, words
 from covenant.column_types import holds_every
 from covenant.contracts import Column, ContractError, Table, Tables, model_named, pooled
 from covenant.quality import TABLE, own_checks
@@ -121,8 +122,17 @@ def _nodes(tree: Any, tables: frozenset[str]) -> Iterator[tuple[dict[str, Any], 
             for name, query in _parts(node):
                 stack.append((query, names))
                 names |= {name}
+            if node.get("class") == "LAMBDA":
+                node = {**node, "lhs": _lambda_names(node["lhs"])}
             yield node, names
             stack.extend((value, names) for key, value in node.items() if key != "cte_map")
+
+
+def _lambda_names(names: dict[str, Any]) -> Any:
+    """The names that a lambda gives its values. DuckDB writes two or more as a call of `row`."""
+    held = [argument["expression"] for argument in names.get("arguments") or []]
+    of_row = names.get("function_name") == "row" and not names.get("schema")
+    return held if of_row and all(e.get("class") == "COLUMN_REF" for e in held) else names
 
 
 def _function_refusal(node: dict[str, Any], allowed: frozenset[str]) -> str | None:
@@ -223,11 +233,23 @@ class _Sandbox:
     def query(self, sql: str) -> None:
         self.check(sql)
         row = self.run(sql)
+        if row is not None and len(row) == 1 and not _is_number(row[0]):
+            raise ContractSqlRefused(
+                f"it returns {row[0]!r} for a table with no rows, and a rule measures a number: "
+                "count the rows that break it"
+            )
         if row is None or len(row) != 1 or row[0] is None or not math.isfinite(row[0]):
             raise ContractSqlRefused(
                 "it returns no number for a table with no rows, which would hold every build "
                 "without them"
             )
+        try:
+            self.run(f"select ({sql}) as value")  # as dbt asks it
+        except ContractSqlRefused:
+            raise ContractSqlRefused(
+                "it can't stand in brackets, as where it ends in a comment, which takes the rest "
+                "of the line with it. Leave that out"
+            ) from None
 
     def expression(self, text: str) -> None:
         # Alone, so it cannot close the brackets the generator writes round it; and in
@@ -308,7 +330,10 @@ class _Sandbox:
             value, *places = (given["expression"] for given in node["arguments"])
             if not places or _whole(places[0]) or _is_decimal(value):
                 continue
-            instead = "Round a decimal: round(cast(... as decimal(38, 8)), 2)"
+            instead = (
+                "In a DOUBLE column say {property: rounded, value: 2} beside the expression, or "
+                "round a decimal: round(cast(cast(... as varchar) as decimal(38, 8)), 2)"
+            )
             if (kind := self._type(value, sql)) in ("DOUBLE", "FLOAT"):
                 raise ContractSqlRefused(
                     "it rounds a DOUBLE, where a half goes up or down by its last bit and by "
@@ -597,6 +622,12 @@ def _listing(sandbox: _Sandbox, text: str, table: Table) -> None:
         )
 
 
+def _is_number(value: object) -> bool:
+    return value is None or (
+        isinstance(value, int | float | Decimal) and not isinstance(value, bool)
+    )
+
+
 def _with_tables(query: str, reads: Mapping[str, str]) -> str:
     query = query.replace(TABLE, ROWS)
     for placeholder, model in reads.items():
@@ -620,7 +651,11 @@ def guard(table: Table, tables: Tables, source: Table | None) -> None:
     allowed = FUNCTIONS | {name.lower() for name in config.sql_functions}
     others = {t.model_name: _columns(t) for t in tables.values()}
     others |= {ref.model: ref.columns for ref in config.references.values()}
-    parts: list[tuple[dict[str, dict[str, str]], Collection[str], Found]] = []
+    parts: list[tuple[dict[str, dict[str, str]], Collection[str], Found]] = [
+        ({ROWS: _columns(table)}, (), [(f"{one.rule.name}: filter", kept, _Sandbox.condition)])
+        for one in bands.of(table)
+        if (kept := one.band.filter)
+    ]
     for check in own_checks(table, tables):
         read = {ROWS: _columns(table)} | {m: others[m] for m in check.reads.values()}
         text = _with_tables(check.query, check.reads)

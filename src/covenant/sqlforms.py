@@ -98,7 +98,10 @@ FORMS = (
         "An aggregate of some of the rows",
         "`sum(x) filter (where …)`, `count(*) filter (where …)`",
         "The condition is apart from what is added up, and rows left out are not counted as empty",
-        "`sum(case when … then x end)`, `sum(if(…))`, `count_if(…)`",
+        "`sum(case when … then x end)`, `sum(if(…, x, null))`, `count_if(…)`; `sum(case when … "
+        "then x else 0 end)`, which is `coalesce(sum(x) filter (where …), 0)`, as a sum of no row "
+        "is empty. "
+        "`avg(case when … then x else 0 end)` is another figure, since each 0 counts, and may stay",
         "`filter` slower than the `case` on the rows of a real build. It takes 0.8 of its time",
     ),
     Form(
@@ -185,6 +188,7 @@ FORMS = (
     ),
 )
 _CHOICES = frozenset({"if", "iff"})
+_FIGURES = frozenset({"sum", "count", "avg", "min", "max"})
 
 
 def one_row_per_key(model: Model, known: Keys) -> Iterator[Finding]:
@@ -244,18 +248,29 @@ def conditional_aggregate(model: Model, known: Keys) -> Iterator[Finding]:
     for part in model.parts:
         if function(part) == "count_if":
             yield part, "`count_if(…)` is `count(*) filter (where …)`"
-        elif function(part) in ("sum", "count", "avg", "min", "max") and _chooses(part):
-            yield part, f"`{function(part)}(case …)` is `{function(part)}(…) filter (where …)`"
+        elif function(part) in _FIGURES and (instead := _filtered(part)):
+            yield part, instead
 
 
-def _chooses(aggregate: Node) -> bool:
-    """One condition, and nothing where it does not hold; of a sum, 0 is nothing."""
-    given = arguments(aggregate)
-    if not given or given[0].get("type") != "CASE_EXPR":
-        return bool(given) and function(given[0]) in _CHOICES
-    nothing = constant(given[0]["else_expr"]) == "0" and function(aggregate) == "sum"
-    empty = given[0]["else_expr"].get("literal", {}).get("kind") == "NULL_LITERAL"
-    return len(given[0]["case_checks"]) == 1 and (nothing or empty)
+def _filtered(aggregate: Node) -> str | None:
+    """What says an aggregate of one condition that takes nothing where it does not hold. 0 is
+    something: it counts in an average, and keeps a sum of no row from being empty."""
+    (given, *_), name = arguments(aggregate) or [{}], function(aggregate)
+    if function(given) in _CHOICES:
+        word, conditions, otherwise = function(given), 1, arguments(given)[2:]
+    elif given.get("type") == "CASE_EXPR":
+        word, conditions = "case", len(given["case_checks"])
+        otherwise = [given["else_expr"]]
+    else:
+        return None
+    ways = f"`{name}({word} …)`" if word == "case" else f"`{name}({word}(…))`"
+    if conditions > 1:
+        return None
+    if all(part.get("literal", {}).get("kind") == "NULL_LITERAL" for part in otherwise):
+        return f"{ways} is `{name}(…) filter (where …)`"
+    if name == "sum" and constant(otherwise[0]) == "0":
+        return f"{ways} with 0 for the others is `coalesce(sum(…) filter (where …), 0)`"
+    return None
 
 
 def _or_error(case: Node) -> bool:

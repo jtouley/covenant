@@ -10,7 +10,8 @@
 
     expression: case of_bean.body when 'full' then 3 end      SQL may read it too (joined.py)
 
-A table with `grain: []` is one row, and `on: {}` reaches it.
+A table with `grain: []` is one row, and `on: {}` reaches it. A join that says `before`, `after` or
+one of their kin in place of `on` takes the nearest row (asof.py).
 
 `on` gives each part of that model's primary key: a column of the source, or a fixed value. So a
 row finds one row there or none, and stays as it is. One model may be reached by two keys, under two
@@ -30,6 +31,7 @@ from covenant.contracts import (
     Tables,
     model_named,
     one_row_per_key,
+    same_kind,
 )
 from covenant.project import NAME
 from covenant.sqltext import quote
@@ -38,7 +40,7 @@ BOOL = "BOOLEAN"
 EMPTY = "null"  # a part of a key that may be empty, and is
 SHAPE = (
     "joins is {<name>: {model: <model>, on: {<its key column>: <the source's column, or {value: "
-    "<fixed value>}>}}}"
+    "<fixed value>}>}}}, or for the nearest row {<name>: {<what asofJoin takes>}}"
 )
 
 
@@ -81,7 +83,9 @@ class Resolver:
             raise ContractError(f"{target.id} has no key to be joined to")
         one_row_per_key(target)
         if len(target.key) == 1:
-            return [(_foreign_key(source, target, via, table), target.key[0].name)]
+            pair = _foreign_key(source, target, via, table), target.key[0].name
+            same_kind(source, pair[0], target, pair[1])
+            return [pair]
         if via is not None:
             raise ContractError(f"{target.id} is joined by its whole key, so via says nothing")
         columns = {c.name: c for c in source.columns}
@@ -211,7 +215,10 @@ class Joins:
     def read_for(self, column: Column) -> Callable[[str], str]:
         """What stands in the SQL of a column for each `join.column` that it names."""
         given = column.custom("measure")
-        for how, rule in words.rules(given) if isinstance(given, dict) else ():
+        given = given if isinstance(given, dict) else {}
+        for name, held in words.equals(given).items():
+            self._check_equal(f"{column.name}: measure: where", name, held)
+        for how, rule in words.rules(given):
             of, _, name = rule.partition(".")
             kind = self.named[of].target.column(name).kind if name and of in self.named else None
             if name and kind != BOOL and (kind is None or how != words.HAS):
@@ -220,6 +227,16 @@ class Joins:
                     f"of a join of this table, as <join>.<column>, and {rule} is none"
                 )
         return lambda reference: self.take(reference, None)
+
+    def _check_equal(self, where: str, name: str, held: Any) -> None:
+        """What `where` asks of a column of a join. words.py knows one of the source."""
+        join, _, own = name.partition(".")
+        if not own:
+            return
+        if join not in self.named:
+            raise ContractError(f"{where}: this table has no join {join}, which {name} names")
+        of = self.named[join].target.column(own)
+        words.check_equal(where, of, held, self.table.project.config.settings)
 
     def matches(self, given: Mapping[str, Any]) -> str:
         """Whether a row of another model has the same values, where that is read again: DuckDB
@@ -248,13 +265,12 @@ class Joins:
         if named := self.named.get(model):
             if named.every_match:  # and an empty value matches nothing
                 return _Join(alias, target.model_name, "inner join", named.pairs, frozenset())
-            return _Join(alias, target.model_name, "left join", named.pairs, empty)
+            return _Join(alias, target.model_name, named.kind, named.pairs, empty, named.last)
         if model != self.asof.get("model"):
             pairs = [(self.row.value(own)[1], key) for own, key in self._declared(target, via)]
             return _Join(alias, target.model_name, "left join", pairs, empty)
         kind, sign = asof.kind(self.asof)
-        nearest = asof.pairs(self.table, self.source, target)
-        pairs = [(words.src(own), key) for own, key in nearest]
+        pairs = self._nearest(self.asof, target, "asofJoin")
         return _Join(alias, target.model_name, kind, pairs, empty, sign)
 
     def _declared(self, target: Table, via: str | None) -> list[tuple[str, str]]:
@@ -300,7 +316,15 @@ class Joins:
 
     # ------------------------------------------------------- the joins that the table names
 
-    def _named(self, name: str, one: Mapping[str, Any]) -> "_Named":
+    def _nearest(self, one: dict[str, Any], target: Table, where: str) -> list[tuple[str, str]]:
+        found = asof.pairs(one, self.source, target, where)
+        return [(words.src(own), key) for own, key in found]
+
+    def _named(self, name: str, one: dict[str, Any]) -> "_Named":
+        if asof.is_one(one):
+            target, (kind, sign) = self.resolver.model(one["model"]), asof.kind(one)
+            pairs = self._nearest(one, target, f"joins: {name}")
+            return _Named(target, pairs, kind=kind, last=sign)
         where, on = f"joins: {name}", one["on"]
         target = self.resolver.model(one["model"])
         key = {c.name for c in target.key}
@@ -361,7 +385,11 @@ class Joins:
         if model in self.named or not self.named or model == self.asof.get("model"):
             return
         pairs = [(self.row.value(own)[1], key) for own, key in self._declared(target, via)]
-        same = [n for n, one in self.named.items() if (one.target, one.pairs) == (target, pairs)]
+        same = [
+            name
+            for name, one in self.named.items()
+            if one.last is None and (one.target, one.pairs) == (target, pairs)
+        ]
         if same:
             raise ContractError(
                 f"joins: {same[0]} is that key of {target.id}, so put {same[0]}.<column> in place "
@@ -395,9 +423,10 @@ class Joins:
             raise ContractError(
                 f"joins: SQL would read {min(both)} as something else; give the join another name"
             )
-        seen: dict[tuple[str, tuple[tuple[str, str], ...]], str] = {}
+        seen: dict[tuple[str, str, tuple[tuple[str, str], ...]], str] = {}
         for name, one in self.named.items():
-            other = seen.setdefault((one.target.model_name, tuple(one.pairs)), name)
+            by = (one.target.model_name, f"{one.kind}{one.last}", tuple(one.pairs))
+            other = seen.setdefault(by, name)
             if other != name:
                 raise ContractError(f"joins: {other} and {name} are one join; keep one of them")
 
@@ -416,6 +445,8 @@ class _Named:
     target: Table
     pairs: list[tuple[str, str]]
     every_match: bool = False  # as for `pairs`
+    kind: str = "left join"
+    last: str | None = None  # how the last pair of an ASOF join compares
 
 
 def given(table: Table) -> dict[str, dict[str, Any]]:
@@ -427,10 +458,15 @@ def given(table: Table) -> dict[str, dict[str, Any]]:
         raise ContractError(SHAPE)
     if odd := [name for name in found if not re.fullmatch(NAME, str(name))]:
         raise ContractError(f"joins: {odd[0]} is no snake_case name")
+    for name, one in found.items():
+        if asof.is_one(one):
+            asof.check_shape(one, f"joins: {name}")
     return found
 
 
 def _is_join(one: Any) -> bool:
+    if asof.is_one(one):
+        return True
     if not isinstance(one, dict) or set(one) != {"model", "on"}:
         return False
     on = one["on"]

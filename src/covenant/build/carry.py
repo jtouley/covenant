@@ -43,7 +43,7 @@ from covenant.incremental import (
 from covenant.incremental_files import once_run
 from covenant.lake.store import Load
 from covenant.project import Project
-from covenant.sqltext import literal, quote
+from covenant.sqltext import IN_UTC, file_literal, literal, quote
 
 IN_FULL = "covenant build --rebuild works everything out in full"
 
@@ -194,7 +194,7 @@ def lay(
         return
     known: dict[str, list[str]] = {}
     with duckdb.connect(str(directory / kept.WAREHOUSE)) as con:
-        con.execute("SET TimeZone = 'UTC'")
+        con.execute(IN_UTC)
         con.execute(f"SET memory_limit = '{memory_limit}'")
         for one in steps:
             carried = found[one.name]
@@ -254,7 +254,7 @@ def _copied(con: duckdb.DuckDBPyConnection, one: Incremental, build: Path, carri
             if whole:
                 rows = f"before.{_relation(name)}"
             elif (file := kept.incremental_file(build, name)) is not None:
-                rows = f"read_parquet({literal(str(file))})"
+                rows = f"read_parquet({file_literal(file)})"
             else:
                 return f"no copy of {name} came with {build.name}"
             target = _relation(into[name])
@@ -308,7 +308,7 @@ def judged(
         own = next((node for node in nodes if node.get("name") == one.name), {})
         problems += [f"{one.name} {what}" for what in once_run(one, own, directory.name)]
     with duckdb.connect(str(directory / kept.WAREHOUSE), read_only=True) as con:
-        con.execute("SET TimeZone = 'UTC'")
+        con.execute(IN_UTC)
         for one in steps:
             carried = found[one.name]
             total, made, foreign = _counted(con, one)

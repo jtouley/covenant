@@ -217,10 +217,16 @@ def _beside_in_trees(
 def once_run(one: Incremental, node: Mapping[str, Any], build_id: str) -> Iterator[str]:
     """What dbt's own record of a model by hand says that it read: each ref, whoever wrote it, and
     the SQL that DuckDB was given, with what every macro made of it."""
-    if one.kind != "rows":
+    wanted, uids = f"{one.name}{PENDING}", (node.get("depends_on") or {}).get("nodes") or []
+    if one.table.calls_python:
+        own = {wanted, *(model for model, _ in one.beside_it)}
+        others = {str(uid).rpartition(".")[2] for uid in uids} ^ own
+        yield from (
+            f"and its contract differ in whether it reads {name}" for name in sorted(others)
+        )
+    if one.kind != "rows" or one.table.calls_python:
         return
-    wanted = f"{one.name}{PENDING}"
-    for uid in (node.get("depends_on") or {}).get("nodes") or []:
+    for uid in uids:
         kind, name = str(uid).partition(".")[0], str(uid).rpartition(".")[2]
         if kind == "source" or name != wanted:
             yield _other_model(name, one)
@@ -276,21 +282,89 @@ def _python(path: Path, one: Incremental, project: Project) -> Iterator[str]:
     for node in nodes:
         if isinstance(node, ast.Attribute) and _is_dbt(node.value) and node.attr in _OF_DBT:
             yield f"uses dbt.{node.attr}. {RULE}"
-    used = [*beside_input(nodes), *of_the_session(nodes)]
-    yield from (f"uses {name}. {RULE}" for name in dict.fromkeys(used))
-    for text in _texts(nodes):
-        yield from _in_a_text(text, bound(nodes))
+    yield from (f"uses {name}. {RULE}" for name in dict.fromkeys(of_the_session(nodes)))
+    yield from _beside_input(nodes, project)
     for call in _calls(nodes, "config"):
         for given in sorted({k.arg for k in call.keywords if k.arg} & SETTINGS):
             yield f"sets {given}, which covenant sets for an incremental table; take it out"
     named = (call.args[-1] for call in _calls(nodes, "ref") if call.args)
     yield from _reads([str(n.value) for n in named if isinstance(n, ast.Constant)], one)
-    for module in dict.fromkeys(_imported(nodes)):
-        if why := _not_hashed(module, project):
+
+
+def _beside_input(
+    nodes: Sequence[ast.AST], project: Project, module: Sequence[ast.AST] | None = None
+) -> Iterator[str]:
+    """What Python uses beside the rows it is handed. `nodes` may be a part of one `module` of the
+    project's packages, whose relative imports a build hashes."""
+    used = dict.fromkeys(beside_input(nodes, module))
+    yield from (f"uses {name}. {RULE}" for name in used)
+    for text in _texts(nodes):
+        yield from _in_a_text(text, bound(module or nodes))
+    for name in dict.fromkeys(_imported(nodes)):
+        if (module is None or name != ".") and (why := _not_hashed(name, project)):
             yield (
-                f"imports {module}, {why}, so a change of it would keep the old rows. Name it "
+                f"imports {name}, {why}, so a change of it would keep the old rows. Name it "
                 "under build.packages in covenant.yaml"
             )
+
+
+def of_a_function(target: str, tree: ast.Module, project: Project) -> Iterator[str]:
+    """What decides a row beside its input where a function gives it (transform.py). `tree` is the
+    function's module, which is held to what a model by hand is held to, save for what nobody
+    calls: a job may have its own function there."""
+    whole = list(ast.walk(tree))
+    for part, nodes in _reached(target, tree).items():
+        said = "" if part == target else f": {part}"
+        for what in dict.fromkeys(_beside_input(nodes, project, whole)):
+            yield f"{target}{said} {what}"
+
+
+def _reached(target: str, tree: ast.Module) -> dict[str, list[ast.AST]]:
+    """The function, what its module runs when it is imported, and each function and class there
+    that one of these names, however far down."""
+    module, _, name = target.partition(":")
+    at_once = list(_on_import(tree))
+    defined: dict[str, list[ast.AST]] = {}
+    for node in at_once:
+        if isinstance(node, _DEFINED):
+            defined.setdefault(node.name, []).extend(ast.walk(node))
+    found, todo = {module: at_once}, {name} | _names(at_once)
+    while todo:
+        if (name := todo.pop()) in defined and f"{module}:{name}" not in found:
+            found[f"{module}:{name}"] = defined[name]
+            todo |= _names(defined[name])
+        elif name in _ANY_NAME:
+            todo |= {other for other in defined if f"{module}:{other}" not in found}
+    return found
+
+
+_DEFINED = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+# What finds a function by a name that is worked out.
+_ANY_NAME = frozenset({"globals", "locals", "vars"})
+
+
+def _on_import(node: ast.AST) -> Iterator[ast.AST]:
+    """What Python runs of a module when it is imported: all but the bodies of its functions."""
+    yield node
+    inside = ast.iter_child_nodes(node)
+    if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+        given = [*node.args.defaults, *filter(None, node.args.kw_defaults)]
+        inside = iter([*node.decorator_list, *given])
+    for each in inside:
+        yield from _on_import(each)
+
+
+def _names(nodes: Iterable[ast.AST]) -> set[str]:
+    """Every name that they mention, as one of their own, as a part of something or in an import."""
+    found = set()
+    for node in nodes:
+        if isinstance(node, ast.Name):
+            found.add(node.id)
+        elif isinstance(node, ast.Attribute):
+            found.add(node.attr)
+        elif isinstance(node, ast.alias):
+            found.add(node.name)
+    return found
 
 
 def _texts(nodes: Sequence[ast.AST]) -> Iterator[str]:

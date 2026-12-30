@@ -50,22 +50,19 @@ def same(shop, by_hand: str) -> bool:
         ({"count": "rows", "where": ["has grade", "is_big"]}, "BIGINT", 1, 1),
         ({"count": "rows", "where": ["is_hot"]}, "BIGINT", 2, 0),
         ({"sum": "price", "where": ["is_hot", "not is_big"]}, "DOUBLE", 3, None),
+        # A cup without a grade has none of them, and a group that has no such cup holds nothing.
+        ({"sum": "price", "where": {"grade": "bad"}}, "DOUBLE", 3, None),
+        ({"count": "rows", "where": {"grade": "good", "price": 2}}, "BIGINT", 1, 0),
+        ({"max": "cup", "where": {"day": date(2026, 1, 1)}}, "INTEGER", 2, None),
+        ({"median": "cup", "where": {"day": "2026-01-01"}}, "DOUBLE", 1.5, None),
+        ({"average": "price", "where": {"cup": 2}}, "DECIMAL(9, 2)", 3, None),
+        ({"last": "price", "by": ["cup"], "where": {"day": "2026-01-03"}}, "DOUBLE", None, None),
+        ({"count": "rows", "where": {"grade": "it's"}}, "BIGINT", 0, 0),
     ],
 )
 def test_a_measure_is_one_figure_of_a_group(cups, figure, kind, a, b) -> None:
     fields = {"shop": "VARCHAR!", "n": (kind, {"measure": figure})}
     assert made(cups, fields, grain=["shop"]) == [("a", a), ("b", b)]
-
-
-def test_an_average_is_a_decimal_before_it_is_rounded(cups) -> None:
-    """1.005 is no DOUBLE: the nearest is a little less, and would give 1.00."""
-    fields = {"shop": "VARCHAR!", "n": ("DECIMAL(9, 2)", {"measure": {"average": "price"}})}
-    rows = "(1, 'a', 1.00), (2, 'a', 1.01)) t(cup, shop, price)"
-    ((_, found),) = made(cups, fields, {"int_cups": rows}, grain=["shop"])
-    assert str(found) == "1.01"
-    assert 'CAST(CAST(avg(src."price") AS DECIMAL(38, 8)) AS DECIMAL(9, 2))' in built(
-        cups, "int_made"
-    )
 
 
 @pytest.mark.parametrize(
@@ -79,11 +76,53 @@ def test_an_average_is_a_decimal_before_it_is_rounded(cups) -> None:
         ({"sum": "price", "where": ["grade"]}, "Say the rule once, as a BOOLEAN column of int_cu"),
         ({"last": "cup", "by": ["grade"]}, "grade may be empty in int_cups, and then nothing"),
         ({"sum": "nope"}, "no column nope"),
+        ({"sum": "price", "where": {}}, "where lists columns, .*, or gives each its value"),
+        ({"sum": "price", "where": {"nope": "bad"}}, "int_cups has no column nope"),
+        ({"sum": "price", "where": {"cup": "bad"}}, "where: cup: 'bad' is no INTEGER"),
+        ({"sum": "price", "where": {"cup": 1.5}}, "where: cup: 1.5 is no INTEGER"),
+        ({"sum": "price", "where": {"grade": 1}}, "1 is no VARCHAR; put it in quotes"),
+        ({"sum": "price", "where": {"grade": None}}, "grade is None, and an empty value equals no"),
+        ({"sum": "price", "where": {"grade": ["bad"]}}, r"\['bad'\], and that is not one value"),
+        # A list of names says that already.
+        ({"sum": "price", "where": {"is_hot": True}}, r"its name says it: \[is_hot\] or \[not is_"),
+        ({"sum": "price", "where": ["is_hot", {"grade": "bad"}]}, "where lists columns, "),
+        ({"sum": "price", "where": {"grade": "$usual"}}, r"\$usual is no setting"),
+        ({"sum": "price", "where": {"grade": "$build_id"}}, "build_id"),
+        ({"sum": "price", "where": {"of_shop.kind": "bar"}}, "has no join of_shop"),
     ],
 )
 def test_a_measure_that_says_two_things_or_none_is_refused(cups, figure, said) -> None:
     fields = {"shop": "VARCHAR!", "n": ("DOUBLE", {"measure": figure})}
     refused(cups, said, fields, grain=["shop"])
+
+
+def test_a_value_that_the_columns_enum_does_not_list_is_refused(cups) -> None:
+    table(cups, "int_cups", {**CUPS, "grade": ("VARCHAR", {"enum": ["good", "bad", "best"]})})
+    count = {"count": "rows", "where": {"grade": "god"}}
+    fields = {"shop": "VARCHAR!", "n": ("BIGINT", {"measure": count})}
+    refused(cups, "'god' is no value of grade, by its enum", fields, grain=["shop"])
+    count["where"] = {"grade": "good"}
+    assert made(cups, fields, grain=["shop"]) == [("a", 1), ("b", 0)]
+
+
+def test_a_value_of_more_than_16_digits_is_found_by_each_of_them(cups) -> None:
+    """1e+16 is a DOUBLE, and then the price a cent beside it is one of its rows."""
+    table(cups, "int_cups", {**CUPS, "price": "DECIMAL(19, 2)"})
+    count = {"count": "rows", "where": {"price": 1e16}}
+    fields = {"shop": "VARCHAR!", "n": ("BIGINT", {"measure": count})}
+    made(cups, fields, grain=["shop"])
+    assert 'src."price" = 10000000000000000)' in built(cups, "int_made")
+    table(cups, "int_cups", {**CUPS, "price": "DOUBLE"})
+    count["where"] = {"price": 1e-50}
+    refused(cups, "measure: where: price: 1e-50 takes 51 digits", fields, grain=["shop"])
+
+
+def test_the_rows_of_a_value_are_those_of_a_filter_by_hand(cups) -> None:
+    figure = {"max": "price", "where": {"grade": "good", "day": "2026-01-01"}}
+    fields = {"shop": "VARCHAR!", "n": ("DOUBLE", {"measure": figure})}
+    made(cups, fields, grain=["shop"])
+    asked = """src."grade" = 'good' and src."day" = '2026-01-01'"""
+    assert f"""max(src."price") filter (where {asked})""" in built(cups, "int_made")
 
 
 def test_rows_counted_beside_a_column_of_that_name_is_refused(cups) -> None:

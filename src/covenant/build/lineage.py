@@ -40,28 +40,44 @@ BUILD_ID = re.compile("build-[0-9a-f]{64}")
 Made = tuple[dict[str, tuple[Any, Any]], frozenset[str]]
 
 
-def _said(sql: str) -> list[str]:
-    """What a query says, word by word, without its comments and its layout."""
+def tokens(sql: str) -> list[tuple[duckdb.token_type, str]]:
+    """Each word, text and comment of a query, as DuckDB takes it apart."""
     text, found = sql.encode(), duckdb.tokenize(sql)  # which counts in bytes
     ends = [start for start, _ in found[1:]] + [len(text)]
+    # An empty text has no words.
+    return [
+        (kind, text[start:end].decode().strip())
+        for (start, kind), end in zip(found, ends, strict=False)
+    ]
+
+
+def _said(sql: str) -> list[str]:
+    """What a query says, word by word, without its comments and its layout."""
     words = []
-    for (start, kind), end in zip(found, ends, strict=False):  # an empty text has no words
-        word = text[start:end].decode().strip()
+    for kind, word in tokens(sql):
         if kind != duckdb.token_type.comment:
             word = BUILD_ID.sub("", BUILD_FOLDER.sub(r"\1", word))
             words.append(word if kind == duckdb.token_type.string_const else word.lower())
     return words
 
 
+def called(node: Mapping[str, Any], macros: Mapping[str, Any]) -> set[str]:
+    """The macros that a node calls, itself or in another macro, as dbt's manifest has them."""
+    found: set[str] = set()
+    todo = [node]
+    while todo:
+        for uid in (todo.pop().get("depends_on") or {}).get("macros") or []:
+            if uid in macros and uid not in found:
+                found.add(uid)
+                todo.append(macros[uid])
+    return found
+
+
 def _written(node: Mapping[str, Any], macros: Mapping[str, Any]) -> dict[str, list[str]]:
     """What people or covenant wrote of a model: its file, and each macro that it calls."""
-    found = {"": uncommented(str(node.get("raw_code") or "")).split()}
-    todo = list((node.get("depends_on") or {}).get("macros") or [])
-    while todo:
-        if (uid := todo.pop()) in macros and uid not in found:
-            found[uid] = uncommented(str(macros[uid].get("macro_sql") or "")).split()
-            todo += (macros[uid].get("depends_on") or {}).get("macros") or []
-    return found
+    texts = {uid: macros[uid].get("macro_sql") for uid in called(node, macros)}
+    texts[""] = node.get("raw_code")
+    return {uid: uncommented(str(text or "")).split() for uid, text in texts.items()}
 
 
 def _own(node: Mapping[str, Any], macros: Mapping[str, Any]) -> tuple[Any, Any]:

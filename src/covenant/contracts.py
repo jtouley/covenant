@@ -40,10 +40,11 @@ model tables (`layer` names a layer of covenant.yaml)
     asofJoin                {model, equal: [columns], after | on_or_after | before | on_or_before:
                             column, key, unmatched: keep | drop}: `from` columns of that model come
                             from its nearest row after or before a source date (asof.py). equal and
-                            key are that model's whole key
+                            key are that model's whole key, or have a column that is unique there
     joins                   {name: {model, on: {its key column: own column or {value: ...}}}}: a
                             row of another model that no declared foreign key reaches, by its whole
-                            key. `from` names it as name.column (joins.py)
+                            key, or with what asofJoin takes in place of `on`, its nearest row.
+                            `from` names it as name.column (joins.py)
     pairs                   {name: {model, on}}: a row for each match with another model (pairs.py)
     leavesOut               [columns of the source that nothing here takes]: any other that is not
                             taken is then refused
@@ -52,10 +53,16 @@ model tables (`layer` names a layer of covenant.yaml)
                             holds everything a row is made from, key: [columns] (default: the
                             primary key), fingerprint: the column that takes the hash of that
                             input}. With latest: {fingerprint}. With history: true
+    transform               {callable: name}: the function that covenant.yaml lists under
+                            `transforms` by that name gives a row for each row of `source`, or of
+                            the model that `incremental` names (transform.py).
+                            beside: {name: {model, columns}} has it read whole tables too
     mayLose, mayChange      {limit, reason}: how many rows a new build may lose, or hold with other
                             values: 5%, a number of rows, or the words not judged
     keepNoCopy              why this served or incremental table never leaves the machine that
                             built it
+    noKey                   why nothing says which row is which, of a table without a primary key
+                            (untested.py)
     reportOnly              why this table, raw or not, tells of the build and never holds one back.
                             In dbt it has the tag that build.report_only names
     derivedOutput           {reason, reviewed, minimumRows}: every row pools at least minimumRows
@@ -77,17 +84,22 @@ Columns:
                             name.column of a join under `joins`
     via                     with from: the foreign key column to take, where several reach the model
     measure                 one figure of a group: {count: rows}, {sum: column} and so on, with
-                            where: [columns that are true, not those that are false]
+                            where: [columns that are true, not those that are false], or
+                            where: {column: the one value it has}
     previous, next          {column, per: [columns], by: [columns], steps}: of the row before, after
     mapped                  {map: {value: value}, otherwise: value or null}
     matching                {model, on: {its column: own}}: whether that model has such a row
     default                 what stands where there is no value: a value, {column: ...}, {from: ...}
                             or a list of these
     expression              SQL over the source's columns, for what no word above says (roads.py)
+    rounded                 with how many decimals, 0 to 12, a DOUBLE is given that one of from,
+                            measure, expression and so on works out. A half goes away from zero
     expectedToChange        why its value moves with every build, such as "one more each week". The
                             release gate leaves it out when it counts the rows that changed
     keyMayBeEmpty           why this part of the primary key may be empty. Empty then counts as a
                             value like any other, and no other part may be empty
+    mayEmpty                why this column of a served table may come to hold nothing, or much less
+                            than in the build before. The release gate holds or warns otherwise
     promises                as on a table, for required, unique and relationships
     notInModel              of an export: why it holds this column and its model does not
 
@@ -99,19 +111,37 @@ types and hand-written marts, and coffee-data-tracker's contracts of several tab
 """
 
 import hashlib
+import math
 import re
 from collections.abc import Hashable, Iterable, Iterator, Mapping
 from copy import deepcopy
 from dataclasses import dataclass
+from decimal import Decimal
 from functools import cached_property
 from pathlib import Path
 from typing import Any, Literal
 
 from covenant import handed_on, promises, served
 from covenant.changes import flatten
-from covenant.column_types import dbt_spelling, differences, duckdb_type, is_nested
-from covenant.project import EARLIER, NAME, ModelLayer, Project, RawLayer, Seeds, read_yaml
-from covenant.sqltext import quote
+from covenant.column_types import (
+    compared_exactly,
+    dbt_spelling,
+    differences,
+    duckdb_type,
+    holds_json,
+    is_nested,
+)
+from covenant.project import (
+    EARLIER,
+    EPHEMERAL,
+    NAME,
+    ModelLayer,
+    Project,
+    RawLayer,
+    Seeds,
+    read_yaml,
+)
+from covenant.sqltext import exact, number, plainly, quote
 from covenant.standards import conform
 
 OPERATORS = {
@@ -139,6 +169,8 @@ NO_TABLES = frozenset(
     "api_response collection dashboard document event file index message object queue "
     "stream topic".split()
 )
+# What reads the files of a typed raw table, where the project names no macro of its own.
+FILES_MACRO = "covenant_files"
 RAW_ONLY = ("catalogSource", "member", "latestBy")
 _FILE = re.compile(r"\w[\w.-]*\.csv")
 # What a table may lose, or hold with other values, from one build to the next.
@@ -160,6 +192,9 @@ DERIVES = (
 _ROWS = ("elements", "pairs", "latest", "grain")
 # What says which value a column holds, where it does not take the source's: one of them (words.py).
 WAYS = ("from", "expression", "measure", "previous", "next", "mapped", "matching")
+# What may be done to that value then.
+AFTER = ("default", "rounded")
+MOST_PLACES = 12  # of `rounded`: 20 digits are left before the point
 MODEL_ONLY = (
     "source",
     "filter",
@@ -177,13 +212,15 @@ MODEL_ONLY = (
     *MOVES,
     "keepNoCopy",
     "leavesOut",
+    "transform",
 )
 TABLE_PROPERTIES = frozenset(
-    ("layer", "dbtModel", "promises", "exportOf", "reportOnly", "seed", *RAW_ONLY, *MODEL_ONLY)
+    ("layer", "dbtModel", "promises", "exportOf", "reportOnly", "seed", "noKey")
+    + (*RAW_ONLY, *MODEL_ONLY)
 )
 READING = ("dateFormat", "booleanValues", "missingCodes", "mayBeAbsent", "tolerateUnreadable")
 COLUMN_PROPERTIES = frozenset(
-    ("sourceField", "via", "default", *WAYS, "expectedToChange", "keyMayBeEmpty")
+    ("sourceField", "via", *AFTER, *WAYS, "expectedToChange", "keyMayBeEmpty", "mayEmpty")
     + ("promises", "notInModel", *READING)
 )
 # What a column of a seed can't say: how it is worked out, or how its publisher's file differs.
@@ -214,7 +251,7 @@ class Allowance:
     of them, a number, or, with neither, as many as it likes, as in a window that rolls on."""
 
     reason: str
-    share: float | None = None
+    share: Decimal | None = None
     rows: int | None = None
 
     @classmethod
@@ -228,9 +265,9 @@ class Allowance:
                 return cls(reason.strip(), rows=limit)
             if limit == "not judged":
                 return cls(reason.strip())
-            share = re.fullmatch(r"([0-9]+(?:\.[0-9]+)?)%", str(limit))
-            if share and float(share[1]) <= 100:
-                return cls(reason.strip(), share=float(share[1]) / 100)
+            share = re.fullmatch(r"([0-9]{1,3}(?:\.[0-9]{1,9})?)%", str(limit))
+            if share and Decimal(share[1]) <= 100:
+                return cls(reason.strip(), share=Decimal(share[1]) / 100)
         raise ContractError(
             f"{name} gives a limit and a reason: {{limit: 5%, reason: ...}}. The limit is a "
             "percentage of the rows, a number of rows, or the words not judged"
@@ -244,7 +281,12 @@ class Allowance:
     def __str__(self) -> str:
         if self.rows is not None:
             return f"{self.rows:,} row{'' if self.rows == 1 else 's'}"
-        return "any number of rows" if self.share is None else f"{self.share * 100:.4g}%"
+        return "any number of rows" if self.share is None else f"{plainly(self.share * 100)}%"
+
+    def most_of(self, held: str) -> str:
+        """The most of the rows that `held` counts, in SQL. A decimal times a whole number is
+        exact there, as it is in `covers`."""
+        return str(self.rows) if self.share is None else f"{plainly(self.share)} * {held}"
 
 
 def refuse_templates(document: Any) -> None:
@@ -265,7 +307,13 @@ def refuse_calls(names: Iterable[str]) -> None:
         raise ContractError(f"dbt would call the column name {called[0]!r}; rename it")
 
 
-def _customs(holder: Mapping[str, Any]) -> dict[str, Any]:
+def may_be_metadata(word: str) -> bool:
+    """Whether a customProperty is the project's own, and one name and no pattern of several."""
+    read = TABLE_PROPERTIES | COLUMN_PROPERTIES | {"listsBroken", "severity"}
+    return word not in read and "*" not in word
+
+
+def customs_of(holder: Mapping[str, Any]) -> dict[str, Any]:
     listed = holder.get("customProperties") or []
     found = {c["property"]: c.get("value") for c in listed}
     if len(found) != len(listed):
@@ -283,14 +331,20 @@ def _check_fields(what: str, holder: Mapping[str, Any], fields: Iterable[str]) -
             raise ContractError(f"{what} has no {field}")
 
 
+def _names_a_day(layout: str) -> bool:
+    """Whether a layout has one year, one month and one day: what it lacks would be the first."""
+    parts = re.findall("%.", layout)
+    return all(sum(part in one for part in parts) == 1 for one in ("%Y %y", "%m %b %B", "%d"))
+
+
 def _codes(given: Any) -> bool:
-    """A list of words or numbers: text alone would be read letter by letter, and true is a flag."""
+    """A list of words or whole numbers: text alone would be read letter by letter, true is a flag,
+    and of 1.10 YAML keeps 1.1."""
     return (
         isinstance(given, list)
         and bool(given)
         and all(
-            isinstance(code, str | int | float) and code is not True and code is not False
-            for code in given
+            isinstance(code, str | int) and code is not True and code is not False for code in given
         )
     )
 
@@ -360,8 +414,18 @@ class Rule:
         return self.kind in ("library", "sql")
 
     @property
+    def is_covenants(self) -> bool:
+        """A `custom` rule that covenant runs itself (bands.py)."""
+        return self.kind == "custom" and self.doc.get("engine") == "covenant"
+
+    @property
     def metric(self) -> str | None:
         return self.doc.get("metric")
+
+    @property
+    def says_how_full(self) -> bool:
+        """Whether it counts the rows without a value."""
+        return self.kind == "library" and self.metric in ("nullValues", "missingValues")
 
     @property
     def arguments(self) -> dict[str, Any]:
@@ -370,7 +434,7 @@ class Rule:
     @property
     def lists_broken(self) -> bool:
         """Whether the query selects the key of each row that breaks the rule."""
-        return "listsBroken" in _customs(self.doc)
+        return "listsBroken" in customs_of(self.doc)
 
     @property
     def severity(self) -> Severity:
@@ -381,9 +445,24 @@ class Rule:
         return next(op for op in OPERATORS if self.doc.get(op) is not None)
 
     @property
-    def threshold(self) -> tuple[float, ...]:
+    def threshold(self) -> tuple[float | Decimal, ...]:
+        """The number of the operator, or two. The standard's schema lets `mustBe` take a text."""
         bound = self.doc[self.operator]
-        return tuple(map(float, bound if isinstance(bound, list | tuple) else (bound,)))
+        given = bound if isinstance(bound, list | tuple) else (bound,)
+        try:
+            found = tuple(map(exact, given))
+            fits = not any(isinstance(one, bool) for one in given)
+            fits = fits and all(map(math.isfinite, found))
+        except (ArithmeticError, TypeError, ValueError):
+            fits = False
+        if not fits:
+            raise ContractError(f"{self.name}: {self.operator} takes a number")
+        try:
+            for one in found:
+                number(one)  # it refuses a limit that SQL would be off by a little
+        except ValueError as exc:
+            raise ContractError(f"{self.name}: {self.operator} {exc}") from None
+        return found
 
     def check(self) -> None:
         if not re.fullmatch(r"[a-z][a-z0-9_]{0,80}", self.name):
@@ -399,17 +478,24 @@ class Rule:
             raise ContractError(f"{self.name}: a unit is rows or percent")
         if self.kind == "sql" and "{object}" not in str(self.doc.get("query") or ""):
             raise ContractError(f"{self.name}: the query reads {{object}}")
-        if self.lists_broken and (
-            self.kind != "sql" or _customs(self.doc)["listsBroken"] is not True
-        ):
-            raise ContractError(
-                f"{self.name}: listsBroken is true, on a rule of type sql whose query selects the "
-                "key of each row that breaks it. covenant's own checks list theirs anyway"
-            )
+        if self.lists_broken:
+            self._check_list()
         if self.kind == "library":
             self._check_metric()
         if len(self.threshold) == 2 and self.threshold[0] >= self.threshold[1]:
             raise ContractError(f"{self.name}: between takes [low, high], low first")
+
+    def _check_list(self) -> None:
+        if self.doc.get("unit") == "percent":
+            raise ContractError(
+                f"{self.name}: listsBroken counts the rows that its query selects, so its unit is "
+                "rows. For a share, have the query work it out, without listsBroken"
+            )
+        if self.kind != "sql" or customs_of(self.doc)["listsBroken"] is not True:
+            raise ContractError(
+                f"{self.name}: listsBroken is true, on a rule of type sql whose query selects the "
+                "key of each row that breaks it. covenant's own checks list theirs anyway"
+            )
 
     def _check_metric(self) -> None:
         if self.metric not in METRICS:
@@ -432,6 +518,54 @@ class Rule:
             raise ContractError(
                 f"{self.name}: invalidValues takes validValues or pattern, or reads the "
                 "column's enum"
+            )
+        self._check_codes_on(column)
+
+    def _check_codes_on(self, column: "Column") -> None:
+        """To compare it, DuckDB reads the text as a number: '00' as 0, and 'abc' not at all."""
+        listed = (
+            (said, self.arguments.get(said) or ()) for said in ("missingValues", "validValues")
+        )
+        for said, values in listed:
+            if said in self.arguments and not (isinstance(values, list) and values):
+                raise ContractError(
+                    f"{self.name}: {said} is a list of one value or more, such as [{values!r}]"
+                )
+            if said == "validValues":  # a code that the type can't hold is in no row of it
+                given = [v for v in values if v is not None]
+                _check_among(given, column, f"{self.name}: {said}")
+                self._check_flags(given, column)
+            wrong = [v for v in values if v is not None and not isinstance(v, str)]
+            if wrong and column.kind == "VARCHAR":
+                raise ContractError(
+                    f"{self.name}: {column.name} holds text, and {said} lists {wrong[0]!r} without "
+                    "quotes. Write it as the text it is in the data, in quotes"
+                )
+
+    def _check_flags(self, values: list[Any], column: "Column") -> None:
+        """DuckDB has true for 1 and 1 for true."""
+        flags = column.kind == "BOOLEAN"
+        wrong = [v for v in values if isinstance(v, bool) != (flags and not isinstance(v, str))]
+        if wrong and column.kind != "VARCHAR":
+            raise ContractError(
+                f"{self.name}: {column.name} is {column.kind}, and validValues lists {wrong[0]!r}"
+            )
+
+
+def _check_among(values: list[Any], column: "Column", what: str) -> None:
+    try:
+        promises.among(values, column.kind)
+    except ValueError as exc:
+        raise ContractError(f"{what}: {exc}") from None
+
+
+def compares_no_json(what: str, *columns: "Column") -> None:
+    """DuckDB compares two JSON values as the texts that they are."""
+    for column in columns:
+        if holds_json(column.kind):
+            raise ContractError(
+                f'{column.name}: {what} of a JSON would hold {{"a": 1}} and {{"a":1}} for two '
+                "values. Take what tells them apart out into a column"
             )
 
 
@@ -527,7 +661,8 @@ class Column:
     def limits(self) -> tuple[promises.Limit, ...]:
         """What its logicalTypeOptions ask of a value."""
         try:
-            return promises.limits(self.doc, quote(self.name), self.kind)
+            value = promises.there(quote(self.name), self.kind)
+            return promises.limits(self.doc, value, self.kind)
         except ValueError as exc:
             raise ContractError(f"{self.name}: {exc}") from None
 
@@ -566,7 +701,7 @@ class Column:
 
     @cached_property
     def customs(self) -> dict[str, Any]:
-        return _customs(self.doc)
+        return customs_of(self.doc)
 
     def custom(self, key: str) -> Any:
         return self.customs.get(key)
@@ -592,18 +727,21 @@ class Column:
                 "such as DECIMAL(18, 2)"
             )
         _ = self.limits, self.parts, self.parents
+        self._check_compared()
         self._check_enum()
         self._check_date_format()
         self._check_boolean_values()
         self._check_missing_codes()
         self._check_leniency()
         self._check_ways()
+        self._check_rounded()
         if (taken := self.custom("from")) and not re.fullmatch(r"\w+\.\w+", str(taken)):
             raise ContractError(f"{self.name}: from names model.column")
         if self.custom("via") and not taken:
             raise ContractError(f"{self.name}: via goes with from")
         self._check_expected()
         self._check_empty_part()
+        self._check_may_empty()
         made = {"required": self.required, "unique": self.unique, "relationships": self.parents}
         _check_promises(f"{self.name}: ", self.customs, made)
 
@@ -616,6 +754,26 @@ class Column:
         idle = {*ways} & {"measure", "previous", "next", "matching"}
         if idle and self.custom("sourceField") is not None:
             raise ContractError(f"{self.name}: {ways[0]} names what it reads, not sourceField")
+
+    def _check_rounded(self) -> None:
+        places = self.custom("rounded")
+        if places is None:
+            return
+        if type(places) is not int or not 0 <= places <= MOST_PLACES:
+            raise ContractError(
+                f"{self.name}: rounded is a number of decimals from 0 to {MOST_PLACES}, not "
+                f"{places!r}"
+            )
+        if self.kind != "DOUBLE":
+            raise ContractError(
+                f"{self.name}: rounded is for a DOUBLE, and this is {self.kind}. A DECIMAL column "
+                "says its decimals in its type, and a measure there is rounded to them"
+            )
+        if self.is_handed_on:
+            raise ContractError(
+                f"{self.name}: rounded goes with the word that works the value out. For a column "
+                f"of the source say {{property: expression, value: {self.source_field}}} beside it"
+            )
 
     @property
     def is_of_the_build(self) -> bool:
@@ -641,6 +799,15 @@ class Column:
                 "primary key that is not required"
             )
 
+    def _check_may_empty(self) -> None:
+        why = self.custom("mayEmpty")
+        filled = self.never_empty or (self.is_key and not self.may_be_empty)
+        if why is not None and (not _reason(why) or filled):
+            raise ContractError(
+                f"{self.name}: mayEmpty gives a written reason, on a column that is neither "
+                "required nor a part of the primary key"
+            )
+
     def _check_expected(self) -> None:
         why = self.custom("expectedToChange")
         if why is not None and (not _reason(why) or self.is_key):
@@ -653,22 +820,35 @@ class Column:
         listed = [e.value for e in self.enum]
         if len(set(map(repr, listed))) != len(listed):
             raise ContractError(f"{self.name}: enum repeats a value")
-        wrong = str if self.logical in ("integer", "number") else int | float
-        if any(isinstance(value, wrong) for value in listed):
-            raise ContractError(f"{self.name}: enum values are not of the column's type")
+        try:
+            promises.check_listed(listed, self.logical, "enum")
+        except ValueError as exc:
+            raise ContractError(f"{self.name}: {exc}") from None
+        _check_among(listed, self, f"{self.name}: enum")
         if any(str(e.label).strip() == "" for e in self.enum):
             raise ContractError(f"{self.name}: an enum label is empty")
+
+    def _check_compared(self) -> None:
+        """What compares its values with each other, or with those a contract lists."""
+        words = ("primaryKey", "unique", "relationships", "enum")
+        asked = [said for said in words if self.doc.get(said)]
+        for rule in self.rules:
+            asked += [m for m in ("duplicateValues",) if rule.metric == m]
+            asked += [a for a in ("validValues",) if a in rule.arguments]
+        if asked:
+            compares_no_json(asked[0], self)
 
     def _check_date_format(self) -> None:
         layout = self.custom("dateFormat")
         if layout is not None and (
             self.kind != "DATE"
             or not _DATE_LAYOUT.fullmatch(str(layout))
-            or not {"%Y", "%y"} & set(re.findall("%.", str(layout)))
+            or not _names_a_day(str(layout))
         ):
             raise ContractError(
                 f"{self.name}: dateFormat applies to DATE columns: a year (%Y, %y), %m, %b or %B "
-                "and %d, with plain separators between them, and a time of day if one is sent"
+                "and %d, each once, with plain separators between them, and a time of day if one "
+                "is sent. %M are minutes"
             )
 
     def _check_boolean_values(self) -> None:
@@ -682,14 +862,15 @@ class Column:
             or set(flags["true"]) & set(flags["false"])
         ):
             raise ContractError(
-                f"{self.name}: booleanValues gives a BOOLEAN disjoint true and false lists"
+                f"{self.name}: booleanValues gives a BOOLEAN disjoint true and false lists of "
+                "codes as the publisher writes them, in quotes where one is no plain whole number"
             )
 
     def _check_missing_codes(self) -> None:
         if (codes := self.custom("missingCodes")) is not None and not _codes(codes):
             raise ContractError(
                 f"{self.name}: missingCodes is a list of codes as the publisher writes them, "
-                'such as ["NA", "-999"]'
+                'such as ["NA", "-999"], in quotes where it is no plain whole number'
             )
 
     def _check_leniency(self) -> None:
@@ -745,6 +926,12 @@ class Table:
         }
         return tuple(Column(p, p["name"] in built) for p in self.doc.get("properties") or [])
 
+    @property
+    def asks_whole_key(self) -> bool:
+        """Whether the check of the key asks each part for a value, as it does unless the part may
+        be empty: where `required` asks it of all of them, that is enough."""
+        return not all(c.required for c in self.key)
+
     @cached_property
     def _by_name(self) -> dict[str, Column]:
         return {c.name: c for c in self.columns}
@@ -760,7 +947,7 @@ class Table:
 
     @cached_property
     def customs(self) -> dict[str, Any]:
-        return _customs(self.contract) | _customs(self.doc)
+        return customs_of(self.contract) | customs_of(self.doc)
 
     def custom(self, key: str) -> Any:
         return self.customs.get(key)
@@ -817,12 +1004,18 @@ class Table:
     @property
     def hand_written(self) -> bool:
         made = self.is_raw or self.is_seed or self.is_earlier
-        return not made and self.custom("source") is None
+        return not made and self.custom("source") is None and not self.calls_python
+
+    @property
+    def calls_python(self) -> bool:
+        """Whether a function of the project's gives its rows (transform.py)."""
+        return self.custom("transform") is not None
 
     @cached_property
     def is_python(self) -> bool:
-        """A hand-written model in Python, on which dbt enforces no contract."""
-        return self.hand_written and self.model_name in self.project.python_models
+        """A model in Python, on which dbt enforces no contract."""
+        by_hand = self.hand_written and self.model_name in self.project.python_models
+        return self.calls_python or by_hand
 
     @property
     def model_name(self) -> str:
@@ -857,6 +1050,17 @@ class Table:
         return "table" if isinstance(self._home, Seeds) else self._home.materialized
 
     @property
+    def is_ephemeral(self) -> bool:
+        """Whether it is never stored: dbt writes its SQL into what reads it (ephemeral.py)."""
+        return self.materialized == EPHEMERAL
+
+    @property
+    def one_test_per_rule(self) -> bool:
+        """Whether each rule has a dbt test of its own. One that is never stored has: only dbt can
+        say which of its rules broke."""
+        return self.project.config.tests_per == "rule" or self.is_ephemeral
+
+    @property
     def constraints(self) -> bool:
         """Whether required columns are constraints too, which only a contract dbt enforces has."""
         asked = not isinstance(self._home, Seeds) and self._home.constraints
@@ -870,6 +1074,26 @@ class Table:
     def reports_only(self) -> bool:
         """Whether no rule of its ever decides if a build passes."""
         return self.custom("reportOnly") is not None
+
+    def weighed(self, severity: Severity) -> Severity:
+        """How a rule of its counts that covenant asks beside dbt, which knows the tag of a table
+        that only reports: such a table is told of, and decides nothing."""
+        return "warning" if self.reports_only else severity
+
+    @property
+    def is_read_from_files(self) -> bool:
+        """A raw table that dbt builds nothing for: a model reads its typed files itself."""
+        return self.is_raw and self.folder is None and self.project.config.raw.read == "typed"
+
+    @property
+    def files_sql(self) -> str:
+        """The rows of a raw table's typed files, by the project's own macro or by covenant's."""
+        if own := self.project.config.raw.macro:
+            return f"{{{{ {own}('{self.id}') }}}}"
+        kinds = ", ".join(f"{c.name!r}: {c.type!r}" for c in self.columns)
+        absent = [repr(c.name) for c in self.columns if c.custom("mayBeAbsent")]
+        last = f", may_be_absent=[{', '.join(absent)}]" if absent else ""
+        return f"{{{{ {FILES_MACRO}('{self.id}', {{{kinds}}}{last}) }}}}"
 
     @property
     def reads_text(self) -> bool:
@@ -921,8 +1145,7 @@ class Table:
                     f"a foreign key goes from columns of {self.id} to as many of one other table"
                 )
             names = [end.partition(".")[2] for end in own]
-            for name in names:
-                self.column(name)
+            compares_no_json("a foreign key", *map(self.column, names))
             found.append(tuple(zip(names, to, strict=True)))
         return tuple(found)
 
@@ -968,6 +1191,8 @@ class Table:
         config = self.project.config
         if not re.fullmatch(NAME, self.id):
             raise ContractError("a table name is snake_case")
+        if self.id == "object":
+            raise ContractError("in a quality rule {object} is the table itself: name it otherwise")
         self._check_texts()
         if not self.columns:
             raise ContractError("the table lists no properties")
@@ -1022,13 +1247,19 @@ class Table:
             # covenant reads none of its own inside a column.
             unknown |= {name for part in column.parts for name in part.customs} - declared
         for _, rule in self.rules():
-            unknown |= set(_customs(rule.doc)) - {"listsBroken"} - declared
+            unknown |= set(customs_of(rule.doc)) - {"listsBroken"} - declared
         if unknown:
             raise ContractError(
                 f"unknown customProperties {', '.join(sorted(unknown))}; list the ones your own "
                 "code reads under custom_properties in covenant.yaml"
             )
-        both = declared & {*WAYS, "default"} if not self.is_raw else set()
+        words = self.project.config.metadata_properties
+        if taken := sorted(word for word in words if not may_be_metadata(word)):
+            raise ContractError(
+                f"metadata_properties in covenant.yaml names {', '.join(taken)}. A change to a "
+                "word that covenant reads is no change of words alone; name your own, each in full"
+            )
+        both = declared & {*WAYS, *AFTER} if not self.is_raw else set()
         for column in self.columns:
             if clash := both & set(column.customs):
                 raise ContractError(
@@ -1041,6 +1272,11 @@ class Table:
         positions = [c.key_position for c in self.key]
         if positions != list(range(1, len(positions) + 1)):
             raise ContractError("primaryKeyPosition must run 1, 2, ...")
+        why = self.custom("noKey")
+        if why is not None and (self.key or self.custom("grain") is not None or not _reason(why)):
+            raise ContractError(
+                "noKey gives a written reason, on a table with neither a primaryKey nor a grain"
+            )
         if not self.key and set(self.expected_to_change) == set(self._by_name):
             raise ContractError(
                 "expectedToChange on every column of a table without a primary key leaves nothing "
@@ -1103,9 +1339,10 @@ class Table:
             )
 
     def _check_moves(self) -> None:
-        if self.moves and not self.is_served:
+        emptied = [f"mayEmpty on {c.name}" for c in self.columns if c.custom("mayEmpty")]
+        if (given := [*self.moves, *emptied]) and not self.is_served:
             raise ContractError(
-                f"{', '.join(self.moves)} is for a served table, since only those are compared "
+                f"{', '.join(given)} is for a served table, since only those are compared "
                 "with the build before (build.served_layers)"
             )
 
@@ -1129,10 +1366,12 @@ class Table:
         listed = rule.arguments.get("properties") or []
         if rule.metric == "duplicateValues" and not (listed and set(listed) <= set(self._by_name)):
             raise ContractError(f"{rule.name}: a table duplicateValues lists properties")
+        compares_no_json(f"{rule.name}: duplicateValues", *map(self.column, listed))
 
     def _check_export(self) -> None:
         """What only a model can say, or a build check, is said in its model's contract."""
-        named = ("layer", "dbtModel", "promises", "reportOnly", "seed", *RAW_ONLY, *MODEL_ONLY)
+        own = ("layer", "dbtModel", "promises", "reportOnly", "seed", "noKey")
+        named = (*own, *RAW_ONLY, *MODEL_ONLY)
         idle = [name for name in named if self.custom(name) is not None]
         idle += ["relationships"] if self.foreign_keys else []
         for column in self.columns:
@@ -1176,7 +1415,7 @@ class Table:
                 raise ContractError(f"{name} belongs to a model contract, with a layer")
         for column in self.columns:
             # A name that the project declared as its own says there what its own code reads.
-            words = {*WAYS, "via", "default"} - set(self.project.config.custom_properties)
+            words = {*WAYS, "via", *AFTER} - set(self.project.config.custom_properties)
             if set(column.customs) & words:
                 raise ContractError(f"{column.name}: raw columns are not derived")
         self._check_latest_by()
@@ -1220,8 +1459,10 @@ class Table:
         for column in self.columns:
             for name in ("sourceField", *READING):
                 # What a list or an object holds is still judged, so leniency means something.
-                judged = name == "tolerateUnreadable" and column.parts
-                if column.custom(name) is not None and not judged:
+                kept = name == "tolerateUnreadable" and bool(column.parts)
+                # covenant's own reader makes it empty, and a project's macro may not.
+                kept = kept or (name == "mayBeAbsent" and self.project.config.raw.macro is None)
+                if column.custom(name) is not None and not kept:
                     raise ContractError(
                         f"{column.name}: {name} reads a publisher's text, and with raw.read: typed "
                         "the files carry their own names and types"
@@ -1229,6 +1470,11 @@ class Table:
 
     def _check_model(self, names: list[str]) -> None:
         self._check_reads_no_text()
+        if self.calls_python:
+            from covenant import transform  # which reads this module
+
+            transform.check(self)
+            return
         if self.hand_written:
             if derivations := self._derivations():
                 raise ContractError(
@@ -1250,6 +1496,7 @@ class Table:
                 "grain lists columns of this table that rows are rolled up to, or none, as [], "
                 "for one row of the whole source"
             )
+        compares_no_json("grain", *map(self.column, map(str, grain or ())))
         self._check_derived(grain)
         self._check_words(grain)
         left = self.custom("leavesOut")
@@ -1339,6 +1586,11 @@ def _check_figure(column: Column, in_grain: bool) -> None:
 def one_row_per_key(target: Table) -> None:
     """Refuse a table in which a key may be there twice: its build only warns of that, and nothing
     in the way it is made rules it out."""
+    if target.is_read_from_files:
+        raise ContractError(
+            f"{target.id} is read from its files and stands in no table, so nothing tests its key: "
+            "two rows could share it. Read it in a model of its own first"
+        )
     if target.key and not is_sure_of_its_key(target):
         raise ContractError(
             f"{target.id} promises its primary key as a warning, so a key may be there twice: a "
@@ -1349,6 +1601,8 @@ def one_row_per_key(target: Table) -> None:
 
 def is_sure_of_its_key(table: Table) -> bool:
     """Whether a table has a primary key, and no build is served in which one is there twice."""
+    if table.is_read_from_files:  # no table holds its rows, so no test asks for the key
+        return False
     return bool(table.key) and (table.severity("primaryKey") == "error" or _made_unique(table))
 
 
@@ -1577,6 +1831,8 @@ def _not_copies(copies: Tables, tables: Tables) -> list[str]:
     for copy in copies.values():
         model = models.get(name := str(copy.custom("exportOf")))
         wrong = copy.against(model) if model else [f"exportOf: no contract describes {name}"]
+        if model and model.is_ephemeral:
+            wrong = [f"exportOf: {name} is never stored, so there is no file of it either"]
         found += [f"{copy.relative_path}, {copy.id}: {what}" for what in wrong]
     return found
 
@@ -1656,4 +1912,20 @@ def raw_sources(tables: Tables) -> list[str]:
 
 def not_run(tables: Tables) -> list[str]:
     """Rules a contract holds that this library does not run (types custom and text)."""
-    return [f"{t.id}.{r.name}" for t in tables.values() for _, r in t.rules() if not r.runs_here]
+    return [
+        f"{table.id}.{rule.name}"
+        for table in tables.values()
+        for _, rule in table.rules()
+        if not (rule.runs_here or rule.is_covenants)
+    ]
+
+
+def same_kind(table: Table, own: str, parent: Table, theirs: str) -> None:
+    """Refuse a foreign key whose two columns DuckDB would only compare after a cast, which makes
+    2.4 the shelf 2."""
+    one, other = table.column(own).kind, parent.column(theirs).kind
+    if not compared_exactly(one, other):
+        raise ContractError(
+            f"{own} is {one}, and {parent.id}.{theirs}, which it names, is {other}. A "
+            "key is compared as it is, and not after a cast: give both one type"
+        )

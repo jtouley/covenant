@@ -10,15 +10,19 @@ from tempfile import mkdtemp
 
 import duckdb
 import httpx2
+import pyarrow.parquet
 import pytest
-from builds import HEADER, KEPT, SERVED, ask, land, pushed, row, served
-from conftest import Api, Shop, custom
+import yaml
+from builds import HEADER, KEPT, SERVED, ask, land, pushed, row, served, tables_there
+from conftest import Api, Shop, columns, custom
+from models import table
 
 from covenant.build import kept, release, run
 from covenant.build.adopt import adopt
 from covenant.build.run import BuildFailed, BuildHeld, build
 from covenant.build.staged import Staged, prepare
 from covenant.cli import main
+from covenant.files import append_record, read_records
 from covenant.lake import exports, fixed, remote
 from covenant.lake.huggingface import HuggingFace
 from covenant.lake.remote import RemoteError, Unsteady
@@ -100,6 +104,19 @@ def test_a_machine_that_starts_empty_goes_back_to_the_build_before(
     copy = tmp_path / f"another/builds/{first}/served.duckdb"
     with duckdb.connect(str(copy), read_only=True) as con:
         assert con.execute(f"select count(*) from {TABLE}").fetchall() == rows[first]
+
+
+def test_a_lake_with_runs_of_its_own_gets_those_of_the_dataset_too(
+    built, kept_store, tmp_path, monkeypatch
+) -> None:
+    """A band over builds is held against them. A build that failed here had left a log of runs."""
+    weeks(built, 2)
+    there = read_records(built.project.lake() / "builds/runs.jsonl")
+    failed = {"at": "2026-01-01T00:00:00+00:00", "build_id": "build-x", "outcome": "failed"}
+    monkeypatch.setenv("COVENANT_LAKE", str(tmp_path / "another"))
+    append_record(tmp_path / "another/builds/runs.jsonl", failed)
+    assert covenant(built, "pull") == 0
+    assert read_records(tmp_path / "another/builds/runs.jsonl") == [failed, *there]
 
 
 def test_the_build_before_is_the_one_that_was_in_use_last(built, kept_store, capsys) -> None:
@@ -348,6 +365,12 @@ def test_what_an_older_covenant_pulled_is_pushed_as_this_one_keeps_it(
     monkeypatch.setenv("COVENANT_LAKE", str(tmp_path / "another"))
     assert covenant(built, "pull") == 1
     assert f"the copy of {first} can't be read" in capsys.readouterr().err
+    # One is made of rows. A view in it would read what is on this machine.
+    with duckdb.connect(str(tmp_path / "view.duckdb")) as con:
+        con.execute(f"create schema marts; create view {TABLE} as from read_text('{__file__}')")
+    held[f"builds/{first}/served.duckdb"] = (tmp_path / "view.duckdb").read_bytes()
+    assert covenant(built, "pull") == 1
+    assert "can't be read (PermissionException), so it is damaged" in capsys.readouterr().err
     # A whole one is read as it is (test_upgrade.py has one that v0.4.0 made).
     held[f"builds/{first}/served.duckdb"] = (lake / f"builds/{first}/served.duckdb").read_bytes()
     assert covenant(built, "pull") == 0 and served(built) == first
@@ -446,7 +469,8 @@ def test_a_table_that_is_never_copied_from_now_on_is_left_out_of_every_copy(
     capsys.readouterr()
     assert covenant(built, "push") == 0
     # What was sent before stays until its owner deletes it, and the push says so.
-    copies = [f"builds/{build_id}/served/{TABLE}.parquet" for build_id in sorted((first, second))]
+    copies = sorted(tables_there(there, first) + tables_there(there, second))
+    assert len(copies) == 2
     assert sorted(n for n in there if n.endswith(".parquet")) == copies
     said = capsys.readouterr().err
     assert f"has 2 file(s) from before that hold or may hold {TABLE}, such as {copies[0]}" in said
@@ -463,6 +487,32 @@ def test_a_table_that_is_never_copied_from_now_on_is_left_out_of_every_copy(
     is_held_when_rows_go(built)
     assert covenant(built, "rollback", "previous", "--reason", "a bad week") == 0
     assert covenant(built, "push") == 0 and not [n for n in there if n.endswith(".parquet")]
+
+
+@pytest.mark.parametrize("told", ["not_kept.json", "manifest.json"])
+@pytest.mark.parametrize("lead", ["/", "marts/../../"])
+def test_a_dataset_names_tables_and_no_other_file(
+    built, kept_store, tmp_path, monkeypatch, capsys, told, lead
+) -> None:
+    keep_no_copy(built)
+    assert covenant(built, "push") == 0
+    mine = tmp_path / "of my own.parquet"
+    mine.write_text("mine")
+    there, folder = kept_store.api.repos[KEPT], f"builds/{served(built)}"
+    name = lead + str(mine)[1:].removesuffix(".parquet")
+    if told == "manifest.json":
+        manifest = json.loads(there[f"{folder}/{told}"])
+        manifest["outputs"]["served"].append(name)
+        manifest["outputs"]["tables"][name] = manifest["outputs"]["tables"][TABLE]
+        there[f"{folder}/{told}"] = json.dumps(manifest).encode()
+    else:
+        there[f"{folder}/{told}"] = json.dumps([name]).encode()
+    monkeypatch.setenv("COVENANT_LAKE", str(tmp_path / "empty"))
+    capsys.readouterr()
+    assert covenant(built, "pull") == 1 and mine.read_text() == "mine"
+    said = capsys.readouterr().err
+    assert f"{told} of {folder.removeprefix('builds/')} names {name!r}, which is no table" in said
+    assert f"Delete {folder}/" in said
 
 
 def test_an_adopted_release_keeps_the_same_tables_here(shop, tmp_path) -> None:
@@ -519,6 +569,65 @@ def test_a_draft_that_no_copy_can_be_kept_of_stops_no_push(
     monkeypatch.setattr(kept, "write", refuse)
     assert covenant(built, "push") == 0
     assert f"{draft} can be served on this machine alone" in capsys.readouterr().err
+
+
+def another_source(shop: Shop, name: str) -> None:
+    """Have the shop's orders come from `name`, a source like shop-orders."""
+    entry = yaml.safe_load((shop.root / "catalog/shop-orders.yaml").read_text())
+    shop.write(f"catalog/{name}.yaml", yaml.safe_dump(entry | {"id": name}))
+
+    def change(contract) -> None:
+        (named,) = (p for p in contract["customProperties"] if p["property"] == "catalogSource")
+        named["value"] = name
+
+    shop.edit("contracts/orders.odcs.yaml", change).sync()
+
+
+def barred(shop: Shop, name: str) -> None:
+    terms = {"read_on": "2026-01-01", "may_store": False, "basis": ["https://example.com: no."]}
+    shop.edit(f"catalog/{name}.yaml", lambda d: d.update(terms=terms))
+
+
+@pytest.mark.parametrize("sent_before", [False, True])
+def test_a_draft_of_a_source_that_may_not_be_copied_is_not_sent(
+    built, kept_store, capsys, sent_before
+) -> None:
+    current = served(built)
+    another_source(built, "shop-v2")
+    land(built, built.sample, source="shop-v2")
+    draft = build(built.project, draft="another shop").build_id
+    if sent_before:
+        assert covenant(built, "push") == 0
+    another_source(built, "shop-orders")
+    barred(built, "shop-v2")
+    before = len(tables_there(kept_store.api.repos.get(KEPT, {}), draft))
+    capsys.readouterr()
+    assert covenant(built, "push") == 0
+    held, said = kept_store.api.repos[KEPT], capsys.readouterr().err
+    assert len(tables_there(held, draft)) == before == int(sent_before)
+    assert any(f"/{draft}/" in name for name in held) is sent_before
+    assert tables_there(held, current)
+    assert f"{draft} was not sent: shop-v2: its publisher's terms" in said
+    assert ("files of it from before" in said) is sent_before
+
+
+def test_a_failed_run_of_a_source_that_may_not_be_copied_is_not_exported(
+    built, kept_store, tmp_path
+) -> None:
+    exporting(built, EACH_RUN)
+    another_source(built, "shop-v2")
+    land(built, HEADER + row("B1", amount="-5.00"), source="shop-v2")
+    with pytest.raises(BuildFailed):
+        build(built.project)
+    another_source(built, "shop-orders")
+    barred(built, "shop-v2")
+    assert covenant(built, "push") == 0
+    (own := tmp_path / "own.parquet").write_bytes(
+        kept_store.api.repos[KEPT]["own/stg_orders.parquet"]
+    )
+    sql = f"select count(*), count(*) filter (order_id = 'B1') from '{own}'"
+    rows, of_the_failed = duckdb.sql(sql).fetchall()[0]
+    assert rows > 0 and of_the_failed == 0
 
 
 # What each run leaves -------------------------------------------------------------
@@ -581,6 +690,37 @@ def test_a_private_build_prints_no_value(built, capfd) -> None:
     assert covenant(built, "build") == 1
     said = "".join(capfd.readouterr())
     assert "secret-7" not in said and "amount" in said
+
+
+@pytest.mark.parametrize("severity", ["warning", "error"])
+def test_a_private_build_hides_what_a_rules_own_sql_measures(built, capfd, severity) -> None:
+    largest = {"type": "sql", "name": "largest", "severity": severity, "mustBeLessThan": 1000}
+    largest["query"] = "select coalesce(max(amount), 0) from {object}"
+    counted = {"type": "sql", "name": "dear", "severity": "warning", "mustBe": 0}
+    counted["customProperties"] = [{"property": "listsBroken", "value": True}]
+    counted["query"] = "select order_id, updated_at from {object} where amount > 1000"
+    built.edit("covenant.yaml", lambda d: d["build"].update(private=True))
+    built.edit(
+        "contracts/orders.odcs.yaml",
+        lambda d: d["schema"][0].setdefault("quality", []).extend([largest, counted]),
+    )
+    assert covenant(built, "generate") == 0
+    land(built, HEADER + row("B1", amount="918273645"), "2026-02")
+    assert covenant(built, "build") == (severity == "error")
+    assert covenant(built, "status") == 0
+    said = "".join(capfd.readouterr())
+    assert "orders.largest" in said and "a number that is not shown" in said
+    builds = built.project.lake() / "builds"
+    records = {
+        path: path.read_text() for path in builds.rglob("*.json") if "logs" not in path.parts
+    }
+    for text in (said, *records.values()):
+        # The whole of it: five digits of it stood in a run time of dbt's once.
+        assert "918273645" not in text.replace(",", "") and "9.18274" not in text
+    told = [json.loads(text) for path, text in records.items() if path.name == "quality.json"]
+    (rules,) = [found for t in told if "largest" in (found := {r["rule"]: r for r in t})]
+    assert rules["largest"]["value"] is None and rules["largest"]["value_hidden"]
+    assert rules["dear"]["value"] == 1 and not rules["dear"]["value_hidden"]
 
 
 def test_a_manifest_of_a_newer_covenant_is_named_as_that(built) -> None:
@@ -764,6 +904,9 @@ def test_a_function_of_the_projects_own_gives_more_files(
     assert covenant(built, "serve", "LATEST", "--reason", "x") == 0
     assert covenant(built, "push") == 1
     assert "builds/LATEST is not a path that an export may write" in capsys.readouterr().err
+    exporting(built, {"path": "served/{table}.parquet", "tables": ["marts.*"]})
+    assert covenant(built, "push") == 1
+    assert "would lie among the tables that covenant keeps" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize(
@@ -814,7 +957,11 @@ def test_a_store_that_is_busy_says_nothing_against_the_copy(
 ) -> None:
     (first,) = weeks(built, 1)
     monkeypatch.setenv("COVENANT_LAKE", str(tmp_path / "empty"))
-    parts = [f"builds/{first}/{name}" for name in ("dbt/manifest.json", f"served/{TABLE}.parquet")]
+    parts = [
+        f"builds/{first}/dbt/manifest.json",
+        *tables_there(kept_store.api.repos[KEPT], first),
+    ]
+    assert len(parts) == 2
     real = kept_store.api.hf_hub_download
 
     def busy_once(repo, name, **kw):
@@ -896,6 +1043,11 @@ def test_a_release_from_before_covenant_is_compared_with_and_gone_back_to(
     assert served(shop) == second
     with pytest.raises(ValueError, match="is there already"):
         adopt(project, first, built_at=at, tables={}, reason="x")
+    wide = tmp_path / "wide.parquet"
+    kind = pyarrow.decimal256(39, 2)
+    pyarrow.parquet.write_table(pyarrow.table({"sales": pyarrow.array([1], kind)}), wide)
+    with pytest.raises(ValueError, match="sales holds a decimal of 39 digits"):
+        adopt(project, first, built_at=at, tables={TABLE: wide}, reason="x")
     with pytest.raises(ValueError, match="no contract serves marts.other"):
         adopt(project, "20260105T060000Z-75ac66", built_at=at, tables={"marts.other": tmp_path},
               reason="x")  # fmt: skip
@@ -1009,3 +1161,18 @@ def test_an_event_names_its_build(tmp_path) -> None:
     assert (event.kind, event.build_id, event.directory) == ("release", "b", tmp_path / "builds/b")
     assert not event.in_use  # LATEST names another, or none
     assert exports.events(tmp_path, (tmp_path / kept.LOG).read_bytes(), b"") == []
+
+
+def test_a_copy_for_others_holds_the_whole_number(built, kept_store, tmp_path) -> None:
+    big = ("HUGEINT", {"expression": "cast('9007199254740993' as hugeint)"})
+    table(built, "int_big", {"order_id": "VARCHAR!", "n": big}, source="int_orders")
+    built.edit("contracts/models/int_big.odcs.yaml",
+               lambda d: columns(d)["n"].update(logicalType="integer"))  # fmt: skip
+    built.sync()
+    exporting(built, {"path": "own/{table}.parquet", "tables": ["*.int_big"], "with": "run"})
+    build(built.project)
+    assert covenant(built, "push") == 0
+    copy = tmp_path / "copy.parquet"
+    copy.write_bytes(kept_store.api.repos[KEPT]["own/int_big.parquet"])
+    held = duckdb.sql(f"select distinct typeof(n), n::varchar from '{copy}'").fetchall()
+    assert held == [("DECIMAL(38,0)", "9007199254740993")]

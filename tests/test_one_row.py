@@ -5,6 +5,7 @@ from datetime import date
 
 import duckdb
 import pytest
+from conftest import columns
 from models import made, table
 
 from covenant.contracts import ContractError
@@ -196,3 +197,152 @@ def test_an_asof_join_says_one_way(cups, wrong) -> None:
     table(cups, "int_prices", {"since": "DATE!", "price": "INTEGER"})
     refused(cups, "asofJoin is", TAKEN, asofJoin={"model": "int_prices", "equal": [],
                                                   "key": "since", **wrong})  # fmt: skip
+
+
+# ------------------------------------------------------------- what covenant checks of a grain
+
+
+def grain_check(shop, fields: dict, **customs):
+    """The check of a table's grain, and what it measures on rows that a contract can't make."""
+    table(shop, "int_made", fields, source="int_cups", **customs)
+    tables = shop.tables
+    listed = [c for c in checks(tables["int_made"], tables) if c.name.startswith("one_row")]
+    con = duckdb.connect()
+
+    def measured(rows: str) -> list[float]:
+        con.execute(f"create or replace table made as select * from {rows}")
+        return [con.execute(c.query.replace("{object}", "made")).fetchone()[0] for c in listed]
+
+    return listed, measured
+
+
+def test_one_row_of_the_whole_source_is_checked_by_itself(cups) -> None:
+    (check,), measured = grain_check(cups, TOTAL, grain=[])
+    assert (check.name, check.severity, check.condition) == ("one_row", "error", "value = 0.0")
+    assert [measured(f"range({n})") for n in (1, 0, 3)] == [[0], [1], [2]]
+    assert "odcs__int_made__one_row" in str(cups.generate())
+
+
+def test_one_that_keep_may_take_out_is_one_row_at_most(cups) -> None:
+    fields = {**TOTAL, "is_many": ("BOOLEAN", {"expression": "count(*) > 100"})}
+    _, measured = grain_check(cups, fields, grain=[], keep=["is_many"])
+    assert [measured(f"range({n})") for n in (1, 0, 3)] == [[0], [0], [2]]
+
+
+CUPS = {"measure": {"count": "rows"}}
+OF_SHOP_AND_DAY = {"shop": "VARCHAR", "day": "DATE", "cups": ("BIGINT", CUPS)}
+
+
+@pytest.mark.parametrize("key", [(), ("cups",)])
+def test_a_grain_that_no_key_holds_is_checked_by_itself(cups, key) -> None:
+    fields = {**OF_SHOP_AND_DAY, "cups": ("BIGINT!" if key else "BIGINT", CUPS)}
+    (check,), measured = grain_check(cups, fields, grain=["shop", "day"])
+    assert check.name == "one_row_per_grain"
+    one = "(values ('a', 1, 5), ('a', 2, 5), (null, 1, 5)"
+    assert measured(f"{one}) t(shop, day, cups)") == [0]
+    # An empty value is one of its values, as it is to group by.
+    assert measured(f"{one}, ('a', 1, 6), (null, 1, 6)) t(shop, day, cups)") == [2]
+
+
+@pytest.mark.parametrize("key", [("shop",), ("shop", "day")])
+def test_a_key_of_the_grain_asks_more_already(cups, key) -> None:
+    fields = {**OF_SHOP_AND_DAY, **{name: f"{OF_SHOP_AND_DAY[name]}!" for name in key}}
+    assert grain_check(cups, fields, grain=["shop", "day"])[0] == []
+
+
+def test_a_rule_that_says_it_again_is_named(cups) -> None:
+    table(cups, "int_made", TOTAL, source="int_cups", grain=[])
+    said = {"name": "one_row", "metric": "rowCount", "mustBe": 1, "dimension": "coverage"}
+    cups.edit("contracts/models/int_made.odcs.yaml",
+              lambda d: d["schema"][0].update(quality=[said]))  # fmt: skip
+    with pytest.raises(ContractError, match="covenant writes the check one_row itself"):
+        cups.generate()
+
+
+# ------------------------------------------------------- the nearest row, more than once
+
+SPANS = {"first": "INTEGER!", "last": ("INTEGER*", {}), "word": "VARCHAR"}
+ROWS_OF_SPANS = "(1, 2, 'low'), (4, 4, 'mid'), (6, 9, null)) t(first, last, word)"
+FROM_LAST = {"model": "int_spans", "equal": [], "on_or_before": "cup", "key": "first"}
+TO_FIRST = {"model": "int_spans", "equal": [], "on_or_after": "cup", "key": "last"}
+BOTH = {"at_or_before": FROM_LAST, "at_or_after": TO_FIRST | {"unmatched": "keep"}}
+
+
+def spans(cups, unique: object = True, **more: object) -> None:
+    """Spans of cups, of which none reaches into another: so its last cup is as good a key."""
+    table(cups, "int_spans", SPANS)
+
+    def change(d) -> None:
+        columns(d)["last"].update(unique=unique, **more)
+
+    cups.edit("contracts/models/int_spans.odcs.yaml", change)
+
+
+def test_a_table_takes_the_nearest_row_from_both_sides(cups) -> None:
+    """Both are the same span where the cup lies in one, and two others where it lies in none."""
+    spans(cups)
+    fields = {
+        "cup": "INTEGER!",
+        "before": ("VARCHAR", {"from": "at_or_before.word"}),
+        "inside": ("BOOLEAN", {"expression": "at_or_before.first = at_or_after.first"}),
+        "until": ("INTEGER", {"from": "at_or_after.last"}),
+    }
+    rows = {"int_spans": ROWS_OF_SPANS}
+    found = [(1, "low", True, 2), (2, "low", True, 2), (3, "low", False, 4), (4, "mid", True, 4)]
+    assert made(cups, fields, rows, joins=BOTH) == found
+    # A row that one of them leaves out is out, whatever the other finds.
+    short = {"int_spans": "(2, 3, 'low')) t(first, last, word)"}
+    dropped = {**BOTH, "at_or_before": FROM_LAST | {"unmatched": "drop"}}
+    assert made(cups, fields, short, joins=dropped) == [
+        (2, "low", True, 3), (3, "low", True, 3), (4, "low", None, None),
+    ]  # fmt: skip
+
+
+def test_the_nearest_rows_are_found_before_the_latest_row_is_taken(cups) -> None:
+    spans(cups)
+    fields = {"shop": "VARCHAR!", "cup": "INTEGER", "of": ("VARCHAR", {"from": "at_or_after.word"})}
+    way = {"at_or_after": TO_FIRST | {"unmatched": "drop"}}
+    rows = {"int_spans": "(1, 2, 'low')) t(first, last, word)"}  # cups 3 and 4 find none
+    latest = {"key": ["shop"], "order": ["cup desc"]}
+    assert made(cups, fields, rows, joins=way, latest=latest) == [("a", 2, "low")]
+
+
+@pytest.mark.parametrize(
+    ("promise", "said"),
+    [
+        ({"unique": False}, r"at_or_after takes one row of int_spans by its whole primary key"),
+        ({"required": False}, r"\(missing: first\), or by a column there that is unique and req"),
+        (
+            {"customProperties": [{"property": "promises", "value": {
+                "unique": {"severity": "warning", "reason": "two were seen once"}}}]},
+            r"at_or_after takes one row of int_spans",
+        ),
+    ],
+)  # fmt: skip
+def test_two_rows_that_could_tie_for_the_nearest_are_refused(cups, promise, said) -> None:
+    spans(cups, **promise)
+    fields = {"cup": "INTEGER!", "of": ("VARCHAR", {"from": "at_or_after.word"})}
+    refused(cups, said, fields, joins={"at_or_after": BOTH["at_or_after"]})
+
+
+@pytest.mark.parametrize(
+    ("way", "said"),
+    [
+        (TO_FIRST, "joins: near: on_or_after says what becomes of a row that finds none"),
+        (FROM_LAST | {"after": "cup"}, "joins: near: asofJoin is"),
+        (FROM_LAST | {"on": {"first": "cup"}}, "joins is"),
+        (FROM_LAST | {"on_or_before": "day"}, "joins: near compares int_cups.day, a DATE"),
+    ],
+)
+def test_a_named_join_to_the_nearest_row_says_one_way(cups, way, said) -> None:
+    spans(cups)
+    fields = {"cup": "INTEGER!", "of": ("VARCHAR", {"from": "near.word"})}
+    refused(cups, said, fields, joins={"near": way})
+
+
+def test_two_named_joins_to_one_nearest_row_are_one(cups) -> None:
+    spans(cups)
+    fields = {"cup": "INTEGER!", "of": ("VARCHAR", {"from": "near.word"}),
+              "at": ("INTEGER", {"from": "same.first"})}  # fmt: skip
+    twice = {"near": FROM_LAST, "same": FROM_LAST}
+    refused(cups, "near and same are one join", fields, joins=twice)

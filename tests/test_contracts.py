@@ -31,6 +31,12 @@ def ruled(d, **rule):
     d["schema"][0]["quality"] = [{"dimension": "accuracy", "severity": "error", **rule}]
 
 
+def coded(d, metric, arguments):
+    """A rule of the text column `status` with those codes."""
+    ruled(d, metric=metric, arguments=arguments)
+    columns(d)["status"]["quality"] = d["schema"][0].pop("quality")
+
+
 BROKEN_RAW = [
     (lambda d: columns(d)["amount"].update(physicalType="MONEY"), "'MONEY' is not a DuckDB type"),
     (lambda d: columns(d)["status"].update(logicalType="date"), "does not match physicalType"),
@@ -77,6 +83,34 @@ BROKEN_RAW = [
     (
         lambda d: ruled(d, metric="rowCount", arguments={"validValues": ["a"]}),
         "rowCount reads no validValues",
+    ),
+    (
+        lambda d: coded(d, "missingValues", {"missingValues": [None, "", 0]}),
+        "asked: status holds text, and missingValues lists 0 without quotes",
+    ),
+    (
+        lambda d: coded(d, "invalidValues", {"validValues": ["1", True]}),
+        "asked: status holds text, and validValues lists True without quotes",
+    ),
+    (
+        lambda d: columns(d)["amount"].update(
+            physicalType="DECIMAL(38,2)", enum=[{"value": 0.125}]
+        ),
+        "amount: enum: 0.125 beside one with 3 decimals takes 39 digits",
+    ),
+    (
+        lambda d: columns(d)["amount"].update(
+            physicalType="DOUBLE",
+            quality=[
+                {
+                    "name": "asked",
+                    "metric": "invalidValues",
+                    "arguments": {"validValues": [2**53 + 1]},
+                    "mustBe": 0,
+                }
+            ],
+        ),
+        "asked: validValues: 9007199254740993: a DOUBLE holds 9007199254740992 in its place",
     ),
     (
         lambda d: d["schema"][0].update(quality=[{"metric": "rowCount", "mustBe": 0}]),
@@ -126,9 +160,9 @@ def test_a_mistake_in_a_raw_contract_is_refused_by_name(shop, change, said) -> N
 
 
 def test_a_contract_is_held_to_the_schema_once_and_again_when_it_changes(shop, monkeypatch) -> None:
-    judged, validator = [], standards._validator
+    judged, sound = [], standards.is_sound
     monkeypatch.setattr(
-        standards, "_validator", lambda kind: judged.append(kind) or validator(kind)
+        standards, "is_sound", lambda kind, text: judged.append(kind) or sound(kind, text)
     )
     shop.edit("contracts/orders.odcs.yaml", lambda d: d.update(tags=["never read before"]))
     assert shop.tables and judged == ["odcs"]
@@ -417,7 +451,41 @@ def test_a_file_that_is_no_yaml_is_named_with_its_line(shop) -> None:
         shop.project  # noqa: B018
 
 
-@pytest.mark.parametrize("keys", [("1", "1.0"), ("a", '"a"'), ("0x10", "16"), ("true", "1")])
+@pytest.mark.parametrize(
+    "said",
+    ["1000000000000000.01", "9007199254740993.0", "-0.30000000000000001", "1_0.10000000000000001"],
+)
+def test_a_number_that_a_float_would_round_is_refused(said) -> None:
+    """A limit would stand somewhere else than its contract says."""
+    with pytest.raises(ValueError, match=r"c\.yaml is not valid YAML, line 2: .* more digits"):
+        parse_yaml(f"a: 1\nmaximum: {said}\n", "c.yaml")
+
+
+@pytest.mark.parametrize(
+    ("said", "value"),
+    [
+        ("0.1", 0.1),
+        ("1.50", 1.5),
+        ("9007199254740993", 2**53 + 1),
+        ("0.30000000000000004", 0.30000000000000004),
+        ("1.0e+3", 1000.0),
+        (".inf", float("inf")),
+        ('"0.30000000000000001"', "0.30000000000000001"),
+    ],
+)
+def test_a_number_that_a_float_holds_is_read_as_it_is(said, value) -> None:
+    assert parse_yaml(f"maximum: {said}", "c.yaml") == {"maximum": value}
+
+
+@pytest.mark.parametrize("said", ["010", "00", "0x1F", "0b11", "1:30", "1:30.5", "-010"])
+def test_a_number_that_yaml_counts_to_another_base_is_refused(said) -> None:
+    """A code 010 was the number 8, and a time 1:30 was 90."""
+    with pytest.raises(ValueError, match=f"line 1: {said} would be read as .* another base"):
+        parse_yaml(f"value: {said}", "c.yaml")
+    assert parse_yaml(f'value: "{said}"', "c.yaml") == {"value": said}
+
+
+@pytest.mark.parametrize("keys", [("1", "1.0"), ("a", '"a"'), ("true", "1")])
 def test_two_keys_that_python_holds_as_one_are_refused(keys) -> None:
     with pytest.raises(ValueError, match="line 3: .* is given twice"):
         parse_yaml(f"map:\n  {keys[0]}: one\n  {keys[1]}: two\n", "a.yaml")
@@ -446,16 +514,58 @@ def test_config_typos_are_refused(shop) -> None:
         ({"physicalType": "FLOAT[8]", "logicalType": "array"}, "FLOAT[8]"),
         ({"physicalType": "JSON", "logicalType": "object"}, "JSON"),
         ({"physicalType": "int", "logicalType": "integer"}, "INTEGER"),
+        ({"physicalType": "DECIMAL(9, 2)[]", "logicalType": "array"}, "DECIMAL(9,2)[]"),
+        ({"physicalType": "MAP(VARCHAR, INTEGER[3])"}, "MAP(VARCHAR, INTEGER[3])"),
+        ({"physicalType": 'STRUCT("Of it" DATE, b JSON)[]'}, 'STRUCT("Of it" DATE, b JSON)[]'),
+        ({"physicalType": "UNION(n INTEGER, s VARCHAR)"}, "UNION(n INTEGER, s VARCHAR)"),
+        ({"physicalType": "double precision"}, "DOUBLE"),
+        ({"physicalType": "TIMESTAMP(3) "}, "TIMESTAMP_MS"),
+        ({"physicalType": "INTEGER ARRAY"}, "INTEGER[]"),
+        ({"physicalType": "timestamp with time zone"}, "TIMESTAMP WITH TIME ZONE"),
+        (
+            {
+                "physicalType": "struct<>",
+                "properties": [{"name": 'a" INTEGER, "b', "physicalType": "int32"}],
+            },
+            'STRUCT("a"" INTEGER, ""b" INTEGER)',
+        ),
     ],
 )
 def test_duckdb_and_arrow_spellings_are_read(prop, kind) -> None:
     assert duckdb_type(prop) == kind
 
 
-@pytest.mark.parametrize("text", ["", "VARCHAR); drop table x", "read_csv('/x')", "nope"])
+MORE_THAN_A_TYPE = [
+    "INTEGER) + (1",
+    "INTEGER) IN (1",
+    "INTEGER) AND (1",
+    "INTEGER) AS one, (2",
+    "INTEGER) FROM (SELECT 1",
+    "INTEGER) WHERE (true",
+    "INTEGER) UNION (SELECT 1",
+    "INTEGER) WINDOW w AS (",
+    'STRUCT("a" INTEGER)) + (1',
+    "DECIMAL(9, 2)) + (1",
+]
+
+
+@pytest.mark.parametrize(
+    "text", ["", "VARCHAR); drop table x", "read_csv('/x')", "nope", *MORE_THAN_A_TYPE]
+)
 def test_a_type_is_never_more_than_a_type(text) -> None:
     with pytest.raises(ValueError):
         canonical(text)
+
+
+def test_a_contract_with_more_than_a_type_is_refused(shop) -> None:
+    def more(d):
+        amount = columns(d)["amount"]
+        amount.clear()
+        amount.update(name="amount", physicalType="INTEGER) IN (1", description="How much.")
+
+    shop.edit("contracts/orders.odcs.yaml", more)
+    with pytest.raises(ContractError, match=r"amount: 'INTEGER\) IN \(1' is not a DuckDB type"):
+        _ = shop.tables
 
 
 def test_a_raw_column_may_have_to_name_its_field(shop) -> None:
@@ -536,3 +646,11 @@ def test_a_table_without_a_key_keeps_a_column_to_compare(shop) -> None:
     shop.edit("contracts/models/fct_daily_sales.odcs.yaml", every)
     with pytest.raises(ContractError, match="leaves nothing to compare two builds by"):
         _ = shop.tables
+
+
+def test_a_time_that_yaml_would_cut_off_is_refused() -> None:
+    """Python's own times end at the microsecond, and nothing said so."""
+    held = parse_yaml("a: 2026-01-01 10:00:00.1234560", "c.yaml")
+    assert held["a"].microsecond == 123456
+    with pytest.raises(ValueError, match="finer than a microsecond"):
+        parse_yaml("a: 2026-01-01 10:00:00.1234567", "c.yaml")

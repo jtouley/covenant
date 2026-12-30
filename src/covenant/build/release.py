@@ -8,6 +8,9 @@ result into:
     rule error    a test could not run: it errored, has no result, or a contract
                   rule has no test in the dbt project at all
     rule failed   a test ran and its data broke it
+    not evaluated a test that dbt passed though its query could give no row, whatever
+                  the tables hold (looked.py), or a contract's rule that found no value
+                  to judge. A test that only warns is recorded and holds nothing
     skipped       a model or test dbt skipped because something before it failed
                   (kept apart, so one failed rule is not read as failed models)
     warning       a warning-severity rule failed: served, and recorded
@@ -33,10 +36,14 @@ import re
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
+from covenant.build.lineage import called
+from covenant.build.looked import Asking, Unjudged, at_nothing
 from covenant.build.manifest import BUILD_ID_ENV, node_name
+from covenant.build.mark import own as covenants
 from covenant.contracts import Allowance
 from covenant.files import append_record, read_records, run_url, who
 from covenant.lake.store import atomic_write
@@ -60,9 +67,9 @@ TEST_TYPES = ("test", "unit_test")
 # dbt's flags that build the models without their rows, and what the tests then judged.
 PARTIAL = {"empty": "no rows", "sample": "a part of the rows"}
 # The packages dbt brings, and what a project may replace of them though a test reads it: where a
-# table goes.
+# table goes, and whether the rows that a test finds go into one.
 DBTS_OWN = ("dbt", "dbt_duckdb")
-OWN_NAMES = re.compile("generate_(schema|alias|database)_name")
+OWN_NAMES = re.compile("generate_(schema|alias|database)_name|should_store_failures")
 # What dbt's settings of a test are where nothing changes what it judges. Those of a test
 # covenant wrote are these, and the severity its contract gives it.
 UNTOUCHED: Mapping[str, Any] = {
@@ -72,6 +79,8 @@ UNTOUCHED: Mapping[str, Any] = {
     "warn_if": "!= 0",
     "error_if": "!= 0",
 }
+# What the odcs_check macros raise where a rule about values finds none.
+NOTHING_TO_JUDGE = "Not evaluated:"
 # Other words for "any broken row".
 ANY_ROW = re.compile(r"\s*(!=\s*0|<>\s*0|>\s*0|>=\s*1)\s*")
 
@@ -89,6 +98,7 @@ class Verdict:
     model_errors: list[dict[str, str]] = field(default_factory=list)
     rule_errors: list[dict[str, str]] = field(default_factory=list)
     rule_failures: list[dict[str, str]] = field(default_factory=list)
+    not_evaluated: list[dict[str, str]] = field(default_factory=list)
     skipped: list[dict[str, str]] = field(default_factory=list)
     warnings: list[dict[str, str]] = field(default_factory=list)
     incomplete: list[str] = field(default_factory=list)
@@ -97,6 +107,10 @@ class Verdict:
     reported: list[str] = field(default_factory=list)
     # dbt's unit tests, where the project has its builds leave them out.
     unit_tests_left_out: list[str] = field(default_factory=list)
+    # The tests that dbt passed and that had nothing to judge, with how that came: each of
+    # `not_evaluated` too, those that only warn, those skipped on purpose, those without a row, and
+    # those of which that could not be told, which passed.
+    not_judged: dict[str, dict[str, str]] = field(default_factory=dict)
     # How each test ended that the project asks for before it serves a build.
     asked: dict[str, str] = field(default_factory=dict)
     models_built: int = 0
@@ -109,6 +123,7 @@ class Verdict:
             or self.model_errors
             or self.rule_errors
             or self.rule_failures
+            or self.not_evaluated
             or self.skipped
         )
 
@@ -119,6 +134,7 @@ class Verdict:
             (self.model_errors, "model(s) not built"),
             (self.rule_errors, "rule(s) could not run"),
             (self.rule_failures, "rule(s) failed"),
+            (self.not_evaluated, "rule(s) not evaluated"),
             (self.skipped, "model(s) or rule(s) skipped after a failure"),
         ):
             if items:
@@ -153,31 +169,56 @@ def _sort_result(
     node: Mapping[str, Any],
     failed: Collection[str],
     hidden: bool,
+    key: str,
+    unjudged: Unjudged | None,
 ) -> None:
     """`failed` are the models that did not build, so a test of one had nothing to judge. dbt's
-    message may repeat a value, which `hidden` leaves out."""
+    message may repeat a value, which `hidden` leaves out, save what covenant said itself."""
     uid = str(result.get("unique_id", ""))
     kind, status = _kind(uid, node), str(result.get("status", ""))
     message = str(result.get("message") or "")
-    item = {
-        "node": _name(uid, node),
-        "status": status,
-        "message": (without_values(message) if hidden else message)[:500],
-    }
+    if unjudged is not None:
+        return _not_judged(verdict, unjudged, node)
+    name, told = _name(uid, node), message
+    if hidden:
+        ours = covenants(message, key)
+        told = without_values(message) if ours is None else ours.removeprefix(f"{name}: ")
+    item = {"node": name, "status": status, "message": told[:500]}
     untested = kind in TEST_TYPES and status == "error" and _reads(node) & {*failed}
     if status == "skipped" or untested:
         verdict.skipped.append(item)
     elif kind in TEST_TYPES:
-        if status == "pass":
-            verdict.tests_passed += 1
-            return
-        sorted_to = {"warn": verdict.warnings, "fail": verdict.rule_failures}
-        # error, or a status this gate does not know: it did not run
-        sorted_to.get(status, verdict.rule_errors).append(item)
+        _sort_test(verdict, status, message, item)
     elif kind in BUILT_TYPES and status == "success":
         verdict.models_built += 1
     elif kind in BUILT_TYPES or status != "success":  # anything else fails closed
         verdict.model_errors.append(item)
+
+
+def _sort_test(verdict: Verdict, status: str, message: str, item: dict[str, str]) -> None:
+    if status == "pass":
+        verdict.tests_passed += 1
+        return
+    sorted_to = {"warn": verdict.warnings, "fail": verdict.rule_failures}
+    if status == "error" and NOTHING_TO_JUDGE in message:
+        sorted_to[status] = verdict.not_evaluated
+    # error, or a status this gate does not know: it did not run
+    sorted_to.get(status, verdict.rule_errors).append(item)
+
+
+def _not_judged(verdict: Verdict, unjudged: Unjudged, node: Mapping[str, Any]) -> None:
+    """Sort a test that dbt passed and that had nothing to judge. One that could not be evaluated
+    holds the build, unless no failure of it would."""
+    warns = str((node.get("config") or {}).get("severity", "error")).lower() == "warn"
+    severity = "warning" if warns else "error"
+    said = {"outcome": unjudged.outcome, "why": unjudged.why, "severity": severity}
+    verdict.not_judged[unjudged.test] = said
+    if unjudged.outcome == "could_not_be_told":
+        verdict.tests_passed += 1
+    if unjudged.outcome == "not_evaluated" and not warns:
+        verdict.not_evaluated.append(
+            {"node": unjudged.test, "status": "not evaluated", "message": unjudged.why}
+        )
 
 
 def _no_result(name: str, message: str) -> dict[str, str]:
@@ -251,6 +292,22 @@ def _reporting(
     return found
 
 
+def _may_skip(
+    verdict: Verdict, nodes: Mapping[str, Any], names: Iterable[str], contracted: Contracted
+) -> None:
+    """Refuse an excuse for a test that is not there, or that a contract asks for."""
+    tests = {_name(u, n): (u, n) for u, n in nodes.items() if _kind(u, n) == "test"}
+    for name in sorted(names):
+        if name not in tests:
+            verdict.incomplete.append(
+                f"build.may_skip names {name}, which is no test of the dbt project"
+            )
+        elif contracted(*tests[name]):
+            verdict.incomplete.append(
+                f"build.may_skip names {name}, which is a contract's rule: no build does without it"
+            )
+
+
 def _asked(verdict: Verdict, rows: Collection[Any], nodes: Mapping[str, Any], names: Any) -> None:
     """How each named test ended. One that no file declares is a mistake in the setting."""
     declared = {_name(u, n) for u, n in nodes.items() if _kind(u, n) in TEST_TYPES}
@@ -264,17 +321,40 @@ def _asked(verdict: Verdict, rows: Collection[Any], nodes: Mapping[str, Any], na
         for row in rows
         if (uid := str(row.get("unique_id", "")))
     }
+    ended |= {
+        name: said["outcome"].replace("_", " ")
+        for name, said in verdict.not_judged.items()
+        if said["outcome"] != "could_not_be_told"
+    }
     verdict.asked = {name: ended.get(name, "never ran") for name in names}
 
 
-def _written_in(nodes: Mapping[str, Any], contracted: Contracted) -> set[str]:
+def _written_in(
+    verdict: Verdict,
+    nodes: Mapping[str, Any],
+    contracted: Contracted,
+    never_stored: Collection[str],
+) -> set[str]:
     """The ephemeral models, whose SQL dbt writes into what reads them: no run has a result for
-    one. A contract promises a table, so its model can't be one of them."""
-    return {
+    one. A contract promises a table, so its model is one of them only where its layer says so too
+    (`never_stored`), and then it has to be one."""
+    found = {
         uid
         for uid, node in nodes.items()
         if (node.get("config") or {}).get("materialized") == "ephemeral"
-        and not contracted(uid, node)
+    }
+    stored = {
+        _name(u, n) for u, n in nodes.items() if _kind(u, n) in BUILT_TYPES and u not in found
+    }
+    if wrong := sorted(stored & {*never_stored}):
+        verdict.incomplete.append(
+            f"{', '.join(wrong)}: covenant.yaml says that it is never stored (materialized: "
+            "ephemeral), and the dbt project stored it. Take out what says otherwise there"
+        )
+    return {
+        uid
+        for uid in found
+        if not contracted(uid, nodes[uid]) or _name(uid, nodes[uid]) in never_stored
     }
 
 
@@ -381,11 +461,7 @@ def _replaced(manifest: Mapping[str, Any]) -> list[str]:
     for node in (manifest.get("nodes") or {}).values():
         if node.get("resource_type") == "test":
             todo += (node.get("depends_on") or {}).get("macros") or []
-    reached: set[str] = set()
-    while todo:
-        if (uid := todo.pop()) in macros and uid not in reached:
-            reached.add(uid)
-            todo += (macros[uid].get("depends_on") or {}).get("macros") or []
+    reached = called({"depends_on": {"macros": todo}}, macros)
     # dbt has no macro of these two names, and calls one that stands there.
     names = {plain(uid.split(".")[2]) for uid in reached} | {"ref", "source"}
     judged = names & ({plain(uid.split(".")[2]) for uid in shipped} | {"ref", "source"})
@@ -408,9 +484,12 @@ def judge(
     before: Sequence[Path] = (),
     report_only: str | None = None,
     reports: Collection[str] = (),
+    never_stored: Collection[str] = (),
     asked: Collection[str] = (),
     unit_tests: bool = True,
     hidden: bool = False,
+    key: str = "",
+    asking: Asking = Asking(None),  # noqa: B008 - it can't be changed
 ) -> Verdict:
     """Sort one dbt build (run_results.json and manifest.json in `target`).
 
@@ -420,8 +499,11 @@ def judge(
     `left_out` names the models that dbt was told to do without. `before` are the targets of dbt
     runs that belong to the same build and came first, as where the models ran apart from the tests.
     `report_only` is the tag of nodes that decide nothing, and `reports` names the models of the
-    contracts that say so of themselves. `asked` names the tests whose outcome is wanted. Without
-    `unit_tests` dbt's own decide nothing either. `hidden` says that no value of a row may be told.
+    contracts that say so of themselves; `never_stored` those of the models that covenant.yaml has
+    dbt make no table of. `asked` names the tests whose outcome is wanted. Without
+    `unit_tests` dbt's own decide nothing either. `hidden` says that no value of a row may be told,
+    and `key` knows what covenant said of a failure itself (mark.py).
+    `asking` says where to look whether a test that passed had judged anything, and which may not.
     """
     verdict = Verdict()
     runs = [
@@ -456,15 +538,22 @@ def judge(
         if _kind(uid := str(row.get("unique_id", "")), nodes.get(uid) or {}) in BUILT_TYPES
         and row.get("status") != "success"
     ]
+    unjudged = {
+        uid: found
+        for folder in (*before, target)
+        for uid, found in at_nothing(folder, asking, contracted).items()
+    }
     for row in rows:
-        node = nodes.get(str(row.get("unique_id", ""))) or {}
-        _sort_result(verdict, row, node, failed, hidden)
+        uid = str(row.get("unique_id", ""))
+        _sort_result(verdict, row, nodes.get(uid) or {}, failed, hidden, key, unjudged.get(uid))
 
-    seen = {str(row.get("unique_id", "")) for row in rows} | idle | _written_in(nodes, contracted)
+    seen = {str(row.get("unique_id", "")) for row in rows} | idle
+    seen |= _written_in(verdict, nodes, contracted, never_stored)
     _unreached(verdict, nodes, seen, left_out, contracted)
     _undeclared(verdict, manifest, models, expected)
     verdict.incomplete += _changed(nodes, models, expected) + _replaced(manifest)
     _asked(verdict, rows, nodes, asked)
+    _may_skip(verdict, nodes, asking.may_skip, contracted)
     if not rows:
         verdict.incomplete.append("dbt's run record lists nothing built or tested")
     for results, parsed in whole:
@@ -584,24 +673,36 @@ def serve(
     reason: str,
     tables: Mapping[str, Mapping[str, Sequence[str]]] | None = None,
     without: Mapping[str, str] | None = None,
+    bands: Sequence[str] = (),
 ) -> None:
     """Point builds/LATEST at a build. The one place LATEST moves; the move is
     logged first, so no move is ever unrecorded. The caller has checked that the
     build passed. `tables` is what tells each table again, by build, for a rollback, and `without`
-    the tests that had not passed and that the owner did without, as each ended."""
+    the tests that had not passed and that the owner did without, as each ended. `bands` names the
+    bands over builds that held it and that the owner accepted: their past begins again with it."""
     if not (builds / build_id / "manifest.json").is_file():
         raise ValueError(f"no build {build_id} that passed its tests")
     entry = _entry(builds, build_id, action, reason, build_id)
-    more = {k: v for k, v in (("tables", tables), ("without", without)) if v}
+    given = (("tables", tables), ("without", without), ("bands", [*bands]))
+    more = {k: v for k, v in given if v}
     append_record(builds / SERVING_LOG, entry | more)
     atomic_write(builds / LATEST, build_id + "\n")
 
 
-def hold(builds: Path, build_id: str, reason: str, *, differs: Collection[str] = ()) -> None:
+def hold(
+    builds: Path,
+    build_id: str,
+    reason: str,
+    *,
+    differs: Collection[str] = (),
+    bands: Sequence[str] = (),
+) -> None:
     """Record that a build passed its tests but LATEST stayed where it was. `differs` names what
-    came out otherwise when it was built again from the same inputs."""
+    came out otherwise when it was built again from the same inputs, and `bands` the bands over
+    builds that it is out of: whoever serves it all the same accepts it there."""
     entry = _entry(builds, build_id, "hold", reason, latest_id(builds))
-    more = {"differs": sorted(differs)} if differs else {}
+    given = (("differs", sorted(differs)), ("bands", [*bands]))
+    more = {k: v for k, v in given if v}
     append_record(builds / SERVING_LOG, entry | more)
 
 
@@ -689,7 +790,7 @@ def _decisions(log: list[dict[str, Any]]) -> list[tuple[dict[str, Any], bool]]:
     """Each build the owner served by name, newest first, and whether that took back the one it
     left. It did not where the build served had been held, or was newer than the one it left:
     `covenant rollback` serves those too."""
-    held: set[str] = set()
+    held: dict[str, int] = {}  # each by when it was first held or drafted
     first: dict[str, int] = {}
     found = []
     for n, entry in enumerate(log):
@@ -698,9 +799,9 @@ def _decisions(log: list[dict[str, Any]]) -> list[tuple[dict[str, Any], bool]]:
             first.setdefault(entry["build_id"], n)
             continue
         if entry["action"] in NOTES:
-            held.add(entry["build_id"])
+            held.setdefault(entry["build_id"], n)
             continue
-        newer = after in held if after not in first else first[after] > first.get(before, n)
+        newer = first.get(after, held.get(after, -1)) > first.get(before, n)
         if entry["action"] in OWNERS_CHOICE:
             moved_off = entry["action"] == "rollback" and before not in (None, after)
             found.append((entry, moved_off and not newer))
@@ -816,6 +917,24 @@ def _column_changes(old: list[list[str]], new: list[list[str]]) -> dict[str, lis
     }
 
 
+def _fell(old: Mapping[str, Any], new: Mapping[str, Any]) -> dict[str, dict[str, int]]:
+    """The columns of which a smaller share of the rows is filled than before, with how many were
+    and are. A build that an older covenant made has no counts, so nothing is known then."""
+    if "filled" not in old or "filled" not in new:
+        return {}
+    both = [name for name, _ in new["columns"] if name in {name for name, _ in old["columns"]}]
+    counts = {
+        name: {
+            "old": old["filled"].get(name, old["rows"]),
+            "new": new["filled"].get(name, new["rows"]),
+        }
+        for name in both
+    }
+    return {
+        name: n for name, n in counts.items() if n["new"] * old["rows"] < n["old"] * new["rows"]
+    }
+
+
 def compare_tables(old: Mapping[str, Any], new: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
     """Per table in either build: whether it is the same (rows, columns and
     content hash all equal), its rows before and after, and its changed columns."""
@@ -832,6 +951,8 @@ def compare_tables(old: Mapping[str, Any], new: Mapping[str, Any]) -> dict[str, 
             "rows": {"old": a["rows"], "new": z["rows"]},
             "columns": _column_changes(a["columns"], z["columns"]),
         }
+        if fell := _fell(a, z):
+            out[table]["fell"] = fell
         # Only what both builds expected: a contract excuses no change that came with it.
         if apart := sorted({*a.get("expected", ())} & {*z.get("expected", ())}):
             out[table]["expected"] = apart
@@ -851,6 +972,44 @@ def diff(old: Mapping[str, Any], new: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+def judge_emptied(
+    change: dict[str, Any],
+    limit: float,
+    warns: Collection[str],
+    optional: Mapping[str, str | None],
+) -> None:
+    """Name in the change of a table which `optional` columns are `empty` now, each with the reason
+    that its contract gives for that, and which of those in `warns` are `emptied`: they lost `limit`
+    or more of the share of rows that they were filled in. A few values that are missing tell
+    nothing of a share, so FEWEST have to lack; but a column that at least half of the rows had, and
+    now none has, tells in a table of any size."""
+    before, now = change["rows"]["old"], change["rows"]["new"]
+    for column, filled in change.get("fell", {}).items():
+        if column not in optional:
+            continue
+        expected = filled["old"] * now / before
+        lacking, half = expected - filled["new"], 2 * filled["old"] >= before and filled["old"] > 1
+        if not filled["new"] and (half or lacking >= FEWEST):
+            change.setdefault("empty", {})[column] = optional[column]
+        elif column in warns and lacking >= max(FEWEST, limit * expected):
+            change.setdefault("emptied", []).append(column)
+
+
+def told_empty(changes: Mapping[str, Any]) -> list[str]:
+    """A line for each column that lost much of what it held between two builds."""
+    return [
+        f"{table}.{column} was filled in {_share(change, column, 'old')} of "
+        f"{change['rows']['old']:,} rows, and is in {_share(change, column, 'new')} of "
+        f"{change['rows']['new']:,}"
+        for table, change in changes["tables"].items()
+        for column in change.get("emptied", ())
+    ]
+
+
+def _share(change: Mapping[str, Any], column: str, side: str) -> str:
+    return f"{change['fell'][column][side] / change['rows'][side]:.1%}"
+
+
 def _lost(change: Mapping[str, Any]) -> int:
     """Rows the table had that are gone. New rows never make up for them, where
     the rows were matched by key."""
@@ -858,6 +1017,10 @@ def _lost(change: Mapping[str, Any]) -> int:
         return int(change["past"]["gone"])
     return int(change["rows"]["old"] - (change["rows"]["new"] or 0))
 
+
+# How many values that were to be expected a column lacks before a share of them tells anything, as
+# for the check columns_have_values.
+FEWEST = 10
 
 # What each served table's contract allows it to lose and to change (contracts.Allowance).
 Allowed = Mapping[str, Mapping[str, Allowance]]
@@ -867,9 +1030,11 @@ def _moved(
     changes: Mapping[str, Any], limit: float, served: Allowed
 ) -> Iterator[tuple[str, str | None]]:
     """Each served table where more than `limit` of the rows it had are gone, or hold other values,
-    in plain words, with what explains it. Only its contract excuses a row that is gone, and
-    nothing a table that lost all of them. `served` names the tables served now: one whose contract
-    was removed is not a shrink, since the contract-version check judges that."""
+    and each column that is empty now, in plain words, with what explains it. Only its contract
+    excuses a row that is gone or an empty column, and nothing a table that lost all its rows.
+    `served` names the tables served now: one whose contract was removed is not a shrink, since the
+    contract-version check judges that."""
+    most = Decimal(str(limit))  # 0.29 as a float is a little less, and 29 of 100 would be more
     for table, change in changes["tables"].items():
         before, past = change["rows"]["old"], change.get("past") or {}
         if table not in served or not before:
@@ -880,10 +1045,21 @@ def _moved(
             ("changed", past.get("changed", 0), _why(change), served[table].get("mayChange")),
         )
         for what, n, explained, own in found:
-            if n <= limit * before and not own:
+            if n <= most * before and not own:
                 continue
             said = f"{table} {what} {n:,} of {before:,} rows ({n / before:.1%})"
-            yield from _judged(said, n, before, limit, explained, own)
+            yield from _judged(said, n, before, most, explained, own)
+        yield from _empty(table, change)
+
+
+def _empty(table: str, change: Mapping[str, Any]) -> Iterator[tuple[str, str | None]]:
+    """Each column that lost every value it had, in plain words, with its contract's leave."""
+    for column, reason in change.get("empty", {}).items():
+        yield (
+            f"{table}.{column} holds nothing in {change['rows']['new']:,} rows, and was filled "
+            f"in {_share(change, column, 'old')} of {change['rows']['old']:,}",
+            f"its contract lets it be empty: {reason}" if reason else None,
+        )
 
 
 def _why(change: Mapping[str, Any]) -> str | None:
@@ -894,19 +1070,20 @@ def _why(change: Mapping[str, Any]) -> str | None:
 
 
 def _judged(
-    said: str, n: int, before: int, limit: float, explained: str | None, own: Allowance | None
+    said: str, n: int, before: int, most: Decimal, explained: str | None, own: Allowance | None
 ) -> Iterator[tuple[str, str | None]]:
     """One such number, by the limit for all tables or by the one that its contract gives."""
     if own is None:
         yield said, explained
     elif not own.covers(n, before):
         yield f"{said}, where its contract allows {own}", explained
-    elif n > limit * before:
+    elif n > most * before:
         yield said, f"its contract allows {own}: {own.reason}"
 
 
 def shrunk(changes: Mapping[str, Any], limit: float, served: Allowed) -> list[str]:
-    """What holds a build: too many earlier rows gone, or changed and nothing explains it."""
+    """What holds a build: too many earlier rows gone, or changed and nothing explains it, or a
+    column without any value."""
     return [said for said, why in _moved(changes, limit, served) if why is None]
 
 
@@ -944,11 +1121,19 @@ def describe(changes: Mapping[str, Any]) -> list[str]:
             f"{table}: rows {rows['old']:,} -> {rows['new']:,}, {same}"
             + ("" if columns == "none" else f", columns: {columns}")
         )
-        if past := change.get("past"):
-            counts = [f"{past[n]:,} {n}" for n in ("gone", "changed", "ended") if n in past]
-            lines.append(f"  of the rows it had: {', '.join(counts)}")
-        if apart := change.get("expected"):
-            lines.append(f"  not counted, as its contract expects it: {', '.join(apart)}")
-        if by := change.get("by"):
-            lines.append(f"  made otherwise than before: {', '.join(by)} changed")
+        lines += _beneath(change)
     return lines
+
+
+def _beneath(change: Mapping[str, Any]) -> Iterator[str]:
+    """What more there is to say of a table that both builds have."""
+    if past := change.get("past"):
+        counts = [f"{past[n]:,} {n}" for n in ("gone", "changed", "ended") if n in past]
+        yield f"  of the rows it had: {', '.join(counts)}"
+    if apart := change.get("expected"):
+        yield f"  not counted, as its contract expects it: {', '.join(apart)}"
+    if by := change.get("by"):
+        yield f"  made otherwise than before: {', '.join(by)} changed"
+    for column in (*change.get("empty", ()), *change.get("emptied", ())):
+        shares = " -> ".join(_share(change, column, side) for side in ("old", "new"))
+        yield f"  emptied: {column}, filled in {shares} of the rows"

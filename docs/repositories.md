@@ -79,12 +79,16 @@ command, so they cannot disagree. The hook adds `--fix`, which lets ruff and sql
 Settings stay in each repository's `pyproject.toml` and `.jscpd.json`. Old findings can sit in `.sprawl-baseline.json` and
 `.jscpd-baseline.json`, which only shrink: `covenant lint --fix` drops what is fixed, and adding to them takes
 `--accept-new`. Both options act on the gates named, as in `covenant lint --fix sprawl copies`, and on all without a name, but
-for `covenant lint --fix contracts`: that puts [words where SQL says the same](contracts.md#sql-that-a-word-says), and has to be named.
+for `covenant lint --fix contracts`: that puts [words where SQL says the same](models.md#sql-that-a-word-says), and has to be named.
 covenant's own baselines are empty.
 
 `complexity` and `versions` compare with the commit a change started from: the pull request's base, else `origin/HEAD`,
 `origin/main`, `origin/master`, or a local `main` or `master`. Where none of these is there, they fail, and `COVENANT_BASE`
 names the branch or commit to use.
+
+`contracts`, `sql` and `versions` judge every dbt project of the repository: each `covenant.yaml` that Git knows, also where the root has
+none. Its paths start in its own folder where the project is complete there, or else in the repository's root. Where both
+would do, or neither, the gate refuses and names the two.
 
 A gate with nothing to judge says `skipped` and why. One that passes over something says so under its `ok`: a function an
 ignore comment hides, or a finding this change adds to a baseline.

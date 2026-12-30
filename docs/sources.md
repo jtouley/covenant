@@ -49,10 +49,14 @@ and `skip_lines` say how one is written. For a file that is not quite a table:
 | `text_field: DESCRIPTION` | a delimiter inside unquoted free text. The surplus ones become spaces |
 
 The last two need `quoted: false`. The file in the lake stays as sent. A header that names a contracted field twice, in any case, is refused.
+So is a Parquet file that holds one as a decimal of more than 38 digits, which DuckDB 2.0.1 would round without a word.
 
 A time with a zone is read in UTC on every machine. A file in an archive may unpack to 20 times `max_bytes`; for one that
 needs more, raise `max_bytes`.
 
+A list or an object of a JSON source is kept as JSON, its keys in order and each number with the digits that were sent. DuckDB's `->>`
+and `->` read such a number as a `DOUBLE`, so `1.50` comes out as `1.5` and `12345678901234567.89` as `12345678901234568.0`. Where the digits
+count, take it as a decimal: `from_json(held, '{"price": "DECIMAL(19, 2)"}').price`.
 A page of a JSON API that lacks the contracted list is refused, since error messages look like that. If the publisher leaves
 the list out of an empty last page, say `last_page_may_lack_list: true`. Paging by offset goes on until a page is empty. Give
 `total`, with `total_of: load`, wherever the publisher says how many records there are: without it nothing notices that pages
@@ -87,7 +91,7 @@ A catalog entry may say, beside `max_bytes`:
 | Setting | For |
 | --- | --- |
 | `requests_per_second: 1` | at most 10 |
-| `min_interval_seconds: 0` | a pause between requests on top of that, for a limit that counts by the minute |
+| `min_interval_seconds: 0` | at least this long from the start of one request to the next, for a limit that counts by the minute. The slower of the two holds |
 | `max_seconds: 60` | how long one request may take |
 | `refresh_days:` | how often it is to be loaded again. `covenant status` says LATE after that |
 | `license_url:`, `caveats: []` | what a reader of the data should know |
@@ -116,8 +120,10 @@ terms:
   basis: ["https://example.com/terms: no part may be stored or archived."]
 ```
 
-With `may_store: false` covenant fetches nothing, takes in no file and backs none up. `covenant status` names the source and
-says so if a copy is still in the lake.
+With `may_store: false` covenant fetches nothing, takes in no file and backs none up. `covenant push` sends no table of a build
+that was made from the source either, and names the build: a draft or an earlier one is left out, and where it is the one in use
+the whole dataset is refused. A build whose source the catalog no longer has is treated the same, since its terms can't be asked.
+`covenant status` names the source and says so if a copy is still in the lake.
 
 ## When a file is bad
 

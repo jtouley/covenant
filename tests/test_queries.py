@@ -3,13 +3,16 @@
 import datetime as dt
 import json
 import shutil
+from dataclasses import replace
+from decimal import Decimal
+from uuid import UUID
 
 import duckdb
 import pytest
 from builds import HEADER, KEPT, SERVED, ask, land, pushed, row, served
 from models import table
 
-from covenant.ask import AskError, Query
+from covenant.ask import AskError, Input, Query
 from covenant.build import questions, run
 from covenant.contracts import ContractError
 from covenant.lake import remote
@@ -105,9 +108,11 @@ def test_on_a_connection_and_tables_of_its_own(app, tmp_path) -> None:
     apart = tmp_path / "app"
     shutil.copytree(folder / "queries", apart / "queries")
     query = Query.open(apart, "order_answer")
-    with pytest.raises(AskError, match="the tables of build-.* are not here; name their relations"):
+    with pytest.raises(AskError, match="the tables of build-.* are not here; give a connection"):
         query.ask({"int_orders": [NEW]})
     named = {"marts.mart_weights": "weights"}
+    with pytest.raises(AskError, match="given relations and no connection that has them"):
+        query.ask({"int_orders": [NEW]}, relations=named)
     with duckdb.connect() as con:
         con.execute("create table weights as select 'placed' as status, 7::bigint as orders")
         found = query.ask({"int_orders": [NEW]}, con=con, relations=named)
@@ -133,6 +138,106 @@ def test_rows_that_do_not_fit_are_refused(app) -> None:
             query.ask(given)
 
 
+KINDS = {
+    "whole": "INTEGER", "money": "DECIMAL(9,2)", "share": "DOUBLE", "near": "FLOAT", "day": "DATE",
+    "at": "TIMESTAMP", "sure": "BOOLEAN", "said": "VARCHAR", "sizes": "INTEGER[]",
+    "part": 'STRUCT("Size" INTEGER, of_it DECIMAL(9,2))', "by": "MAP(VARCHAR, INTEGER)",
+    "hour": "TIME", "id": "UUID",
+}  # fmt: skip
+NOON = dt.datetime(2026, 5, 1, 12)
+UTC = dt.UTC
+ID = "0b0f8f4e-7a43-4c8f-9a3e-3f1f0a6f2b11"
+
+
+def of_one(column: str) -> Query:
+    """A query that gives back the one column that it is given."""
+    kind = {column: KINDS[column]}
+    steps = {"int_echo": f'select "{column}" from "__int_given"'}
+    return Query("echo", "build-1", steps, {"int_given": Input("given", kind)}, kind)
+
+
+@pytest.mark.parametrize(
+    ("column", "value"),
+    [
+        ("whole", 1.6),
+        ("whole", "1.6"),
+        ("money", 2.005),
+        ("money", Decimal("2.005")),
+        ("money", "2.005"),
+        ("share", 2**53 + 1),
+        ("near", 2**24 + 1),
+        ("day", NOON),
+        ("day", "2026-05-01 12:00:00"),
+        ("at", dt.datetime(2026, 5, 1, 12, tzinfo=UTC).isoformat()[:19] + "+05:00"),
+        ("sure", 5),
+        ("sizes", [1, 1.6]),
+        ("part", {"size": 1, "of_it": 2.005}),
+        ("part", {"size": 1, "other": 2}),
+        ("by", {"key": ["a"], "value": [1.6]}),
+        ("whole", "nothing like it 7"),
+        ("whole", 2**40),
+    ],
+)
+def test_a_value_that_its_column_would_change_is_refused_and_not_said(column, value) -> None:
+    fits = {"whole": 1, "money": 1, "share": 1, "near": 1}.get(column)
+    rows = [{column: fits}, {column: value}]
+    with pytest.raises(AskError) as refused:
+        of_one(column).ask({"int_given": rows})
+    said = str(refused.value)
+    assert (
+        f"echo: int_given.{column} is {KINDS[column]}, which does not hold the value of row 2"
+        in (said)
+    )
+    assert str(value) not in said and refused.value.__cause__ is None
+
+
+@pytest.mark.parametrize(
+    ("column", "value", "held"),
+    [
+        ("whole", 2.0, 2),
+        ("whole", "7", 7),
+        ("whole", True, 1),
+        ("money", 2.01, Decimal("2.01")),
+        ("money", "2.01", Decimal("2.01")),
+        ("money", Decimal("2.0100"), Decimal("2.01")),
+        ("money", 3, 3),
+        ("share", 3, 3),
+        ("share", Decimal("0.1"), 0.1),
+        ("near", 0.1, pytest.approx(0.1)),
+        ("day", dt.date(2026, 5, 1), dt.date(2026, 5, 1)),
+        ("day", dt.datetime(2026, 5, 1), dt.date(2026, 5, 1)),
+        ("day", "2026-05-01", dt.date(2026, 5, 1)),
+        ("at", dt.date(2026, 5, 1), dt.datetime(2026, 5, 1)),
+        ("at", "2026-05-01T12:00:00", NOON),
+        ("at", NOON.replace(tzinfo=UTC), NOON),
+        ("sure", "yes", True),
+        ("said", 5, "5"),
+        ("sizes", [1, None, 3], [1, None, 3]),
+        ("sizes", (), []),
+        ("part", {"size": 1, "of_it": 2.01}, {"Size": 1, "of_it": Decimal("2.01")}),
+        ("part", {"of_it": None}, {"Size": None, "of_it": None}),
+        ("by", {"a": 1}, {"a": 1}),
+        ("by", {"key": ["a"], "value": [1]}, {"a": 1}),
+        ("hour", "12:00", dt.time(12)),
+        ("id", ID.upper(), UUID(ID)),
+    ],
+)
+def test_a_value_that_is_the_same_there_is_taken(column, value, held) -> None:
+    given = {"int_given": [{column: value}, {column: None}]}
+    assert of_one(column).ask(given) == [{column: held}, {column: None}]
+
+
+def test_a_refused_value_ends_no_transaction_of_the_app() -> None:
+    with duckdb.connect() as con:
+        con.execute("SET TimeZone = 'Asia/Tokyo'")
+        con.execute("begin")
+        with pytest.raises(AskError, match="which does not hold the value of row 1"):
+            of_one("whole").ask({"int_given": [{"whole": "x"}]}, con=con, relations={})
+        assert of_one("whole").ask({"int_given": [{"whole": 1}]}, con=con) == [{"whole": 1}]
+        assert con.execute("select current_setting('TimeZone')").fetchone() == ("Asia/Tokyo",)
+        con.execute("commit")
+
+
 def test_a_query_of_another_build_is_refused(app) -> None:
     lake = app.project.lake()
     path = lake / "builds" / served(app) / "queries/order_answer.json"
@@ -151,6 +256,18 @@ def test_it_goes_where_the_served_tables_go(app, tmp_path) -> None:
     query = Query.served(elsewhere, "order_answer")
     assert query.build_id == served(app)
     assert query.ask({"int_orders": [NEW]})[0]["like_it"] == 2
+
+
+@pytest.mark.parametrize("beside", [False, True])
+def test_a_query_reads_its_build_and_no_file(app, beside) -> None:
+    """It may have come with the build from a dataset."""
+    query = Query.served(app.project.lake(), "order_answer")
+    inputs = {"int_orders": query.inputs["int_orders"]}
+    inputs |= {"int_weights": query.inputs["int_weights"]} if beside else {}
+    steps = {"int_words": f"select content from read_text('{__file__}')"}
+    asked = replace(query, steps=steps, inputs=inputs, gives={"content": "VARCHAR"})
+    with pytest.raises(duckdb.PermissionException):
+        asked.ask({"int_orders": [NEW]})
 
 
 def test_a_query_that_is_added_makes_a_new_build(app) -> None:

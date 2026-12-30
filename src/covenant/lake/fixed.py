@@ -16,11 +16,10 @@ import os
 from collections.abc import Iterable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from fnmatch import fnmatch
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from covenant.lake.remote import Store, is_the_file, private_state, steadily
+from covenant.lake.remote import Store, is_the_file, listed, private_state, steadily
 
 AT_ONCE = 16
 
@@ -43,11 +42,17 @@ class Fixed:
 
 
 def fetch(store: Store, dataset: str, patterns: Iterable[str], cache: Path) -> Fixed:
-    """The dataset's files that fit one of `patterns`, whose * crosses folders."""
+    """The dataset's files that fit one of `patterns`, which are read as those under `remote:` are:
+    a * crosses folders, and **/ may stand for none. One that no file fits is refused."""
     wanted = list(patterns)
     state = steadily(lambda: private_state(store, dataset))
     ids = steadily(lambda: store.ids(dataset, state))
-    names = sorted(name for name in ids if any(fnmatch(name, pattern) for pattern in wanted))
+    if not_there := [one for one in wanted if not any(listed(name, [one]) for name in ids)]:
+        raise ValueError(
+            f"{dataset} holds no file that fits {', '.join(not_there)}, so nothing was fetched. "
+            "Correct the pattern, or push those files first"
+        )
+    names = sorted(name for name in ids if listed(name, wanted))
     cache.mkdir(parents=True, exist_ok=True)
 
     with TemporaryDirectory(dir=cache, prefix=".fetch-") as staging:

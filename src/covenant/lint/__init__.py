@@ -14,9 +14,12 @@ workflows       actionlint, with shellcheck on every `run:` block, and zizmor: a
 openssf         the files OpenSSF Scorecard looks for: security policy, updates, static analysis,
                 in a repository on GitHub
 boundary        nothing built here that belongs in covenant, unless an issue there asks for it
-contracts       `covenant check`, where there is a covenant.yaml
+contracts       `covenant check`, where there is a covenant.yaml. This gate, sql and versions judge
+                each covenant.yaml of the repository, one for each dbt project. Its paths start in
+                its own folder where they are there, or else in the repository's root
 sql             dbt's models in SQL: one layout (sqlfluff), one form for each thing, no query or
-                rule in two places, no queries stacked, none by hand that is no algorithm
+                rule in two places, no queries stacked (in dbt's tests either), none by hand that
+                is no algorithm
 versions        every changed contract carries the version bump it needs
 dead-fixtures   every fixture is used. It collects the whole test suite, so only when named
 
@@ -33,7 +36,15 @@ from functools import partial
 from pathlib import Path
 
 from covenant.lint import boundary, complexity, copies, openssf, sprawl, sql
-from covenant.lint.base import NOTE, SKIPPED, merge_base_or_none, program, skip
+from covenant.lint.base import (
+    NOTE,
+    SKIPPED,
+    configs,
+    merge_base_or_none,
+    program,
+    root_of,
+    skip,
+)
 from covenant.project import CONFIG_FILE
 from covenant.skills_sync import TARGET as SKILLS
 from covenant.versions import listed
@@ -91,11 +102,61 @@ def _on_covenant(gate: Gate) -> Gate:
     return run
 
 
-def _versions(root: Path) -> int:
+def _check(root: Path, config: Path) -> int:
+    return _module("covenant", "--config", str(config), "check")(root)
+
+
+def _versions(root: Path, config: Path) -> int:
     base = merge_base_or_none(root)
     if base is None:
         return skip("no earlier commit to compare with")
-    return _module("covenant", "versions", "--base", base)(root)
+    return _module("covenant", "--config", str(config), "versions", "--base", base)(root)
+
+
+# The gates that judge one dbt project, by its covenant.yaml.
+OF_PROJECT: dict[str, Callable[[Path, Path], int]] = {
+    "contracts": _check,
+    "sql": sql.run,
+    "versions": _versions,
+}
+
+
+def _told(where: str, result: subprocess.CompletedProcess[str]) -> str:
+    """What a gate says of one project of several, each line that a full run shows with its name."""
+    said = []
+    for line in (result.stdout + result.stderr).splitlines():
+        if line.startswith(SKIPPED):
+            said.append(f"{NOTE}{where}: skipped, {line.removeprefix(SKIPPED)}")
+        elif line.startswith(NOTE):
+            said.append(f"{NOTE}{where}: {line.removeprefix(NOTE)}")
+        else:
+            said.append(line)
+    if result.returncode:
+        said.insert(0, f"{where}:")
+    return "\n".join(said)
+
+
+def _each_project(name: str) -> Gate:
+    """The gate on every dbt project of the repository, each in a process of its own."""
+
+    def run(root: Path) -> int:
+        found = configs(root)
+        if len(found) < 2:
+            return run_on(root, found[0], [name]) if found else skip(f"no {CONFIG_FILE}")
+
+        def one(config: Path) -> subprocess.CompletedProcess[str]:
+            command = [sys.executable, "-m", "covenant", "--root", str(root)]
+            command += ["--config", str(config), "lint", name]
+            return subprocess.run(command, capture_output=True, text=True, check=False)
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            done = list(zip(found, pool.map(one, found), strict=True))
+        for config, result in done:
+            if said := _told(config.relative_to(root).as_posix(), result):
+                print(said)
+        return int(any(result.returncode for _, result in done))
+
+    return run
 
 
 def _holds_python(root: Path) -> bool:
@@ -124,9 +185,7 @@ GATES: dict[str, Gate] = {
     "workflows": _workflows,
     "openssf": openssf.run,
     "boundary": _on_covenant(boundary.run),
-    "contracts": _on_covenant(_module("covenant", "check")),
-    "sql": _on_covenant(sql.run),
-    "versions": _on_covenant(_versions),
+    **{name: _each_project(name) for name in OF_PROJECT},
     "dead-fixtures": sprawl.run_dead_fixtures,
 }
 ON_REQUEST = {"dead-fixtures"}
@@ -142,7 +201,8 @@ def _ruff(*command: str) -> Callable[[Path], None]:
 def _words(root: Path) -> None:
     from covenant import roads
 
-    roads.fix(root)
+    for config in configs(root):
+        roads.fix(root_of(root, config), config)
 
 
 # What --fix does for a gate and needs no thought: ruff's own fixes, sqlfluff's that leave a query
@@ -200,6 +260,14 @@ def _said(name: str, result: subprocess.CompletedProcess[str]) -> str:
             return f"skipped {name}: {line.removeprefix(SKIPPED)}"
     notes = [f"     {line}" for line in lines if line.startswith(NOTE)]
     return "\n".join([f"ok   {name}", *notes])
+
+
+def run_on(root: Path, config: Path, names: list[str]) -> int:
+    """The gates named, on one dbt project alone."""
+    if not names or set(names) - set(OF_PROJECT):
+        raise ValueError(f"--config goes with these gates, by name: {', '.join(OF_PROJECT)}")
+    own = root_of(root, config)
+    return max([OF_PROJECT[name](own, config.resolve()) for name in names])
 
 
 def run(root: Path, names: list[str]) -> int:

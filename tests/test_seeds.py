@@ -7,7 +7,7 @@ from decimal import Decimal
 import pytest
 from builds import ask, land, served
 from conftest import columns, custom
-from models import table
+from models import seed, table
 
 from covenant import seeds
 from covenant.build import run
@@ -31,17 +31,9 @@ CONTRACT = "contracts/models/flavor_lexicon.odcs.yaml"
 FILE = "seeds/flavor_lexicon.csv"
 
 
-def seed(shop, text: str | bytes = TEXT, fields=FIELDS, **customs):
-    table(shop, "flavor_lexicon", fields, layer=None, seed="flavor_lexicon.csv", **customs)
-    path = shop.root / FILE
-    path.parent.mkdir(exist_ok=True)
-    path.write_bytes(text.encode() if isinstance(text, str) else text)
-    return shop
-
-
 @pytest.fixture
 def lexicon(shop):
-    return seed(shop)
+    return seed(shop, TEXT, FIELDS)
 
 
 def test_the_rows_have_the_types_of_the_contract(lexicon) -> None:
@@ -99,7 +91,7 @@ def test_a_project_without_seeds_gets_no_macro_for_them(shop) -> None:
     ],
 )
 def test_a_file_that_does_not_hold_what_the_contract_says_is_refused(shop, text, said) -> None:
-    seed(shop, text)
+    seed(shop, text, FIELDS)
     with pytest.raises(ContractError, match=said):
         shop.generate()
 
@@ -118,7 +110,7 @@ def test_a_file_that_is_not_there_is_named(lexicon) -> None:
     ],
 )
 def test_a_seed_has_no_publisher_and_no_source(shop, customs, said) -> None:
-    seed(shop, **customs)
+    seed(shop, TEXT, FIELDS, **customs)
     with pytest.raises(ContractError, match=said):
         shop.generate()
 

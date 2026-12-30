@@ -1,7 +1,12 @@
 """A value of the project's own that a contract names, such as a tolerance or the day of a build."""
 
 import datetime as dt
+import re
+from decimal import Decimal
+from types import SimpleNamespace
 
+import duckdb
+import jinja2
 import pytest
 from builds import ask, land
 from conftest import Shop, custom
@@ -9,8 +14,10 @@ from incremental_shop import ANY, HISTORY, beside_a_plain_one, contract
 from models import ROWS, built, run, table
 
 from covenant import roads
+from covenant.build import release
 from covenant.build.run import BuildFailed, build
 from covenant.contracts import ContractError
+from covenant.generate import MACROS
 from covenant.settings import asked_of_dbt, named
 
 KINDS = {
@@ -60,6 +67,19 @@ def test_a_setting_stands_in_sql_and_wherever_a_value_does(kept) -> None:
     fields = {"shop": "VARCHAR!", "p": ("DOUBLE", {"measure": {"quantile": "price", "at":
               "$share"}})}  # fmt: skip
     assert rows(kept, fields, {"share": "0.25"}, grain=["shop"]) == [("a", 2.25), ("b", 5)]
+    where = {"grade": "$usual", "price": "$dear_from"}
+    fields = {"shop": "VARCHAR!", "n": ("BIGINT", {"measure": {"count": "rows", "where": where}})}
+    given = {"usual": "bad", "dear_from": "3.00"}
+    assert rows(kept, fields, given, grain=["shop"]) == [("a", 1), ("b", 0)]
+
+
+def test_rows_are_not_told_by_a_setting_that_may_be_empty(kept) -> None:
+    kept.edit("covenant.yaml", lambda d: d["settings"]["usual"].update(may_be_empty=True))
+    count = {"count": "rows", "where": {"grade": "$usual"}}
+    fields = {"shop": "VARCHAR!", "n": ("BIGINT", {"measure": count})}
+    table(kept, "int_made", fields, source="int_cups", grain=["shop"])
+    with pytest.raises(ContractError, match=r"\$usual may be empty by covenant.yaml, and then no"):
+        kept.generate()
 
 
 BY_PATH = {"is_dear": ("BOOLEAN", {"expression": "price >= $dear_from"})}
@@ -193,6 +213,90 @@ def test_another_value_works_out_again_the_models_that_name_it_and_no_other(shop
             assert why in "".join(capfd.readouterr())
 
 
+def as_dbt_writes(kind: str, value: object) -> str:
+    """What the macro makes of a value, or the refusal, as dbt gives it."""
+
+    def refuse(said: str) -> None:
+        raise ValueError(said)
+
+    # An HTML file would be escaped. This is SQL from a string, in which a quote has to stay one.
+    env = jinja2.Environment(
+        autoescape=jinja2.select_autoescape(default_for_string=False, default=False)
+    )
+    env.globals |= {"execute": True, "exceptions": SimpleNamespace(raise_compiler_error=refuse)}
+    env.globals |= {"value": value, "kind": kind, "modules": SimpleNamespace(re=re)}
+    macro = (MACROS / "setting.sql").read_text()
+    return env.from_string(macro + "{{ covenant_setting(value, 'x', kind) }}").render().strip()
+
+
+WHOLE = [f"{sign}{size}" for sign in ("", "U") for size in ("TINYINT", "SMALLINT", "INTEGER",
+         "BIGINT", "HUGEINT")]  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    ("kind", "value", "said"),
+    [
+        *((kind, 1.5, f"the setting \\$x is 1.5, which {kind} would round") for kind in WHOLE),
+        ("DATE", "2026-01-01 10:00:00", "DATE would cut off the time; give the day alone"),
+        ("DATE", dt.datetime(2026, 1, 1, 10), "DATE would cut off the time"),
+        ("DATE", "2026-01-01T10:00", "DATE would cut off the time"),
+        # Each of these was cut short or moved without a word.
+        ("TIMESTAMP_S", "2026-01-01 10:00:00.5", "TIMESTAMP_S"),
+        ("TIMESTAMP_MS", "2026-01-01 10:00:00.0005", "TIMESTAMP_MS"),
+        ("TIMESTAMP", "2026-01-01 10:00:00.0000005", "TIMESTAMP"),
+        ("TIMESTAMP", "2026-01-01 10:00:00+05:00", "TIMESTAMP"),
+        ("TIME", "10:00 PM", "TIME"),
+        ("DOUBLE", 9007199254740993, "DOUBLE"),
+        ("FLOAT", 0.1234567891, "FLOAT"),
+        ("DOUBLE", "0.12345678901234567891", "DOUBLE"),
+        ("DOUBLE", "1e-400", "DOUBLE"),
+        ("DOUBLE", "nan", "DOUBLE"),
+        ("FLOAT", "1e-50", "FLOAT"),
+        ("FLOAT", 16777217, "FLOAT"),
+        # dbt reads YAML of 2005, in which these are no texts.
+        ("VARCHAR", False, "Put it in quotes"),
+        ("VARCHAR", 1.1, "Put it in quotes"),
+        ("DATE", "epoch", "no day as DATE takes one"),
+        ("DATE", "26-01-02", "no day as DATE takes one"),
+        ("TIMESTAMP WITH TIME ZONE", "2026-01-01 10:00:00.1234567Z", "TIMESTAMP WITH"),
+        ("TIMESTAMP WITH TIME ZONE", "2026-01-01 10:00:00 BST", "TIMESTAMP WITH"),
+        ("TIME WITH TIME ZONE", "10:00:00.1234567+02", "TIME WITH"),
+    ],
+)
+def test_a_value_that_its_type_would_change_stops_the_build(kind, value, said) -> None:
+    with pytest.raises(ValueError, match=said):
+        as_dbt_writes(kind, value)
+
+
+@pytest.mark.parametrize(
+    ("kind", "value", "held"),
+    [
+        *((kind, 7, 7) for kind in WHOLE),
+        ("UINTEGER", 2.0, 2),
+        ("DATE", "2026-01-01", dt.date(2026, 1, 1)),
+        ("DATE", dt.date(2026, 1, 1), dt.date(2026, 1, 1)),
+        ("TIMESTAMP", "2026-01-01 10:00:00", dt.datetime(2026, 1, 1, 10)),
+        ("DECIMAL(9,2)", 1.05, Decimal("1.05")),
+        ("DOUBLE", 9007199254740992, 9007199254740992.0),
+        ("DOUBLE", 0.1 + 0.2, 0.1 + 0.2),
+        ("DOUBLE", -1e-300, -1e-300),
+        ("DOUBLE", 0, 0.0),
+        ("DOUBLE", 2**60, 2.0**60),
+        ("VARCHAR", "no", "no"),
+        ("VARCHAR", 2026, "2026"),
+        (
+            "TIME WITH TIME ZONE",
+            "10:00:00+02",
+            dt.time(10, tzinfo=dt.timezone(dt.timedelta(hours=2))),
+        ),
+        ("FLOAT", 16777216, 16777216.0),
+        ("FLOAT", 0.5, 0.5),
+    ],
+)
+def test_a_value_that_its_type_holds_is_that_value(kind, value, held) -> None:
+    assert duckdb.sql(f"select {as_dbt_writes(kind, value)}").fetchall() == [(held,)]
+
+
 LISTS = {
     "too_common": {"type": "VARCHAR[]", "var": "words.common"},
     "sizes": {"type": "INTEGER[]"},
@@ -245,12 +349,21 @@ def test_a_list_is_a_setting_that_sql_a_rule_and_a_default_take(shop, capfd) -> 
 
 
 @pytest.mark.parametrize(
-    ("kind", "wrong"), [("DECIMAL(9, 2)", "none at all"), ("VARCHAR[]", "no list")]
+    ("kind", "wrong"),
+    [
+        ("DECIMAL(9, 2)", "none at all"),
+        ("DECIMAL(4, 1)", "0.25"),
+        ("DOUBLE", ""),
+        ("DOUBLE", None),
+        ("DOUBLE", [1, 2]),
+        ("VARCHAR[]", "no list"),
+    ],
 )
 def test_a_wrong_setting_stops_a_report_and_no_build_that_does_not_read_it(
     shop, capfd, kind, wrong
 ) -> None:
-    """dbt reads the report's model in every step, also in the one that is judged."""
+    """dbt reads the report's model in every step, also in the one that is judged. Where the model
+    is no report, the same value stops the build before it is served."""
     one = {"build": {"report_only": "report"}, "settings": {"limit": {"type": kind}}}
     shop.edit("covenant.yaml", lambda d: d.update(one))
     asked = {"expression": "$limit"}
@@ -268,6 +381,13 @@ def test_a_wrong_setting_stops_a_report_and_no_build_that_does_not_read_it(
     made = build(shop.project)
     assert made.report["status"] == "failed"
     assert "the setting $limit" in "".join(capfd.readouterr())
+    table(shop, "int_told", fields, source="int_orders")
+    shop.edit("transform/dbt_project.yml", lambda d: d["models"][d["name"]].pop("intermediate"))
+    shop.sync()
+    with pytest.raises(BuildFailed):
+        build(shop.project)
+    assert "the setting $limit" in "".join(capfd.readouterr())
+    assert release.latest_id(shop.project.lake() / "builds") == made.build_id
 
 
 def test_the_macro_of_lists_is_written_where_a_setting_is_one(kept) -> None:

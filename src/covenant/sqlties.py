@@ -51,6 +51,8 @@ _ANY_ORDER = frozenset(
     "list_sort array_sort list_reverse_sort array_reverse_sort len array_length list_count "
     "list_unique list_min list_max list_contains list_has_all list_has_any".split()
 )
+# What gives several rows for one where it stands in a select list, by DuckDB's own functions.
+_MULTIPLIES = frozenset("unnest unlist generate_subscripts regexp_split_to_table".split())
 _HANDS_ON = frozenset({"list_distinct", "array_distinct", "flatten"})
 _LESS = ("exclude", "replace", "rename")
 
@@ -121,6 +123,11 @@ def _own(query: Node) -> list[Node]:
     """What a query works out of the rows it reads."""
     said = (query.get(key) for key in ("select_list", "having", "qualify", "modifiers"))
     return list(_within(list(said)))
+
+
+def _multiplies(query: Node) -> bool:
+    """Whether a query may give one of its rows several times."""
+    return any(function(part) in _MULTIPLIES for part in _within(query.get("select_list")))
 
 
 def _all_of(condition: Node | None) -> list[Node]:
@@ -286,6 +293,8 @@ class Ties:
         distinct = modifiers(query, "DISTINCT_MODIFIER")
         if distinct and not distinct[0].get("distinct_on_targets") and all(map(called, chosen)):
             found.append(frozenset(map(called, chosen)))
+        if _multiplies(query):
+            return found
         if grouped := query.get("group_expressions"):
             return [*found, *self._called(query, grouped)]
         for window in self._first_rows(query):
@@ -510,6 +519,8 @@ class Ties:
         if modifiers(query, "DISTINCT_MODIFIER") and all(map(called, query["select_list"])):
             lacking = {*map(called, query["select_list"])} - _plain(orders)
             return self._needs([", ".join(sorted(lacking))]) if lacking else None
+        if _multiplies(query):
+            query = {"select_list": []}  # it is cut after that, so no key of its rows settles it
         return self.open(query, [], orders, picks=True)
 
     def _asof(self, join: Node) -> Iterator[Finding]:

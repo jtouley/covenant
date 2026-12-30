@@ -5,16 +5,15 @@ from collections.abc import Iterator, Mapping
 from typing import Any
 
 from covenant import joined
-from covenant.column_types import carries
-from covenant.contracts import Column, ContractError, Table
+from covenant.column_types import carries, is_number, places
+from covenant.contracts import Column, ContractError, Table, compares_no_json
 from covenant.joins import Resolver
 
+NEARLY = ("DECIMAL", "DOUBLE", "FLOAT")  # the types that have numbers between two whole ones
 KEPT = ("last", "first", "min", "max")  # the figures that are one of the column's own values
 
 
 def check(table: Table, resolver: Resolver) -> None:
-    if table.custom("history") and resolver.model(str(table.source)).reads_text:
-        return  # it reads each value as staging does
     held = list(
         _of_parts(table, resolver) if table.stacked is not None else _of_one(table, resolver)
     )
@@ -84,14 +83,35 @@ def _source_column(column: Column, theirs: Mapping[str, Column]) -> tuple[Column
         if given := column.custom(word):
             return theirs[str(given["column"]).lower()], word
     if given := column.custom("measure"):
-        figure = next((one for one in KEPT if one in given), None)
-        return (theirs[str(given[figure]).lower()], "measure") if figure else None
+        return _measured(column, given, theirs)
     if text := column.custom("expression"):  # no more than a name
         named = theirs.get(str(text).strip().lower().removeprefix("src.").strip('"'))
         return (named, "") if named else None
     # A history fills columns that the source does not have.
     of = theirs.get(column.source_field.lower()) if column.is_handed_on else None
     return (of, "") if of else None
+
+
+def _measured(
+    column: Column, given: Mapping[str, Any], theirs: Mapping[str, Column]
+) -> tuple[Column, str] | None:
+    """The column whose own values a figure gives, or whose decimals a sum would round."""
+    for figure in KEPT:
+        if figure in given:
+            return theirs[str(given[figure]).lower()], "measure"
+    if "count_distinct" in given:
+        compares_no_json("measure: count_distinct", theirs[str(given["count_distinct"]).lower()])
+    between = next((figure for figure in ("average", "median", "quantile") if figure in given), "")
+    if between and is_number(column.kind) and not column.kind.startswith(NEARLY):
+        raise ContractError(
+            f"{column.name} is {column.kind}, and its {between} lies between two whole numbers: "
+            "DuckDB would cut it to one. Give it a DECIMAL, such as DECIMAL(18, 0) for a whole one"
+        )
+    # Of a sum the digits may grow, which a type that is too small stops at. A DOUBLE is asked for
+    # as what holds 15 of them.
+    summed, room = theirs.get(str(given.get("sum")).lower()), places(column.kind)
+    exact = room is not None and summed is not None and is_number(summed.kind)
+    return (summed, "sum") if summed and exact else None
 
 
 def _defaults(column: Column) -> list[Mapping[str, Any]]:

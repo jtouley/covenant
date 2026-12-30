@@ -11,6 +11,7 @@ from covenant.joins import Resolver
 
 LOGICAL = {"DATE": "date", "BOOLEAN": "boolean", "VARCHAR": "string", "DOUBLE": "number"}
 LOGICAL |= {"INTEGER": "integer", "BIGINT": "integer", "TIMESTAMP": "timestamp"}
+LOGICAL["TIMESTAMP WITH TIME ZONE"] = "timestamp"
 
 
 def _column(name: str, given: str | tuple) -> dict:
@@ -49,6 +50,15 @@ def table(shop, name: str, fields: dict[str, str | tuple], **customs) -> None:
                     "properties": columns}],
     }  # fmt: skip
     shop.write(f"contracts/models/{name}.odcs.yaml", yaml.safe_dump(document, sort_keys=False))
+
+
+def seed(shop, text: str | bytes, fields, **customs):
+    """A list of words that is kept in Git, with its contract."""
+    table(shop, "flavor_lexicon", fields, layer=None, seed="flavor_lexicon.csv", **customs)
+    path = shop.root / "seeds/flavor_lexicon.csv"
+    path.parent.mkdir(exist_ok=True)
+    path.write_bytes(text.encode() if isinstance(text, str) else text)
+    return shop
 
 
 def expressed(shop, kind: str, expression: str, **customs) -> None:
@@ -97,3 +107,9 @@ def made(shop, fields: dict, rows: dict[str, str] | None = None, **customs) -> l
     table(shop, "int_made", fields, **({"source": "int_cups"} | customs))
     shop.generate()
     return sorted(run(built(shop, "int_made"), ROWS | (rows or {})), key=str)
+
+
+def rule(name: str, query: str, **more) -> dict:
+    """A rule in SQL that has to count nothing."""
+    return {"name": name, "type": "sql", "description": "d", "dimension": "accuracy",
+            "severity": "error", "mustBe": 0, "query": query} | more  # fmt: skip

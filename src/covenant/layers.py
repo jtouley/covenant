@@ -18,8 +18,8 @@ named under `layer_exceptions`, with the reason.
 import re
 from pathlib import Path
 
-from covenant import stacked
-from covenant.contracts import Table, Tables
+from covenant import stacked, transform
+from covenant.contracts import FILES_MACRO, Table, Tables
 from covenant.project import EARLIER, Project
 from covenant.words import models
 
@@ -41,6 +41,8 @@ def reads(table: Table) -> list[str]:
     """The models that a model is built from, by name, as far as its contract says."""
     if table.is_raw or table.is_seed or table.is_earlier:
         return []
+    if table.calls_python:
+        return [*transform.models(table)]
     if table.hand_written:
         given = table.custom("incremental")
         return [str(given["from"])] if isinstance(given, dict) and "from" in given else []
@@ -80,8 +82,9 @@ class Medallion:
         broken: dict[str, list[str]] = {}
         for table in self.tables.values():
             for read in reads(table):
-                if later := self._later(table.id, table.layer, read):
-                    broken.setdefault(table.model_name, []).append(later)
+                said = self._later(table.id, table.layer, read) or self._lake(table, read)
+                if said:
+                    broken.setdefault(table.model_name, []).append(said)
         for name, (path, layer) in sorted(files.items()):
             if problems := self._file_problems(name, path, layer):
                 broken.setdefault(name, []).extend(problems)
@@ -109,6 +112,19 @@ class Medallion:
         if other is None or self.rank(other) <= self.rank(layer):
             return None
         return f"{name} ({layer}) reads {read}, which is in the later layer {other}"
+
+    def _lake(self, table: Table, read: str) -> str | None:
+        """A contract that reads raw files itself, in a layer that does not read the lake."""
+        config = self.project.config
+        source = next((t for t in self.tables.values() if read in (t.model_name, t.id)), None)
+        if source is None or not source.is_read_from_files or table.is_raw:
+            return None
+        if config.layers[table.layer].reads_lake:
+            return None
+        return (
+            f"{table.id} reads the files of {source.id}, and {table.layer} models do not read the "
+            "lake. Say `reads_lake: true` of a layer that does"
+        )
 
     def _rings(self) -> list[str]:
         """Generated models that read each other in a ring."""
@@ -141,16 +157,17 @@ class Medallion:
         ]
 
     def _calls_raw(self, text: str) -> bool:
-        macro = self.project.config.raw.macro
-        return macro is not None and re.search(rf"(?<!macro )\b{macro}\(", text) is not None
+        macro = self.project.config.raw.macro or FILES_MACRO
+        return re.search(rf"(?<!macro )\b{macro}\(", text) is not None
 
     def past_the_models(self) -> list[str]:
         """The dbt tests and macros that read the lake themselves: what they read is typed by no
         contract, and dbt does not know that they read it."""
         from covenant.generate import is_generated
 
+        macro = self.project.config.raw.macro or FILES_MACRO
         return [
-            f"{self.project.relative(path)} calls {self.project.config.raw.macro}(), which reads "
+            f"{self.project.relative(path)} calls {macro}(), which reads "
             "the lake past the contracts; read the raw model with ref()"
             for folder in ("tests", "macros")
             for path in sorted((self.project.dbt_dir / folder).rglob("*.sql"))

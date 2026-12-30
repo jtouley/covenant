@@ -29,6 +29,7 @@ def with_query(shop, query):
         "from c) or exists (select 1 from A)",
         "select count(*) from {object} where list_sum([amount, 1]) > 100 "
         "or len(list_filter([status], lambda s: regexp_matches(s, '[0-9]{1,2}'))) > 0",
+        "select count(*) from {object} where len(list_filter([amount], lambda a, i: a > i)) > 9",
     ],
 )
 def test_a_read_of_declared_columns_passes(shop, query) -> None:
@@ -48,11 +49,16 @@ def test_a_read_of_declared_columns_passes(shop, query) -> None:
         ("select count(*) from {object} using sample 1", "sample"),
         ("select 0 from {object}; drop table x", "not one SELECT"),
         ("COPY {object} TO '/tmp/x'", "not one SELECT"),
-        ("INSTALL httpfs -- {object}", "not one SELECT"),
+        ("INSTALL httpfs from {object}", "not one SELECT"),
         ("delete from {object}", "not one SELECT"),
         ("select count(nope) from {object}", "nope"),
         ("select count(list_filter([status], lambda s: getenv(s) = '')) from {object}", "getenv"),
         ("select count(list_filter([status], lambda s: nope = s)) from {object}", "nope"),
+        (
+            "select count(list_filter([status], lambda s, i: getenv(s) = '')) from {object}",
+            "getenv",
+        ),
+        ("select count(row(status, amount)) from {object}", "row is not on the list"),
         (
             "select count(list_filter([1], lambda x: exists (from read_text('/x')))) from {object}",
             "table function",

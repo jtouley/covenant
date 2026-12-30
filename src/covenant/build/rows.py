@@ -19,12 +19,15 @@ from typing import Any
 
 import duckdb
 
+from covenant.column_types import hashed
 from covenant.contracts import Table
 from covenant.history import ENDS, TO
-from covenant.sqltext import literal, quote
+from covenant.sqltext import IN_UTC, literal, quote
 
 # Two sums of the same numbers in another order may differ in the last digits.
 TOLERANCE = 1e-9
+NEAR = 1e-3  # no value further from a whole number is taken for one, however large
+WHOLE = 2**53  # past it a DOUBLE holds no longer every whole number
 LOOSE = ("DOUBLE", "FLOAT")
 PASS_ROWS = 20_000_000
 EXACT = "_exact"  # no contract can declare it: a column's name starts with a letter
@@ -42,10 +45,12 @@ def columns_of(connection: duckdb.DuckDBPyConnection, side: str, table: str) -> 
 
 def differs(column: str) -> str:
     """Two numbers that are not the same, nor both finite and a last digit apart. DuckDB answers
-    a division by zero with NaN or infinity, which no difference can be taken of."""
+    a division by zero with NaN or infinity, which no difference can be taken of. Two whole numbers
+    are apart by one or more, as two ids are."""
     a, b = f"a.{quote(column)}", f"b.{quote(column)}"
     close = (
-        f"isfinite({a}) AND isfinite({b}) "
+        f"isfinite({a}) AND isfinite({b}) AND (trunc({a}) <> {a} OR trunc({b}) <> {b} "
+        f"OR greatest(abs({a}), abs({b})) > {WHOLE}) "
         f"AND abs({a} - {b}) <= {TOLERANCE} * greatest(abs({a}), abs({b}))"
     )
     return f"({a} IS DISTINCT FROM {b} AND NOT coalesce({close}, false))"
@@ -53,11 +58,17 @@ def differs(column: str) -> str:
 
 def _whole(column: str) -> str:
     """A number that may differ in its last digits, as it is hashed: by its sign and by steps of
-    TOLERANCE on a logarithmic scale, where no round number lies on the edge of a step."""
+    TOLERANCE on a logarithmic scale, where no round number lies on the edge of a step. One that is
+    whole, or as near to it as TOLERANCE, is that: as an id has no last digit. Two numbers on the
+    two sides of another step are still told apart, however near they are."""
     c = quote(column)
+    # A half of a step on, as the logarithm of 1 is 0.
+    step = f"floor(ln(abs({c})) / {TOLERANCE} + 0.5)"
+    near = f"abs({c}) <= {WHOLE} AND abs({c} - round({c})) <= least({TOLERANCE} * abs({c}), {NEAR})"
     return (
         f"CASE WHEN isfinite({c}) THEN sign({c})::DOUBLE ELSE {c} END, "
-        f"CASE WHEN isfinite({c}) AND {c} <> 0 THEN floor(ln(abs({c})) / {TOLERANCE}) END"
+        f"CASE WHEN NOT isfinite({c}) OR {c} = 0 THEN NULL WHEN {near} THEN round({c}) END, "
+        f"CASE WHEN isfinite({c}) AND {c} <> 0 AND NOT ({near}) THEN {step} END"
     )
 
 
@@ -81,6 +92,8 @@ def _past(
     # A column of another type is compared as the new type holds it.
     was = {c: quote(c) if old[c] == new[c] else f"TRY_CAST({quote(c)} AS {new[c]})" for c in both}
     schema, name = map(quote, table.split(".", 1))
+    # Where a key does not say which row is which, as of a build that had several rows to one key
+    # of now, each lost row would be counted as the one that is left.
     a_side = ", ".join(f"{was[c]} AS {quote(c)}" for c in both) or "0 AS nothing"
     b_side = ", ".join(map(quote, both)) or "0 AS nothing"
     sides = (
@@ -89,17 +102,40 @@ def _past(
     )
     passes = 1 + rows["old"] // PASS_ROWS
     loose = [c for c in both if c not in key and new[c] in LOOSE]
-    if key and set(key) <= set(both):
+    keyed = bool(key) and set(key) <= set(both)
+    if keyed and not _twice(connection, sides, key, passes):
         told = [c for c in both if c in ends] if TO in both else []
         exact = [c for c in both if c not in {*key, *loose, *told}]
-        sql = _by_key(sides, key, exact, loose, told, passes)
+        sql = _by_key(sides, key, [hashed(c, new[c]) for c in exact], loose, told, passes)
         found = [connection.execute(sql, [n]).fetchall()[0] for n in range(passes)]
         gone, changed, ended = (sum(counts) for counts in zip(*found, strict=True))
         return {"gone": gone, "changed": changed} | ({"ended": ended} if told else {})
-    sql = _by_row(sides, [c for c in both if c not in loose], loose, passes)
-    unlike = sum(connection.execute(sql, [n]).fetchall()[0][0] for n in range(passes))
-    gone = max(rows["old"] - rows["new"], 0)
-    return {"gone": gone, "changed": unlike - gone}
+    exact = [hashed(c, new[c]) for c in both if c not in loose]
+
+    def lacks(exact: list[str], loose: list[str]) -> int:
+        sql = _by_row(sides, exact, loose, passes)
+        return sum(connection.execute(sql, [n]).fetchall()[0][0] for n in range(passes))
+
+    # By their keys, or the new rows would make up for the lost ones.
+    lost = lacks([hashed(c, new[c]) for c in key], []) if keyed else rows["old"] - rows["new"]
+    gone = max(lost, 0)
+    return {"gone": gone, "changed": lacks(exact, loose) - gone}
+
+
+def _twice(
+    connection: duckdb.DuckDBPyConnection, sides: tuple[str, str], key: list[str], passes: int
+) -> bool:
+    """Whether a key stands twice in one of the two builds."""
+    keys = ", ".join(map(quote, key))
+    return any(
+        connection.execute(
+            f"SELECT 1 FROM {side} WHERE hash({keys}) % {passes} = $1 "
+            f"GROUP BY {keys} HAVING count(*) > 1 LIMIT 1",
+            [n],
+        ).fetchall()
+        for side in sides
+        for n in range(passes)
+    )
 
 
 def _by_key(
@@ -112,7 +148,7 @@ def _by_key(
 ) -> str:
     """The rows gone, changed and ended, each matched by its key."""
     keys, columns = ", ".join(map(quote, key)), ", ".join(map(quote, [*key, *loose, *ends]))
-    rest = ", ".join(map(quote, exact)) or "0"
+    rest = ", ".join(exact) or "0"
     a, b = (
         f"(SELECT {columns}, hash({rest}) AS {EXACT} FROM {side} "
         f"WHERE hash({keys}) % {passes} = $1)"
@@ -134,7 +170,7 @@ def _by_key(
 
 def _by_row(sides: tuple[str, str], exact: list[str], loose: list[str], passes: int) -> str:
     """The rows that the new build has no equal of, where no key says which row is which."""
-    whole = ", ".join([*map(quote, exact), *map(_whole, loose)]) or "0"
+    whole = ", ".join([*exact, *map(_whole, loose)]) or "0"
     a, b = (
         f"(SELECT {EXACT}, count(*) AS n FROM (SELECT hash({whole}) AS {EXACT} FROM {side}) "
         f"WHERE {EXACT} % {passes} = $1 GROUP BY ALL)"
@@ -153,7 +189,7 @@ def side_by_side(
     """Two builds as a_db and b_db. What does not fit in memory is written under `folder`."""
     with tempfile.TemporaryDirectory(dir=folder) as spill, duckdb.connect() as con:
         con.execute(f"SET temp_directory = {literal(spill)}")
-        con.execute("SET TimeZone = 'UTC'")
+        con.execute(IN_UTC)
         con.execute(f"SET memory_limit = '{memory_limit}'")
         for side, path in (("a_db", old), ("b_db", new)):
             con.execute(f"ATTACH {literal(str(path))} AS {side} (READ_ONLY)")
@@ -183,7 +219,8 @@ def add(
         for name in differing:
             table = served[name]
             change = changes["tables"][name]
-            key, apart = [c.name for c in table.key], change.get("expected", ())
+            key = [c.name for c in table.key]
+            apart = change.get("expected", ())
             ends = ENDS if table.custom("history") else ()
             past = _past(con, name, key, change["rows"], apart, ends)
             # A pooled row is meant to move as new events join it.
