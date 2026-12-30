@@ -66,6 +66,11 @@ def _check_itself(table: Table) -> None:
             f"{where}. dbt then holds no model to its contract's types, and covenant only those "
             "that it writes. Give the contract a `source`, or put the model in another layer"
         )
+    if table.is_python:
+        raise ContractError(
+            f"{where}, and dbt can write only SQL into the models that read it. Say table there, "
+            "or put this one in another layer"
+        )
     for word in ("incremental", "history"):
         if table.custom(word) is not None:
             raise ContractError(f"{where}, and {word} goes on from the rows of the build before")

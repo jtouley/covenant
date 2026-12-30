@@ -270,3 +270,25 @@ def test_there_is_no_file_that_is_a_copy_of_such_a_model(calls) -> None:
     table(calls, "sent", fields, layer=None, exportOf="stg_calls")
     with pytest.raises(ContractError, match="stg_calls is never stored, so there is no file"):
         calls.generate()
+
+
+def test_a_function_neither_gives_such_a_model_its_rows_nor_reads_one(calls) -> None:
+    calls.edit("covenant.yaml", lambda d: d.update(transforms={"far": "shop.rules:far"}))
+    given = {"call": "INTEGER!", "far": "INTEGER*"}
+    beside = {"calls": {"model": "stg_calls", "columns": ["call"]}}
+    ways = {
+        "far_calls.*dbt can write only SQL": ("passing", "raw_calls", {}),
+        "a model in Python.*none for stg_calls": ("intermediate", "stg_calls", {}),
+        "Python.*none for stg_calls": ("marts", "calls", {"beside": beside}),
+    }
+    for said, (layer, source, more) in ways.items():
+        table(
+            calls,
+            "far_calls",
+            given,
+            layer=layer,
+            source=source,
+            transform={"callable": "far", **more},
+        )
+        with pytest.raises(ContractError, match=said):
+            calls.generate()
