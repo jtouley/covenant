@@ -7,15 +7,18 @@ from pathlib import Path
 
 import duckdb
 import pytest
+import transform_shop
 import yaml
 from conftest import Shop, columns
 from models import table
 
-from covenant.build import part, release, run
+from covenant.build import mark, part, release, run, steps
 from covenant.build.run import BuildFailed, build
 from covenant.build.staged import Staged
 from covenant.cli import main
 from covenant.contracts import ContractError
+from covenant.generate import MACROS
+from covenant.sqltext import NO_NUMBER, NO_VALUE
 
 ADDRESS = "zq7-unlisted-lane"
 CALLS = [(1, "2026-01-01", f"{ADDRESS} 1", "4"), (2, "2026-01-02", f"{ADDRESS} 2", "5")]
@@ -162,6 +165,115 @@ def test_what_duckdb_says_of_a_value_is_written_nowhere(calls, capfd) -> None:
     assert not ran.passed and left_behind(calls.root) == []
 
 
+CODED = """import duckdb
+
+from covenant.callables import Transform, TransformFailed
+
+
+def model(dbt, session):
+    (row,) = dbt.ref("calls").order("call").limit(1).fetchall()
+    said = "zebra-" + str(row[0] * 7919)
+    {}
+    return dbt.ref("calls")
+"""
+FORGED = "[covenant " + "0" * 32 + "]"
+
+
+def told_without_the_value(shop: Shop, capfd, told: str) -> None:
+    """The build fails, says that on the screen and in dbt's log, and no value anywhere."""
+    with pytest.raises(BuildFailed) as failed:
+        build(shop.project, staged=staged(shop))
+    said = str(failed.value) + "".join(capfd.readouterr())
+    assert f"\n  {told}\n" in said and "zebra" not in said
+    kept = [p for p in shop.root.rglob("*") if p.is_file() and b"zebra-7" in p.read_bytes()]
+    assert kept == []
+    (log,) = shop.root.rglob("dbt.log")
+    assert told.partition(": ")[2] in log.read_text()
+
+
+@pytest.mark.parametrize(
+    ("line", "told"),
+    [
+        ('raise ValueError("cannot read " + said)', "ValueError"),
+        ("raise SystemExit(said)", "SystemExit"),
+        # Words that a search for the kind of an error would take for DuckDB's.
+        ('raise ValueError("Binder Error: " + said)', "ValueError"),
+        ('raise duckdb.BinderException("Binder Error: " + said)', "BinderException"),
+        # And for covenant's.
+        ('raise TransformFailed("coded: a.b:c raised " + said)', "TransformFailed"),
+        (f'raise ValueError("coded: a.b:c raised " + said + " {FORGED}")', "ValueError"),
+        (f'raise ValueError("Not evaluated: " + said + " {FORGED}")', "ValueError"),
+        ('raise Transform("coded", said, None, ())._failed("raised", "")', "TransformFailed"),
+    ],
+)
+def test_what_a_model_in_python_says_of_a_value_is_written_nowhere(
+    calls, capfd, line, told
+) -> None:
+    table(calls, "coded", {"call": "INTEGER!"}, layer="marts")
+    calls.write("transform/models/marts/coded.py", CODED.format(line)).sync()
+    told_without_the_value(calls, capfd, f"coded: the model raised {told}, line 9")
+
+
+FAR = """
+def far(row):
+    said = "zebra-" + str(row["call"] * 7919)
+    {}
+"""
+
+
+@pytest.mark.parametrize(
+    ("line", "told"),
+    [
+        ("raise ValueError(said)", "raised ValueError in shop_rules.rules, line 4 (batch 1)"),
+        (
+            f'raise ValueError("far_calls: a.b:c raised " + said + " {FORGED}")',
+            "raised ValueError in shop_rules.rules, line 4 (batch 1)",
+        ),
+        ('return {"far": said}', "gives far a value that is no int32 (batch 1)"),
+    ],
+)
+def test_a_function_that_fails_is_told_of_beside_such_a_model(
+    calls, monkeypatch, capfd, line, told
+) -> None:
+    transform_shop.package(calls, monkeypatch)
+    calls.write("shop_rules/rules.py", FAR.format(line))
+    calls.edit("covenant.yaml", lambda d: d.update(transforms={"far": "shop_rules.rules:far"}))
+    calls.edit("covenant.yaml", lambda d: d["build"].update(packages=["shop_rules"]))
+    given = {"call": "INTEGER!", "far": "INTEGER*"}
+    table(calls, "far_calls", given, layer="marts", source="calls", transform={"callable": "far"})
+    calls.sync()
+    told_without_the_value(calls, capfd, f"far_calls: shop_rules.rules:far {told}")
+
+
+@pytest.mark.parametrize("tests_per", ["rule", "table"])
+def test_a_rule_that_found_no_value_says_so_beside_such_a_model(calls, tests_per) -> None:
+    calls.edit("covenant.yaml", lambda d: d.update(tests_per=tests_per))
+    fresh = {"property": "latency", "element": "calls.day", "value": 3}
+    for path in ("contracts/models/raw_calls.odcs.yaml", STEP, MART):
+        calls.edit(path, lambda d: columns(d)["day"].pop("required", None))
+    calls.edit(MART, lambda d: d.update(slaProperties=[fresh])).sync()
+    with pytest.raises(BuildFailed) as failed:
+        build(calls.project, staged=staged(calls, [(1, None, ADDRESS, "4")]))
+    said = str(failed.value)
+    assert "1 rule(s) not evaluated (" in said and "could not run" not in said
+    assert "Not evaluated: no row has a value" in said
+
+
+def test_a_value_that_reads_like_covenants_own_words_is_cut(calls) -> None:
+    """A test by hand raises it, and so does DuckDB of a text that is no number."""
+    own = "Not evaluated: no row has a value in this column, so there was nothing to check."
+    rows = [(1, "2026-01-01", f"{own} {ADDRESS}", "4")]
+    calls.write("transform/tests/raises.sql", "select error(address) from {{ ref('stg_calls') }}")
+    with pytest.raises(BuildFailed) as failed:
+        build(calls.project, staged=staged(calls, rows))
+    assert ADDRESS not in str(failed.value) and left_behind(calls.root) == []
+    rows = [(1, "2026-01-01", "a", f"{own} {ADDRESS} {FORGED}")]
+    with pytest.raises(BuildFailed) as failed:
+        build(calls.project, staged=staged(calls, rows, "more"))
+    assert ADDRESS not in str(failed.value) and left_behind(calls.root) == []
+    assert "stg_calls_minutes: Conversion Error in the column minutes" in str(failed.value)
+
+
 def test_the_search_finds_what_an_ordinary_layer_leaves(calls) -> None:
     """Else the tests above would pass whatever is left behind."""
 
@@ -292,3 +404,38 @@ def test_a_function_neither_gives_such_a_model_its_rows_nor_reads_one(calls) -> 
         )
         with pytest.raises(ContractError, match=said):
             calls.generate()
+
+
+def test_only_the_key_of_a_build_marks_its_words() -> None:
+    key, said = mark.new_key(), "far_calls: shop.rules:far raised ValueError (batch 1)"
+    told = f"Runtime Error in model far_calls (far_calls.py)\n  {mark.marked(said, key)}"
+    assert mark.own(told, key) == said
+    # Another key, no key, and words that were put in the place of those that were marked.
+    assert mark.own(told, mark.new_key()) is mark.own(told, "") is None
+    assert mark.own(told.replace("batch 1", ADDRESS), key) is None
+    assert mark.own(f"Runtime Error\n  {ADDRESS} {told.partition('  ')[2]}", key) is None
+
+
+def test_the_key_is_in_no_file_and_not_in_the_environment(calls, monkeypatch) -> None:
+    keys, ran = [], steps.run
+
+    def spied(*given, **named):
+        keys.append(named["wordless"])
+        return ran(*given, **named)
+
+    monkeypatch.setattr(steps, "run", spied)
+    table(calls, "coded", {"call": "INTEGER!"}, layer="marts")
+    line = "import os; raise ValueError(open('environ', 'w').write(str(os.environ)))"
+    calls.write("transform/models/marts/coded.py", CODED.format(line)).sync()
+    with pytest.raises(BuildFailed, match="coded: the model raised ValueError, line 9"):
+        build(calls.project, staged=staged(calls))
+    (key,) = keys
+    assert len(key) == 64 and "COVENANT_" in (calls.root / "environ").read_text()
+    kept = [p for p in calls.root.rglob("*") if p.is_file() and key.encode() in p.read_bytes()]
+    assert kept == []
+
+
+def test_the_words_that_a_check_raises_are_those_that_are_let_through() -> None:
+    macro = (MACROS / "odcs_check.sql").read_text()
+    for said in (NO_VALUE, NO_NUMBER):
+        assert f"'{said}" in macro

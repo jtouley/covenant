@@ -15,7 +15,22 @@ APART = re.compile(r"""\{#.*?#\}|/\*.*?\*/|--[^\n]*|'(?:[^']|'')*'|"(?:[^"]|"")*
 OF_THE_SQL = ("Binder", "Catalog", "Parser")
 # How dbt itself opens the message of a node that did not build.
 DBTS_KINDS = ("Runtime", "Database", "Compilation")
+# Those of DuckDB, of which its message names one before all else. Any other word that stands before
+# "Error" may come from a row.
+DUCKDBS_KINDS = frozenset(
+    "Binder|Catalog|Connection|Constraint|Conversion|Decimal|Dependency|Divide by Zero|Executor|"
+    "Expression|Extension Autoloading|FATAL|HTTP|INTERNAL|INTERRUPT|IO|Index|Invalid|"
+    "Invalid Configuration|Invalid Input|Invalid type|Mismatch Type|Missing Extension|Network|"
+    "Not implemented|NullPointer|Object Size|Optimizer|Out of Memory|Out of Range|"
+    "Parameter Not Allowed|Parameter Not Resolved|Parser|Permission|Planner|Scheduler|Sequence|"
+    "Serialization|Settings|Stat|Syntax|TransactionContext|Unknown Type".split("|")
+)
 KIND = re.compile(r"\b((?:[A-Z]\w*[ ])(?:\w+[ ]){0,3}?)Error\b")
+# How dbt-duckdb opens what a model in Python raised, with every line of it.
+IN_PYTHON = "Python model failed"
+# What the checks of a contract raise themselves (macros/odcs_check.sql, quality.py).
+NO_VALUE = "Not evaluated: no row has a value"
+NO_NUMBER = "The check returned no number"
 # A test's own message, which holds a number.
 COUNTED = re.compile(r"Got [\d,]+ results?, configured to (?:fail|warn) if [^\n]*")
 AT_COLUMN = re.compile(
@@ -30,10 +45,13 @@ def without_values(message: str) -> str:
     column. What speaks of the SQL alone stays whole."""
     if not message or COUNTED.fullmatch(message.strip()):
         return message
+    if f"{IN_PYTHON}:" in message:
+        return IN_PYTHON
     kinds = [kind.strip() for kind in KIND.findall(message)]
     kind = next((k for k in kinds if k not in DBTS_KINDS), None)
     if kind in OF_THE_SQL:
         return message
+    kind = kind if kind in DUCKDBS_KINDS else None
     columns = [next(filter(None, found)) for found in AT_COLUMN.findall(message)]
     said = f"{kind or next(iter(kinds), 'Unknown')} Error"
     return f"{said} in the column {columns[-1]}" if columns else said

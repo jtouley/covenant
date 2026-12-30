@@ -41,6 +41,7 @@ from typing import Any
 
 from covenant.build.looked import Asking, Unjudged, at_nothing
 from covenant.build.manifest import BUILD_ID_ENV, node_name
+from covenant.build.mark import own as covenants
 from covenant.contracts import Allowance
 from covenant.files import append_record, read_records, run_url, who
 from covenant.lake.store import atomic_write
@@ -165,20 +166,21 @@ def _sort_result(
     node: Mapping[str, Any],
     failed: Collection[str],
     hidden: bool,
+    key: str,
     unjudged: Unjudged | None,
 ) -> None:
     """`failed` are the models that did not build, so a test of one had nothing to judge. dbt's
-    message may repeat a value, which `hidden` leaves out."""
+    message may repeat a value, which `hidden` leaves out, save what covenant said itself."""
     uid = str(result.get("unique_id", ""))
     kind, status = _kind(uid, node), str(result.get("status", ""))
     message = str(result.get("message") or "")
     if unjudged is not None:
         return _not_judged(verdict, unjudged, node)
-    item = {
-        "node": _name(uid, node),
-        "status": status,
-        "message": (without_values(message) if hidden else message)[:500],
-    }
+    name, told = _name(uid, node), message
+    if hidden:
+        ours = covenants(message, key)
+        told = without_values(message) if ours is None else ours.removeprefix(f"{name}: ")
+    item = {"node": name, "status": status, "message": told[:500]}
     untested = kind in TEST_TYPES and status == "error" and _reads(node) & {*failed}
     if status == "skipped" or untested:
         verdict.skipped.append(item)
@@ -481,6 +483,7 @@ def judge(
     asked: Collection[str] = (),
     unit_tests: bool = True,
     hidden: bool = False,
+    key: str = "",
     asking: Asking = Asking(None),  # noqa: B008 - it can't be changed
 ) -> Verdict:
     """Sort one dbt build (run_results.json and manifest.json in `target`).
@@ -493,7 +496,8 @@ def judge(
     `report_only` is the tag of nodes that decide nothing, and `reports` names the models of the
     contracts that say so of themselves; `never_stored` those of the models that covenant.yaml has
     dbt make no table of. `asked` names the tests whose outcome is wanted. Without
-    `unit_tests` dbt's own decide nothing either. `hidden` says that no value of a row may be told.
+    `unit_tests` dbt's own decide nothing either. `hidden` says that no value of a row may be told,
+    and `key` knows what covenant said of a failure itself (mark.py).
     `asking` says where to look whether a test that passed had judged anything, and which may not.
     """
     verdict = Verdict()
@@ -536,7 +540,7 @@ def judge(
     }
     for row in rows:
         uid = str(row.get("unique_id", ""))
-        _sort_result(verdict, row, nodes.get(uid) or {}, failed, hidden, unjudged.get(uid))
+        _sort_result(verdict, row, nodes.get(uid) or {}, failed, hidden, key, unjudged.get(uid))
 
     seen = {str(row.get("unique_id", "")) for row in rows} | idle
     seen |= _written_in(verdict, nodes, contracted, never_stored)

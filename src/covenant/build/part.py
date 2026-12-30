@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from covenant import ephemeral
-from covenant.build import looked, steps
+from covenant.build import looked, mark, steps
 from covenant.build.manifest import BUILD_ID_ENV, BuildManifestError
 from covenant.build.run import STORE_KEYS
 from covenant.build.staged import FOLDER, Staged, prepare
@@ -76,7 +76,7 @@ def run(
             leave_out=sorted(staged.leave_out),
             select=select,
             hidden=hides_values(tables),
-            wordless=passing,
+            wordless=mark.new_key() if passing else None,
         )
     finally:
         # A view here may still read the files. What is never stored stands in no folder either.

@@ -116,12 +116,13 @@ def run(
     leave_out: Sequence[str] = (),
     select: Sequence[str] = (),
     hidden: bool,
-    wordless: bool = False,
+    wordless: str | None = None,
 ) -> int:
     """Run the steps of one build in `directory`: 0, or the status of the first that failed.
     `given` is what dbt is told beside its project. `select` names the nodes of a run that is only
     a part (part.py), which holds no lock. `hidden` keeps dbt's words off the screen, and
-    `wordless` leaves out of them what may repeat a value, so that no file has it either."""
+    `wordless` leaves out of them what may repeat a value, so that no file has it either. It is the
+    key to the mark on what covenant itself says there (mark.py)."""
     limit = project.config.build.time_limit_s
     until = None if limit is None else time.monotonic() + limit
     first = targets(project, directory)[0] / DBT_PARSED
@@ -135,7 +136,7 @@ def run(
             # on, and until it ends another build is refused.
             return subprocess.run(  # noqa: S603 - our own
                 [
-                    *dbt_command(project, "--quiet", *command, wordless=wordless),
+                    *dbt_command(project, "--quiet", *command, wordless=wordless is not None),
                     *folders,
                     *_reading(first, directory / target / DBT_PARSED),
                     *("--no-use-colors", *given),
@@ -145,6 +146,8 @@ def run(
                 check=False,
                 cwd=project.root,
                 timeout=left,
+                input=wordless,
+                text=True,
                 pass_fds=() if lock is None else (lock,),
                 stdout=to,
                 stderr=to,

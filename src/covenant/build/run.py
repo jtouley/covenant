@@ -50,6 +50,7 @@ from covenant.build import (
     kept,
     lineage,
     looked,
+    mark,
     moved,
     questions,
     release,
@@ -319,7 +320,7 @@ def _run_dbt(given: "_Inputs", directory: Path, build_id: str) -> int:
             given=staged.arguments() if staged else (),
             leave_out=sorted(staged.given.leave_out) if staged else (),
             hidden=hides_values(given.tables),
-            wordless=bool(ephemeral.every(given.tables)),
+            wordless=given.key if ephemeral.every(given.tables) else None,
         )
     finally:
         # Links into this machine's lake, which say nothing once dbt has read them.
@@ -350,6 +351,7 @@ class _Inputs:
     # What each incremental table holds of the build in use before dbt starts (carry.py).
     carried: carry.Found = field(default_factory=dict)
     clock: timing.Clock = field(default_factory=timing.Clock)
+    key: str = field(default_factory=mark.new_key, repr=False)
 
 
 def _new_files(given: _Inputs, served: str | None) -> list[str]:
@@ -429,6 +431,7 @@ def _judged(directory: Path, given: _Inputs, build_id: str, status: int) -> rele
         unit_tests=given.project.config.build.unit_tests,
         asked=given.project.config.build.servable_if,
         hidden=hides_values(tables),
+        key=given.key,
         asking=looked.Asking(warehouse, given.project.config.build.may_skip),
     )
     if status != 0 and verdict.passed:

@@ -14,7 +14,7 @@ And nothing of its rows is left behind by a build:
 - a test that reads one keeps no table of the rows that break it, whatever dbt was told
   (macros/store_failures.sql);
 - DuckDB's words are cut to the kind of error and the column before dbt has them, as they may
-  repeat a value (build/wordless.py);
+  repeat a value, and those of a model in Python to the class and the line (build/wordless.py);
 - no value and no key is written into a record of the build (quality.hides_values).
 
 What another model takes from it is stored there: that one's contract names each column.

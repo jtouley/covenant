@@ -691,6 +691,11 @@ def test_an_error_names_the_model_the_column_and_its_kind_and_no_value(landed, w
         ("Invalid Input Error: Catalog Error of Ann", "Invalid Input Error"),
         ("Out of Range Error: Overflow in addition of INT32 (7 + 5)!", "Out of Range Error"),
         ("Compilation Error in model x\n  Ann is no number", "Compilation Error"),
+        ("Compilation Error in model x\n  Ann Error", "Compilation Error"),
+        (
+            "Runtime Error in model x\n  Python model failed:\n  Binder Error: Ann",
+            "Python model failed",
+        ),
         ("Ann", "Unknown Error"),
         ("", ""),
         ('Binder Error: Referenced column "nope" not found', None),
