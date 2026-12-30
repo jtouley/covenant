@@ -235,3 +235,17 @@ def test_a_series_without_a_name_is_told_like_any_other(cups, tmp_path) -> None:
     assert told(cups, tmp_path) == [("int_t.in_band: (none) is 90, where 10 is usual", True)]
     past(tmp_path, *before, ("now", "", {"a": 10}))
     assert ("int_t.in_band: no number any more for (none)", False) in told(cups, tmp_path)
+
+
+def test_a_build_is_not_held_against_another_of_its_own_run(cups, tmp_path) -> None:
+    asked = {"last": 1, "atLeast": 1}
+    moves = [("b1", "serve", {"a": 10}), ("b2", "serve", {"a": 90, "b": 5})]
+    past(tmp_path, *moves, ("now", "", {"a": 90}), days=["1", "2", "2"])
+    assert told(cups, tmp_path, **asked) == [
+        ("int_t.in_band: a is 90, where 10 is usual", True),
+        # What the last build had and this one lacks is told, of the same run too.
+        ("int_t.in_band: no number any more for b", False),
+    ]
+    past(tmp_path, *moves[:1], ("b2", "serve", {"a": 90}), ("now", "", {"a": 10}),
+         days=["1", "2", "2"])  # fmt: skip
+    assert told(cups, tmp_path, **asked) == []
