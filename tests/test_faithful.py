@@ -19,7 +19,7 @@ from covenant.build.run import build
 from covenant.contracts import Allowance, ContractError
 from covenant.guard import ContractSqlRefused
 from covenant.parquet import kept_whole
-from covenant.quality import checks
+from covenant.quality import _other_tables, checks
 from covenant.sqlread import Rendered, parsed
 from covenant.sqltext import IN_UTC, file_literal, plainly, shown
 from covenant.sqltree import Model
@@ -278,14 +278,26 @@ def test_every_connection_to_a_build_says_its_zone() -> None:
     assert lacking == []
 
 
-@pytest.mark.parametrize("zone", [None, "America/New_York"])
-def test_a_profile_that_leaves_the_zone_to_the_machine_is_refused(shop, zone) -> None:
+def with_zone(shop, under: str, zone: dict) -> None:
     def change(d) -> None:
         for output in next(iter(d.values()))["outputs"].values():
             output["settings"].pop("TimeZone")
-            output["settings"] |= {"timezone": zone} if zone else {}
+            output[under] = output.get(under, {}) | zone
 
     shop.edit("transform/profiles.yml", change)
+
+
+@pytest.mark.parametrize("zone", ["Etc/UTC", "utc"])
+def test_a_profile_may_name_utc_as_it_likes(shop, zone) -> None:
+    with_zone(shop, "config_options", {"TimeZone": zone})
+    shop.generate()
+    shop.write("transform/profiles.yml", "")  # nothing in it says that it leaves the zone out
+    shop.generate()
+
+
+@pytest.mark.parametrize("zone", [None, "America/New_York"])
+def test_a_profile_that_leaves_the_zone_to_the_machine_is_refused(shop, zone) -> None:
+    with_zone(shop, "settings", {"timezone": zone} if zone else {})
     with pytest.raises(ContractError, match=r"profiles\.yml: .* leaves the time zone to the"):
         shop.generate()
 
@@ -325,6 +337,7 @@ def test_a_code_with_a_point_stands_in_quotes(shop, name) -> None:
     [
         ("STRUCT(n BIGINT)", "object", '{"n": 9007199254740993}', "{'n': 9007199254740993}"),
         ("STRUCT(n BIGINT)", "object", '{"n": 9007199254740993.0}', None),
+        ("STRUCT(n BIGINT)", "object", '{"n": 1.0000000000000000}', "{'n': 1}"),
         ("DECIMAL(38, 2)[]", "array", "[123456789012345678.91]", None),
         ("DECIMAL(9, 2)[]", "array", "[1234567.89]", "[1234567.89]"),
         ("VARCHAR[]", "array", "[0.12345678901234567]", None),
@@ -440,10 +453,12 @@ def test_a_json_is_not_compared_as_its_text(shop, asked) -> None:
     said = {"relationships": [{"to": "orders.order_id"}]}.get(asked, True)
     more = {"quality": [{"name": "twice", "type": "library", "metric": asked, "mustBe": 0}]}
     more = more if asked == "duplicateValues" else {asked: said}
-    shop.edit(
-        INT,
-        lambda d: columns(d)["status"].update(physicalType="JSON", logicalType="object", **more),
-    )
+
+    def change(d) -> None:
+        columns(d)["status"].pop("enum", None)
+        columns(d)["status"].update(physicalType="JSON", logicalType="object", **more)
+
+    shop.edit(ORDERS, lambda d: columns(d)["status"].pop("enum")).edit(INT, change)
     with pytest.raises(ContractError, match=f"{asked} of a JSON would hold"):
         _ = shop.tables
 
@@ -510,3 +525,168 @@ def test_no_table_takes_the_name_that_stands_for_the_one_a_rule_is_on(shop) -> N
     given = {"object": {"model": "calendar", "schema": "marts", "columns": {"day": "DATE"}}}
     with pytest.raises(ValueError, match="is the table itself; rename yours"):
         shop.edit("covenant.yaml", lambda d: d.update(references=given)).generate()
+
+
+# ----------------------------------------------- a promise, in every place where it may stand
+
+INSIDE = {"physicalType": "JSON", "logicalType": "map"}
+
+
+@pytest.mark.parametrize("key", [{"logicalType": "integer"}, {"physicalType": "INTEGER"}])
+def test_the_key_of_a_map_inside_a_json_is_a_text(shop, key) -> None:
+    """It was said to be a whole number, and no check asked for one."""
+    sides = {"key": key, "value": {"logicalType": "number"}}
+    with pytest.raises(ContractError, match="a key of a map inside a JSON is a text"):
+        with_x(shop, **INSIDE, map=sides)
+
+
+def test_a_count_of_broken_rows_is_no_share_of_them(shop) -> None:
+    broken = "select order_id from {object} where amount < 0"
+    said = rule("few", broken, unit="percent", mustBe=None, mustBeLessThan=5)
+    said["customProperties"] = [{"property": "listsBroken", "value": True}]
+    del said["mustBe"]
+    shop.edit(INT, lambda d: d["schema"][0].update(quality=[said]))
+    with pytest.raises(ContractError, match="so its unit is rows"):
+        _ = shop.tables
+
+
+@pytest.mark.parametrize("kind", ["JSON", "JSON[]", 'STRUCT("a" JSON)'])
+@pytest.mark.parametrize(
+    "of_the_column",
+    [
+        {"unique": True},
+        {"enum": [{"value": '{"a":1}'}]},
+        {"relationships": [{"to": "int_orders.order_id"}]},
+        {"quality": [{"name": "r", "type": "library", "metric": "duplicateValues", "mustBe": 0}]},
+        {"quality": [{"name": "r", "type": "library", "metric": "invalidValues", "mustBe": 0,
+                      "arguments": {"validValues": ['{"a":1}']}}]},
+    ],
+    ids=["unique", "enum", "relationships", "duplicateValues", "validValues"],
+)  # fmt: skip
+def test_no_two_values_with_a_json_in_them_are_compared(shop, kind, of_the_column) -> None:
+    for one in of_the_column.get("quality", ()):
+        one |= {"description": "d", "dimension": "accuracy", "severity": "error"}
+    with pytest.raises(ContractError, match="for two values"):
+        with_x(shop, physicalType=kind, logicalType="object", **of_the_column)
+
+
+def test_nor_are_they_by_what_a_table_says(shop) -> None:
+    twice = {"name": "r", "type": "library", "metric": "duplicateValues", "mustBe": 0,
+             "arguments": {"properties": ["order_id", "x"]}, "description": "d",
+             "dimension": "accuracy", "severity": "error"}  # fmt: skip
+    fields = {"order_id": "VARCHAR!", "x": ("JSON", {"expression": "null"})}
+    table(shop, "int_x", fields, source="int_orders")
+    path = "contracts/models/int_x.odcs.yaml"
+    shop.edit(path, lambda d: columns(d)["x"].update(logicalType="object"))
+    shop.edit(path, lambda d: d["schema"][0].update(quality=[twice]))
+    with pytest.raises(ContractError, match="x: r: duplicateValues of a JSON would hold"):
+        _ = shop.tables
+    away = [{"type": "foreignKey", "from": ["int_x.order_id", "int_x.x"],
+             "to": ["int_orders.order_id", "int_orders.status"]}]  # fmt: skip
+    shop.edit(path, lambda d: d["schema"][0].update(quality=[], relationships=away))
+    with pytest.raises(ContractError, match="x: a foreign key of a JSON would hold"):
+        _ = shop.tables
+
+
+@pytest.mark.parametrize(
+    ("customs", "said"),
+    [
+        ({"grain": ["x"]}, "x: grain of a JSON would hold"),
+        (
+            {"grain": ["order_id"], "n": {"count_distinct": "x"}},
+            "x: measure: count_distinct of a JSON would hold",
+        ),
+    ],
+)
+def test_nor_are_they_put_together_or_counted_by_it(shop, customs, said) -> None:
+    fields = {"order_id": "VARCHAR!", "x": ("JSON", {"expression": "null"})}
+    table(shop, "int_x", fields, source="int_orders")
+    of_x = "contracts/models/int_x.odcs.yaml"
+    shop.edit(of_x, lambda d: columns(d)["x"].update(logicalType="object"))
+    (by,) = customs["grain"]
+    own = {by: "JSON" if by == "x" else "VARCHAR*"}
+    own |= {"n": ("BIGINT", {"measure": customs.get("n", {"count": "rows"})})}
+    table(shop, "int_y", own, source="int_x", grain=[by])
+    if by == "x":
+        of_y = "contracts/models/int_y.odcs.yaml"
+        shop.edit(of_y, lambda d: columns(d)["x"].update(logicalType="object"))
+    with pytest.raises(ContractError, match=said):
+        shop.generate()
+
+
+def test_the_items_of_a_typed_list_that_are_json_are_not_told_apart(shop) -> None:
+    unique = {"physicalType": "JSON[]", "logicalType": "array",
+              "logicalTypeOptions": {"uniqueItems": True}}  # fmt: skip
+    with pytest.raises(ContractError, match="uniqueItems in a JSON"):
+        with_x(shop, **unique)
+
+
+@pytest.mark.parametrize("kind", ["TIMESTAMP", "TIMESTAMP WITH TIME ZONE"])
+def test_a_day_is_no_bound_of_a_moment(shop, kind) -> None:
+    """After 31 January was after its midnight, so ten o'clock of that day passed."""
+    said = {"physicalType": kind, "logicalType": "timestamp"}
+    with pytest.raises(ContractError, match="2026-01-31 is a day, and a TIMESTAMP"):
+        with_x(shop, **said, logicalTypeOptions={"exclusiveMinimum": "2026-01-31"})
+    with_x(shop, **said, logicalTypeOptions={"exclusiveMinimum": "2026-01-31T00:00:00"})
+
+
+def test_a_null_that_a_json_holds_breaks_no_promise_of_a_value(shop) -> None:
+    asked = with_x(shop, physicalType="JSON", logicalType="object",
+                   logicalTypeOptions={"minProperties": 1, "required": ["a"]},
+                   properties=[{"name": "a", "logicalType": "string", "required": True}],
+                   )  # fmt: skip
+    con = duckdb.connect()
+    for value, broken in (("null", False), ("{}", True), ('{"a": "b"}', False)):
+        con.execute("create or replace table t as select '1' as order_id, ?::json as x", [value])
+        off = {
+            n
+            for n, one in asked.items()
+            if con.execute(one.sql({"{object}": "t"})).fetchall() != [(0,)]
+        }
+        assert bool(off) is broken, (value, off)
+
+
+def test_a_null_that_a_json_holds_is_a_missing_value(shop) -> None:
+    lacks = {"name": "none", "type": "library", "metric": "nullValues", "mustBe": 0,
+             "description": "d", "dimension": "accuracy", "severity": "error"}  # fmt: skip
+    asked = with_x(shop, physicalType="JSON", logicalType="object", quality=[lacks])["none"]
+    con = duckdb.connect()
+    con.execute("create table t as select 'null'::json as x union all select '{}'")
+    assert con.execute(asked.sql({"{object}": "t"})).fetchone() == (1,)
+
+
+@pytest.mark.parametrize(
+    ("kind", "logical", "listed"),
+    [("INTEGER", "integer", [True]), ("BOOLEAN", "boolean", [1])],
+)
+def test_a_flag_is_no_number_among_the_values_that_are_allowed(shop, kind, logical, listed) -> None:
+    said = {"name": "r", "type": "library", "metric": "invalidValues", "mustBe": 0,
+            "arguments": {"validValues": listed}, "description": "d", "dimension": "accuracy",
+            "severity": "error"}  # fmt: skip
+    with pytest.raises(ContractError, match=f"x is {kind}, and validValues lists"):
+        with_x(shop, physicalType=kind, logicalType=logical, quality=[said])
+
+
+def test_a_value_that_reads_as_another_table_is_refused_whichever_check_reads_it(shop) -> None:
+    """With `tests_per: table` one test asks them all, and fills in what any of them reads."""
+    with pytest.raises(ContractError, match="'{int_orders}' holds {int_orders}"):
+        table(shop, "int_x", {"order_id": "VARCHAR!", "x": ("VARCHAR", {"expression": "null"})},
+              source="int_orders")  # fmt: skip
+        shop.edit("contracts/models/int_x.odcs.yaml", lambda d: [
+            columns(d)["x"].update(enum=[{"value": "{int_orders}"}]),
+            columns(d)["order_id"].update(relationships=[{"to": "int_orders.order_id"}]),
+        ])  # fmt: skip
+        checks(shop.tables["int_x"], shop.tables, promises=True)
+
+
+def test_a_column_with_the_name_of_a_table_is_a_column(shop) -> None:
+    asked = [
+        "select count(*) from {object} where status is distinct from int_orders",
+        "select count(*) from {object} where extract(year from int_orders) < 2000",
+        "select count(*) from {object} where trim(both from int_orders) = ''",
+    ]
+    one = shop.tables["fct_daily_sales"]
+    for query in asked:
+        assert _other_tables(query, one, shop.tables) == (query, {})
+    query = "select count(*) from int_orders where extract(day from day) = 1"
+    assert _other_tables(query, one, shop.tables)[1] == {"{int_orders}": "int_orders"}

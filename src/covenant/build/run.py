@@ -1021,6 +1021,7 @@ def _promote(
     # A draft that lost rows stays one, to be served once that is accepted. For all else the owner
     # names the build to `covenant rollback`, which takes no draft.
     stays = draft is not None and held is None
+    accepted = sorted({one.band for one in off})
     if held is None and lost and accept_shrink is None:
         command = f"{project.config.build.command or 'covenant build'} --accept-shrink {build_id}"
         if draft is not None:
@@ -1035,10 +1036,9 @@ def _promote(
         )
     if held is not None:
         if not stays:
-            release.hold(builds, build_id, held[0])
+            release.hold(builds, build_id, held[0], bands=accepted)
         raise BuildHeld(build_id, held[1])
     action, reason = _how_served(changes, limit, served, (lost, accept_shrink, draft))
-    accepted = sorted({one.band for one in off})
     release.serve(builds, build_id, action=action, reason=reason, bands=accepted)
 
 

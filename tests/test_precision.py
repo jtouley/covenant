@@ -143,6 +143,21 @@ def test_a_column_goes_by_the_name_that_duckdb_gives_it(tmp_path) -> None:
     assert rounded(path).keys() == {("a.parquet", names[1])}
 
 
+@pytest.mark.parametrize(("kind", "held"), [("VARCHAR", None), ("BLOB", "caf\\xC3\\xA9")])
+def test_bytes_that_a_file_does_not_call_text_are_no_text(tmp_path, kind, held) -> None:
+    """Old writers leave it out, and a cast made caf\\xC3\\xA9 of a café."""
+    pq.write_table(pa.table({"name": [b"caf\xc3\xa9"]}), tmp_path / "a.parquet")
+    wanted = formats.Wanted("file", {"name": "name"}, texts=frozenset(["name"][: kind != "BLOB"]))
+    raw = (tmp_path / "a.parquet").read_bytes()
+    with duckdb.connect() as con:
+        if held is None:
+            with pytest.raises(formats.Unreadable, match="name holds bytes that the file does not"):
+                formats.read(con, raw, formats.Format(format="parquet"), wanted, tmp_path / "raw")
+            return
+        sql = formats.read(con, raw, formats.Format(format="parquet"), wanted, tmp_path / "raw")
+        assert con.execute(sql).fetchall() == [(held,)]
+
+
 def test_a_response_with_a_decimal_that_would_be_rounded_is_refused(tmp_path) -> None:
     """Its rows are kept as text, and it was the text of the DOUBLE."""
 

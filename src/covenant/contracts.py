@@ -128,6 +128,7 @@ from covenant.column_types import (
     dbt_spelling,
     differences,
     duckdb_type,
+    holds_json,
     is_nested,
 )
 from covenant.project import (
@@ -477,17 +478,24 @@ class Rule:
             raise ContractError(f"{self.name}: a unit is rows or percent")
         if self.kind == "sql" and "{object}" not in str(self.doc.get("query") or ""):
             raise ContractError(f"{self.name}: the query reads {{object}}")
-        if self.lists_broken and (
-            self.kind != "sql" or customs_of(self.doc)["listsBroken"] is not True
-        ):
-            raise ContractError(
-                f"{self.name}: listsBroken is true, on a rule of type sql whose query selects the "
-                "key of each row that breaks it. covenant's own checks list theirs anyway"
-            )
+        if self.lists_broken:
+            self._check_list()
         if self.kind == "library":
             self._check_metric()
         if len(self.threshold) == 2 and self.threshold[0] >= self.threshold[1]:
             raise ContractError(f"{self.name}: between takes [low, high], low first")
+
+    def _check_list(self) -> None:
+        if self.doc.get("unit") == "percent":
+            raise ContractError(
+                f"{self.name}: listsBroken counts the rows that its query selects, so its unit is "
+                "rows. For a share, have the query work it out, without listsBroken"
+            )
+        if self.kind != "sql" or customs_of(self.doc)["listsBroken"] is not True:
+            raise ContractError(
+                f"{self.name}: listsBroken is true, on a rule of type sql whose query selects the "
+                "key of each row that breaks it. covenant's own checks list theirs anyway"
+            )
 
     def _check_metric(self) -> None:
         if self.metric not in METRICS:
@@ -524,7 +532,9 @@ class Rule:
                     f"{self.name}: {said} is a list of one value or more, such as [{values!r}]"
                 )
             if said == "validValues":  # a code that the type can't hold is in no row of it
-                _check_among([v for v in values if v is not None], column, f"{self.name}: {said}")
+                given = [v for v in values if v is not None]
+                _check_among(given, column, f"{self.name}: {said}")
+                self._check_flags(given, column)
             wrong = [v for v in values if v is not None and not isinstance(v, str)]
             if wrong and column.kind == "VARCHAR":
                 raise ContractError(
@@ -532,12 +542,31 @@ class Rule:
                     "quotes. Write it as the text it is in the data, in quotes"
                 )
 
+    def _check_flags(self, values: list[Any], column: "Column") -> None:
+        """DuckDB has true for 1 and 1 for true."""
+        flags = column.kind == "BOOLEAN"
+        wrong = [v for v in values if isinstance(v, bool) != (flags and not isinstance(v, str))]
+        if wrong and column.kind != "VARCHAR":
+            raise ContractError(
+                f"{self.name}: {column.name} is {column.kind}, and validValues lists {wrong[0]!r}"
+            )
+
 
 def _check_among(values: list[Any], column: "Column", what: str) -> None:
     try:
         promises.among(values, column.kind)
     except ValueError as exc:
         raise ContractError(f"{what}: {exc}") from None
+
+
+def compares_no_json(what: str, *columns: "Column") -> None:
+    """DuckDB compares two JSON values as the texts that they are."""
+    for column in columns:
+        if holds_json(column.kind):
+            raise ContractError(
+                f'{column.name}: {what} of a JSON would hold {{"a": 1}} and {{"a":1}} for two '
+                "values. Take what tells them apart out into a column"
+            )
 
 
 @dataclass(frozen=True)
@@ -632,7 +661,8 @@ class Column:
     def limits(self) -> tuple[promises.Limit, ...]:
         """What its logicalTypeOptions ask of a value."""
         try:
-            return promises.limits(self.doc, quote(self.name), self.kind)
+            value = promises.there(quote(self.name), self.kind)
+            return promises.limits(self.doc, value, self.kind)
         except ValueError as exc:
             raise ContractError(f"{self.name}: {exc}") from None
 
@@ -799,15 +829,14 @@ class Column:
             raise ContractError(f"{self.name}: an enum label is empty")
 
     def _check_compared(self) -> None:
-        """DuckDB compares two JSON values as the texts that they are."""
-        asked = [said for said in ("primaryKey", "unique", "relationships") if self.doc.get(said)]
-        if self.kind == "JSON" and (
-            asked or any(r.metric == "duplicateValues" for r in self.rules)
-        ):
-            raise ContractError(
-                f'{self.name}: {(*asked, "duplicateValues")[0]} of a JSON would hold {{"a": 1}} '
-                'and {"a":1} for two values. Take what tells them apart out into a column'
-            )
+        """What compares its values with each other, or with those a contract lists."""
+        words = ("primaryKey", "unique", "relationships", "enum")
+        asked = [said for said in words if self.doc.get(said)]
+        for rule in self.rules:
+            asked += [m for m in ("duplicateValues",) if rule.metric == m]
+            asked += [a for a in ("validValues", "missingValues") if a in rule.arguments]
+        if asked:
+            compares_no_json(asked[0], self)
 
     def _check_date_format(self) -> None:
         layout = self.custom("dateFormat")
@@ -1116,8 +1145,7 @@ class Table:
                     f"a foreign key goes from columns of {self.id} to as many of one other table"
                 )
             names = [end.partition(".")[2] for end in own]
-            for name in names:
-                self.column(name)
+            compares_no_json("a foreign key", *map(self.column, names))
             found.append(tuple(zip(names, to, strict=True)))
         return tuple(found)
 
@@ -1338,6 +1366,7 @@ class Table:
         listed = rule.arguments.get("properties") or []
         if rule.metric == "duplicateValues" and not (listed and set(listed) <= set(self._by_name)):
             raise ContractError(f"{rule.name}: a table duplicateValues lists properties")
+        compares_no_json(f"{rule.name}: duplicateValues", *map(self.column, listed))
 
     def _check_export(self) -> None:
         """What only a model can say, or a build check, is said in its model's contract."""
@@ -1467,6 +1496,7 @@ class Table:
                 "grain lists columns of this table that rows are rolled up to, or none, as [], "
                 "for one row of the whole source"
             )
+        compares_no_json("grain", *map(self.column, map(str, grain or ())))
         self._check_derived(grain)
         self._check_words(grain)
         left = self.custom("leavesOut")
@@ -1896,6 +1926,6 @@ def same_kind(table: Table, own: str, parent: Table, theirs: str) -> None:
     one, other = table.column(own).kind, parent.column(theirs).kind
     if not compared_exactly(one, other):
         raise ContractError(
-            f"{own} is {one}, and {parent.id}.{theirs}, which it names, is {other}. DuckDB would "
-            "cast one of them, and so find rows that are not the same: give both one type"
+            f"{own} is {one}, and {parent.id}.{theirs}, which it names, is {other}. A "
+            "key is compared as it is, and not after a cast: give both one type"
         )

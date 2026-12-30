@@ -26,6 +26,7 @@ from covenant.sqltext import IN_UTC, literal, quote
 
 # Two sums of the same numbers in another order may differ in the last digits.
 TOLERANCE = 1e-9
+NOISE = 1e-14  # what adding up leaves of them
 WHOLE = 2**53  # past it a DOUBLE holds no longer every whole number
 LOOSE = ("DOUBLE", "FLOAT")
 PASS_ROWS = 20_000_000
@@ -57,13 +58,16 @@ def differs(column: str) -> str:
 
 def _whole(column: str) -> str:
     """A number that may differ in its last digits, as it is hashed: by its sign and by steps of
-    TOLERANCE on a logarithmic scale, where no round number lies on the edge of a step."""
+    TOLERANCE on a logarithmic scale, where no round number lies on the edge of a step. One that is
+    whole, or a sum that ends in 99.99999999999999 for it, is itself: as an id has no last digit."""
     c = quote(column)
     # A half of a step on, as the logarithm of 1 is 0.
     step = f"floor(ln(abs({c})) / {TOLERANCE} + 0.5)"
+    near = f"abs({c}) <= {WHOLE} AND abs({c} - round({c})) <= {NOISE} * abs({c})"
     return (
         f"CASE WHEN isfinite({c}) THEN sign({c})::DOUBLE ELSE {c} END, "
-        f"CASE WHEN isfinite({c}) AND {c} <> 0 THEN {step} END"
+        f"CASE WHEN NOT isfinite({c}) OR {c} = 0 THEN NULL WHEN {near} THEN round({c}) END, "
+        f"CASE WHEN isfinite({c}) AND {c} <> 0 AND NOT ({near}) THEN {step} END"
     )
 
 
@@ -87,6 +91,8 @@ def _past(
     # A column of another type is compared as the new type holds it.
     was = {c: quote(c) if old[c] == new[c] else f"TRY_CAST({quote(c)} AS {new[c]})" for c in both}
     schema, name = map(quote, table.split(".", 1))
+    # Where a key does not say which row is which, as of a build that had several rows to one key
+    # of now, each lost row would be counted as the one that is left.
     a_side = ", ".join(f"{was[c]} AS {quote(c)}" for c in both) or "0 AS nothing"
     b_side = ", ".join(map(quote, both)) or "0 AS nothing"
     sides = (
@@ -95,7 +101,7 @@ def _past(
     )
     passes = 1 + rows["old"] // PASS_ROWS
     loose = [c for c in both if c not in key and new[c] in LOOSE]
-    if key and set(key) <= set(both):
+    if key and set(key) <= set(both) and not _twice(connection, sides, key, passes):
         told = [c for c in both if c in ends] if TO in both else []
         exact = [c for c in both if c not in {*key, *loose, *told}]
         sql = _by_key(sides, key, [hashed(c, new[c]) for c in exact], loose, told, passes)
@@ -107,6 +113,22 @@ def _past(
     unlike = sum(connection.execute(sql, [n]).fetchall()[0][0] for n in range(passes))
     gone = max(rows["old"] - rows["new"], 0)
     return {"gone": gone, "changed": unlike - gone}
+
+
+def _twice(
+    connection: duckdb.DuckDBPyConnection, sides: tuple[str, str], key: list[str], passes: int
+) -> bool:
+    """Whether a key stands twice in one of the two builds."""
+    keys = ", ".join(map(quote, key))
+    return any(
+        connection.execute(
+            f"SELECT 1 FROM {side} WHERE hash({keys}) % {passes} = $1 "
+            f"GROUP BY {keys} HAVING count(*) > 1 LIMIT 1",
+            [n],
+        ).fetchall()
+        for side in sides
+        for n in range(passes)
+    )
 
 
 def _by_key(
@@ -190,9 +212,7 @@ def add(
         for name in differing:
             table = served[name]
             change = changes["tables"][name]
-            # Where a key that stands there twice only warns, it does not say which row is which.
-            told_apart = table.severity("primaryKey") == "error"
-            key = [c.name for c in table.key] if told_apart else []
+            key = [c.name for c in table.key]
             apart = change.get("expected", ())
             ends = ENDS if table.custom("history") else ()
             past = _past(con, name, key, change["rows"], apart, ends)

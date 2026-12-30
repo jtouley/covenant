@@ -168,6 +168,17 @@ def test_a_band_that_says_too_little_is_refused(cups, band, said) -> None:
         of_weeks(cups, **band)
 
 
+@pytest.mark.parametrize("taken", ["rows", "builds"])
+def test_a_column_is_not_taken_for_the_rows_or_the_builds(cups, taken) -> None:
+    table(cups, "int_made", {"shop": "VARCHAR!", taken: "BIGINT"})
+    said = rule(of="rows", over="builds", last=2, atLeast=1, times=2)
+    cups.edit(
+        "contracts/models/int_made.odcs.yaml", lambda d: d["schema"][0].update(quality=[said])
+    )
+    with pytest.raises(ContractError, match=f"{taken} are the {taken} themselves"):
+        bands.check(cups.tables)
+
+
 # On the edge ---------------------------------------------------------------------
 
 CENTS, WHOLE, FAR = "DECIMAL(10,2)", "BIGINT", 2**52
@@ -425,7 +436,7 @@ def past(
         band |= {"as_of": days[place]} if days else {}
         runs.append({"build_id": build_id, "outcome": "passed", "bands": {"int_t.in_band": band}})
         moved = {"action": action, "to": build_id, "build_id": build_id, "reason": "r"}
-        moved |= {"bands": [*accepted]} if action == "accept_shrink" else {}
+        moved |= {"bands": [*accepted]} if action in ("accept_shrink", "hold") else {}
         log += [moved] if action else []
     for name, entries in ((release.RUNS, runs), (release.SERVING_LOG, log)):
         (tmp_path / name).write_text("".join(json.dumps(e) + "\n" for e in entries))
@@ -532,6 +543,33 @@ def test_a_build_that_was_gone_back_to_has_the_past_that_it_had(cups, tmp_path) 
          ("b3", "rollback", forty), ("now", "", {"a": 41}),
          accepted=("int_t.in_band",))  # fmt: skip
     assert told(cups, tmp_path, atLeast=1) == []
+
+
+def test_a_build_that_was_held_has_the_past_of_then(cups, tmp_path) -> None:
+    """The build that was left in its favour stood in it, though it came later."""
+    ten, forty = {"a": 10}, {"a": 40}
+    past(tmp_path, ("b1", "serve", ten), ("b2", "hold", ten), ("b3", "serve", forty),
+         ("b2", "rollback", ten), ("now", "", {"a": 41}))  # fmt: skip
+    assert told(cups, tmp_path) == [("int_t.in_band: a is 41, where 10 is usual", True)]
+
+
+def test_who_serves_a_build_that_a_band_held_accepts_it(cups, tmp_path) -> None:
+    ten, forty = {"a": 10}, {"a": 40}
+    builds = [("b1", "serve", ten), ("b2", "serve", ten), ("b3", "hold", forty),
+              ("b3", "rollback", forty), ("now", "", {"a": 41})]  # fmt: skip
+    past(tmp_path, *builds)
+    assert told(cups, tmp_path, atLeast=1) != []  # held for something else
+    past(tmp_path, *builds, accepted=("int_t.in_band",))
+    assert told(cups, tmp_path, atLeast=1) == []
+
+
+def test_a_run_that_failed_takes_no_number_away(cups, tmp_path) -> None:
+    """`--rebuild` builds the same again, and may run out of time."""
+    ten = {"a": 10}
+    past(tmp_path, ("b1", "serve", ten), ("b2", "serve", ten), ("now", "", ten))
+    with (tmp_path / release.RUNS).open("a") as log:
+        log.write(json.dumps({"build_id": "now", "outcome": "timed_out"}) + "\n")
+    assert told(cups, tmp_path) == []
 
 
 def in_use(runs: list[dict], log: list[tuple[str, str]], now: str = "now") -> list[int]:

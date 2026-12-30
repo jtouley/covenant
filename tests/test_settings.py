@@ -253,6 +253,14 @@ WHOLE = [f"{sign}{size}" for sign in ("", "U") for size in ("TINYINT", "SMALLINT
         ("DOUBLE", "nan", "DOUBLE"),
         ("FLOAT", "1e-50", "FLOAT"),
         ("FLOAT", 16777217, "FLOAT"),
+        # dbt reads YAML of 2005, in which these are no texts.
+        ("VARCHAR", False, "Put it in quotes"),
+        ("VARCHAR", 1.1, "Put it in quotes"),
+        ("DATE", "epoch", "no day as DATE takes one"),
+        ("DATE", "26-01-02", "no day as DATE takes one"),
+        ("TIMESTAMP WITH TIME ZONE", "2026-01-01 10:00:00.1234567Z", "TIMESTAMP WITH"),
+        ("TIMESTAMP WITH TIME ZONE", "2026-01-01 10:00:00 BST", "TIMESTAMP WITH"),
+        ("TIME WITH TIME ZONE", "10:00:00.1234567+02", "TIME WITH"),
     ],
 )
 def test_a_value_that_its_type_would_change_stops_the_build(kind, value, said) -> None:
@@ -273,6 +281,13 @@ def test_a_value_that_its_type_would_change_stops_the_build(kind, value, said) -
         ("DOUBLE", 0.1 + 0.2, 0.1 + 0.2),
         ("DOUBLE", -1e-300, -1e-300),
         ("DOUBLE", 0, 0.0),
+        ("DOUBLE", 2**60, 2.0**60),
+        ("VARCHAR", "no", "no"),
+        (
+            "TIME WITH TIME ZONE",
+            "10:00:00+02",
+            dt.time(10, tzinfo=dt.timezone(dt.timedelta(hours=2))),
+        ),
         ("FLOAT", 16777216, 16777216.0),
         ("FLOAT", 0.5, 0.5),
     ],

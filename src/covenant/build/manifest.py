@@ -471,6 +471,12 @@ def _halves(hashes: str) -> str:
     return query
 
 
+def _filled(name: str, kind: str) -> str:
+    """The value of a column in the row `r`. The null that a JSON holds is none."""
+    value = f"struct_extract(r, {literal(name)})"
+    return f"nullif({value}, 'null')" if kind == "JSON" else value
+
+
 def _rows_hash(
     con: Any, relation: str, shape: list[list[str]], without: Sequence[str] = ()
 ) -> tuple[int, str, list[int]]:
@@ -479,7 +485,7 @@ def _rows_hash(
     differ) and the hashes are summed, as two 64-bit halves, so every row counts, duplicates
     included."""
     picked = f"* EXCLUDE ({', '.join(map(quote, without))})" if without else "*"
-    values = "".join(f", count(struct_extract(r, {literal(name)}))" for name, _ in shape)
+    values = "".join(f", count({_filled(name, kind)})" for name, kind in shape)
     rows, high, low, *filled = con.execute(
         f"SELECT count(*), coalesce(sum(high), 0), coalesce(sum(low), 0){values} FROM ("
         + _halves(

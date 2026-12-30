@@ -211,3 +211,22 @@ def test_so_is_one_right_above_staging(shop) -> None:
         match="is DECIMAL.*: a change of the values that nobody",
     ):
         shop.generate()
+
+
+@pytest.mark.parametrize(
+    ("kind", "figure", "said"),
+    [
+        ("DECIMAL(18,1)", {"sum": "n"}, "int_nums.n, which it takes over as it is by sum"),
+        ("BIGINT", {"average": "n"}, "its average lies between two whole numbers"),
+        ("INTEGER", {"median": "n"}, "its median lies between two whole numbers"),
+        ("INTEGER", {"quantile": "n", "at": 0.5}, "its quantile lies between two"),
+    ],
+)
+def test_a_figure_has_a_type_that_holds_it(cups, kind, figure, said) -> None:
+    """A sum of 2.04 was 2.0, and the middle of 1 and 2 was 2."""
+    table(cups, "int_nums", {"shop": "VARCHAR!", "n": "DOUBLE"})
+    cups.write("transform/models/intermediate/int_nums.sql", "select 1")
+    fields = {"shop": "VARCHAR*", "v": (kind, {"measure": figure})}
+    table(cups, "int_made", fields, source="int_nums", grain=["shop"])
+    with pytest.raises(ContractError, match=said):
+        cups.generate()

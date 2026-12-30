@@ -152,19 +152,20 @@ def _taken(column: Column, cast: bool) -> str:
         return name
     read = f"CAST({name} AS {column.type})"
     kind, same = column.kind, list[str]()
-    of_time = kind == "DATE" or kind.startswith("TIME")
+    of_time = kind == "DATE" or (kind.startswith("TIME") and not is_nested(kind))
     if kind == "DATE":
         same = [f"{read} = {name}", f"{read} = CAST({name} AS TIMESTAMP)"]
     elif kind == "BOOLEAN":
         same = [f"{read} = {name}"]
-    elif kind.startswith("TIME") and not kind.endswith("ZONE"):
+    elif of_time and not kind.endswith("ZONE"):
         same = [keeps_the_moment(name, kind)]
         same += [f"{read} = {name}"] if kind.startswith("TIMESTAMP") else []
-    elif is_number(kind) or kind.startswith("TIMESTAMP") or is_nested(kind):
+    elif is_number(kind) or of_time or is_nested(kind):
         same = [_comes_back(name, read, kind)]
     if same:
         same += [f"(typeof({name}) <> 'VARCHAR' OR {is_written(name, kind)})"] * of_time
-        said = literal(f"{column.name}: the file holds a value that is no {column.type}")
+        text = "" if not is_nested(kind) else ", or that as text: write it as one"
+        said = literal(f"{column.name}: the file holds a value that is no {column.type}{text}")
         holds = " AND ".join(same)
         read = f"CASE WHEN {name} IS NULL OR ({holds}) THEN {read} ELSE error({said}) END"
     return f"{read} AS {name}"
@@ -174,8 +175,9 @@ def _comes_back(name: str, read: str, kind: str) -> str:
     """Whether a value is the one it was once it is cast back to the file's own type. In lists, as
     DuckDB casts to no type of a column that is all null and says so. Text has other spellings of
     one number, so there it has to be written as one, without a digit that a DECIMAL would round."""
-    text = is_written(name, kind) or "true"
-    if decimals := places(kind):
+    # Text of a list is written in more ways than one, and [5.7] is cast to [6].
+    text = "false" if is_nested(kind) else is_written(name, kind) or "true"
+    if (decimals := places(kind)) is not None:
         more = literal(f"[.][0-9]{{{decimals}}}[0-9]*[1-9]|[eE]-")
         text += f" AND NOT regexp_matches(CAST({name} AS VARCHAR), {more})"
     back = f"cast_to_type([{read}], [{name}]) = [{name}]"
@@ -404,7 +406,8 @@ def _parent_tests(table: Table, column: Column, resolver: Resolver) -> list[dict
         target = resolver.tables[parent]
         target.column(named)
         if target.folder is not None:
-            arguments = {"to": f"ref('{target.model_name}')", "field": named}
+            field = named if plain(named) else quote(named)
+            arguments = {"to": f"ref('{target.model_name}')", "field": field}
             found.append({"relationships": {"arguments": arguments}})
     return found
 
@@ -726,16 +729,25 @@ def _asked_for(project: Project, tables: Tables) -> list[str]:
     return found + (["only_into"] if project.config.build.only_into else [])
 
 
+def _named(given: Any) -> list[tuple[str, dict[str, Any]]]:
+    """The entries that hold settings. dbt itself judges a profile that is none."""
+    entries = given.items() if isinstance(given, dict) else ()
+    return [(name, said) for name, said in entries if isinstance(said, dict)]
+
+
+def _zones(settings: Any) -> set[str]:
+    given = settings.items() if isinstance(settings, dict) else ()
+    return {str(value).upper() for key, value in given if str(key).lower() == "timezone"}
+
+
 def _check_zone(project: Project) -> None:
     """Refuse a dbt profile that leaves the time zone to the machine: there a time without a zone
     is another moment, and one with it another day."""
     path = project.dbt_dir / "profiles.yml"
-    if not path.is_file():
-        return
-    for profile, said in read_yaml(path).items():
-        for name, output in (said.get("outputs") or {} if isinstance(said, dict) else {}).items():
-            held = {str(k).lower(): v for k, v in (output.get("settings") or {}).items()}
-            if output.get("type") == "duckdb" and held.get("timezone") != "UTC":
+    for profile, said in _named(read_yaml(path) if path.is_file() else None):
+        for name, output in _named(said.get("outputs")):
+            zones = _zones(output.get("config_options")) | _zones(output.get("settings"))
+            if output.get("type") == "duckdb" and (not zones or zones - {"UTC", "ETC/UTC"}):
                 raise ContractError(
                     f"{project.relative(path)}: {profile}.{name} leaves the time zone to the "
                     "machine that builds. Write settings: {TimeZone: UTC}"

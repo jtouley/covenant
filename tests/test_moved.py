@@ -120,3 +120,71 @@ def test_a_held_build_says_how_to_see_its_rows(built, capsys, tmp_path) -> None:
     assert main(["--root", str(built.root), "diff", "--out", str(out)]) == 1
     assert main(["--root", str(built.root), *args[:-1], "marts.none"]) == 1
     assert "no contract promises marts.none" in capsys.readouterr().err
+
+
+def guard(tmp_path, old: str, new: str, key=("id",), ends=False, severity="error") -> dict:
+    """What the guard counts of two tables."""
+    files = (warehouse(tmp_path / "a.duckdb", old), warehouse(tmp_path / "b.duckdb", new))
+    held = {}
+    for side, file in zip(("old", "new"), files, strict=True):
+        with duckdb.connect(str(file), read_only=True) as con:
+            ((held[side],),) = con.execute(f"select count(*) from {TABLE}").fetchall()
+    changes = {"tables": {TABLE: {"same": False, "rows": held}}}
+    contract = SimpleNamespace(
+        key=[SimpleNamespace(name=one) for one in key],
+        custom=lambda name: {"history": ends}.get(name),
+        severity=lambda rule: severity,
+    )
+    rows.add(changes, *files, {TABLE: contract})
+    return changes["tables"][TABLE]["past"]
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "gone"),
+    [
+        # The key of now stands for three rows of before: another grain, or another type.
+        ("select i // 3 as id, i as n from range(30) t(i)",
+         "select i as id, i * 3 as n from range(10) t(i)", 20),
+        ("select timestamp '2026-01-01' + to_hours(i::int) as id from range(240) t(i)",
+         "select date '2026-01-01' + i::int as id from range(10) t(i)", 230),
+        ("select (i / 100)::decimal(9, 2) as id from range(400) t(i)",
+         "select i::decimal(9, 0) as id from range(5) t(i)", 395),
+        ("select unnest(['1', '01', '001']) as id", "select 1 as id", 2),
+        ("select i % 10 as id from range(100) t(i)", "select i as id from range(10) t(i)", 90),
+    ],
+    ids=["grain", "day", "digits", "text", "doubled"],
+)  # fmt: skip
+@pytest.mark.parametrize("severity", ["error", "warning"])
+def test_no_row_is_lost_behind_a_key_that_stands_for_several(
+    tmp_path, old, new, gone, severity
+) -> None:
+    """Each old row found the one that was left by its key, and so none was gone."""
+    assert guard(tmp_path, old, new, severity=severity)["gone"] == gone
+
+
+def test_a_key_that_only_warns_still_says_which_row_is_which(tmp_path) -> None:
+    """It went by whole rows, and every version that a load had ended was a changed one."""
+    old = "select i as id, i as n, null::date as valid_to from range(10) t(i)"
+    new = "select i as id, i as n, date '2026-01-01' as valid_to from range(10) t(i)"
+    found = guard(tmp_path, old, new, ends=True, severity="warning")
+    assert (found["gone"], found["changed"], found["ended"]) == (0, 0, 10)
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "changed"),
+    [
+        ("10000000000", "10000000001", 1),  # two ids
+        ("0.1 + 0.2", "0.3", 0),
+        ("99.99999999999999", "100", 0),
+        ("0.5", "0.6", 1),
+        ("'nan'", "'inf'", 1),
+        ("0", "-0.0::double", 0),
+    ],
+)
+def test_numbers_without_a_key_are_told_apart_as_with_one(tmp_path, old, new, changed) -> None:
+    sides = [f"select 1 as id, ({one})::double as n" for one in (old, new)]
+    with_a_key, without = tmp_path / "k", tmp_path / "w"
+    with_a_key.mkdir()
+    without.mkdir()
+    assert guard(with_a_key, *sides)["changed"] == changed
+    assert guard(without, *sides, key=())["changed"] == changed

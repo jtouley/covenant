@@ -307,6 +307,12 @@ def test_two_files_whose_types_become_one_keep_their_values(
     assert refused is None or refused in said
 
 
+def test_bytes_that_a_file_does_not_call_text_stop_the_build(typed, capfd) -> None:
+    done = read_as(typed, {"name": "VARCHAR"}, "'caf\\xC3\\xA9'::blob as name")
+    assert not done.passed
+    assert "orders.name: a file holds it as bytes that it does not call" in capfd.readouterr().out
+
+
 @pytest.mark.parametrize("macro", ["lake", None], ids=["its own macro", "covenant's"])
 def test_a_file_whose_decimals_duckdb_would_round_stops_the_build(typed, macro) -> None:
     """Whatever it is called, and whichever macro would read it and give its column another name. No

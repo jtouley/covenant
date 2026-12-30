@@ -646,3 +646,11 @@ def test_a_table_without_a_key_keeps_a_column_to_compare(shop) -> None:
     shop.edit("contracts/models/fct_daily_sales.odcs.yaml", every)
     with pytest.raises(ContractError, match="leaves nothing to compare two builds by"):
         _ = shop.tables
+
+
+def test_a_time_that_yaml_would_cut_off_is_refused() -> None:
+    """Python's own times end at the microsecond, and nothing said so."""
+    held = parse_yaml("a: 2026-01-01 10:00:00.1234560", "c.yaml")
+    assert held["a"].microsecond == 123456
+    with pytest.raises(ValueError, match="finer than a microsecond"):
+        parse_yaml("a: 2026-01-01 10:00:00.1234567", "c.yaml")

@@ -5,10 +5,11 @@ from collections.abc import Iterator, Mapping
 from typing import Any
 
 from covenant import joined
-from covenant.column_types import carries, places
-from covenant.contracts import Column, ContractError, Table
+from covenant.column_types import carries, is_number, places
+from covenant.contracts import Column, ContractError, Table, compares_no_json
 from covenant.joins import Resolver
 
+NEARLY = ("DECIMAL", "DOUBLE", "FLOAT")  # the types that have numbers between two whole ones
 KEPT = ("last", "first", "min", "max")  # the figures that are one of the column's own values
 
 
@@ -98,11 +99,19 @@ def _measured(
     for figure in KEPT:
         if figure in given:
             return theirs[str(given[figure]).lower()], "measure"
-    if "sum" not in given:
-        return None
-    # Its digits may grow, which a type that is too small stops at. Its decimals don't.
-    summed, room = theirs[str(given["sum"]).lower()], places(column.kind)
-    return (summed, "sum") if room is not None and (places(summed.kind) or 0) > room else None
+    if "count_distinct" in given:
+        compares_no_json("measure: count_distinct", theirs[str(given["count_distinct"]).lower()])
+    between = next((figure for figure in ("average", "median", "quantile") if figure in given), "")
+    if between and is_number(column.kind) and not column.kind.startswith(NEARLY):
+        raise ContractError(
+            f"{column.name} is {column.kind}, and its {between} lies between two whole numbers: "
+            "DuckDB would cut it to one. Give it a DECIMAL, such as DECIMAL(18, 0) for a whole one"
+        )
+    # Of a sum the digits may grow, which a type that is too small stops at. A DOUBLE is asked for
+    # as what holds 15 of them.
+    summed, room = theirs.get(str(given.get("sum")).lower()), places(column.kind)
+    exact = room is not None and summed is not None and is_number(summed.kind)
+    return (summed, "sum") if summed and exact else None
 
 
 def _defaults(column: Column) -> list[Mapping[str, Any]]:

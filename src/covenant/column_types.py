@@ -14,6 +14,7 @@ from functools import cache
 from typing import Any
 
 import duckdb
+from duckdb.sqltypes import DuckDBPyType
 
 from covenant.sqltext import quote
 
@@ -102,6 +103,15 @@ def is_nested(kind: str) -> bool:
     return kind.endswith("]") or kind.startswith(("STRUCT", "MAP"))
 
 
+@cache
+def holds_json(kind: str) -> bool:
+    """Whether a value of the type is a JSON or has one in it, which DuckDB compares as its text."""
+    if not is_nested(kind):
+        return kind == "JSON"
+    inside = duckdb.type(kind).children
+    return any(holds_json(str(one)) for _, one in inside if isinstance(one, DuckDBPyType))
+
+
 def hashed(name: str, kind: str) -> str:
     """A column as it is given to hash(). DuckDB hashes an empty list, or a struct of nothing, as it
     does no value at all, and 30 days as a month, so those are hashed as they are written."""
@@ -180,7 +190,7 @@ _NUMBERS = frozenset(
 
 
 def is_number(kind: str) -> bool:
-    return kind.startswith("DECIMAL") or kind in _NUMBERS
+    return kind in _NUMBERS or (kind.startswith("DECIMAL") and not is_nested(kind))
 
 
 def places(kind: str) -> int | None:

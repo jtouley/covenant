@@ -97,7 +97,17 @@ class _Loader(getattr(yaml, "CSafeLoader", yaml.SafeLoader)):  # type: ignore[mi
             raise _of_another_base(node, held)
         return held
 
+    def whole_moment(self, node: yaml.ScalarNode) -> Any:
+        if re.search(r"[.][0-9]{6}[0-9]*[1-9]", node.value):
+            raise yaml.MarkedYAMLError(
+                problem=f"{node.value} is finer than a microsecond, which YAML would cut off. "
+                "Write it in quotes",
+                problem_mark=node.start_mark,
+            )
+        return self.construct_yaml_timestamp(node)
 
+
+_Loader.add_constructor("tag:yaml.org,2002:timestamp", _Loader.whole_moment)
 _Loader.add_constructor("tag:yaml.org,2002:float", _Loader.exact_float)
 _Loader.add_constructor("tag:yaml.org,2002:int", _Loader.plain_int)
 

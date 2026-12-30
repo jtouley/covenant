@@ -363,6 +363,12 @@ def _read(table: Table, rule: Rule) -> Banded:
         raise ContractError(f"{rule.name}: over builds, say how many of them under last")
     columns = {column.name for column in table.columns}
     columns |= {"_period", "_dataset_version"} if table.reads_text else set()
+    for word, said in ((ROWS, band.of), (BUILDS, band.over)):
+        if word == said and word in {name.lower() for name in columns}:
+            raise ContractError(
+                f"{rule.name}: band: {word} are the {word} themselves, and {table.id} has a column "
+                "of that name, so it isn't said which is meant. Give the column another name"
+            )
     named = {*band.per, band.of, band.over, band.as_of} - {ROWS, BUILDS, None}
     if absent := sorted(str(name) for name in named - columns):
         raise ContractError(f"{rule.name}: band names {', '.join(absent)}, which is no column")
@@ -417,31 +423,43 @@ def _past(
     one: Banded, runs: list[dict[str, Any]], log: list[dict[str, Any]], build_id: str
 ) -> list[Mapping[str, Any]]:
     """What the builds that were in use measured, oldest first, from the last one on that the owner
-    accepted though this band held it. A build that was gone back to has the past that it had."""
+    accepted though this band held it. A build that was gone back to has the past that it had, in
+    use or when it was held."""
     measured_by = {
         run["build_id"]: run.get("bands", {})
         for run in runs
         if run.get("outcome") == "passed" and not run.get("rebuild")
     }
-    # Each build in use with the one before it, so that going back is to take up an older end.
-    last: _Used | None = None
-    when_in_use: dict[str, _Used | None] = {}
-    for entry in log:
-        if (action := entry["action"]) == "adopt":  # it was in use, before this log began
-            when_in_use.setdefault(entry["build_id"])
-        if action not in release.MOVES:
-            continue
-        now = entry["to"]
-        if action == "rollback" and now in when_in_use:
-            last = when_in_use[now]
-            continue
-        before = None if one.name in entry.get("bands", ()) else last
-        last = when_in_use[now] = (now, before)
+    last = _in_use(one, log)
     served: dict[str, None] = {}  # newest first, and one that was served twice as of its last time
     while last is not None:
         build, last = last
         served.setdefault(build)
     return [measured_by[b] for b in reversed(served) if b != build_id and b in measured_by]
+
+
+def _in_use(one: Banded, log: list[dict[str, Any]]) -> _Used | None:
+    """The build in use with the one before it, and so on, so that going back is to take up an
+    older end."""
+    last: _Used | None = None
+    when_in_use: dict[str, _Used | None] = {}
+    when_held: dict[str, _Used | None] = {}
+    for entry in log:
+        action = entry["action"]
+        anew = one.name in entry.get("bands", ())
+        before = None if anew else last
+        if action == "adopt":  # it was in use, before this log began
+            when_in_use.setdefault(entry["build_id"])
+        if action == "hold":
+            when_held[entry["build_id"]] = before
+        if action in release.MOVES:
+            now, last = entry["to"], (entry["to"], before)
+            if action == "rollback" and now in when_in_use:
+                last = when_in_use[now]
+            elif action == "rollback" and not anew:
+                last = (now, when_held.get(now, before))
+            when_in_use[now] = last
+    return last
 
 
 # One number of a build, as its log keeps it: a whole number as it is, a decimal as its text and a
@@ -489,7 +507,7 @@ def judged(tables: Tables, builds: Path, build_id: str) -> list[Off]:
     if not (asked := every(tables, over_builds=True)):
         return []
     runs, log = read_records(builds / release.RUNS), release.serving_log(builds)
-    of_this = [run for run in runs if run["build_id"] == build_id]
+    of_this = [r for r in runs if r["build_id"] == build_id and r.get("outcome") == "passed"]
     now = of_this[-1].get("bands", {}) if of_this else {}
     found = []
     for one in asked:

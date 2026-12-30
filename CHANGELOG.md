@@ -105,21 +105,33 @@ and the same for the kinds that `covenant lint sql` prints.
   a wrong row through, or stopped at a right one:
   - A part of a key without a value, where the column wasn't `required`. A foreign key of another type than what it names. `NaN` above a `minimum`.
   - Inside a JSON, a number for a text and a text for a number, a `null` in the place of a required value, and an object where the column says an array.
-    A `physicalType` there, `uniqueItems` of anything but texts, and a JSON as a key are refused.
+    A `physicalType` there, `uniqueItems` of anything but texts, and a map whose keys are no texts are refused. So is a JSON wherever two values
+    are compared: as a key, a `grain`, an `enum` or by `duplicateValues`, also inside a list or a struct.
   - A time in another zone, or finer than its type: in an `enum`, a bound, a fixed value, a setting, and text in files that are read `typed`.
-    It was moved or cut off without a word. A day as the bound of a `TIMESTAMP` is refused too.
+    It was moved or cut off without a word. A day as the bound of a `TIMESTAMP` is refused too. A zone is `Z`, an offset or a place such as
+    `Europe/Paris`: `BST` was read as Bangladesh.
   - `010`, `0x1F` and `1:30` without quotes in any YAML file. A code with a point under `missingCodes` or `booleanValues` without quotes. A `dateFormat`
     without a month or a day, or with `%M`, which are minutes.
-  - `validValues: placed` and other lists that are none. An `enum` whose values are of another kind than the column.
+  - A text setting that dbt's YAML takes for something else, as `no` and `1.10`, and a `DATE` setting that is no day, as `epoch`.
+  - `validValues: placed` and other lists that are none. An `enum` or `validValues` whose values are of another kind than the column. Where a rule
+    has `validValues` of its own, the column's `enum` is now asked beside it.
+  - `unit: percent` beside `listsBroken`, which counts rows. A band's `of: rows` or `over: builds` where a column has that name.
   - A name of a table inside the quotes of a rule was replaced as if it were the table. `{object}` in quotes or a comment is refused, and so is a rule
     that returns a text or a yes/no ([#61](https://github.com/jtouley/covenant/issues/61), [#66](https://github.com/jtouley/covenant/issues/66)),
     or that takes the name of a table for a part of its `with`.
+  - A table, or a reference, with the name `object`.
   - Two rules that would have one test name, such as `c` of `x__b` and `b__c` of `x`. One was told as the other.
 - **A DuckDB profile without `settings: {TimeZone: UTC}`.** A time without a zone was another moment on another machine.
-- **A sum with fewer decimals than what it adds up**, and a history over files that has fewer than they have. Say it with an `expression`.
+- **A sum with fewer decimals than what it adds up**, or of a `DOUBLE` in a `DECIMAL`, and a history over files that has fewer than they have.
+  Say it with an `expression`. So is an `average`, a `median` or a `quantile` in a column of whole numbers.
 - **Files of one column with two decimal types, or two of time**, where a value would change. DuckDB takes one type for both, which may
   lack the cents of the other.
-- **A number with a fraction of more than 15 digits in the text of a JSON, a list or an object**, unless the type is a `DOUBLE`. It was read as one first.
+- **A number with a fraction of more than 15 digits in the text of a list or an object**, unless its own part of the type is a `DOUBLE`. It was read as one first.
+- **In a publisher's text**: a day such as `2026011` by a `dateFormat` whose numbers run together, a name in an object or an item in quotes that is
+  no value of its type, and a time with more than six decimals of a second.
+- **Bytes in a Parquet file for a column of text**, which some old writers leave without a word that they are one. `café` became `caf\xC3\xA9`.
+- **Text for a list or a struct in files that are read `typed`.** `[5.7]` became `[6]`. Write it as a list.
+- **What a function under `transform` would not see as it is**: a `TIME WITH TIME ZONE`, whose zone Arrow drops, and a `UHUGEINT`.
 - **A list or a struct that holds a `HUGEINT`, an `INTERVAL` or a `TIME WITH TIME ZONE`** in what is copied as Parquet, which has no type for them.
 
 - With `raw.read: typed`, a value that the contract's `DECIMAL`, `DOUBLE`, `FLOAT`, list or struct would change stops the build, as it
@@ -129,9 +141,11 @@ and the same for the kinds that `covenant lint sql` prints.
 **What changes by itself**
 
 - **The comparison with the build in use sees more.** An empty list that becomes no value, 30 days that become a month and two whole numbers
-  in a `DOUBLE` that are one apart are changes. A limit of `29%` lets 29 of 100 rows through; it was 28. A table whose key only warns is
-  compared by whole rows.
-- **A copy in Parquet keeps a `HUGEINT`** as `DECIMAL(38, 0)`, and an `INTERVAL` and a `TIME WITH TIME ZONE` as text. DuckDB wrote the first as a
+  in a `DOUBLE` that are one apart are changes. A limit of `29%` lets 29 of 100 rows through; it was 28. Where a key stands twice in one of
+  the two builds, as in one with another `grain`, the table is compared by whole rows. Before, 30 rows that became 10 could be told as none lost.
+- **The `null` of a JSON is no value** for `nullValues` and for a column that lost every value it had.
+- **After a rollback to a build that had been held** the build that was left stays out, as after any other.
+- **What `exports` and `covenant diff --rows` write as Parquet keeps a `HUGEINT`** as `DECIMAL(38, 0)`, and an `INTERVAL` and a `TIME WITH TIME ZONE` as text. DuckDB wrote the first as a
   `DOUBLE`, so an id of 16 digits could come back one less.
 - A message shows a number with all of its digits: `99.9999999` was told as `100`.
 - `covenant push` leaves out a draft, a held or an earlier build that was made from a source with `may_store: false`, or from one

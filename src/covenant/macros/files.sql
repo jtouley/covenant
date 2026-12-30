@@ -23,6 +23,7 @@
 {%- set shapes = covenant_shapes(files) -%}
 {%- do held.extend(shapes[0]["types"]) -%}
 {%- for shape in shapes[1:] %}{% do held.extend(shape["types"]) %}{% endfor -%}
+{%- do covenant_texts(table, columns, shapes) -%}
 {%- do apart.extend(covenant_apart(table, columns, shapes)) -%}
 {%- endif -%}
 {%- endif -%}
@@ -71,6 +72,18 @@ read_parquet([{% for path in paths %}'{{ covenant_file_path(path) }}'{{ ", " if 
 {%- do types.update({name: type}) -%}
 {%- endfor -%}
 {{ return(types) }}
+{%- endmacro %}
+
+{#
+  Older writers leave out that a text is one, and DuckDB then reads bytes: caf\xC3\xA9. A cast to
+  VARCHAR would keep it so.
+#}
+{% macro covenant_texts(table, columns, shapes) -%}
+{%- for shape in shapes %}{% for name, type in shape["types"].items() if "BLOB" in type -%}
+{%- for column, asked in columns.items() if column | lower == name | lower and "BLOB" not in asked | upper -%}
+{{ exceptions.raise_compiler_error(table ~ "." ~ column ~ ": a file holds it as bytes that it does not call text. Write it as a string, as pyarrow and Spark do, or give the column the type BLOB") }}
+{%- endfor -%}
+{%- endfor %}{% endfor -%}
 {%- endmacro %}
 
 {#

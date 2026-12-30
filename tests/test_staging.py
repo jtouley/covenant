@@ -41,6 +41,8 @@ READS = [
     # A filer's slip is what the publisher sent: a rule may judge it, and it is no text to refuse.
     ("DATE", "date", {"dateFormat": "%d-%b-%Y"}, "02-JAN-0024", dt.date(24, 1, 2)),
     ("DATE", "date", {"dateFormat": "%Y%m%d"}, "00240102", dt.date(24, 1, 2)),
+    ("DATE", "date", {"dateFormat": "%Y%m%d"}, "2026011", None),  # was the first of January
+    ("DATE", "date", {"dateFormat": "%Y-%m%d"}, "2026-0111", dt.date(2026, 1, 11)),
     ("DATE", "date", {"dateFormat": "%d-%b-%Y"}, "02-JAN-024", None),
     ("DATE", "date", {"dateFormat": "%d-%b-%Y"}, "02-JAN-0000", None),
     ("DATE", "date", {"dateFormat": "%d/%m/%Y %H%M"}, "02/01/26 0026", None),
@@ -69,6 +71,42 @@ READS = [
     ("STRUCT(w INTEGER, d DATE[])", "object", {}, "[1]", None),
     ("MAP(VARCHAR, BOOLEAN)", "object", {}, '{"a": true}', {"a": True}),
     ("MAP(VARCHAR, BOOLEAN)", "object", {}, '{"a": "yes"}', None),
+    # The names in an object are values too, where the type gives them one.
+    ("MAP(DATE, INTEGER)", "object", {}, '{"2026-01-02": 1}', {dt.date(2026, 1, 2): 1}),
+    ("MAP(DATE, INTEGER)", "object", {}, '{"26-01-02": 1}', None),
+    ("MAP(INTEGER, INTEGER)", "object", {}, '{"1.5": 1}', None),
+    # A number in quotes that DuckDB takes for none was an empty item.
+    ("BIGINT[]", "array", {}, '["8"]', [8]),
+    ("BIGINT[]", "array", {}, '["007", "8"]', None),
+    # A DOUBLE is written with 17 digits. An exact number beside it is not to be rounded by one.
+    (
+        "STRUCT(lat DOUBLE, name VARCHAR)",
+        "object",
+        {},
+        '{"lat": 51.50735123456789, "name": "x"}',
+        {"lat": 51.50735123456789, "name": "x"},
+    ),
+    (
+        "MAP(VARCHAR, DOUBLE)",
+        "object",
+        {},
+        '{"a": 0.30000000000000004}',
+        {"a": 0.30000000000000004},
+    ),
+    (
+        "STRUCT(lat DOUBLE, n INTEGER)",
+        "object",
+        {},
+        '{"lat": 0.30000000000000004, "n": 3}',
+        {"lat": 0.30000000000000004, "n": 3},
+    ),
+    ("STRUCT(lat DOUBLE, n INTEGER)", "object", {}, '{"lat": 0.5, "n": 1.00000000000000001}', None),
+    ("STRUCT(lat DOUBLE, name VARCHAR)", "object", {}, '{"name": 0.10000000000000001}', None),
+    # Bytes are kept as they are sent, blanks too.
+    ("BLOB", "string", {}, " a ", b" a "),
+    # BST is British to one reader and Bangladesh to DuckDB, and no place is 99 hours off.
+    ("TIMESTAMP WITH TIME ZONE", "timestamp", {}, "2026-01-01 10:00:00 BST", None),
+    ("TIMESTAMP WITH TIME ZONE", "timestamp", {}, "2026-01-01 10:00:00+99", None),
 ]
 
 
@@ -121,3 +159,10 @@ def test_a_value_is_missed_only_where_its_promise_holds(shop) -> None:
         "contracts/orders.odcs.yaml", lambda d: custom(columns(d)["amount"], "promises", soft)
     )
     assert unread() == ["about 5"]
+
+
+def test_a_moment_that_is_too_fine_is_told_as_that(shop) -> None:
+    shop.edit("contracts/orders.odcs.yaml",
+              lambda d: columns(d)["updated_at"].update(physicalType="TIMESTAMP"))  # fmt: skip
+    said = problem_select(shop.tables["orders"], tolerated=False)
+    assert "a date and time without a zone and with 6 decimals of a second at most" in said

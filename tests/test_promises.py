@@ -40,7 +40,13 @@ def broken_by(doc: dict, kind: str, value) -> list[str]:
         ("string", "VARCHAR", {"maxLength": 2}, "é!", "abc"),
         ("string", "VARCHAR", {"pattern": "^[a-z]+$"}, "ab", "aB"),
         ("date", "DATE", {"maximum": "2026-01-31"}, "2026-01-31", "2026-02-01"),
-        ("timestamp", "TIMESTAMP", {"exclusiveMinimum": "2026-01-01"}, "2026-01-02", "2026-01-01"),
+        (
+            "timestamp",
+            "TIMESTAMP",
+            {"exclusiveMinimum": "2026-01-01T00:00"},
+            "2026-01-02",
+            "2026-01-01",
+        ),
         (
             "timestamp",
             "TIMESTAMPTZ",

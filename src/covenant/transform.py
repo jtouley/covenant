@@ -20,6 +20,7 @@ A row of an incremental table is kept while its input is as it was, and all that
 
 import ast
 import json
+import re
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from functools import cache
@@ -151,14 +152,12 @@ def check_read(one: Transform, tables: Tables) -> None:
 
 def _handed(model: Table, column: str) -> None:
     """That a function is given a column's values as they are, as Arrow has a type for them."""
-    try:
-        _arrow(model.column(column).kind)
-    except ContractError:
+    kind = model.column(column).kind
+    if found := re.search(r"UHUGEINT|TIME WITH TIME ZONE|\bBIT\b", kind.replace("STAMP WITH", "")):
         raise ContractError(
-            f"transform: {model.id}.{column} is {model.column(column).kind}, which Arrow "
-            "hands on as another type, so the function would not see its values. Cast it in a "
-            "model before"
-        ) from None
+            f"transform: {model.id}.{column} is {kind}, and Arrow hands on another value than its "
+            f"{found[0]}, so the function would not see it. Cast it in a model before"
+        )
 
 
 def _has(model: Table, column: str, what: str) -> None:

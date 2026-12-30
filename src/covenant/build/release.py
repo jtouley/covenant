@@ -689,11 +689,20 @@ def serve(
     atomic_write(builds / LATEST, build_id + "\n")
 
 
-def hold(builds: Path, build_id: str, reason: str, *, differs: Collection[str] = ()) -> None:
+def hold(
+    builds: Path,
+    build_id: str,
+    reason: str,
+    *,
+    differs: Collection[str] = (),
+    bands: Sequence[str] = (),
+) -> None:
     """Record that a build passed its tests but LATEST stayed where it was. `differs` names what
-    came out otherwise when it was built again from the same inputs."""
+    came out otherwise when it was built again from the same inputs, and `bands` the bands over
+    builds that it is out of: whoever serves it all the same accepts it there."""
     entry = _entry(builds, build_id, "hold", reason, latest_id(builds))
-    more = {"differs": sorted(differs)} if differs else {}
+    given = (("differs", sorted(differs)), ("bands", [*bands]))
+    more = {k: v for k, v in given if v}
     append_record(builds / SERVING_LOG, entry | more)
 
 
@@ -781,7 +790,7 @@ def _decisions(log: list[dict[str, Any]]) -> list[tuple[dict[str, Any], bool]]:
     """Each build the owner served by name, newest first, and whether that took back the one it
     left. It did not where the build served had been held, or was newer than the one it left:
     `covenant rollback` serves those too."""
-    held: set[str] = set()
+    held: dict[str, int] = {}  # each by when it was first held or drafted
     first: dict[str, int] = {}
     found = []
     for n, entry in enumerate(log):
@@ -790,9 +799,9 @@ def _decisions(log: list[dict[str, Any]]) -> list[tuple[dict[str, Any], bool]]:
             first.setdefault(entry["build_id"], n)
             continue
         if entry["action"] in NOTES:
-            held.add(entry["build_id"])
+            held.setdefault(entry["build_id"], n)
             continue
-        newer = after in held if after not in first else first[after] > first.get(before, n)
+        newer = first.get(after, held.get(after, -1)) > first.get(before, n)
         if entry["action"] in OWNERS_CHOICE:
             moved_off = entry["action"] == "rollback" and before not in (None, after)
             found.append((entry, moved_off and not newer))

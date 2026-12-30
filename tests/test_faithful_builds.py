@@ -9,7 +9,7 @@ from models import rule, table
 from covenant.build.run import BuildFailed, BuildHeld, build
 from covenant.contracts import ContractError
 from covenant.guard import ContractSqlRefused
-from covenant.transform import _handed
+from covenant.transform import Transform, check_read
 
 INT = "contracts/models/int_orders.odcs.yaml"
 ORDERS = "contracts/orders.odcs.yaml"
@@ -45,6 +45,22 @@ def test_a_part_of_a_query_with_the_name_of_a_table_is_refused(shop) -> None:
     shop.edit(INT, lambda d: d["schema"][0].update(quality=[rule("none", named)]))
     with pytest.raises(ContractSqlRefused, match="takes the name of the table int_orders"):
         shop.generate()
+
+
+@pytest.mark.parametrize("tests_per", ["rule", "table"])
+def test_a_column_named_as_a_word_of_sql_is_a_parent_like_any_other(shop, tests_per) -> None:
+    """dbt's own test asked for `select group`, which no build could run."""
+    kinds = {"group": "VARCHAR!"}
+    table(shop, "int_kinds", kinds, source="int_orders", grain=["group"])
+    shop.edit(
+        "contracts/models/int_kinds.odcs.yaml",
+        lambda d: custom(columns(d)["group"], "sourceField", "status"),
+    )
+    shop.edit(INT, lambda d: columns(d)["status"].update(relationships=[{"to": "int_kinds.group"}]))
+    shop.edit("covenant.yaml", lambda d: d.update(tests_per=tests_per)).sync()
+    land(shop, HEADER + row("A"))
+    build(shop.project)
+    assert served(shop)
 
 
 def test_an_order_without_its_number_keeps_a_build_out(shop) -> None:
@@ -146,11 +162,31 @@ def test_the_filter_of_a_band_is_held_to_what_a_rule_is(shop) -> None:
             shop.generate()
 
 
-def test_a_function_is_not_handed_a_value_that_arrow_changes(shop) -> None:
-    table(shop, "int_long", {"order_id": "VARCHAR!", "n": "INTEGER"}, source="int_orders")
-    model = shop.tables["int_long"]
-    _handed(model, "n")
-    whole = {"physicalType": "HUGEINT", "logicalType": "integer"}
-    shop.edit("contracts/models/int_long.odcs.yaml", lambda d: columns(d)["n"].update(whole))
-    with pytest.raises(ContractError, match="int_long.n is HUGEINT, which Arrow hands on as"):
-        _handed(shop.tables["int_long"], "n")
+@pytest.mark.parametrize(
+    ("kind", "changes"),
+    [
+        ("HUGEINT", False),
+        ("JSON", False),
+        ("UUID", False),
+        ("TIMESTAMP WITH TIME ZONE", False),
+        ("TIME WITH TIME ZONE", True),
+        ("STRUCT(opens TIME WITH TIME ZONE)", True),
+        ("UHUGEINT", True),
+    ],
+)
+def test_a_function_is_not_handed_a_value_that_arrow_changes(shop, kind, changes) -> None:
+    """A type of another name is no other value: the text of a JSON is all of it."""
+    table(shop, "int_long", {"order_id": "VARCHAR!", "n": kind}, source="int_orders")
+    logical = {"HUGEINT": "integer", "UHUGEINT": "integer", "UUID": "string", "JSON": "object"}
+    logical |= {"TIMESTAMP WITH TIME ZONE": "timestamp", "TIME WITH TIME ZONE": "time"}
+    said = {"logicalType": logical.get(kind, "object")}
+    shop.edit("contracts/models/int_long.odcs.yaml", lambda d: columns(d)["n"].update(said))
+    own = {"order_id": "VARCHAR!", "word": "VARCHAR"}
+    table(shop, "int_said", own, source="int_orders")
+    tables = shop.tables
+    one = Transform(tables["int_said"], "rules:said", "int_long", {})
+    if not changes:
+        check_read(one, tables)
+        return
+    with pytest.raises(ContractError, match=r"int_long.n is .*, and Arrow hands on another value"):
+        check_read(one, tables)

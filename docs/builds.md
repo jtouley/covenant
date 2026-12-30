@@ -26,7 +26,7 @@ How a build gets to other machines, and what a server does with it, is in [copie
   column's `enum` [warns by default](contracts.md). A table whose source has no file yet is built empty, and the build says
   that its rules judged nothing: `no_data` in `quality.json`, not `pass`.
 - **No silent loss.** A build is held when over 1% of a served table's earlier rows are gone, or hold other values that no
-  contract explains. Rows are matched by the primary key; without one, by all they hold. The message ends in the command
+  contract explains. Rows are matched by the primary key; without one that says which row is which, by all they hold. The message ends in the command
   that serves that one build: `covenant build --accept-shrink BUILD --reason WHY`.
 - **No column goes empty unseen.** The rows may all be there while a publisher's renamed field leaves one column empty. A build is
   [held](#a-column-that-empties) when a column lost all it had, and warns when it lost a quarter.

@@ -243,7 +243,13 @@ class _Sandbox:
                 "it returns no number for a table with no rows, which would hold every build "
                 "without them"
             )
-        self.run(f"select ({sql}) as value")  # as dbt asks it: a comment at its end takes the rest
+        try:
+            self.run(f"select ({sql}) as value")  # as dbt asks it
+        except ContractSqlRefused:
+            raise ContractSqlRefused(
+                "it can't stand in brackets, as where it ends in a comment, which takes the rest "
+                "of the line with it. Leave that out"
+            ) from None
 
     def expression(self, text: str) -> None:
         # Alone, so it cannot close the brackets the generator writes round it; and in

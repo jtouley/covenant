@@ -114,6 +114,8 @@ class Wanted:
     # field of its rows.
     facts: Mapping[str, str | None] = field(default_factory=dict)
 
+    texts: frozenset[str] = frozenset()  # the columns that are no bytes, where that is known
+
     def about(self, retrieved_at: datetime, last_modified: datetime | None) -> "Wanted":
         """The same, with the facts of one response."""
         said = {"retrieved_at": retrieved_at, "last_modified": last_modified}
@@ -347,6 +349,7 @@ def file_sql(con: duckdb.DuckDBPyConnection, path: Path, fmt: Format, wanted: Wa
     except duckdb.Error as exc:
         raise Unreadable(f"it does not read as {fmt.format}: {_first_line(exc)}") from None
     _check_not_rounded(con, path, fmt, wanted)
+    _check_no_bytes(header, wanted)
     columns = []
     for name, key in wanted.fields.items():
         if key in wanted.facts:
@@ -364,6 +367,17 @@ def file_sql(con: duckdb.DuckDBPyConnection, path: Path, fmt: Format, wanted: Wa
             value = f"to_json({value})"
         columns.append(f"CAST({value} AS VARCHAR) AS {quote(name)}")
     return f"SELECT {', '.join(columns)} FROM {scan}"
+
+
+def _check_no_bytes(header: Mapping[str, str], wanted: Wanted) -> None:
+    for name in wanted.texts:
+        key = wanted.fields.get(name)
+        if key not in wanted.facts and "BLOB" in header.get(key or "", ""):
+            raise Unreadable(
+                f"{wanted.member}: {key} holds bytes that the file does not call text. Read as "
+                "they are, café is caf\\xC3\\xA9. Give the column the type BLOB, or have it "
+                "written as a string"
+            )
 
 
 def _check_not_rounded(

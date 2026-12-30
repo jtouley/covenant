@@ -15,17 +15,19 @@ _NUMBER = f"[-+]?([0-9]{{1,40}}([.][0-9]*)?|[.][0-9]+){_POWER}"
 _WHOLE = "[-+]?[0-9]{1,40}([.]0*)?"
 _DAY = "[0-9]{4}[-/][0-9]{1,2}[-/][0-9]{1,2}"
 UTC = "( ?(Z|UTC|[-+]00(:?00)?))"
-_ZONE = "( ?(Z|UTC|[-+][0-9]{1,2}(:?[0-9]{2}){0,2}|[A-Za-z][A-Za-z0-9_/+-]*))"
-_FINEST = {"TIMESTAMP_S": 0, "TIMESTAMP_MS": 3, "TIMESTAMP_NS": 9, "TIME_NS": 9}
+# A zone goes by its offset or its place. BST is British to one reader and Bangladesh to DuckDB.
+_OFFSET = "[-+](0?[0-9]|1[0-5])(:?[0-5][0-9]){0,2}"
+_ZONE = f"( ?(Z|UTC|GMT|{_OFFSET}|[A-Z][A-Za-z_]+(/[A-Za-z0-9_+-]+)+))"
+FINEST = {"TIMESTAMP_S": 0, "TIMESTAMP_MS": 3, "TIMESTAMP_NS": 9, "TIME_NS": 9}
 _NUMBERS = (
     (re.compile(r"U?(TINY|SMALL|BIG|HUGE)INT|U?INTEGER"), _WHOLE),
-    (re.compile(r"FLOAT|DOUBLE|DECIMAL.*"), _NUMBER),
+    (re.compile(r"FLOAT|DOUBLE|DECIMAL[^\[]*"), _NUMBER),
 )
 
 
 def clock(kind: str) -> str:
     """A time of day as fine as the type holds it."""
-    return f"[0-9]{{1,2}}:[0-9]{{2}}(:[0-9]{{2}}([.][0-9]{{0,{_FINEST.get(kind, 6)}}}0*)?)?"
+    return f"[0-9]{{1,2}}:[0-9]{{2}}(:[0-9]{{2}}([.][0-9]{{0,{FINEST.get(kind, 6)}}}0*)?)?"
 
 
 @cache
@@ -33,11 +35,13 @@ def pattern(kind: str) -> str | None:
     """The pattern of a text that is a value of the type, for one of numbers, days or times."""
     if kind == "DATE":
         return _DAY
-    if kind.startswith("TIMESTAMP"):
+    if kind.startswith("TIMESTAMP") and not kind.endswith("]"):
         zone = _ZONE if kind.endswith("ZONE") else UTC
         return f"{_DAY}([T ]{clock(kind)}{zone}?)?"
     if kind in ("TIME", "TIME_NS"):
-        return clock(kind)
+        return f"{clock(kind)}( ?(Z|[-+]00(:?00)?))?"  # it takes no UTC by name
+    if kind == "TIME WITH TIME ZONE":
+        return f"{clock(kind)}( ?(Z|UTC|{_OFFSET}))?"
     return next((said for types, said in _NUMBERS if types.fullmatch(kind)), None)
 
 

@@ -26,6 +26,7 @@ from covenant.contracts import (
     ContractError,
     Table,
     Tables,
+    compares_no_json,
     is_sure_of_its_key,
     model_named,
 )
@@ -93,6 +94,7 @@ def on(table: Table, source: Table, name: str, other: Table) -> list[tuple[str, 
     words.check_way_round("pairs", asked, {c.name for c in source.columns}, other)
     for theirs, own in asked.items():
         ours, right = source.column(own), other.column(theirs)
+        compares_no_json(where, ours, right)
         if ours.kind != right.kind:
             raise ContractError(
                 f"{where} compares {source.id}.{own}, a {ours.kind}, with {other.id}.{theirs}, a "

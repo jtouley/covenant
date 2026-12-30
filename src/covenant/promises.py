@@ -8,6 +8,7 @@ names it, so a contract never promises what no build looks at.
 
 import datetime as dt
 import math
+import re
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from decimal import InvalidOperation
@@ -19,7 +20,7 @@ from uuid import UUID
 import duckdb
 from duckdb.sqltypes import DuckDBPyType
 
-from covenant.column_types import agrees, digits, is_nested, is_number, places
+from covenant.column_types import agrees, digits, holds_json, is_nested, is_number, places
 from covenant.sqltext import (
     DIGITS,
     IN_UTC,
@@ -198,6 +199,11 @@ def _at(given: Any, logical: str, kind: str) -> str:
     of = _JSON_TYPES[logical][0] if kind == "JSON" else str(duckdb.type(kind))
     if not is_a_moment(str(given), of):
         raise ValueError(f"{given} is no {of}, which would take it for another moment")
+    if logical == "timestamp" and re.fullmatch(pattern("DATE") or "", str(given)):
+        raise ValueError(
+            f"{given} is a day, and a {of} would take it for its midnight. Give the time too, "
+            f"such as {given}T00:00:00"
+        )
     return f"CAST({literal(str(given))} AS {of})"
 
 
@@ -288,7 +294,7 @@ def limits(doc: Doc, value: str, kind: str) -> tuple[Limit, ...]:
 def _check_sense(doc: Doc, options: Doc, logical: str, kind: str) -> None:
     """Refuse an option that would be asked, and mean something else than it says."""
     of = (doc.get("items") or {}).get("logicalType")
-    if options.get("uniqueItems") and kind == "JSON" and of != "string":
+    if options.get("uniqueItems") and holds_json(kind) and (kind, of) != ("JSON", "string"):
         raise ValueError(
             "logicalTypeOptions: uniqueItems in a JSON is asked of texts, as 1 and 1.0 are one "
             "number and the fields of an object have no order. Give its items logicalType: string, "
@@ -307,6 +313,11 @@ def _check_sense(doc: Doc, options: Doc, logical: str, kind: str) -> None:
 # One step down: what it adds to the path, its document, the SQL that takes it from `part`, whether
 # that gives many values, and their type.
 _Step = tuple[str, Doc, str, bool, str]
+
+
+def there(value: str, kind: str) -> str:
+    """A column's value, where a `null` that a JSON holds is no value at all."""
+    return f"NULLIF({value}, 'null')" if kind == "JSON" else value
 
 
 def _field(value: str, name: str, kind: str) -> str:
@@ -340,6 +351,12 @@ def _in_json(doc: Doc) -> Iterator[_Step]:
         yield "[]", items, _each("$[*]"), True, "JSON"
     sides = doc.get("map") or {}
     if key := sides.get("key"):
+        kind, logical = key.get("physicalType"), key.get("logicalType")
+        if kind not in (None, "VARCHAR") or logical not in (None, "string"):
+            raise ValueError(
+                f"a key of a map inside a JSON is a text, and not of type {logical or kind}. Give "
+                "logicalType: string, and a pattern where only some texts are keys"
+            )
         yield "{key}", key, "json_keys(part)", True, "VARCHAR"
     if value := sides.get("value"):
         yield "{value}", value, _each("$.*"), True, "JSON"
@@ -482,12 +499,13 @@ def _part(path: str, doc: Doc, values: str, kind: str) -> Part:
 
 def parts(doc: Doc, column: str, kind: str) -> Iterator[Part]:
     """Every field and item inside a column that its contract describes, at any depth."""
+    column = there(column, kind)
     pending = [(str(doc["name"]), doc, f"[{column}]", kind)]
     if kind == "JSON":
         # That it is an array, or an object, and that a required one is no null of JSON.
         whole = {k: doc[k] for k in ("logicalType", "required", *_TOLD) if doc.get(k)}
         if whole and whole.get("logicalType") != "string":
-            yield _part(str(doc["name"]), whole, f"[NULLIF({column}, 'null')]", kind)
+            yield _part(str(doc["name"]), whole, f"[{column}]", kind)
     while pending:
         path, inner, values, of = pending.pop(0)
         for found in _inside(inner, path, values, of):

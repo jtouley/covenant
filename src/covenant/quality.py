@@ -64,7 +64,7 @@ from covenant.history import history_of
 from covenant.history_steps import ended_at_once
 from covenant.incremental import incremental_of
 from covenant.latest import may_tie
-from covenant.promises import among, fault_of
+from covenant.promises import among, fault_of, there
 from covenant.sqltext import APART, IN_UTC, NO_VALUE, exact, literal, number, quote, recorded, shown
 from covenant.staging import problem_select, raw_relation, typed
 from covenant.written import pattern
@@ -230,9 +230,15 @@ def relations(tables: Tables) -> dict[str, str]:
 
 # ------------------------------------------------------------- a rule as a query
 
-# The name of a table that a query reads. What stands in quotes and comments is matched first.
+# The name of a table that a query reads. What stands in quotes and comments is matched first, and
+# so is a `from` that no table follows.
+_NO_TABLE = (
+    r"\bdistinct\s+from\b|"
+    r"\b(?:extract|substring|trim|overlay)\s*\([^()]*?\bfrom\b"
+)
 _READS = re.compile(
-    rf"(?:{APART.pattern})|(\b(?:from|join)\s+)([a-z_][a-z0-9_]*)\b", re.IGNORECASE | re.DOTALL
+    rf"(?:{APART.pattern}|{_NO_TABLE})|(\b(?:from|join)\s+)([a-z_][a-z0-9_]*)\b",
+    re.IGNORECASE | re.DOTALL,
 )
 
 
@@ -243,7 +249,8 @@ def _is_invalid(args: dict[str, Any], column: Column) -> str:
         bad.append(f"NOT regexp_full_match(CAST({col} AS VARCHAR), {literal(args['pattern'])})")
     if "validValues" in args or not args:
         valid = args.get("validValues") or [one.value for one in column.enum]
-        bad.append(f"{col} NOT IN ({', '.join(among(valid, column.kind))})")
+        listed = among([one for one in valid if one is not None], column.kind)
+        bad.append(f"{col} NOT IN ({', '.join(listed)})" if listed else "true")
     return f"{col} IS NOT NULL AND {bad[0] if len(bad) == 1 else f'({" OR ".join(bad)})'}"
 
 
@@ -273,7 +280,7 @@ def _is_missing(args: dict[str, Any], column: Column | None) -> str:
         for said in among(given, kind)
     ]
     listed = f" OR {col} IN ({', '.join(values)})" if values else ""
-    return f"{col} IS NULL{listed}"
+    return f"{there(col, kind)} IS NULL{listed}"
 
 
 def _count(rule: Rule, column: Column | None) -> str:
@@ -847,8 +854,9 @@ def checks(table: Table, tables: Tables, promises: bool | None = None) -> list[C
         found += _column_checks(table, column)
     for pairs in table.foreign_keys:
         found += _reference(table, pairs, tables, table.severity("relationships"))
+    filled = {TABLE, *(one for check in found for one in check.reads)}
     for check in found:
-        _refuse_filled(table, check)
+        _refuse_filled(table, check, filled)
     names = [check.name for check in found]
     if twice := sorted({name for name in names if names.count(name) > 1}):
         raise ContractError(
@@ -858,10 +866,11 @@ def checks(table: Table, tables: Tables, promises: bool | None = None) -> list[C
     return found
 
 
-def _refuse_filled(table: Table, check: Check) -> None:
-    """dbt fills in a placeholder wherever it stands, so in quotes it would change a value."""
+def _refuse_filled(table: Table, check: Check, filled: Iterable[str]) -> None:
+    """dbt fills in a placeholder wherever it stands, so in quotes it would change a value. One test
+    may ask all checks of a table, and fill in what any of them reads."""
     for quoted in APART.findall(f"{check.query}\n{check.rows or ''}"):
-        if held := next((one for one in (TABLE, *check.reads) if one in quoted), None):
+        if held := next((one for one in sorted(filled) if one in quoted), None):
             raise ContractError(
                 f"{table.id}, {check.name}: {quoted} holds {held}, which stands for a table, also "
                 "in quotes and comments. Write that value in two parts: '{' || '...'"

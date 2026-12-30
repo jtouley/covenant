@@ -57,7 +57,8 @@ How the publisher's text is read is said per column: `dateFormat`, `booleanValue
 "nothing", each as the publisher spells it: `-999` is not `-999.0`) and `mayBeAbsent`. With `tolerateUnreadable` and a
 reason, a value that can't be read, or a part of it that breaks its promise, only warns. A `dateFormat` has a year, a month and a day,
 each once. A year of `%Y` has four digits:
-`26` can't be read, and `0024`, a slip of whoever wrote it, is the year 24, for a rule to judge. A `sourceField` may
+`26` can't be read, and `0024`, a slip of whoever wrote it, is the year 24, for a rule to judge. Where two numbers run together, as in `%Y%m%d`,
+each has all of its digits. A `sourceField` may
 also be a fact about the file: `file:last_modified` or `file:retrieved_at`. A number with more decimals than its column
 has is rounded to them, so give a `DECIMAL` as many as you need. In the text of a JSON, a list or an object DuckDB reads a number with a
 fraction as a `DOUBLE`. One of more than 15 digits can't be read there, unless it stands in quotes or the type is a `DOUBLE`.
@@ -145,9 +146,11 @@ types and decimals alone.
   `pattern` of a rule on `invalidValues` has to match the whole text.
 - **Inside a JSON** a value has the type that its `logicalType` says: `"5"` is no number, and `5` no text. `null` counts as no value. The
   JSON itself has to be the object or the array that the column says. It takes no `physicalType`, and says `logicalType` beside an `enum` or an
-  option. `uniqueItems` is asked of texts alone. A JSON is no key, neither its own nor another's. Of a name that an object has twice, DuckDB reads the first.
+  option. `uniqueItems` is asked of texts alone, and the keys of a map are texts. A JSON is compared with nothing, so it is no key, neither its
+  own nor another's, and has no `enum`. Of a name that an object has twice, DuckDB reads the first.
 - **A moment** is written as `2026-01-31T10:00:00Z`. One with another zone is refused where its type has none, and so is one that is finer
-  than its type. A day as a bound goes with a `DATE`: for a `TIMESTAMP` it would be the midnight, so give the time.
+  than its type. A zone is `Z`, an offset or a place such as `Europe/Paris`, and no abbreviation: there is more than one `BST`.
+  A day as a bound goes with a `DATE`: for a `TIMESTAMP` it would be the midnight, so give the time.
 - **Numbers in YAML** are counted by ten. `010`, `0x1F` and `1:30` are refused, as YAML makes 8, 31 and 90 of them. A code that is no plain whole number
   stands in quotes, since of `1.10` YAML keeps `1.1`.
 - **A table named in a rule** is found after `from` and `join`. Inside quotes and comments it stays text, and `{object}` there is refused.
@@ -314,7 +317,7 @@ quality:
 
 `over: builds` holds the numbers of a build against those of the builds that were in use before it, which stand in `builds/runs.jsonl`. No
 rule in SQL can ask that. With severity `error` such a build is not served until somebody accepts it, as after
-[lost rows](builds.md#what-covenant-build-promises), and the past of that band begins anew with it. Every other band keeps its own,
+[lost rows](builds.md#what-covenant-build-promises), and the past of that band begins anew with it, also where `covenant rollback` serves the held build. Every other band keeps its own,
 also where a build was accepted for lost rows alone. After a rollback a band has the past back that the build in use had, without the
 builds that were left. Too few builds before it, and a number that is no longer
 there, are told. A project that hides the values of its rows can only count `rows` so.
