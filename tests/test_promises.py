@@ -150,11 +150,15 @@ def test_a_whole_number_inside_a_json_is_bounded_where_a_double_is_exact() -> No
         (part,) = parts({"name": "c", "logicalType": "object", "properties": [field]}, "c", "JSON")
         return part.limits
 
+    said = (
+        r"a number inside a JSON is read as a DOUBLE, which is exact below 2\^53\. "
+        "Leave it out, or give the field as text and a pattern$"
+    )
     for sign in (1, -1):
         assert bounded("integer", sign * (2**53 - 1)) and bounded("number", sign * 2**53)
-        with pytest.raises(ValueError, match="a number inside a JSON is read as a DOUBLE"):
+        with pytest.raises(ValueError, match=said):
             bounded("integer", sign * 2**53)
-        with pytest.raises(ValueError, match="a number inside a JSON is read as a DOUBLE"):
+        with pytest.raises(ValueError, match=said):
             bounded("integer", 7, 1, sign * 2**53)
         assert bounded("integer", 7, sign * (2**53 - 1)) and bounded("number", 7, sign * 2**53)
 
