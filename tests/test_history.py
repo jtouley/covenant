@@ -713,7 +713,8 @@ def test_a_private_build_hides_what_a_rules_own_sql_measures(built, capfd, sever
         path: path.read_text() for path in builds.rglob("*.json") if "logs" not in path.parts
     }
     for text in (said, *records.values()):
-        assert "91827" not in text and "9.18274" not in text
+        # The whole of it: five digits of it stood in a run time of dbt's once.
+        assert "918273645" not in text.replace(",", "") and "9.18274" not in text
     told = [json.loads(text) for path, text in records.items() if path.name == "quality.json"]
     (rules,) = [found for t in told if "largest" in (found := {r["rule"]: r for r in t})]
     assert rules["largest"]["value"] is None and rules["largest"]["value_hidden"]
