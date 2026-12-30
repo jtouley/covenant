@@ -184,6 +184,24 @@ def test_a_long_list_takes_no_longer_an_item_than_a_short_one(shop) -> None:
     assert time.perf_counter() - began < 10
 
 
+@pytest.mark.parametrize("name", ["whole", "Whole", "json", "text", "n", "k", "v1", "v2"])
+def test_a_column_may_have_a_name_that_its_own_sql_uses(shop, name) -> None:
+    def change(d):
+        kind = "STRUCT(lat DOUBLE, tags VARCHAR[], sold MAP(DATE, INTEGER))"
+        amount = columns(d)["amount"]
+        amount.pop("logicalTypeOptions")
+        amount.update(name=name, physicalType=kind, logicalType="object", required=False)
+
+    shop.edit("contracts/orders.odcs.yaml", change)
+    shop.edit(
+        "contracts/models/int_orders.odcs.yaml", lambda d: columns(d)["amount"].update(name=name)
+    )
+    read = typed(shop.tables["orders"].column(name))
+    given = '{"lat": 0.5, "tags": ["a"], "sold": {"2026-01-01": 1}}'
+    found = duckdb.sql(f"SELECT ({read}).tags FROM (SELECT '{given}' AS \"{name}\")").fetchall()
+    assert found == [(["a"],)]
+
+
 def test_a_value_is_missed_only_where_its_promise_holds(shop) -> None:
     # One that only warns has a check of its own. What is there has to be read all the same.
     soft = {"required": {"severity": "warning", "reason": "the shop leaves it out at times"}}

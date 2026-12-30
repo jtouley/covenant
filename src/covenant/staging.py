@@ -64,13 +64,17 @@ def typed(column: Column) -> str:
             return value
         whole, inside = duckdb.type(kind), _inside(duckdb.type(kind))
         strict = inside - _NEARLY
-        fits = _fits(value, whole, bool(strict and inside & _NEARLY))
-        if not inside & _NEARLY:
-            fits = f"len({_rounded(raw, inside)}) = 0 AND {fits}"
-        elif strict:
+        if strict and inside & _NEARLY:
             # A list of one, for its name: written out, the text would be read once for each item.
-            of_all = f"[{{'text': {_rounded(raw, {'varchar'})}, 'other': {_rounded(raw, set())}}}]"
-            fits = f"list_transform({of_all}, lambda {_LONG}: {fits})[1]"
+            # The value goes in too, or a column of the name would be hidden by it.
+            text, other = _rounded(raw, {"varchar"}), _rounded(raw, set())
+            once = f"[{{'json': {value}, 'text': {text}, 'other': {other}}}]"
+            asked = _fits(_of_whole("json"), whole, True)
+            fits = f"list_transform({once}, lambda {_WHOLE}: {asked})[1]"
+        else:
+            fits = _fits(value, whole, False)
+            if strict:
+                fits = f"len({_rounded(raw, inside)}) = 0 AND {fits}"
         return f"CASE WHEN {fits} THEN TRY_CAST({value} AS {kind}) END"
     read = _scalar(raw, kind, column.type)
     if kind != _WIDE:
@@ -204,7 +208,12 @@ def _names(value: str, kind: DuckDBPyType) -> str:
 
 
 _NEARLY = {"double", "float"}
-_LONG = "long"  # the numbers of the whole value that may be rounded
+_WHOLE = "whole"  # one value of the column, and the numbers in it that may be rounded
+
+
+def _of_whole(part: str) -> str:
+    """One of those. With a point, DuckDB would look for a column of that name first."""
+    return f"struct_extract({_WHOLE}, '{part}')"
 
 
 def _inside(kind: DuckDBPyType) -> set[str]:
@@ -257,7 +266,7 @@ def _is(value: str, kind: DuckDBPyType, some: bool) -> str:
     if some and kind.id not in _NEARLY:
         # Those of a list or an object too, where the type keeps it as JSON or text.
         held = f"list_transform({_fractions(f'CAST({value} AS VARCHAR)')}, lambda n: n::DOUBLE)"
-        long = f"{_LONG}.{'text' if kind.id == 'varchar' else 'other'}"
+        long = _of_whole("text" if kind.id == "varchar" else "other")
         apart = f"json_type({value}) IN ('DOUBLE', 'ARRAY', 'OBJECT')"  # what may hold one
         whole = f" AND NOT ({apart} AND coalesce(list_has_any({long}, {held}), false))"
     text = f"json_extract_string({value}, '$')"
