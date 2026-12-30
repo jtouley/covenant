@@ -1,6 +1,7 @@
 """What a contract's fields promise of its values, asked of values made by hand."""
 
 import json
+from contextlib import nullcontext
 
 import duckdb
 import pytest
@@ -426,7 +427,7 @@ def test_a_promise_inside_a_column_that_nothing_would_check_is_refused(field, ki
         ([0], "UHUGEINT", ["0"]),
         ([5, 0.25], "DECIMAL(9, 2)", ["5", "0.25"]),  # a whole number as the contract says it
         # A text of as many decimals as the column has is cast to it, and a longer one would round.
-        (["1.00", "1.005"], "DECIMAL(9, 2)", ["'1.00'", "1.005"]),
+        (["1.25", "1.005"], "DECIMAL(9, 2)", ["'1.25'", "1.005"]),
         (["n/a", "1.5"], "INTEGER", ["'n/a'", "1.5"]),
     ],
 )
@@ -434,16 +435,32 @@ def test_a_list_is_written_so_that_no_value_becomes_another(values, kind, writte
     assert among(values, kind) == written
 
 
-def test_a_number_below_nothing_is_in_no_type_without_a_sign() -> None:
-    with pytest.raises(ValueError, match="-1 is no UHUGEINT"):
-        among([0, -1], "UHUGEINT")
+@pytest.mark.parametrize(
+    ("values", "kind", "said"),
+    [
+        ([0, -1], "UHUGEINT", "-1 is no UHUGEINT"),
+        # 36 digits before the point and three after it are more than DuckDB has.
+        (["1.005"], "DECIMAL(38, 2)", "39 digits"),
+    ],
+)
+def test_a_list_that_would_be_compared_as_a_double_is_refused(values, kind, said) -> None:
+    with pytest.raises(ValueError, match=said):
+        among(values, kind)
 
 
-def test_a_bound_is_no_finer_than_the_type_of_its_column() -> None:
-    doc = {"logicalType": "timestamp", "logicalTypeOptions": {"maximum": "2026-01-01T10:00:00.5"}}
-    assert limits(doc, "c", "TIMESTAMP")
-    with pytest.raises(ValueError, match=r"2026-01-01T10:00:00.5 is no TIMESTAMP_S, which would"):
-        limits(doc, "c", "TIMESTAMP_S")
+@pytest.mark.parametrize(
+    ("bound", "kind", "said"),
+    [
+        ("2026-01-01T10:00:00.5", "TIMESTAMP", None),
+        ("2026-01-01T10:00:00.5", "TIMESTAMP_S", "is no TIMESTAMP_S, which would"),
+        ("2026-01-01", "TIMESTAMP", "a TIMESTAMP would take it for its midnight. Give the time "
+         "too, such as 2026-01-01T00:00:00"),
+    ],
+)  # fmt: skip
+def test_a_bound_is_a_moment_that_its_column_can_hold(bound, kind, said) -> None:
+    doc = {"logicalType": "timestamp", "logicalTypeOptions": {"maximum": bound}}
+    with pytest.raises(ValueError, match=f"{bound} .*{said}") if said else nullcontext():
+        assert limits(doc, "c", kind)
 
 
 def test_a_listed_value_of_another_kind_is_told_as_one_of_the_enum() -> None:
