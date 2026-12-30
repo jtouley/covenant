@@ -5,6 +5,9 @@
 
 # covenant
 
+[![CI](https://github.com/jtouley/covenant/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/jtouley/covenant/actions/workflows/ci.yml?query=branch%3Amain)
+[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/jtouley/covenant/badge)](https://scorecard.dev/viewer/?uri=github.com/jtouley/covenant)
+
 **Data contracts in, a tested DuckDB warehouse out.**
 
 You write down what each table holds, once, in a data contract: its columns, types and rules, as
@@ -42,7 +45,7 @@ You need [uv](https://docs.astral.sh/uv/) 0.11.32 or later and Git, on Linux or 
 
 ```sh
 mkdir my_project && cd my_project && git init
-uvx --from git+https://github.com/jtouley/covenant@v0.4.0 covenant init my_project
+uvx --from git+https://github.com/jtouley/covenant@v0.5.0 covenant init my_project
 uv sync
 uv run covenant ingest shop-orders 2026-01 --file sample/2026-01.csv
 uv run covenant build
@@ -85,12 +88,15 @@ Streams, warehouses other than DuckDB, or builds spread over several machines. T
 
 | | |
 | --- | --- |
-| [Contracts](docs/contracts.md) | the three files you write, layers, SQL |
+| [Contracts](docs/contracts.md) | the four files you write, layers, what is checked |
+| [Models](docs/models.md) | saying what a table is without SQL |
 | [Sources](docs/sources.md) | fetching, formats, publishers' terms, bad files |
-| [Builds](docs/builds.md) | what a build promises, reading it, going back, private copies |
+| [Builds](docs/builds.md) | what a build promises, reading it, going back |
+| [Copies](docs/copies.md) | private copies, other machines, servers |
 | [Commands](docs/commands.md) | all of them |
-| [Several repositories](docs/repositories.md) | the same versions and code checks everywhere, and what belongs here |
-| [Moving a repository](docs/migrating.md) | the steps, and how far each has got |
+| [SQL](docs/sql.md) | the forms, and what `covenant lint sql` finds |
+| [Several repositories](docs/repositories.md) | versions, code checks, what belongs here |
+| [Moving a repository](docs/migrating.md) | the steps |
 
 [Questions and requests](https://github.com/jtouley/covenant/issues) · [Contributing](CONTRIBUTING.md) ·
 [Security](SECURITY.md) · Apache-2.0, with [credits](NOTICE)

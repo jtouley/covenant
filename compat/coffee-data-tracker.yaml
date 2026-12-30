@@ -3,11 +3,9 @@ name: coffeedata
 contracts: ["contracts/internal/*.odcs.yaml"]
 dbt: dbt
 raw: {dir: base, schema: null, prefix: base_, read: typed, macro: lake, cast: false}
-views: dbt/staging.yml
-views_dir: staging/generated
 handwritten: allow
 enum_severity: error
-custom_properties: [audience, consumers, docsFingerprint, interfaceFingerprint, lakeGlob, producer]
+custom_properties: [audience, consumers, docsFingerprint, enforcedBy, interfaceFingerprint, lakeGlob, producer]
 # Written by the project and read by its own code, not by a base model.
 exclude_tables:
   - job_manifests
@@ -27,7 +25,6 @@ layers:
   marts: {dir: marts}
   public: {dir: public}
 build: {served_layers: [marts, public]}
-views_layer: staging
 # Its marts are described in dbt's own YAML and in contracts/public-catalog.odcs.yaml so far.
 contracted_layers: []
 layer_exceptions:

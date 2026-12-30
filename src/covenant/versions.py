@@ -27,6 +27,7 @@ from typing import Any
 
 import yaml
 
+from covenant import handed_on
 from covenant.changes import (
     CONFIG,
     PACKAGED,
@@ -35,8 +36,9 @@ from covenant.changes import (
     load_config,
     parse_config,
     problems,
+    with_metadata,
 )
-from covenant.contracts import load_tables
+from covenant.contracts import load_tables, may_be_metadata
 from covenant.products import load_products
 from covenant.project import CONFIG_FILE, Config, Project, parse_yaml
 
@@ -140,12 +142,16 @@ def _glob(pattern: str) -> re.Pattern[str]:
     return re.compile(translate(pattern, recursive=True, include_hidden=True, seps="/"))
 
 
-def _base_patterns(project: Project, root: Path, commit: str) -> list[str]:
-    """What named the contracts at the base; nothing when it had no covenant.yaml."""
+def _base_settings(project: Project, root: Path, commit: str) -> dict[str, Any]:
+    """covenant.yaml at the base; empty when it had none."""
     path = (project.config_path or project.root / CONFIG_FILE).resolve()
     if not path.is_relative_to(root):
-        return []
-    config = _earlier(root, commit, path.relative_to(root).as_posix())
+        return {}
+    return _earlier(root, commit, path.relative_to(root).as_posix())
+
+
+def _base_patterns(config: Mapping[str, Any]) -> list[str]:
+    """What named the contracts at the base; nothing when it had no covenant.yaml."""
     default = Config.model_fields["contracts"].default if config else []
     return [str(pattern) for pattern in config.get("contracts") or default]
 
@@ -157,12 +163,17 @@ def top(root: Path) -> Path:
 
 def configs(project: Project, base: str) -> list[ChangeConfig]:
     """The change classes of the working tree, and those the base was judged by: its own, or
-    covenant's when it had none."""
+    covenant's when it had none. Each with the metadata_properties of its own covenant.yaml."""
     root = top(project.root)
     where = (project.root / CONFIG).relative_to(root).as_posix()
     old = show(root, base, where)
     before = load_config(PACKAGED.parent) if old is None else parse_config(_doc(old, where))
-    return [load_config(project.root), before]
+    named = _base_settings(project, root, base).get("metadata_properties") or []
+    now = load_config(project.root)
+    return [
+        with_metadata(now, project.config.metadata_properties),
+        with_metadata(before, filter(may_be_metadata, map(str, named))),
+    ]
 
 
 def _removed(
@@ -220,9 +231,31 @@ def _loading_problems(project: Project) -> list[str]:
     return []
 
 
-def _wrong_bump(root: Path, commit: str, path: str, rules: Sequence[ChangeConfig]) -> list[str]:
+Docs = dict[str, dict[str, Any]]
+
+
+def _both(project: Project, root: Path, commit: str, changed: Iterable[str]) -> tuple[Docs, Docs]:
+    """Every contract at the base and as it is now, by path, each column with what it takes over
+    from the table below (handed_on.py). So a type that changes there is a change to each contract
+    that hands it on, and to say a thing no longer than needed is none."""
+    paths = [path.resolve().relative_to(root).as_posix() for path in project.contract_paths()]
+    new = {path: _doc((root / path).read_bytes(), path) for path in paths}
+    # One that was no contract at the base changed nothing for those that take from it.
+    old = new | {path: _earlier(root, commit, path) or new.get(path, {}) for path in changed}
+    prefix = project.config.raw.prefix
+    full_old = handed_on.full({path: doc for path, doc in old.items() if doc}, prefix).documents
+    full_new = handed_on.full(new, prefix).documents
+    for path in full_old.keys() & full_new.keys():
+        silent = handed_on.without_description(new[path])
+        for documents in (full_old, full_new):
+            documents[path] = handed_on.leave_out_description(documents[path], silent)
+    return full_old, full_new
+
+
+def _wrong_bump(
+    old: Mapping[str, Any], new: Mapping[str, Any], rules: Sequence[ChangeConfig]
+) -> list[str]:
     """What is wrong with one contract's change, by any of the change classes that count."""
-    old, new = _earlier(root, commit, path), _doc((root / path).read_bytes(), path)
     if not old:
         return []  # nothing at the base that was a contract
     said = [line for config in rules for line in problems(classify(old, new, config), config)]
@@ -234,14 +267,22 @@ def check(project: Project, base: str) -> list[str]:
     root = top(project.root)
     commit = merge_base(root, base)
     now = _matcher(project, project.config.contracts)
-    before = _matcher(project, _base_patterns(project, root, commit))
+    before = _matcher(project, _base_patterns(_base_settings(project, root, commit)))
     is_contract: Is = lambda path: now(path) or before(path)  # noqa: E731
     rules = configs(project, commit)
     changed = changed_files(root, commit)
     found = _removed(root, commit, changed, is_contract)
     found += _left_out(root, commit, now, before) + _links(project)
     # Every other status is a change: M, and T for a file that became a link, or the other way.
-    for status, path in sorted(changed):
-        if status not in "AD" and is_contract(path):
-            found += _wrong_bump(root, commit, path, rules)
+    edited = {path for status, path in changed if status not in "AD" and is_contract(path)}
+    gone = {path for status, path in changed if status == "D" and is_contract(path)}
+    old, new = _both(project, root, commit, edited | gone)
+    # New since the base: its file, or covenant.yaml naming it. _both gives it a base side too, for
+    # those that take over from it, with what the tables below it said then.
+    added = {path for status, path in changed if status == "A"}
+    added |= {path for path in new if path not in edited and not before(path)}
+    for path in edited - new.keys():  # covenant.yaml leaves it out now
+        new[path] = _doc((root / path).read_bytes(), path)
+    for path in sorted((old.keys() & new.keys()) - added):
+        found += _wrong_bump(old[path], new[path], rules)
     return found + _loading_problems(project)

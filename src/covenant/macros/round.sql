@@ -6,7 +6,11 @@
   is stored so. Six decimals beyond `places` are kept of that. The result is a DOUBLE again, so a
   column keeps its type. A value that is not finite or has over 30 digits before the point stops the
   build.
+
+  DuckDB cuts off the median and the quantiles of a DECIMAL column at its own decimals, before this
+  sees them. Take one decimal more there: round(median(cast(price as decimal(38, 3))), 2) of a
+  price with two.
 #}
 {% macro covenant_round(value, places=2) -%}
-round(cast(cast({{ value }} as varchar) as decimal(38, {{ places + 6 }})), {{ places }})::double
+cast(round(cast(cast({{ value }} as varchar) as decimal(38, {{ places + 6 }})), {{ places }}) as double)
 {%- endmacro %}

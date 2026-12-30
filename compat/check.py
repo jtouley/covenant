@@ -14,10 +14,8 @@ import re
 import sys
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
-from typing import Any
 
 import sqlglot
-import yaml
 from sqlglot import exp
 
 from covenant.contracts import Tables, load_tables, not_run
@@ -31,7 +29,7 @@ REPOS = ("coffee-data-tracker", "health-data-registry")
 def parsed(sql: str) -> str:
     """The query in one spelling: jinja calls as table names, no quotes, lower case."""
     sql = re.sub(r"\{\{\s*config\(.*?\)\s*\}\}", "", sql)
-    sql = re.sub(r"\n  , .* -- where those tie", "", sql)
+    sql = re.sub(r",\n *-- where those tie\n.*", "", sql)
     sql = re.sub(r"'\{\{ var\(\"(\w+)\"\) \}\}'", r"'__var_\1'", sql)
     sql = re.sub(
         r"\{\{\s*(\w+)\(([^)]*)\)\s*\}\}",
@@ -42,6 +40,9 @@ def parsed(sql: str) -> str:
     for name in tree.find_all(exp.Identifier):
         name.set("quoted", False)
         name.set("this", name.this.lower())
+    for item in tree.find_all(exp.Ordered):
+        # `order by x asc` says nothing that `order by x` does not.
+        item.set("desc", bool(item.args.get("desc")))
     for select in tree.find_all(exp.Alias):
         # `x AS x` says nothing that `x` does not.
         if isinstance(select.this, exp.Column) and select.this.name == select.alias:
@@ -64,24 +65,7 @@ def compare_sql(project: Project, files: dict[str, str], folder: str) -> tuple[i
 
 def coffee(project: Project, tables: Tables, files: dict[str, str]) -> tuple[str, list[str]]:
     count, found = compare_sql(project, files, "models/base")
-    views, more = compare_sql(project, files, "models/staging/generated")
-
-    def tests(entry: dict[str, Any]) -> list[str]:
-        names = [t if isinstance(t, str) else next(iter(t)) for t in entry.get("data_tests") or []]
-        # Its own `grain` test is unique_key here, when the pattern adds it.
-        return sorted("unique_key" if n == "grain" else n for n in names)
-
-    folder = project.models_dir / "staging/generated"
-    theirs = yaml.safe_load((folder / "_generated__models.yml").read_text())["models"]
-    ours = yaml.safe_load(files["models/staging/generated/_views.yml"])["models"]
-    by_name = {m["name"]: m for m in ours}
-    for model in theirs:
-        mine = by_name.get(model["name"], {"columns": []})
-        a = [(c["name"], tests(c)) for c in model["columns"]]
-        b = [(c["name"], tests(c)) for c in mine["columns"]]
-        if a != b or tests(model) != tests(mine):
-            more.append(f"{model['name']}: columns or tests differ")
-    return f"{count} base and {views} staging models equal", found + more
+    return f"{count} base models equal", found
 
 
 def health(project: Project, tables: Tables, files: dict[str, str]) -> tuple[str, list[str]]:

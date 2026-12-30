@@ -27,8 +27,8 @@ from covenant.lake.reading import batches, dated, schema, undated
 from covenant.lake.sources import Context
 from covenant.lake.store import Load, manifests
 from covenant.project import Project, Reference, read_yaml
-from covenant.quality import TABLE, Check, checks, relation, relations
-from covenant.sqltext import literal, quote
+from covenant.quality import TABLE, Check, answered, checks, relation, relations
+from covenant.sqltext import IN_UTC, file_literal, literal, quote
 from covenant.staging import raw_relation
 
 
@@ -44,7 +44,7 @@ def typed(context: Context, entry: Load) -> Iterator[duckdb.DuckDBPyConnection]:
     ):
         # As a build has it: text that names no time zone is read as UTC on every machine. Given to
         # connect(), it would have DuckDB download the extension that is already in it.
-        con.execute("SET TimeZone = 'UTC'")
+        con.execute(IN_UTC)
         con.execute("create schema raw")
         for table in context.tables:
             _load(con, context, table, entry, Path(folder))
@@ -80,6 +80,8 @@ def broken_rules(context: Context, entry: Load) -> list[str]:
             [context.source.id],
         )
         _references(con, context.tables[0].project)
+        # A rule reads what is here by now, and nothing else: no guard has judged it yet.
+        con.execute("SET enable_external_access = false")
         return [
             f"{table.id}.{check.name}"
             for table, check in asked
@@ -89,13 +91,13 @@ def broken_rules(context: Context, entry: Load) -> list[str]:
 
 def _outcome(con: duckdb.DuckDBPyConnection, check: Check, known: dict[str, str]) -> str:
     try:
-        row = con.execute(check.sql(known)).fetchone()
+        value = answered(con, check.sql(known))
     except duckdb.Error as exc:
         raise ValueError(
             f"{check.table}.{check.name} cannot be asked of one load by itself: a rule of a judged "
             f"source reads its own tables and the project's seeds ({type(exc).__name__})"
         ) from None
-    return check.judged(None if row is None or row[0] is None else float(row[0]))
+    return check.judged(value)
 
 
 def _references(con: duckdb.DuckDBPyConnection, project: Project) -> None:
@@ -112,7 +114,7 @@ def _references(con: duckdb.DuckDBPyConnection, project: Project) -> None:
 
 def _seed_sql(ref: Reference, path: Path) -> str:
     types = ", ".join(f"{literal(name)}: {literal(kind)}" for name, kind in ref.columns.items())
-    return f"from read_csv({literal(str(path))}, header=true, types={{{types}}})"
+    return f"from read_csv({file_literal(path)}, header=true, types={{{types}}})"
 
 
 def _last(context: Context, entry: Load) -> list[Any]:

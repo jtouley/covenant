@@ -7,13 +7,16 @@ looked at again when it is done: a file that changed meanwhile holds the build.
 
     <COVENANT_STAGED>/<table>/<name>    a link to each file; the folder is there without any
 
-So the macro named under raw.macro reads that folder and nothing else of the lake. Everything given
-here is part of the build id. A folder of this machine is not, but what is in it is.
+How many files each table has is in $COVENANT_STAGED_FILES, as JSON, so that covenant's own macro
+stops where it finds another number. A macro named under raw.macro reads the folder too, and
+nothing else of the lake. Everything given here is part of the build id. A folder of this machine is
+not, but what is in it is.
 
 From wine-registry's warehouse.py, which stages its own lines and runs dbt on them, and
 coffee-data-tracker's `coffeedata build`, whose dbt variables decide what a release is.
 """
 
+import hashlib
 import json
 from collections.abc import Collection, Iterator, Mapping
 from dataclasses import dataclass, field
@@ -23,7 +26,9 @@ from typing import Any
 import yaml
 from pydantic import BaseModel, ConfigDict, Field
 
+from covenant import parquet
 from covenant.build.manifest import BuildManifestError, sha256_file
+from covenant.sqltext import UnsupportedPrecision
 
 FOLDER = "staged"
 
@@ -55,12 +60,25 @@ class Staged:
     a table that has none yet gives none. `vars` are dbt variables. `paths` are too, each a file or
     a folder of this machine, whose content is what counts. `leave_out` names models that this
     build does without, with the project's own tests that read them; none may have a contract, nor
-    be read by a contract's rule."""
+    be read by a contract's rule. `attached` are documents that decide what the build is, such as
+    the owner's decisions that `vars` were made from: they are kept in its manifest."""
 
     files: Mapping[str, Mapping[str, Path]]
     vars: Mapping[str, Any] = field(default_factory=dict)
     paths: Mapping[str, Path] = field(default_factory=dict)
     leave_out: Collection[str] = ()
+    attached: Mapping[str, Any] = field(default_factory=dict)
+
+
+def document_hash(document: Any) -> str:
+    """The hash of a document as JSON has it."""
+    try:
+        text = json.dumps(document, sort_keys=True, allow_nan=False)
+    except (TypeError, ValueError) as exc:
+        raise BuildManifestError(f"an attached document can't be written as JSON: {exc}") from None
+    if json.loads(text) != document:
+        raise BuildManifestError("an attached document reads otherwise once written as JSON")
+    return hashlib.sha256(text.encode()).hexdigest()
 
 
 def _stamp(path: Path) -> Stamp:
@@ -145,14 +163,19 @@ class Prepared:
                 (folder / table / name).parent.mkdir(parents=True, exist_ok=True)
                 (folder / table / name).symlink_to(path.resolve())
 
+    def environment(self, folder: Path) -> dict[str, str]:
+        """What dbt is told of the folder: where it is, and how many files of each table to find."""
+        counts = {table: len(files) for table, files in self.given.files.items()}
+        return {"COVENANT_STAGED": str(folder), "COVENANT_STAGED_FILES": json.dumps(counts)}
+
     def arguments(self) -> list[str]:
         """What dbt is told beside its project."""
-        said = ["--vars", _as_yaml({**self.pinned["vars"], **self.places()})]
-        return said + (["--exclude", *sorted(self.given.leave_out)] if self.given.leave_out else [])
+        return ["--vars", _as_yaml({**self.pinned["vars"], **self.places()})]
 
 
 def prepare(given: Staged) -> Prepared:
-    """Hash everything given. A file that is not there is refused by name."""
+    """Hash everything given. A file that is not there is refused by name, and so is one that
+    DuckDB would not read as it is."""
     if twice := given.vars.keys() & given.paths.keys():
         raise BuildManifestError(f"{', '.join(sorted(twice))}: given under vars and under paths")
     stamps: dict[Path, Stamp] = {}
@@ -172,6 +195,10 @@ def prepare(given: Staged) -> Prepared:
             return hashed(path)
         return {name: hashed(file) for name, file in _under(path).items()}
 
+    def named(name: str, path: Path) -> dict[Path, str]:
+        beside = _under(path) if path.is_dir() else {"": path}
+        return {file: f"{name}, {inside or file.name}" for inside, file in beside.items()}
+
     inputs = {
         table: [
             StagedFile(name=_named(table, name), sha256=hashed(path))
@@ -181,7 +208,15 @@ def prepare(given: Staged) -> Prepared:
     }
     pinned = {
         "vars": _plain(given.vars),
+        "attached": {name: document_hash(held) for name, held in given.attached.items()},
         "paths": {name: held(path) for name, path in given.paths.items()},
         "leave_out": sorted(given.leave_out),
     }
+    try:  # whatever its name, and whichever macro reads it: no cast could tell afterwards
+        for table, files in given.files.items():
+            parquet.check_whole({path: f"{table}, {name}" for name, path in files.items()})
+        for name, path in given.paths.items():
+            parquet.check_whole(named(name, path))
+    except UnsupportedPrecision as exc:
+        raise BuildManifestError(str(exc)) from None
     return Prepared(given, inputs, pinned, stamps)

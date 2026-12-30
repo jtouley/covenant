@@ -2,14 +2,18 @@
 
 import json
 import re
+from copy import deepcopy
 from pathlib import Path
 
 import pytest
 from conftest import columns, custom
+from models import table
 
+from covenant import standards
 from covenant.cli import main
 from covenant.column_types import canonical, duckdb_type
-from covenant.contracts import ContractError
+from covenant.contracts import ContractError, Table, load_tables
+from covenant.project import parse_yaml
 
 
 def raw(change):
@@ -27,6 +31,12 @@ def ruled(d, **rule):
     d["schema"][0]["quality"] = [{"dimension": "accuracy", "severity": "error", **rule}]
 
 
+def coded(d, metric, arguments):
+    """A rule of the text column `status` with those codes."""
+    ruled(d, metric=metric, arguments=arguments)
+    columns(d)["status"]["quality"] = d["schema"][0].pop("quality")
+
+
 BROKEN_RAW = [
     (lambda d: columns(d)["amount"].update(physicalType="MONEY"), "'MONEY' is not a DuckDB type"),
     (lambda d: columns(d)["status"].update(logicalType="date"), "does not match physicalType"),
@@ -38,6 +48,7 @@ BROKEN_RAW = [
     (lambda d: custom(columns(d)["status"], "dateFormat", "%Y"), "dateFormat applies to DATE"),
     (lambda d: custom(columns(d)["status"], "mayBeAbsent", True), "column that is not required"),
     (lambda d: custom(d, "latestBy", "nope"), "no column nope"),
+    (lambda d: custom(d, "latestBy", ["updated_at"]), "latestBy names one column, not"),
     (lambda d: custom(d, "grain", ["status"]), "grain belongs to a model contract"),
     (lambda d: columns(d)["amount"].update(enum=[{"value": "1"}]), "not of the column's type"),
     (
@@ -72,6 +83,34 @@ BROKEN_RAW = [
     (
         lambda d: ruled(d, metric="rowCount", arguments={"validValues": ["a"]}),
         "rowCount reads no validValues",
+    ),
+    (
+        lambda d: coded(d, "missingValues", {"missingValues": [None, "", 0]}),
+        "asked: status holds text, and missingValues lists 0 without quotes",
+    ),
+    (
+        lambda d: coded(d, "invalidValues", {"validValues": ["1", True]}),
+        "asked: status holds text, and validValues lists True without quotes",
+    ),
+    (
+        lambda d: columns(d)["amount"].update(
+            physicalType="DECIMAL(38,2)", enum=[{"value": 0.125}]
+        ),
+        "amount: enum: 0.125 beside one with 3 decimals takes 39 digits",
+    ),
+    (
+        lambda d: columns(d)["amount"].update(
+            physicalType="DOUBLE",
+            quality=[
+                {
+                    "name": "asked",
+                    "metric": "invalidValues",
+                    "arguments": {"validValues": [2**53 + 1]},
+                    "mustBe": 0,
+                }
+            ],
+        ),
+        "asked: validValues: 9007199254740993: a DOUBLE holds 9007199254740992 in its place",
     ),
     (
         lambda d: d["schema"][0].update(quality=[{"metric": "rowCount", "mustBe": 0}]),
@@ -120,10 +159,144 @@ def test_a_mistake_in_a_raw_contract_is_refused_by_name(shop, change, said) -> N
     assert "orders.odcs.yaml" in str(refused.value)
 
 
+def test_a_contract_is_held_to_the_schema_once_and_again_when_it_changes(shop, monkeypatch) -> None:
+    judged, sound = [], standards.is_sound
+    monkeypatch.setattr(
+        standards, "is_sound", lambda kind, text: judged.append(kind) or sound(kind, text)
+    )
+    shop.edit("contracts/orders.odcs.yaml", lambda d: d.update(tags=["never read before"]))
+    assert shop.tables and judged == ["odcs"]
+    assert shop.tables and judged == ["odcs"]
+    shop.edit("contracts/orders.odcs.yaml", lambda d: d.update(status=1))
+    for _ in range(2):  # a refusal is remembered as such
+        with pytest.raises(ContractError, match=r"orders\.odcs\.yaml does not conform.*status"):
+            _ = shop.tables
+    assert judged == ["odcs", "odcs"]
+
+
+def test_contracts_are_judged_again_only_when_something_of_theirs_changed(
+    shop, monkeypatch
+) -> None:
+    judged, check = [], Table.check
+    monkeypatch.setattr(Table, "check", lambda self: judged.append(self.id) or check(self))
+
+    def again() -> set[str]:
+        judged.clear()
+        assert [*shop.tables] == [*load_tables(shop.project)]
+        return {*judged}
+
+    every = {"orders", "int_orders", "fct_daily_sales"}
+    shop.edit("contracts/orders.odcs.yaml", lambda d: d.update(tags=["not read before"]))
+    assert again() == every and len(judged) == 3  # by the first of the two alone
+    assert again() == set()
+    # One edit after another, and each is seen: a contract, a new one, one less, and the settings.
+    shop.edit("contracts/orders.odcs.yaml", lambda d: d.update(version="1.0.1"))
+    assert again() == every and shop.tables["orders"].version == "1.0.1"
+    table(shop, "int_more", {"cup": "INTEGER!"})
+    assert again() == every | {"int_more"}
+    (shop.root / "contracts/models/int_more.odcs.yaml").unlink()
+    assert again() == set() and "int_more" not in shop.tables  # as they were before it
+    shop.edit("covenant.yaml", lambda d: d.update(enum_severity="error"))
+    assert again() == every and shop.tables["orders"].project.config.enum_severity == "error"
+    shop.write("contracts/more/int_lost.odcs.yaml", "id: int_lost")
+    with pytest.raises(ContractError, match=r"int_lost.odcs.yaml: no pattern under contracts"):
+        shop.edit("covenant.yaml", lambda d: d["contracts"].append("contracts/m*/int_o*.yaml"))
+        _ = shop.tables
+
+
+def test_a_contract_that_was_refused_is_refused_again(shop) -> None:
+    shop.edit("contracts/orders.odcs.yaml", lambda d: columns(d)["amount"].pop("description"))
+    for _ in range(2):
+        with pytest.raises(ContractError, match="no description: amount"):
+            _ = shop.tables
+
+
+def test_a_file_that_was_saved_while_it_was_read_is_read_again(shop, monkeypatch) -> None:
+    from covenant import contracts
+
+    file = shop.root / "contracts/orders.odcs.yaml"
+    before, read = file.read_text().replace("1.0.0", "1.0.2"), contracts.read_contract
+    file.write_text(before)
+
+    def saved_first(path):
+        file.write_text(before.replace("1.0.2", "1.0.3"))
+        return read(path)
+
+    monkeypatch.setattr(contracts, "read_contract", saved_first)
+    assert shop.tables["orders"].version == "1.0.3"
+    file.write_text(before)
+    monkeypatch.setattr(contracts, "read_contract", read)
+    assert shop.tables["orders"].version == "1.0.2"
+
+
+def test_whoever_changes_a_table_changes_it_for_nobody_else(shop) -> None:
+    project = shop.project
+    for _ in range(3):  # the one that was read first, and those that were known by then
+        tables = load_tables(project)
+        orders = tables["orders"]
+        assert orders.version == "1.0.0" and orders.column("status").enum[0].value == "placed"
+        assert orders.project is project and [*tables] == [
+            "orders",
+            "fct_daily_sales",
+            "int_orders",
+        ]
+        orders.contract["version"] = "9.9.9"
+        columns(orders.contract)["status"]["enum"].clear()
+        del tables["int_orders"]
+
+
+def _mistakes(document):
+    """The document with one thing in it taken out, or another in its place, for each thing."""
+    others = ("gone", None, 1, "x", [], {"other": 1}, [{"name": "x", "type": "sql"}])
+
+    def places(held, at=()):
+        for key in held if isinstance(held, dict) else range(len(held)):
+            yield (*at, key)
+            if isinstance(held[key], dict | list):
+                yield from places(held[key], (*at, key))
+
+    for number, (*way, key) in enumerate(places(document)):
+        made = held = deepcopy(document)
+        for step in way:
+            held = held[step]
+        if (other := others[number % len(others)]) == "gone":
+            del held[key]
+        else:
+            held[key] = other
+        yield made
+
+
+@pytest.mark.parametrize("kind", ["odcs", "odps", "odps v1.1.0"])
+def test_a_document_is_told_what_the_schemas_own_validator_says_of_it(shop, kind) -> None:
+    from jsonschema import Draft201909Validator
+
+    schema = standards.load_schema(kind, standards.FOLDER / standards.SCHEMAS[kind])
+    # A part of a schema stands for itself wherever it is reached from, unless one names its base.
+    assert '"$id"' not in json.dumps(schema)
+    file = "contracts/orders.odcs.yaml" if kind == "odcs" else "products/sales.odps.yaml"
+    document = json.loads(json.dumps(parse_yaml((shop.root / file).read_text(), file), default=str))
+
+    def said(validator, given):
+        found = validator.iter_errors(given)
+        return sorted((e.json_path, str(e.absolute_schema_path), e.message) for e in found)
+
+    broken = 0
+    for given in _mistakes(document):
+        expected = said(Draft201909Validator(schema), given)
+        validator = standards._validator(kind)
+        validator.forget()
+        assert said(validator, given) == expected
+        broken += bool(expected)
+    assert broken >= 10
+
+
 BROKEN_MODEL = [
     (lambda d: d["customProperties"].pop(1), "only a contract with a source is generated"),
     (lambda d: d["customProperties"][0].update(value="gold"), "covenant.yaml has no layer gold"),
-    (lambda d: d["customProperties"][3].update(value=["nope"]), "grain names unknown columns"),
+    (
+        lambda d: d["customProperties"][3].update(value=["nope"]),
+        "grain lists columns of this table",
+    ),
     (lambda d: custom(d, "latest", {"key": ["a"]}), "latest gives a key and an order"),
     (
         lambda d: custom(d, "latest", {"key": "ordered_on", "order": ["ordered_on"]}),
@@ -186,6 +359,21 @@ def test_a_contract_no_pattern_takes_in_is_named(shop, name) -> None:
         _ = shop.tables
 
 
+def test_a_contract_named_by_its_file_says_nothing_of_the_others_in_its_folder(shop) -> None:
+    """Two projects of one repository may each take their own contracts of one folder."""
+    held = sorted(
+        p.relative_to(shop.root).as_posix() for p in shop.root.glob("contracts/**/*.odcs.yaml")
+    )
+    shop.edit("covenant.yaml", lambda d: d.update(contracts=held))
+    before = set(shop.tables)
+    text = (shop.root / "contracts/orders.odcs.yaml").read_text()
+    shop.write("contracts/another.odcs.yaml", text)
+    assert set(shop.tables) == before
+    shop.edit("covenant.yaml", lambda d: d["contracts"].append("contracts/gone.odcs.yaml"))
+    with pytest.raises(ContractError, match="contracts/gone.odcs.yaml: no such file"):
+        _ = shop.tables
+
+
 def test_two_contracts_share_no_id_and_no_table(shop) -> None:
     text = (shop.root / "contracts/orders.odcs.yaml").read_text()
     shop.write("contracts/again.odcs.yaml", text)
@@ -196,11 +384,13 @@ def test_two_contracts_share_no_id_and_no_table(shop) -> None:
 
 
 def test_every_fault_is_named_at_once(shop) -> None:
-    shop.edit("contracts/orders.odcs.yaml", BROKEN_RAW[2][0])
+    shop.edit("contracts/orders.odcs.yaml", lambda d: d["schema"][0].update(name="Orders"))
     shop.edit("contracts/models/fct_daily_sales.odcs.yaml", BROKEN_MODEL[1][0])
     with pytest.raises(ContractError) as refused:
         _ = shop.tables
-    assert len(str(refused.value).splitlines()) == 2
+    said = str(refused.value)
+    assert len(said.splitlines()) == 3
+    assert "int_orders: No contract defines model stg_orders" in said
 
 
 def test_a_projects_own_properties_are_declared(shop) -> None:
@@ -261,6 +451,47 @@ def test_a_file_that_is_no_yaml_is_named_with_its_line(shop) -> None:
         shop.project  # noqa: B018
 
 
+@pytest.mark.parametrize(
+    "said",
+    ["1000000000000000.01", "9007199254740993.0", "-0.30000000000000001", "1_0.10000000000000001"],
+)
+def test_a_number_that_a_float_would_round_is_refused(said) -> None:
+    """A limit would stand somewhere else than its contract says."""
+    with pytest.raises(ValueError, match=r"c\.yaml is not valid YAML, line 2: .* more digits"):
+        parse_yaml(f"a: 1\nmaximum: {said}\n", "c.yaml")
+
+
+@pytest.mark.parametrize(
+    ("said", "value"),
+    [
+        ("0.1", 0.1),
+        ("1.50", 1.5),
+        ("9007199254740993", 2**53 + 1),
+        ("0.30000000000000004", 0.30000000000000004),
+        ("1.0e+3", 1000.0),
+        (".inf", float("inf")),
+        ('"0.30000000000000001"', "0.30000000000000001"),
+    ],
+)
+def test_a_number_that_a_float_holds_is_read_as_it_is(said, value) -> None:
+    assert parse_yaml(f"maximum: {said}", "c.yaml") == {"maximum": value}
+
+
+@pytest.mark.parametrize("said", ["010", "00", "0x1F", "0b11", "1:30", "1:30.5", "-010"])
+def test_a_number_that_yaml_counts_to_another_base_is_refused(said) -> None:
+    """A code 010 was the number 8, and a time 1:30 was 90."""
+    with pytest.raises(ValueError, match=f"line 1: {said} would be read as .* another base"):
+        parse_yaml(f"value: {said}", "c.yaml")
+    assert parse_yaml(f'value: "{said}"', "c.yaml") == {"value": said}
+
+
+@pytest.mark.parametrize("keys", [("1", "1.0"), ("a", '"a"'), ("true", "1")])
+def test_two_keys_that_python_holds_as_one_are_refused(keys) -> None:
+    with pytest.raises(ValueError, match="line 3: .* is given twice"):
+        parse_yaml(f"map:\n  {keys[0]}: one\n  {keys[1]}: two\n", "a.yaml")
+    assert parse_yaml('map: {1: one, "1": two}', "a.yaml") == {"map": {1: "one", "1": "two"}}
+
+
 def test_config_typos_are_refused(shop) -> None:
     shop.edit("covenant.yaml", lambda d: d.update(layerz={}))
     with pytest.raises(ValueError, match="layerz"):
@@ -283,16 +514,58 @@ def test_config_typos_are_refused(shop) -> None:
         ({"physicalType": "FLOAT[8]", "logicalType": "array"}, "FLOAT[8]"),
         ({"physicalType": "JSON", "logicalType": "object"}, "JSON"),
         ({"physicalType": "int", "logicalType": "integer"}, "INTEGER"),
+        ({"physicalType": "DECIMAL(9, 2)[]", "logicalType": "array"}, "DECIMAL(9,2)[]"),
+        ({"physicalType": "MAP(VARCHAR, INTEGER[3])"}, "MAP(VARCHAR, INTEGER[3])"),
+        ({"physicalType": 'STRUCT("Of it" DATE, b JSON)[]'}, 'STRUCT("Of it" DATE, b JSON)[]'),
+        ({"physicalType": "UNION(n INTEGER, s VARCHAR)"}, "UNION(n INTEGER, s VARCHAR)"),
+        ({"physicalType": "double precision"}, "DOUBLE"),
+        ({"physicalType": "TIMESTAMP(3) "}, "TIMESTAMP_MS"),
+        ({"physicalType": "INTEGER ARRAY"}, "INTEGER[]"),
+        ({"physicalType": "timestamp with time zone"}, "TIMESTAMP WITH TIME ZONE"),
+        (
+            {
+                "physicalType": "struct<>",
+                "properties": [{"name": 'a" INTEGER, "b', "physicalType": "int32"}],
+            },
+            'STRUCT("a"" INTEGER, ""b" INTEGER)',
+        ),
     ],
 )
 def test_duckdb_and_arrow_spellings_are_read(prop, kind) -> None:
     assert duckdb_type(prop) == kind
 
 
-@pytest.mark.parametrize("text", ["", "VARCHAR); drop table x", "read_csv('/x')", "nope"])
+MORE_THAN_A_TYPE = [
+    "INTEGER) + (1",
+    "INTEGER) IN (1",
+    "INTEGER) AND (1",
+    "INTEGER) AS one, (2",
+    "INTEGER) FROM (SELECT 1",
+    "INTEGER) WHERE (true",
+    "INTEGER) UNION (SELECT 1",
+    "INTEGER) WINDOW w AS (",
+    'STRUCT("a" INTEGER)) + (1',
+    "DECIMAL(9, 2)) + (1",
+]
+
+
+@pytest.mark.parametrize(
+    "text", ["", "VARCHAR); drop table x", "read_csv('/x')", "nope", *MORE_THAN_A_TYPE]
+)
 def test_a_type_is_never_more_than_a_type(text) -> None:
     with pytest.raises(ValueError):
         canonical(text)
+
+
+def test_a_contract_with_more_than_a_type_is_refused(shop) -> None:
+    def more(d):
+        amount = columns(d)["amount"]
+        amount.clear()
+        amount.update(name="amount", physicalType="INTEGER) IN (1", description="How much.")
+
+    shop.edit("contracts/orders.odcs.yaml", more)
+    with pytest.raises(ContractError, match=r"amount: 'INTEGER\) IN \(1' is not a DuckDB type"):
+        _ = shop.tables
 
 
 def test_a_raw_column_may_have_to_name_its_field(shop) -> None:
@@ -373,3 +646,11 @@ def test_a_table_without_a_key_keeps_a_column_to_compare(shop) -> None:
     shop.edit("contracts/models/fct_daily_sales.odcs.yaml", every)
     with pytest.raises(ContractError, match="leaves nothing to compare two builds by"):
         _ = shop.tables
+
+
+def test_a_time_that_yaml_would_cut_off_is_refused() -> None:
+    """Python's own times end at the microsecond, and nothing said so."""
+    held = parse_yaml("a: 2026-01-01 10:00:00.1234560", "c.yaml")
+    assert held["a"].microsecond == 123456
+    with pytest.raises(ValueError, match="finer than a microsecond"):
+        parse_yaml("a: 2026-01-01 10:00:00.1234567", "c.yaml")

@@ -11,7 +11,8 @@ the file it reads:
                      `address.city`), or `page:<key>` for a field of the page around it
 
 Every value stays the text the publisher sent. Numbers in JSON keep their exact digits, lists and
-objects stay JSON. Parquet has types, so its values are written as DuckDB writes them.
+objects stay JSON, out of which from_json with a DECIMAL reads a number exactly and ->> does not.
+Parquet has types, so its values are written as DuckDB writes them.
 
 The archive and page readers are ported from QuantFlux's dbt_raw.py and sec_datasets.py.
 """
@@ -35,8 +36,9 @@ from typing import Any, Literal
 import duckdb
 from pydantic import Field, model_validator
 
+from covenant import parquet
 from covenant.project import Strict
-from covenant.sqltext import literal, quote
+from covenant.sqltext import IN_UTC, file_literal, literal, quote
 
 Columns = dict[str, list[str | None]]
 WHOLE_FILE = "file"
@@ -112,6 +114,8 @@ class Wanted:
     # field of its rows.
     facts: Mapping[str, str | None] = field(default_factory=dict)
 
+    texts: frozenset[str] = frozenset()  # the columns that are no bytes, where that is known
+
     def about(self, retrieved_at: datetime, last_modified: datetime | None) -> "Wanted":
         """The same, with the facts of one response."""
         said = {"retrieved_at": retrieved_at, "last_modified": last_modified}
@@ -146,18 +150,36 @@ def member_sizes(raw: bytes) -> dict[str, int]:
 # ------------------------------------------------------------------------- json
 
 
+class _Number(str):
+    """A number of a JSON page, with the digits that the publisher wrote. They are in the JSON that
+    is kept; what `->>` takes out of it is a DOUBLE."""
+
+
+def _json(value: Any) -> str:
+    """A list or an object as JSON again, its keys in order and each number as it was sent."""
+    if isinstance(value, _Number):
+        return str(value)
+    if isinstance(value, dict):
+        kept = (f"{_json(key)}: {_json(value[key])}" for key in sorted(value))
+        return f"{{{', '.join(kept)}}}"
+    if isinstance(value, list):
+        return f"[{', '.join(map(_json, value))}]"
+    return json.dumps(value, ensure_ascii=False)
+
+
 def _text(value: Any) -> str | None:
     """A JSON value as the publisher wrote it (numbers were parsed as their text)."""
     if value is None or isinstance(value, str):
         return value
-    if isinstance(value, bool):
-        return "true" if value else "false"
-    return json.dumps(value, sort_keys=True, ensure_ascii=False)
+    try:
+        return _json(value)
+    except RecursionError:
+        raise Unreadable("the page is nested too deep to be read") from None
 
 
 def parse_json(raw: bytes | str) -> Any:
     try:
-        return json.loads(raw, parse_float=str, parse_int=str)
+        return json.loads(raw, parse_float=_Number, parse_int=_Number)
     except (json.JSONDecodeError, UnicodeDecodeError):
         raise Unreadable("the page is not JSON") from None
     except RecursionError:
@@ -302,7 +324,7 @@ def _unpack(raw: bytes, fmt: Format, member: str, target: Path) -> None:
 
 
 def _scan(path: Path, fmt: Format) -> str:
-    where = literal(str(path))
+    where = file_literal(path)
     if fmt.format == "parquet":
         return f"read_parquet({where})"
     mark = literal('"' if fmt.quoting else "")
@@ -320,12 +342,14 @@ def file_sql(con: duckdb.DuckDBPyConnection, path: Path, fmt: Format, wanted: Wa
     _one_column_each(path, fmt, wanted)
     # A moment in a Parquet file becomes text in the connection's time zone, by default the
     # machine's.
-    con.execute("SET TimeZone = 'UTC'")
+    con.execute(IN_UTC)
     scan = _scan(path, fmt)
     try:
         header = {row[0]: str(row[1]) for row in con.execute(f"DESCRIBE FROM {scan}").fetchall()}
     except duckdb.Error as exc:
         raise Unreadable(f"it does not read as {fmt.format}: {_first_line(exc)}") from None
+    _check_not_rounded(con, path, fmt, wanted)
+    _check_no_bytes(con, scan, header, wanted)
     columns = []
     for name, key in wanted.fields.items():
         if key in wanted.facts:
@@ -343,6 +367,31 @@ def file_sql(con: duckdb.DuckDBPyConnection, path: Path, fmt: Format, wanted: Wa
             value = f"to_json({value})"
         columns.append(f"CAST({value} AS VARCHAR) AS {quote(name)}")
     return f"SELECT {', '.join(columns)} FROM {scan}"
+
+
+def _check_no_bytes(
+    con: duckdb.DuckDBPyConnection, scan: str, header: Mapping[str, str], wanted: Wanted
+) -> None:
+    for name in wanted.texts:
+        key = wanted.fields.get(name)
+        if key is None or key in wanted.facts or "BLOB" not in header.get(key, ""):
+            continue
+        # DuckDB writes each byte that is no plain letter as \x and its number.
+        other = f"SELECT 1 FROM {scan} WHERE contains(CAST({quote(key)} AS VARCHAR), '\\x') LIMIT 1"
+        if con.execute(other).fetchone():
+            raise Unreadable(
+                f"{wanted.member}: {key} holds bytes that the file does not call text. Read as "
+                "they are, café is caf\\xC3\\xA9. Give the column the type BLOB, or have it "
+                "written as a string"
+            )
+
+
+def _check_not_rounded(
+    con: duckdb.DuckDBPyConnection, path: Path, fmt: Format, wanted: Wanted
+) -> None:
+    rounded = parquet.rounded(con, [path]) if fmt.format == "parquet" else {}
+    if lost := [said for key in wanted.fields.values() if (said := rounded.get((path, key)))]:
+        raise Unreadable(f"{wanted.member}: {'; '.join(lost)}")
 
 
 def _header(path: Path, fmt: Format) -> list[str]:

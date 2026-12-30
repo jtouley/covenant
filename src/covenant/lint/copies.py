@@ -83,9 +83,18 @@ def _new(root: Path) -> str:
     return done.stdout + done.stderr if done.returncode else ""
 
 
+def _check_config(root: Path) -> None:
+    if not (root / CONFIG).is_file():
+        raise ValueError(
+            f"no {CONFIG}, which says where copies are looked for. Write one, such as "
+            '{"path": ["src", "tests"], "format": ["python"], "minTokens": 40, "minLines": 5}'
+        )
+
+
 def run(root: Path) -> int:
-    if not (root / CONFIG).is_file() or not (root / BASELINE).is_file():
-        print(f"no {CONFIG} or no {BASELINE}: `covenant lint --accept-new` writes the baseline")
+    _check_config(root)
+    if not (root / BASELINE).is_file():
+        print(f"no {BASELINE}: `covenant lint --accept-new copies` writes it")
         return 1
     if new := _new(root):
         print(new)
@@ -100,6 +109,8 @@ def run(root: Path) -> int:
 
 
 def update(root: Path, accept_new: bool) -> None:
+    if accept_new:
+        _check_config(root)
     baseline = root / BASELINE
     if not accept_new and (not baseline.is_file() or _new(root)):
         return  # jscpd would add the new clones too; the gate reports them

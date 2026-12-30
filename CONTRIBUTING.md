@@ -9,7 +9,7 @@ is what a `workarounds:` entry in your `covenant.yaml` names until the general f
 ```sh
 uv sync
 uv run pre-commit install
-uv run pytest -n auto
+uv run pytest -n auto tests/test_guard.py   # the test files that your change touches; CI runs them all
 ```
 
 A change to what a repository gets raises the version and says so in `CHANGELOG.md`; CI releases it once it is on `main`.

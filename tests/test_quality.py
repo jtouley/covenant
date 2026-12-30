@@ -1,11 +1,29 @@
 """The checks a contract asks for, on small tables made by hand."""
 
+from dataclasses import replace
+from decimal import Decimal
+from random import Random
+
 import duckdb
 import pytest
 import yaml
 from conftest import Shop, columns, custom
 
-from covenant.quality import TABLE, checks, dbt_tests, relation, relations, unreadable
+from covenant.contracts import ContractError
+from covenant.lake.typed import _outcome
+from covenant.promises import in_test
+from covenant.quality import (
+    COMPARE,
+    TABLE,
+    QualityResult,
+    answered,
+    checks,
+    dbt_tests,
+    relation,
+    relations,
+    unreadable,
+)
+from covenant.sqltext import exact, recorded
 
 
 @pytest.fixture
@@ -142,6 +160,37 @@ def test_valid_values_and_a_pattern_are_both_held(shop) -> None:
     assert ruled(shop, metric="invalidValues", arguments=both)["asked"] == 2
 
 
+def test_a_number_that_is_a_code_of_a_text_is_that_text_alone(shop) -> None:
+    rows = "('a', '0'), ('b', '00'), ('c', 'abc'), ('d', null)) t(order_id, status)"
+    for metric, codes in (("missingValues", ["0"]), ("invalidValues", ["00", "abc"])):
+        said = "missingValues" if metric == "missingValues" else "validValues"
+        ruled(shop, metric=metric, arguments={said: codes})
+        found = measured(shop, "int_orders", rows)["asked"]
+        assert found == {"missingValues": 2, "invalidValues": 1}[metric]
+
+
+@pytest.mark.parametrize("asked", ["enum", "validValues", "missingValues"])
+def test_a_listed_amount_is_told_from_the_one_a_cent_beside_it(shop, asked) -> None:
+    """1e+16 was compared as a DOUBLE, in which the two are one."""
+
+    def lists(doc) -> None:
+        amount = columns(doc)["amount"]
+        amount.update(physicalType="DECIMAL(19,2)", logicalType="number")
+        if asked == "enum":
+            amount["enum"] = [{"value": 1e16}]
+            return
+        rule = {"name": "asked", "description": "d", "dimension": "accuracy", "mustBe": 0}
+        metric = "invalidValues" if asked == "validValues" else asked
+        amount["quality"] = [{**rule, "metric": metric, "arguments": {asked: [1e16]}}]
+
+    shop.edit("contracts/orders.odcs.yaml", lists)
+    rows = "('a', '{}'::decimal(19, 2))) t(order_id, amount)"
+    name = "enum_amount" if asked == "enum" else "asked"
+    for amount, listed in (("10000000000000000.00", 1), ("10000000000000000.01", 0)):
+        found = measured(shop, "orders", rows.format(amount))[name]
+        assert found == (listed if asked == "missingValues" else 1 - listed), amount
+
+
 @pytest.mark.parametrize(
     "query",
     [
@@ -203,7 +252,140 @@ def test_a_tolerated_value_is_only_warned_of(shop) -> None:
     inside = {name: check.severity for name, check in found.items() if "__" in name}
     assert inside == {
         "enum_sent_to__city": "warning",
+        "inside_sent_to__city": "warning",
         "inside_sent_to__kg": "warning",
         "enum_sent_back__city": "error",
+        "inside_sent_back__city": "error",
         "inside_sent_back__kg": "error",
     }
+
+
+@pytest.mark.parametrize(
+    ("measured", "operator", "limit", "held"),
+    [
+        # A DOUBLE has only every 16th whole number there.
+        (Decimal("90071992547409934.25"), "mustBeLessThan", 90071992547409935, True),
+        (Decimal("90071992547409929.75"), "mustBeLessOrEqualTo", 90071992547409929, False),
+        (2**53 + 1, "mustBeLessOrEqualTo", 2**53, False),
+        (2**53 + 1, "mustBe", 2**53 + 1, True),
+        # What is written with the same digits is the same number, whatever holds it.
+        (Decimal("0.10"), "mustBe", 0.1, True),
+        (0.1, "mustBe", 0.1, True),
+        (Decimal("0.30"), "mustBeGreaterThan", 0.3, False),
+        # Two decimals that are the same DOUBLE are two numbers.
+        (Decimal("12.30"), "mustBe", Decimal("12.3000000000000001"), False),
+        (Decimal("12.30"), "mustNotBe", Decimal("12.3000000000000001"), True),
+    ],
+)
+def test_a_measured_number_is_judged_as_sql_judges_it(
+    linked, measured, operator, limit, held
+) -> None:
+    """After a build, of one load by itself, and by the condition that dbt's test asks."""
+    check = _key_of(linked)
+    held_in = "double" if isinstance(measured, float) else "decimal(38, 2)"
+    asked = replace(check, operator=operator, threshold=(limit,), severity="error",
+                    query=f"select '{measured}'::{held_in} from {{object}}", reads={})  # fmt: skip
+    said = "pass" if held else "fail"
+    con = duckdb.connect()
+    con.execute("create table one as select 1 as n")
+    assert _outcome(con, asked, {TABLE: "one"}) == said
+    assert asked.judged(measured) == said
+    judged = f"select {asked.condition} from (select '{measured}'::{held_in}) as t(value)"
+    assert con.execute(judged).fetchone() == (held,)
+
+
+def _key_of(shop):
+    tables = shop.tables
+    return next(c for c in checks(tables["int_orders"], tables) if c.name == "unique_key")
+
+
+def _near(drawn: Random, kind: str) -> tuple[int | Decimal, int | Decimal]:
+    """A number that a column of that type holds, and a limit so near that a DOUBLE may be both."""
+    if kind == "bigint":
+        limit = drawn.randrange(10 ** drawn.randint(1, 18)) * drawn.choice((-1, 1))
+        return limit + drawn.randint(-2, 2), limit
+    value = drawn.randrange(-(10**7), 10**7) * Decimal("0.01")
+    return value, value + drawn.randint(-1, 1) * Decimal(1).scaleb(-drawn.randint(1, 22))
+
+
+@pytest.mark.parametrize("kind", ["bigint", "decimal(9, 2)", "decimal(18, 2)"])
+def test_exact_numbers_are_judged_as_python_compares_them(linked, kind) -> None:
+    """Random ones with a neighbour: by dbt, of one load by itself, and after a build."""
+    drawn = Random(54)  # noqa: S311  (the same rows each time)
+    con, check = duckdb.connect(), _key_of(linked)
+    con.execute(f"create table one as select 0::{kind} as n")
+    for _ in range(300):
+        (value, limit), word = _near(drawn, kind), drawn.choice(list(COMPARE))
+        con.execute("update one set n = $1", [value])
+        asked = replace(check, operator=word, threshold=(exact(limit),), severity="error",
+                        query="select max(n) from {object}", reads={})  # fmt: skip
+        logical = "integer" if kind == "bigint" else "number"
+        ends = {end: in_test(limit, logical, kind.upper()) for end in ("minimum", "maximum")}
+        said = {
+            "dbt": con.execute(f"select {asked.condition} from (select n as value from one)")
+            .fetchone()[0],
+            "one load": _outcome(con, asked, {TABLE: "one"}) == "pass",
+            "after a build": asked.judged(answered(con, asked.sql({TABLE: "one"}))) == "pass",
+        }  # fmt: skip
+        assert set(said.values()) == {COMPARE[word](value, limit)}, (value, word, limit, said)
+        out = f"select n < {ends['minimum']}, n > {ends['maximum']} from one"
+        assert con.execute(out).fetchone() == (value < limit, value > limit), (value, ends)
+
+
+@pytest.mark.parametrize("limit", [0.1, 0.10000000149, Decimal("0.1000001"), 1e37, 1e-30])
+@pytest.mark.parametrize("word", COMPARE)
+def test_a_number_of_a_float_column_is_judged_as_sql_judges_it(linked, limit, word) -> None:
+    """DuckDB makes the limit a FLOAT before it compares the two."""
+    asked = replace(_key_of(linked), operator=word, threshold=(limit,), severity="error",
+                    query="select max(n) from {object}", reads={})  # fmt: skip
+    con = duckdb.connect()
+    con.execute("create table one as select 0.1::float as n")
+    judged = f"select {asked.condition} from (select max(n) as value from one)"
+    held = con.execute(judged).fetchone()[0]
+    assert (_outcome(con, asked, {TABLE: "one"}) == "pass") == held
+
+
+@pytest.mark.parametrize("value", [2**53 + 3, Decimal("90071992547409929.75"), 97.5, 0, None])
+def test_a_report_keeps_the_number_that_was_measured(value) -> None:
+    said = {"contract": "a", "rule": "b", "column": None, "dimension": "accuracy"}
+    said |= {"severity": "error", "condition": "value > 0", "status": "pass"}
+    result = QualityResult(**said, value=None if value is None else recorded(value))
+    assert result.value == value
+    assert QualityResult.model_validate_json(result.model_dump_json()) == result
+
+
+@pytest.mark.parametrize(
+    ("said", "asked"),
+    [
+        ({"mustBeLessThan": 2**53 + 3}, "value < 9007199254740995"),
+        ({"mustBe": "9007199254740993.25"}, "value = 9007199254740993.25"),
+        ({"mustBe": "-" + "7" * 33 + ".25"}, "value = -" + "7" * 33 + ".25"),
+        ({"mustBe": 0}, "value = 0.0"),
+        ({"mustBeBetween": [0, 0.5]}, "value > 0.0 AND value < 0.5"),
+        ({"mustBe": "few"}, None),
+        ({"mustBe": True}, None),
+        ({"mustBeLessThan": float("inf")}, None),
+        ({"mustBeGreaterThan": 1e-50}, None),
+        # DuckDB has no exact number as long as these, and would compare a DOUBLE. The last but one
+        # has a type that holds it, but no value of 1 or more fits beside it.
+        ({"mustBe": "12." + "3" * 37}, None),
+        ({"mustNotBe": "0." + "3" * 39}, None),
+        ({"mustNotBe": "0." + "3" * 38}, None),
+        ({"mustBe": "1e-400"}, None),
+    ],
+)
+def test_the_limit_of_a_rule_is_the_number_that_the_contract_says(linked, said, asked) -> None:
+    rule = {"name": "limited", "type": "library", "metric": "rowCount"} | said
+
+    def limited(contract) -> None:
+        contract["schema"][0]["quality"] = [rule]
+
+    linked.edit("contracts/models/int_orders.odcs.yaml", limited)
+    if asked is None:
+        with pytest.raises(
+            ContractError, match="limited: must.* (takes a number|has at most 38 digits)"
+        ):
+            checks(linked.tables["int_orders"], linked.tables)
+        return
+    held = checks(linked.tables["int_orders"], linked.tables)
+    assert [c.condition for c in held if c.name == "limited"] == [asked]

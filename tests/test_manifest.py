@@ -157,6 +157,26 @@ def test_the_output_digest_is_equal_for_equal_data_whatever_the_row_order(
     assert one["sha256"] == hashlib.sha256(bm.canonical(one["tables"])).hexdigest()
 
 
+def test_the_digest_is_the_one_its_method_names_and_earlier_builds_recorded(tmp_path: Path) -> None:
+    rows = (
+        "SELECT i, i / 7 AS share, 'row ' || i AS text, [i, NULL] AS list FROM range(5000) r(i) "
+        "UNION ALL FROM (VALUES (NULL, 'nan'::DOUBLE, 'çé\U0001f377', NULL), "
+        "(NULL, -0.0, 'NULL', []))"
+    )
+    db = _db(
+        tmp_path / "a.duckdb", f"CREATE TABLE t AS {rows}", "CREATE TABLE no AS SELECT 1 LIMIT 0"
+    )
+    with duckdb.connect(str(db)) as con:
+        # Method v1 as it is written down: the md5 of each row's JSON, read as two numbers.
+        md5s = con.execute("SELECT md5(to_json(t)::VARCHAR) FROM t").fetchall()
+        sums = [str(sum(int(h[at : at + 16], 16) for (h,) in md5s)) for at in (0, 16)]
+        held, empty = (bm.table_digest(con, "main", name) for name in ("t", "no"))
+    said = [bm.HASH_METHOD, held["columns"], 5002, *sums]
+    assert held["sha256"] == hashlib.sha256(bm.canonical(said)).hexdigest()
+    assert held["sha256"] == "aee4d91489b99c1140b8c859619d292ba2b73c0f16746659c3aec8142d1a9677"
+    assert empty["sha256"] == "77a9c6061620097fad8c464be875d92686fdaff4819ae6b254bd9f2ba9edb16d"
+
+
 @pytest.mark.parametrize(
     "other",
     [

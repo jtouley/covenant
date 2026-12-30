@@ -1,12 +1,14 @@
 """Contract changes carry the version bump they need, products name versions that exist, and the
 packaged skills are the ones a project holds. Cases from QuantFlux's tests."""
 
+import re
 import shutil
 import subprocess
 import sys
 
 import pytest
-from conftest import columns, git
+from conftest import columns, custom, git
+from models import CUPS, table
 
 from covenant import changes, contracts, skills_sync
 from covenant.changes import ChangeConfigError, classify, load_config
@@ -57,6 +59,30 @@ def test_each_change_needs_its_own_bump(tracked, change, enough, too_small) -> N
     tracked.edit(MART, bump(enough))
     tracked.edit(port, lambda d: d["outputPorts"][0].update(version=enough))
     assert check(tracked.project, "main") == []
+
+
+def _hand_on(document) -> None:
+    """The column price with its name alone, so that the table below says the rest."""
+    column = columns(document)["price"]
+    for word in ("physicalType", "logicalType", "description"):
+        del column[word]
+
+
+def test_a_type_that_changes_below_is_a_change_of_each_table_that_hands_it_on(shop) -> None:
+    table(shop, "int_cups", CUPS)
+    table(shop, "int_next", {"cup": "INTEGER!", "price": "DECIMAL(9, 2)"}, source="int_cups")
+    path = "contracts/models/int_next.odcs.yaml"
+
+    _on_main(shop)
+    shop.edit(path, _hand_on)
+    assert not [line for line in check(shop.project, "main") if "int_next" in line]
+    git(shop.root, "commit", "-am", "shorter")
+    below = "contracts/models/int_cups.odcs.yaml"
+    shop.edit(below, lambda d: columns(d)["price"].update(description="Other words."))
+    assert not [line for line in check(shop.project, "main") if "int_next" in line]
+    shop.edit(below, lambda d: columns(d)["price"].update(physicalType="DECIMAL(9, 3)"))
+    (said,) = [line for line in check(shop.project, "main") if line.startswith("int_next")]
+    assert "2.0.0" in said
 
 
 def test_a_product_that_names_an_old_version_is_found(tracked) -> None:
@@ -124,6 +150,27 @@ def test_a_contract_new_since_the_base_needs_no_bump(tracked) -> None:
     _another(tracked, "contracts/returns.odcs.yaml")
     assert "returns" in tracked.tables
     assert check(tracked.project, "main") == []
+
+
+@pytest.mark.parametrize("file_is_new", [True, False], ids=["a new file", "a file named now"])
+def test_a_new_contract_that_hands_on_what_changed_needs_no_bump(shop, file_is_new) -> None:
+    table(shop, "int_cups", CUPS)
+    table(shop, "int_next", {"cup": "INTEGER!", "price": "DECIMAL(9, 2)"}, source="int_cups")
+    shop.edit("contracts/models/int_next.odcs.yaml", _hand_on)
+    later, aside = shop.root / "contracts/later.yaml", shop.root.parent / "later.yaml"
+    (shop.root / "contracts/models/int_next.odcs.yaml").rename(aside if file_is_new else later)
+    _on_main(shop)
+    if file_is_new:
+        aside.rename(later)
+    shop.edit("covenant.yaml", lambda d: d["contracts"].append("contracts/later.yaml"))
+
+    def finer(document):
+        columns(document)["price"].update(physicalType="DECIMAL(9, 3)")
+        document["version"] = "2.0.0"
+
+    shop.edit("contracts/models/int_cups.odcs.yaml", finer)
+    assert "int_next" in shop.tables
+    assert check(shop.project, "main") == []
 
 
 @pytest.mark.parametrize(
@@ -207,6 +254,13 @@ def test_a_product_names_contracts_that_exist_and_feed_it(shop, change, said) ->
         load_products(shop.project, shop.tables)
 
 
+def test_a_product_is_told_every_input_that_it_misses_and_the_way_there(shop) -> None:
+    """Also what a hand-written model reads, which its file says."""
+    shop.edit("products/sales.odps.yaml", lambda d: d.update(inputPorts=[]))
+    with pytest.raises(ValueError, match=r"no input: orders \(orders < \w+.* < fct_daily_sales\)"):
+        load_products(shop.project, shop.tables)
+
+
 def test_skills_are_the_packaged_ones_and_a_projects_own_are_left_alone(shop) -> None:
     assert skills_sync.sync(shop.root, write=False) == []
     shop.write(".claude/skills/mine/SKILL.md", "my own")
@@ -247,3 +301,62 @@ def test_the_packaged_validator_accepts_the_scaffolds_contracts(shop) -> None:
             [sys.executable, str(script), str(path)], capture_output=True, text=True, check=False
         )
         assert done.returncode == 0, done.stdout + done.stderr
+
+
+def _product_1_1(d):
+    d.update(apiVersion="v1.1.0")
+    d["inputPorts"].append({"name": "publisher-site"})
+
+
+def test_a_product_of_odps_1_1_may_have_an_input_no_contract_describes(shop) -> None:
+    file = "products/sales.odps.yaml"
+    shop.edit(file, _product_1_1)
+    assert load_products(shop.project, shop.tables)["sales"].inputs == {"orders": "1.0.0"}
+    shop.edit(file, lambda d: d.update(apiVersion="v1.0.0"))
+    with pytest.raises(ValueError, match=r"does not conform to odps-json-schema-v1\.0\.0"):
+        load_products(shop.project, shop.tables)
+    shop.edit(file, _product_1_1).edit(file, lambda d: d["outputPorts"][0].pop("contractId"))
+    with pytest.raises(ValueError, match="output port daily-sales names no contractId"):
+        load_products(shop.project, shop.tables)
+
+
+def test_a_link_and_a_property_the_project_calls_metadata_are_words(shop) -> None:
+    def own(d):
+        d.update(custom_properties=["askedBy", "unit"], metadata_properties=["askedBy"])
+
+    shop.edit("covenant.yaml", own)
+    _on_main(shop)
+    link = [{"url": "https://example.com/orders", "type": "canonical"}]
+    shop.edit(RAW, lambda d: d.update(authoritativeDefinitions=link, version="1.0.1"))
+    shop.edit(RAW, lambda d: custom(columns(d)["amount"], "askedBy", "the shop"))
+    shop.edit("products/sales.odps.yaml", lambda d: d["inputPorts"][0].update(version="1.0.1"))
+    assert check(shop.project, "main") == []
+    shop.edit(RAW, lambda d: custom(columns(d)["amount"], "unit", "dollars"))
+    assert any("unit" in line for line in check(shop.project, "main"))
+
+
+@pytest.mark.parametrize("word", ["filter", "*"])
+def test_a_word_that_covenant_reads_is_no_metadata(shop, word) -> None:
+    shop.edit("covenant.yaml", lambda d: d.update(custom_properties=[word]))
+    shop.edit("covenant.yaml", lambda d: d.update(metadata_properties=[word]))
+    _on_main(shop)
+    with pytest.raises(ValueError, match=f"metadata_properties .* names {re.escape(word)}"):
+        _ = shop.tables
+    # Taken out again, what main said of it counts for nothing.
+    shop.edit("covenant.yaml", lambda d: d.update(metadata_properties=[]))
+    model = "contracts/models/int_orders.odcs.yaml"
+    shop.edit(model, lambda d: custom(d["schema"][0], "filter", "status = 'x'"))
+    shop.edit(model, lambda d: d.update(version="1.0.1"))
+    assert any("minor" in line for line in check(shop.project, "main"))
+
+
+def test_metadata_properties_count_from_the_change_after(shop) -> None:
+    shop.edit("covenant.yaml", lambda d: d.update(custom_properties=["askedBy"]))
+    _on_main(shop)
+    shop.edit("covenant.yaml", lambda d: d.update(metadata_properties=["askedBy"]))
+    shop.edit(RAW, lambda d: d.update(version="1.0.1"))
+    shop.edit(RAW, lambda d: custom(columns(d)["amount"], "askedBy", "the shop"))
+    assert any("askedBy" in line for line in check(shop.project, "main"))
+    shop.edit("covenant.yaml", lambda d: d.update(metadata_properties=["askdBy"]))
+    with pytest.raises(ValueError, match="metadata_properties names askdBy"):
+        _ = shop.project

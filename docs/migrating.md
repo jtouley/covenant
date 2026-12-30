@@ -8,7 +8,7 @@ covenant generates with what each has committed:
 
 | Repository | Commit | Result |
 | --- | --- | --- |
-| coffee-data-tracker | `7958800` | 18 tables; 18 base and 9 staging models the same; 62 `text` and `custom` rules not run |
+| coffee-data-tracker | `7958800` | 18 tables; 18 base models the same; its views become contracts when it moves; 62 `text` and `custom` rules not run |
 | health-data-registry | `5969ff8` | 279 contracts load and their SQL passes the guard; **models not generated**; 160 dbt-expectations rules not run |
 
 "The same" compares parsed SQL, less two things: a model's `config()`, and the columns covenant adds to an order so that
@@ -21,7 +21,8 @@ request merges.
    remove the repository's own dbt, DuckDB, pyarrow, ruff, pytest, mypy, pre-commit and complexipy lines. Set
    `.python-version` and `requires-python` to 3.13, and use covenant's setup action in CI.
    Add `[tool.uv] exclude-dependencies = ["dbt-core-experimental-parser"]`, which uv reads from the root project only.
-1. Start `covenant.yaml` from `compat/<repository>.yaml`. That file holds only what `compat/check.py` needs, so add what
+1. Start `covenant.yaml` from the one that `covenant init` writes in an empty folder, or for the two above from
+   `compat/<repository>.yaml`. That file holds only what `compat/check.py` needs, so add what
    the repository also has: its adapters, source model, `remote:`, `ingest:` and `build:` settings.
 2. `covenant generate --adopt` replaces the files the old generator wrote. Read the diff. Beside headers and tests, SQL
    changes in three places: a date with a year of two digits is no longer read, rows that tie in a `latest` are decided by

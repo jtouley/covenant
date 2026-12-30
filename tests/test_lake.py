@@ -567,6 +567,9 @@ def index(shop):
             )
         ]  # fmt: skip
 
+    for model in (shop.root / "contracts/models").iterdir():
+        model.unlink()  # they take columns that this file has not
+    (shop.root / "products/sales.odps.yaml").unlink()
     shop.edit("contracts/orders.odcs.yaml", contract)
 
     def catalog(d) -> None:
@@ -652,6 +655,19 @@ def test_a_judged_source_without_a_day_to_judge_by_is_refused(index, no_pause) -
         ingest.load(given(index), {"period": "snapshot"}, answers)
     (said,) = never_read(load_catalog(index.project), index.tables)  # so `covenant check` says it
     assert said.startswith("shop-orders is judged: true")
+
+
+def test_a_rule_of_a_judged_load_reads_its_tables_and_the_seeds_alone(index, no_pause) -> None:
+    def contract(d) -> None:
+        rule = d["schema"][0]["quality"][0]
+        rule["query"] = (
+            f"select count(*) from {{object}} semi join read_text('{__file__}') on false"
+        )
+
+    index.edit("contracts/orders.odcs.yaml", contract)
+    answers = client({"/index.csv": b"day,value\n2026-01-01,1\n"})
+    with pytest.raises(ingest.Refused, match=r"no_leap cannot be asked .*PermissionException"):
+        ingest.load(given(index), {"period": "snapshot"}, answers)
 
 
 def test_a_load_taken_later_was_not_held_before_that(index, no_pause) -> None:
@@ -781,6 +797,45 @@ def test_every_format_gives_the_same_rows(shop, no_pause, tmp_path, kind) -> Non
         73,
         sum(Decimal(line.split(b",")[3].decode()) for line in sample.splitlines()[1:]),
     )
+
+
+def test_a_number_inside_json_keeps_its_digits_and_stays_a_number(shop, no_pause) -> None:
+    """From the page through staging: what a nested value holds is JSON, with each number as the
+    publisher wrote it, and a text of digits still a text."""
+    as_format(shop, member=".", format="json")
+    shop.edit(
+        "contracts/orders.odcs.yaml",
+        lambda d: columns(d)["status"].update(logicalType="string", physicalType="VARCHAR"),
+    )
+    nested = (
+        '{"price": 1.50, "id": 12345678901234567890, "tiny": 1e-7, "code": "007", "caf\u00e9": '
+        '[2, true, null, {"b": -0.0, "a": "say \\"1\\""}], "none": {}}'
+    )
+    rest = '"order_date": "2026-01-02", "updated_at": "2026-01-02 10:00:00"'
+    raw = f'[{{"order_id": 7, "amount": 1.10, "status": {nested}, {rest}}}]'.encode()
+    ctx = given(shop)
+    entry = ingest.load(ctx, SCOPE, client({PATH: raw}))
+    with typed(ctx, entry) as con:
+        ((order, amount, held),) = con.execute(
+            "select order_id, amount, status from staging.stg_orders"
+        ).fetchall()
+        kinds = "select json_type(?, '$.price'), json_type(?, '$.code')"
+        assert con.execute(kinds, [held, held]).fetchall() == [("DOUBLE", "VARCHAR")]
+    assert (order, amount) == ("7", Decimal("1.10"))
+    assert held == (
+        '{"caf\u00e9": [2, true, null, {"a": "say \\"1\\"", "b": -0.0}], "code": "007", '
+        '"id": 12345678901234567890, "none": {}, "price": 1.50, "tiny": 1e-7}'
+    )
+    assert json.loads(held) == json.loads(nested)
+
+
+def test_a_number_inside_json_is_read_exactly_as_a_decimal_and_not_as_a_text() -> None:
+    """What docs/sources.md says of the two ways to take it out."""
+    held = '{"price": 12345678901234567.89}'
+    ways = """select $1::json ->> 'price', from_json($1, '{"price": "DECIMAL(19, 2)"}').price"""
+    assert duckdb.execute(ways, [held]).fetchall() == [
+        ("12345678901234568.0", Decimal("12345678901234567.89"))
+    ]
 
 
 def test_a_file_that_is_not_quite_a_table_is_put_in_order(shop, no_pause) -> None:

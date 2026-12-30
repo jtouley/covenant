@@ -14,8 +14,9 @@ One library for contract-driven ELT, used by several repositories. A change here
    never a pass.
 4. **Raw bytes are kept as sent,** saved before they are checked.
 5. **Synthetic data only** in tests and the template. No secrets, no real data, no contact details.
-6. **`src/covenant/skills/` is a copy.** Change jtouley/odcs-skills, then copy it and set `COMMIT` in
-   `skills_sync.py`.
+6. **The odcs folders in `src/covenant/skills/` are a copy.** Change jtouley/odcs-skills, then copy it and set
+   `COMMIT` in `skills_sync.py`. `covenant-review` beside them is written here, and is the one place that says how a
+   change to covenant or to a repository built with it is reviewed.
 7. **One environment, chosen in `pyproject.toml`:** uv always, DuckDB 2.0.1 or newer always, each engine and
    tool at one exact version. Raise a version here, never in a repository.
 8. A new contract property needs a class in `change_classes.yaml`; a test checks it.
@@ -38,11 +39,22 @@ The README is the front door: under 600 words, one idea, one real refusal, a sta
 ## Before a push
 
     uv run pre-commit run --all-files                     # every gate but dead-fixtures, which CI runs
-    uv run pytest -n auto --ignore tests/test_build.py    # seconds
-    uv run pytest -n auto tests/test_build.py             # real dbt builds, half a minute
+    uv run pytest -n auto tests/test_guard.py             # the test files that the change touches
+
+Those are the tests of each module you changed and of what calls it: `grep -l` for its names in `tests/`. For a macro, or SQL that
+covenant writes, `tests/test_build.py` and `tests/test_generate.py` are among them. CI runs every test on each push, in minutes. So
+push to a draft, watch it, and mend what turns red before anything else goes on top. Nothing merges, and no repository goes live on
+a commit, until "CI result" is green on that very commit.
 
 A change to generation also needs `covenant generate --check` in QuantFlux and wine-registry, and for the two that have not
 moved `uv run python compat/check.py --checkouts DIR`. A difference is a change to every one of them: explain it or undo it.
+
+## Before a pull request leaves draft
+
+A reader who did not write the change reviews it once with
+[covenant-review](src/covenant/skills/covenant-review/SKILL.md): a fresh agent that gets the skill and the number of the
+pull request, and nothing else. Its findings go on the pull request, and one round of fixes follows. Another repository sends
+no code here: it opens an issue.
 
 ## A release
 
@@ -57,7 +69,4 @@ release with the next one.
 
 ## How a change lands
 
-The owner lets changes go straight to `main` until coffee-data-tracker, health-data-registry, QuantFlux and wine-registry all
-depend on covenant on their own `main`. From then on every change is a pull request that passes "CI result". Whoever moves the
-last one takes this exception out in the same round, and asks the owner to require "CI result" on `main`. Never a force-push,
-before or after.
+Every change is a pull request that passes "CI result", which the owner merges. Never a force-push, before or after.
