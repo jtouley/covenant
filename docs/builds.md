@@ -157,7 +157,9 @@ select ...
 ```
 
 The last two ask their condition on the finished tables, and the first that says something counts. A test that `covenant_skips_if`
-stops was skipped on purpose, and holds nothing. Write no value of a row into a reason. Not seen without these: a test that has
+stops was skipped on purpose, and holds nothing. A condition is one expression, and may read whatever the test itself may. Only a
+test of yours that calls one of these macros says so of itself: the same words in a contract's rule, or in a text, count for
+nothing. Write no value of a row into a reason. Not seen without these: a test that has
 nothing to compare with because of what the tables hold, and one that `could_not_be_told`. That is one that calls a macro which your
 project makes in DuckDB, as `on-run-start` may, or reads files that lay there only while dbt ran.
 
@@ -319,6 +321,9 @@ rows = portrait.ask({"int_portrait_subjects": [{"subject_id": "a", "grape": "rie
   served tables go. Rows that don't fit, and tables of another build, stop it with a message that says which. A value that the
   column's type would change, such as 2.7 for a whole number or a time for a `DATE`, is refused by its table, column and row. The
   message doesn't repeat the value, which may be private.
+- **It reads that build and nothing else**, no file and no address, since a pull may have brought it. On a connection of your own,
+  `ask(rows, con=con)`, it reaches whatever that connection does. So give it one with nothing on it but the tables that it reads,
+  and once they are attached say `SET enable_external_access = false` there, which DuckDB takes back for nobody.
 - **A program that runs dbt itself** calls `covenant.build.questions.write`, and names its own tables to `ask` as `relations`.
 
 ## A draft

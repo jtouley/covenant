@@ -307,6 +307,16 @@ def test_lint_fix_puts_the_words_and_leaves_the_rest_of_the_file(shop, capsys) -
     assert roads.found(shop.tables) == []
 
 
+def test_lint_fix_asks_an_expression_for_its_type_and_reads_no_file(cups, capsys) -> None:
+    """`covenant check` refuses this one, and nobody has asked it yet."""
+    files = f"coalesce((select count(*) from read_text('{__file__}')), 0)"
+    expressed(cups, "BIGINT", files)
+    roads.fix(cups.root)
+    made = yaml.safe_load((cups.root / MADE).read_text())["schema"][0]["properties"][-1]
+    assert made["customProperties"] == [{"property": "expression", "value": files}]
+    assert "left as it is" in capsys.readouterr().out
+
+
 def test_a_name_that_says_nothing_leaves_its_list(cups) -> None:
     late = "the till is late"
     fields = {

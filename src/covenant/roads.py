@@ -44,6 +44,7 @@ from covenant.project import Project, read_yaml
 from covenant.respell import end
 from covenant.respell import fix as respelled
 from covenant.settings import named, typed
+from covenant.sqlread import cursor
 from covenant.sqltext import quote
 
 Node = Mapping[str, Any]
@@ -381,28 +382,31 @@ class _Reader:
         written = [part and _part(text, part) for part in parts]
         if None in written:
             return False
-        shared = self._type(str(_part(text, tree)))
+        if (shared := self._type(str(_part(text, tree)))) is None:
+            return False
 
         def keeps(part: Node, sql: str) -> bool:
             if shared in (self._type(sql), column.kind):
                 return True
-            if column.kind == "VARCHAR" or shared in (None, "FLOAT"):
+            if column.kind == "VARCHAR" or shared == "FLOAT":
                 return False
             return shared != "DOUBLE" or bool(_kind(part))  # a DOUBLE holds 15 digits of a decimal
 
         return all(map(keeps, parts, map(str, written)))
 
     def _type(self, text: str) -> str | None:
-        """The type of a part, over the source's columns without a row."""
+        """The type of a part, over the source's columns without a row, or None where it can't be
+        told. The guard has not judged it yet, so it is asked where it reaches nothing else."""
         columns = [f"CAST(NULL AS {c.type}) AS {quote(c.name)}" for c in self.source.columns]
         by = ", ".join(f"src.{quote(c.name)}" for c in self.source.columns)
         sql = f"SELECT {typed(text, self.table.project.config.settings)} FROM "
         sql += f"(SELECT {', '.join(columns)}) AS src"
-        try:
-            asked = duckdb.execute(f"{sql} GROUP BY {by}" if self.grouped else sql)
-        except duckdb.Error:
-            return None
-        return str(asked.description[0][1])
+        with cursor() as connection:
+            try:
+                asked = connection.execute(f"{sql} GROUP BY {by}" if self.grouped else sql)
+            except duckdb.Error:
+                return None
+            return str(asked.description[0][1])
 
     def _said(self, tree: Node, column: Column) -> Said | None:
         if name := self._column(tree):

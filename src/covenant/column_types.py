@@ -7,12 +7,15 @@ Arrow types are read from the column's own items and properties, as the contract
 The Arrow table is ported from coffee-data-tracker's dbt_codegen.py.
 """
 
+import json
 import re
 from collections.abc import Mapping
 from functools import cache
 from typing import Any
 
 import duckdb
+
+from covenant.sqltext import quote
 
 ARROW = {
     "int8": "TINYINT", "int16": "SMALLINT", "int32": "INTEGER", "int64": "BIGINT",
@@ -44,15 +47,26 @@ _FITS = {
 def canonical(text: str) -> str:
     """DuckDB's own spelling of a type, or ValueError when it is not one."""
     if _TYPE_TEXT.fullmatch(text):
-        with duckdb.connect() as con:
+        # One that reaches nothing outside itself.
+        with duckdb.connect(config={"enable_external_access": "false"}) as con:
             try:
-                row = con.execute(f"SELECT typeof(CAST(NULL AS {text}))").fetchone()
-                described = con.execute(f"DESCRIBE SELECT CAST(NULL AS {text}) AS c").fetchone()
+                if _is_all_of(con, sql := f"CAST(NULL AS {text})"):
+                    described = con.execute(f"DESCRIBE SELECT {sql} AS c").fetchall()
+                    return str(described[0][1])
             except duckdb.Error:
-                row = described = None
-        if row and described:
-            return str(described[1])
+                pass
     raise ValueError(f"{text!r} is not a DuckDB type")
+
+
+def _is_all_of(con: duckdb.DuckDBPyConnection, cast: str) -> bool:
+    """Whether a text is one cast from its first letter to its last, so that what it casts to is a
+    type and nothing more."""
+    ((told,),) = con.execute("SELECT json_serialize_sql(?)", [f"SELECT {cast}"]).fetchall()
+    read = json.loads(told)
+    if read["error"]:
+        return False
+    (whole, *_) = read["statements"][0]["node"].get("select_list") or [{}]
+    return bool(whole.get("class") == "CAST" and whole["query_location_length"] == len(cast))
 
 
 def duckdb_type(prop: Mapping[str, Any]) -> str:
@@ -66,7 +80,7 @@ def duckdb_type(prop: Mapping[str, Any]) -> str:
     if physical.startswith(("list<", "large_list<")):
         return duckdb_type(prop["items"]) + "[]"
     if physical.startswith("struct<"):
-        fields = ", ".join(f'"{p["name"]}" {duckdb_type(p)}' for p in prop["properties"])
+        fields = ", ".join(f"{quote(p['name'])} {duckdb_type(p)}" for p in prop["properties"])
         return canonical(f"STRUCT({fields})")
     if not physical:
         raise ValueError("no physicalType")

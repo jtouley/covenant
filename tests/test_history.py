@@ -363,6 +363,12 @@ def test_what_an_older_covenant_pulled_is_pushed_as_this_one_keeps_it(
     monkeypatch.setenv("COVENANT_LAKE", str(tmp_path / "another"))
     assert covenant(built, "pull") == 1
     assert f"the copy of {first} can't be read" in capsys.readouterr().err
+    # One is made of rows. A view in it would read what is on this machine.
+    with duckdb.connect(str(tmp_path / "view.duckdb")) as con:
+        con.execute(f"create schema marts; create view {TABLE} as from read_text('{__file__}')")
+    held[f"builds/{first}/served.duckdb"] = (tmp_path / "view.duckdb").read_bytes()
+    assert covenant(built, "pull") == 1
+    assert "can't be read (PermissionException), so it is damaged" in capsys.readouterr().err
     # A whole one is read as it is (test_upgrade.py has one that v0.4.0 made).
     held[f"builds/{first}/served.duckdb"] = (lake / f"builds/{first}/served.duckdb").read_bytes()
     assert covenant(built, "pull") == 0 and served(built) == first
@@ -479,6 +485,32 @@ def test_a_table_that_is_never_copied_from_now_on_is_left_out_of_every_copy(
     is_held_when_rows_go(built)
     assert covenant(built, "rollback", "previous", "--reason", "a bad week") == 0
     assert covenant(built, "push") == 0 and not [n for n in there if n.endswith(".parquet")]
+
+
+@pytest.mark.parametrize("told", ["not_kept.json", "manifest.json"])
+@pytest.mark.parametrize("lead", ["/", "marts/../../"])
+def test_a_dataset_names_tables_and_no_other_file(
+    built, kept_store, tmp_path, monkeypatch, capsys, told, lead
+) -> None:
+    keep_no_copy(built)
+    assert covenant(built, "push") == 0
+    mine = tmp_path / "of my own.parquet"
+    mine.write_text("mine")
+    there, folder = kept_store.api.repos[KEPT], f"builds/{served(built)}"
+    name = lead + str(mine)[1:].removesuffix(".parquet")
+    if told == "manifest.json":
+        manifest = json.loads(there[f"{folder}/{told}"])
+        manifest["outputs"]["served"].append(name)
+        manifest["outputs"]["tables"][name] = manifest["outputs"]["tables"][TABLE]
+        there[f"{folder}/{told}"] = json.dumps(manifest).encode()
+    else:
+        there[f"{folder}/{told}"] = json.dumps([name]).encode()
+    monkeypatch.setenv("COVENANT_LAKE", str(tmp_path / "empty"))
+    capsys.readouterr()
+    assert covenant(built, "pull") == 1 and mine.read_text() == "mine"
+    said = capsys.readouterr().err
+    assert f"{told} of {folder.removeprefix('builds/')} names {name!r}, which is no table" in said
+    assert f"Delete {folder}/" in said
 
 
 def test_an_adopted_release_keeps_the_same_tables_here(shop, tmp_path) -> None:
