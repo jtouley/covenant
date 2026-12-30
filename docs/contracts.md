@@ -283,7 +283,7 @@ quality:
 | `per` | the columns that name one series, each with a past of its own |
 | `last`, `atLeast` | how many steps before it a number is held against, and how few are too few. Without `last`, all steps |
 | `times` | up to so many times the median, and down to the median divided by it. Where the median is below 0 it goes by size: `times: 3` of -10 is from -30 to -3.3 |
-| `mads`, `share`, `least` | or so many standard deviations, by the median deviation; so large a share of the median, as in `10%`; so large an amount. The widest counts |
+| `mads`, `share`, `least` | or so many standard deviations, by the median deviation; so large a share of the median, as in `10%`; so large an amount. The widest counts. `share: 0%` alone asks for the median itself |
 | `side`, `filter` | `below` or `above` for one side only; which rows count, as SQL |
 | `asOf` | with `builds`: a column whose newest value says which run a build is of. Of several builds of one run the last counts, and a build is not held against the others of its own run |
 
@@ -292,6 +292,9 @@ rule in SQL can ask that. With severity `error` such a build is not served until
 [lost rows](builds.md#what-covenant-build-promises), and the past of that band begins anew with it. Every other band keeps its own,
 also where a build was accepted for lost rows alone. Too few builds before it, and a number that is no longer
 there, are told. A project that hides the values of its rows can only count `rows` so.
+
+A value on the edge of its band is in it. Whole numbers and decimals are compared exactly, also over builds. A `DOUBLE` can't hold 0.3, so there a
+value counts as on the edge up to one part in a million million past it. Give an amount of money a `DECIMAL`.
 
 The newest step of a series has to have a number. Where rows are there and `of` is empty in all of them, it is off, with `side` too.
 

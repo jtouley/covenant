@@ -1,6 +1,8 @@
 """A number that a contract holds against its own past: over a column, and over builds."""
 
 import json
+from decimal import Decimal
+from itertools import product
 
 import duckdb
 import pytest
@@ -155,6 +157,122 @@ def test_a_band_without_a_past_has_judged_nothing(cups, tmp_path, weeks, status)
 def test_a_band_that_says_too_little_is_refused(cups, band, said) -> None:
     with pytest.raises(ContractError, match=said):
         of_weeks(cups, **band)
+
+
+# On the edge ---------------------------------------------------------------------
+
+CENTS, WHOLE, FAR = "DECIMAL(10,2)", "BIGINT", 2**52
+# The kind of the column, its past, how far off a value may be, the last value that is in the band
+# on each side, and the smallest step out of it.
+EDGES = [
+    (CENTS, ["0.90"], {"times": 3}, "0.30", "2.70", "0.01"),
+    (CENTS, ["0.70"], {"times": 3}, "0.24", "2.10", "0.01"),
+    (CENTS, ["-0.90"], {"times": 3}, "-2.70", "-0.30", "0.01"),
+    (CENTS, ["1.10"], {"times": 1.1}, "1.00", "1.21", "0.01"),
+    (CENTS, ["0.30"], {"share": "10%"}, "0.27", "0.33", "0.01"),
+    (CENTS, ["-0.30"], {"share": "10%"}, "-0.33", "-0.27", "0.01"),
+    (CENTS, ["80.00"], {"share": "0.1%"}, "79.92", "80.08", "0.01"),
+    (CENTS, ["0.30"], {"share": "0%"}, "0.30", "0.30", "0.01"),
+    (CENTS, ["0.30"], {"least": 0.03}, "0.27", "0.33", "0.01"),
+    (CENTS, ["0.30"], {"least": 0.01, "share": "10%"}, "0.27", "0.33", "0.01"),
+    # The middle of two is 0.105 and has a digit more than they have: 10% of it is 0.0105.
+    ("DECIMAL(10,4)", ["0.1000", "0.1100"], {"share": "10%"}, "0.0945", "0.1155", "0.0001"),
+    (CENTS, ["0.10", "0.11"], {"least": 0.015}, "0.09", "0.12", "0.01"),
+    # The middle is 0.25, and at the median they are 0.10 from it: 1 x 1.4826 x 0.10 = 0.14826.
+    ("DECIMAL(10,5)", ["0.1", "0.2", "0.3", "0.4"], {"mads": 1}, "0.10174", "0.39826", "0.00001"),
+    (WHOLE, [FAR], {"times": 2}, FAR // 2, FAR * 2, 1),
+    (WHOLE, [2**53 + 1], {"share": "0%"}, 2**53 + 1, 2**53 + 1, 1),
+    (WHOLE, [2**53 + 1], {"least": 1}, 2**53, 2**53 + 2, 1),
+    ("DECIMAL(38,2)", ["90071992547409.93"], {"times": 3},
+     "30023997515803.31", "270215977642229.79", "0.01"),
+]  # fmt: skip
+
+
+def around(low, high, step) -> list[tuple[Decimal, bool]]:
+    """The last values in a band and the first ones out of it, with whether each is off."""
+    low, high, step = Decimal(low), Decimal(high), Decimal(step)
+    return [(low - step, True), (low, False), (high, False), (high + step, True)]
+
+
+@pytest.mark.parametrize(("kind", "past_", "words", "low", "high", "step"), EDGES)
+def test_a_value_on_the_edge_is_in_the_band(kind, past_, words, low, high, step) -> None:
+    band = Band(of="n", over="week", last=8, atLeast=len(past_), **words)
+    for value, is_off in around(low, high, step):
+        rows = ", ".join(f"({i}, '{n}'::{kind})" for i, n in enumerate([*past_, value]))
+        points = band.points().replace("{object}", f"(values {rows}) t(week, n)")
+        said = duckdb.sql(f"select off from ({band.judged(points)}) where step = {len(past_)}")
+        assert (value, said.fetchall()) == (value, [(is_off,)])
+
+
+@pytest.mark.parametrize(("kind", "past_", "words", "low", "high", "step"), EDGES)
+def test_a_build_on_the_edge_is_in_the_band(
+    cups, tmp_path, kind, past_, words, low, high, step
+) -> None:
+    """The numbers go through a warehouse and the builds' log, as those of a build do."""
+    given = {"of": "n", "over": "builds", "per": ["shop"], "last": 8, "atLeast": 1, "times": None}
+    table(cups, "int_t", {"shop": "VARCHAR!", "n": kind})
+    asked = {k: v for k, v in (given | words).items() if v is not None}
+    cups.edit("contracts/models/int_t.odcs.yaml",
+              lambda d: d["schema"][0].update(quality=[rule(**asked)]))  # fmt: skip
+    tables = {"int_t": cups.tables["int_t"]}
+
+    def numbers(name: str, value) -> dict:
+        warehouse = tmp_path / f"{name}.duckdb"
+        with duckdb.connect(str(warehouse)) as con:
+            con.execute(f"create schema if not exists {tables['int_t'].schema}")
+            made = f"{tables['int_t'].schema}.int_t"
+            con.execute(f"create table {made} as select 'a' as shop, '{value}'::{kind} as n")
+        return bands.measured(tables, warehouse)
+
+    before = [(f"b{i}", numbers(f"b{i}", value)) for i, value in enumerate(past_)]
+    log = [{"action": "serve", "to": name} for name, _ in before]
+    (tmp_path / release.SERVING_LOG).write_text("".join(json.dumps(e) + "\n" for e in log))
+    for place, (value, is_off) in enumerate(around(low, high, step)):
+        runs = [*before, ("now", numbers(f"now{place}", value))]
+        (tmp_path / release.RUNS).write_text("".join(
+            json.dumps({"build_id": name, "outcome": "passed", "bands": found}) + "\n"
+            for name, found in runs))  # fmt: skip
+        assert (value, len(bands.judged(tables, tmp_path, "now"))) == (value, int(is_off))
+
+
+def test_every_price_of_a_small_shop_is_judged_as_decimals_are() -> None:
+    """Each pair of a price before and one now, beside the same question asked in Python."""
+    words = [{"times": 3}, {"times": 1.1}, {"share": "10%"}, {"share": "0%"}, {"least": 0.07}]
+    for said in words:
+        band = Band(of="n", over="week", per=("pair",), last=1, **said)
+        values = ("select a * 1000 + b as pair, week, (case week when 1 then a else b end / 100)"
+                  "::decimal(10, 2) as n from range(1, 121) x(a), range(1, 121) y(b), "
+                  "(values (1), (2)) w(week)")  # fmt: skip
+        points = band.points().replace("{object}", f"({values})")
+        found = dict(duckdb.sql(f"select series[1], off from ({band.judged(points)})").fetchall())
+        for a, b in product(range(1, 121), repeat=2):
+            if "times" in said:
+                times = Decimal(str(said["times"]))
+                is_off = b * times < a or b > a * times
+            elif "share" in said:
+                is_off = abs(b - a) * 100 > a * int(said["share"].rstrip("%"))
+            else:
+                is_off = abs(b - a) > 7
+            assert found[str(a * 1000 + b)] == is_off, (said, a, b)
+
+
+@pytest.mark.parametrize(
+    ("before", "value", "words", "is_off"),
+    [
+        (0.9, 0.3, {"times": 3}, False),
+        (0.7, 2.1, {"times": 3}, False),
+        (0.3, 0.33, {"share": "10%"}, False),
+        (0.3, 0.1 + 0.2, {"share": "0%"}, False),
+        (0.9, 0.2999999, {"times": 3}, True),
+        (0.7, 2.1000001, {"times": 3}, True),
+        (0.3, 0.3300001, {"share": "10%"}, True),
+        (0.3, 0.3000001, {"share": "0%"}, True),
+        (0, 0, {"times": 3}, False),
+        (0, 1e-300, {"times": 3}, True),
+    ],
+)
+def test_a_double_is_off_only_past_its_own_noise(before, value, words, is_off) -> None:
+    assert off(Band(of="x", over="week", last=8, **words), before, value) == [(1, is_off)]
 
 
 # Over builds ---------------------------------------------------------------------
@@ -324,3 +442,22 @@ def test_rows_that_were_accepted_as_lost_leave_a_band_its_past(counted) -> None:
     orders(counted, 40, "d")
     with pytest.raises(BuildHeld, match="int_orders.in_band: 40, where 10 is usual"):
         build(counted.project)
+
+
+def test_a_number_too_long_to_compare_exactly_is_told_and_not_rounded(cups, tmp_path) -> None:
+    long = {"a": 10**26}
+    past(tmp_path, ("b1", "serve", long), ("b2", "serve", long), ("now", "", long))
+    said = "int_t.in_band: a number has more than 26 digits, too many to compare exactly"
+    assert told(cups, tmp_path) == [(said, False)]
+    # One digit less, and it is judged.
+    past(tmp_path, *(("b1", "serve", {"a": 10**25}), ("b2", "serve", {"a": 10**25})),
+         ("now", "", {"a": 2 * 10**25 + 1}))  # fmt: skip
+    assert [asked for _, asked in told(cups, tmp_path)] == [True]
+
+
+def test_a_column_that_was_a_double_is_held_against_what_it_was(cups, tmp_path) -> None:
+    before = [("b1", "serve", {"a": 0.9}), ("b2", "serve", {"a": 0.9})]
+    past(tmp_path, *before, ("now", "", {"a": "0.45"}))
+    assert told(cups, tmp_path) == []
+    past(tmp_path, *before, ("now", "", {"a": "0.44"}))
+    assert told(cups, tmp_path) == [("int_t.in_band: a is 0.44, where 0.9 is usual", True)]

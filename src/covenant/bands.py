@@ -21,8 +21,15 @@ all steps where `last` is left out, once there are `atLeast` of them. How far it
                     it goes by size: from -10, down to -30 and up to -3.3
     mads: 3         3 x 1.4826 x the median absolute deviation, which is 3 standard deviations of
                     values that spread evenly around their middle
-    share: 10%      a share of the median. With mads, whichever is wider
+    share: 10%      a share of the median. With mads, whichever is wider. Of 0% alone, a value has
+                    to be the median itself
     least: 0.02     an amount. With mads, whichever is wider
+
+A value on the edge of its band is in it. Whole numbers and decimals are compared exactly, and so
+are their medians: no step of it goes through a DOUBLE, and a number with more digits than a
+DECIMAL can hold here fails its check and is never rounded. A DOUBLE column holds
+0.3 as the nearest it can, and its sum depends on the order of the rows, so there a value is off
+only where it passes the edge by more than one part in a million million.
 
 `asOf`, with builds, names a column whose newest value says which run a build is of: of several
 builds of one run, as after a change of the code, the last one counts, and a build is not held
@@ -41,6 +48,7 @@ table that lost its rows does (build/run.py), and in a table that says `reportOn
 import json
 from collections.abc import Mapping
 from dataclasses import dataclass
+from decimal import Decimal
 from functools import cached_property
 from pathlib import Path
 from typing import Annotated, Any, Literal
@@ -56,7 +64,11 @@ from covenant.sqltext import literal, quote
 BUILDS = "builds"
 ROWS = "rows"
 # A standard deviation of evenly spread values is this many median absolute deviations.
-SIGMA = 1.4826
+SIGMA = Decimal("1.4826")
+# How far past an edge a DOUBLE may be and still be on it, as a share of the numbers compared.
+NOISE = "1e-12"
+# The digits that a number of a build may have, so that a DECIMAL(38) still holds it multiplied.
+_DIGITS = 26
 _Positive = Annotated[float, Field(gt=0)]
 
 
@@ -93,39 +105,54 @@ class Band(BaseModel):
     def _out(self) -> str:
         """The condition of a step that is off, over `value`, `middle` and `spread`."""
         if self.times is not None:
-            nearer, farther = f"value * {self.times}", f"middle * {self.times}"
-            below = f"case when middle < 0 then value < {farther} else {nearer} < middle end"
-            above = f"case when middle < 0 then {nearer} > middle else value > {farther} end"
+            times, one = _factor(self.times)
+            nearer, farther = f"value * {times}", f"middle * {times}"
+            value, middle = f"value * {one}", f"middle * {one}"
+            below = (
+                f"case when middle < 0 then {_exceeds(farther, value)} "
+                f"else {_exceeds(middle, nearer)} end"
+            )
+            above = (
+                f"case when middle < 0 then {_exceeds(nearer, middle)} "
+                f"else {_exceeds(value, farther)} end"
+            )
         else:
-            share = float(self.share.rstrip("%")) / 100 if self.share else None
-            room = [
-                f"{factor} * {of}"
-                for factor, of in (
-                    (self.mads and self.mads * SIGMA, "spread"),
-                    (share, "abs(middle)"),
-                    (self.least, "1"),
-                )
-                if factor
-            ]
-            wide = f"greatest({', '.join(room)})"
-            below, above = f"value < middle - {wide}", f"value > middle + {wide}"
+            below, above = self._beyond("middle - value"), self._beyond("value - middle")
         return {"below": below, "above": above, "both": f"({below} or {above})"}[self.side]
 
+    def _beyond(self, far: str) -> str:
+        """Whether a value is so far from the middle that it passes each width: so, the widest."""
+        room = (
+            (None if self.mads is None else Decimal(str(self.mads)) * SIGMA, "spread"),
+            (None if self.share is None else _percent(self.share), "abs(middle)"),
+            (self.least, None),
+        )
+        passed = []
+        for said, of in room:
+            if said is not None:
+                factor, one = _factor(said)
+                width = f"{factor} * {of}" if of else factor
+                passed.append(_exceeds(f"({far}) * {one}", width, "value", "middle"))
+        return f"({' and '.join(passed)})"
+
     def points(self) -> str:
-        """The number of each step, as `series` (a list), `step` and `value`."""
+        """The number of each step, as `series` (a list), `step` and `value`, which keeps the type
+        that DuckDB sums it to: a DOUBLE holds no 0.3, and no whole number past 2^53."""
         names = ", ".join(f"cast({quote(name)} as varchar)" for name in self.per)
         step = "null" if self.over == BUILDS else quote(self.over)
         value = "count(*)" if self.of == ROWS else f"sum({quote(self.of)})"
         where = f" where {self.filter}" if self.filter else ""
         series = f"[{names}]" if names else "cast([] as varchar[])"
         return (
-            f"select {series} as series, {step} as step, cast({value} as double) as value "
+            f"select {series} as series, {step} as step, {value} as value "
             f"from {{object}}{where} group by all"
         )
 
     def judged(self, points: str) -> str:
         """Each step of `points` that has enough of a past, with `off` where it is out of its
-        band. One without a number is off if it is the newest of its series, and else left out."""
+        band. One without a number is off if it is the newest of its series, and else left out.
+        Times 1.00 a decimal gets two digits more, which the middle of two and the middle of the
+        distances from it need, and a DOUBLE stays one."""
         frame = "unbounded preceding and unbounded following"
         if self.last is not None:
             frame = f"{self.last} preceding and 1 preceding"
@@ -133,10 +160,40 @@ class Band(BaseModel):
             f"select series, step, value, middle, value is null or {self._out} as off from ("
             "select *, count(value) over past as n, median(value) over past as middle, "
             "mad(value) over past as spread, step is not null and lead(step) over "
-            f"(partition by series order by step) is null as newest from ({points}) window past as "
+            f"(partition by series order by step) is null as newest from "
+            f"(select series, step, value * 1.00::decimal(3, 2) as value from ({points})) "
+            "window past as "
             f"(partition by series order by step rows between {frame})) "
             f"where (value is not null or newest) and n >= {self.at_least}"
         )
+
+
+def _percent(share: str) -> Decimal:
+    return Decimal(share.rstrip("%")) / 100
+
+
+def _factor(said: float | Decimal) -> tuple[str, str]:
+    """A number of the contract as SQL's decimal, and a 1 with as many digits behind the point.
+    What is multiplied by the one and by the other has the same scale, and DuckDB compares two
+    wide decimals of one scale without rounding either."""
+    digits = format(Decimal(str(said)), "f")
+    whole, _, behind = digits.partition(".")
+    scale = len(behind)
+    return (
+        f"{digits}::decimal({len(whole) + scale}, {scale})",
+        f"1::decimal({scale + 1}, {scale})",
+    )
+
+
+def _exceeds(greater: str, less: str, *sizes: str) -> str:
+    """Whether the one is more than the other: of DOUBLEs, by more than the noise in the largest
+    of the numbers that were compared."""
+    largest = ", ".join(f"abs(cast({one} as double))" for one in (greater, less, *sizes))
+    by = f"cast({greater} as double) - cast({less} as double)"
+    return (
+        f"({greater} > {less} and (typeof(value) <> 'DOUBLE' or not isfinite({by}) "
+        f"or {by} > {NOISE} * greatest({largest})))"
+    )
 
 
 @dataclass(frozen=True)
@@ -231,7 +288,7 @@ def measured(tables: Tables, warehouse: Path) -> dict[str, dict[str, Any]]:
                 if one.table.reports_only:  # it was not made, which holds no build
                     continue
                 raise
-            values = {json.dumps(series): v for series, _, v in rows}
+            values = {json.dumps(series): _kept(v) for series, _, v in rows}
             found[one.name] = {"values": values}
             if one.band.as_of is not None:
                 newest = f"select cast(max({quote(one.band.as_of)}) as varchar) from {at}"
@@ -260,8 +317,15 @@ def _past(
     return [measured_by[b] for b in served if b != build_id and b in measured_by]
 
 
-# None where a series has rows and no number in any of them.
-_Numbers = Mapping[str, float | None]
+# One number of a build, as its log keeps it: a whole number as it is, a decimal as its text and a
+# DOUBLE as a float. None where a series has rows and no number in any of them.
+_Number = int | str | float
+_Numbers = Mapping[str, _Number | None]
+
+
+def _kept(value: Decimal | float | None) -> _Number | None:
+    """JSON has no decimal, and read back as a float 0.90 is another number."""
+    return format(value, "f") if isinstance(value, Decimal) else value
 
 
 def _steps(
@@ -269,7 +333,7 @@ def _steps(
 ) -> tuple[list[_Numbers], _Numbers]:
     """The numbers of one rule in each build before, or in the last one of each other run, and
     those of the last build, whichever run it is of."""
-    found: dict[Any, Mapping[str, float]] = {}
+    found: dict[Any, _Numbers] = {}
     for place, bands in enumerate(past):
         if (given := bands.get(one.name)) is not None:
             run = given.get("as_of", place)
@@ -311,13 +375,17 @@ def judged(tables: Tables, builds: Path, build_id: str) -> list[Off]:
 def _judge(one: Banded, past: list[_Numbers], last: _Numbers, now: _Numbers) -> list[Off]:
     severity = one.table.weighed(one.severity)
     steps = [*past, now]
+    if not _numbered(now):
+        return [Off(one.name, severity, f"{one.name} found no number to judge", asked=False)]
+    if _too_long(steps):
+        long = f"{one.name}: a number has more than {_DIGITS} digits, too many to compare exactly"
+        return [Off(one.name, severity, long, asked=False)]
+    kind = _type(steps)
     rows = ", ".join(
-        f"({literal(series)}, {step}, {_double(value)})"
+        f"({literal(series)}, {step}, {_typed(value, kind)})"
         for step, run in enumerate(steps)
         for series, value in run.items()
     )
-    if not _numbered(now):
-        return [Off(one.name, severity, f"{one.name} found no number to judge", asked=False)]
     with duckdb.connect() as con:
         points = f"from (values {rows}) as given(series, step, value)"
         said = con.execute(
@@ -328,7 +396,7 @@ def _judge(one: Banded, past: list[_Numbers], last: _Numbers, now: _Numbers) -> 
         Off(
             one.name,
             severity,
-            f"{one.name}: {_found(series, value)}, where {middle:.6g} is usual",
+            f"{one.name}: {_found(series, value)}, where {float(middle):.6g} is usual",
         )
         for series, value, middle, off in said
         if off
@@ -345,18 +413,40 @@ def _judge(one: Banded, past: list[_Numbers], last: _Numbers, now: _Numbers) -> 
     return lines
 
 
-def _double(value: float | None) -> str:
-    return "null" if value is None else f"'{float(value)!r}'::double"
+def _digits(steps: list[_Numbers]) -> tuple[int, int]:
+    """The most digits before the point, and behind it, of the numbers that are exact."""
+    exact = [v for run in steps for v in run.values() if v is not None and type(v) is not float]
+    parts = [str(value).lstrip("-").partition(".") for value in exact]
+    return (
+        max((len(whole) for whole, *_ in parts), default=0),
+        max((len(behind) for *_, behind in parts), default=0),
+    )
+
+
+def _too_long(steps: list[_Numbers]) -> bool:
+    return sum(_digits(steps)) > _DIGITS
+
+
+def _type(steps: list[_Numbers]) -> str:
+    """The type that holds every number of these builds as it was: a decimal, unless the column
+    was a DOUBLE in one of them."""
+    if any(isinstance(value, float) for run in steps for value in run.values()):
+        return "double"
+    return f"decimal(38, {_digits(steps)[1]})"
+
+
+def _typed(value: _Number | None, kind: str) -> str:
+    return "null" if value is None else f"'{value}'::{kind}"
 
 
 def _numbered(values: _Numbers) -> set[str]:
     return {series for series, value in values.items() if value is not None}
 
 
-def _found(series: str, value: float | None) -> str:
+def _found(series: str, value: Decimal | float | None) -> str:
     if value is None:
         return f"{_called(series, ' has ')}no number"
-    return f"{_called(series)}{value:.6g}"
+    return f"{_called(series)}{float(value):.6g}"
 
 
 def _called(series: str, end: str = " is ") -> str:

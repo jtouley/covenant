@@ -49,7 +49,7 @@ jobs:
       matrix:
         part: [library, builds, kept, steps]
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     env:
       BUILDS: tests/test_build.py tests/test_queries.py tests/test_timing.py tests/test_unchanged.py tests/test_bands.py tests/test_looked.py
       KEPT: tests/test_history.py tests/test_row_history.py tests/test_incremental.py tests/test_transform.py tests/test_served.py
