@@ -95,7 +95,9 @@ def test_the_list_agrees_with_the_guard(tmp_path, seed) -> None:
 
     found = [line[0] for line in listed(tmp_path, some(), some())]
     changes = {"tables": {TABLE: {"same": False, "rows": {"old": 200, "new": 200}}}}
-    contract = SimpleNamespace(key=[SimpleNamespace(name="id")], custom=lambda name: None)
+    contract = SimpleNamespace(
+        key=[SimpleNamespace(name="id")], custom=lambda name: None, severity=lambda rule: "error"
+    )
     rows.add(changes, tmp_path / "a.duckdb", tmp_path / "b.duckdb", {TABLE: contract})
     past = changes["tables"][TABLE]["past"]
     assert found.count("delete") == past["gone"] > 0
