@@ -35,7 +35,7 @@ it, as no SQL of a build reads the ones before. The numbers of each build stand 
 builds/runs.jsonl, which every machine has, and those of the builds that were in use are the past.
 Where the owner accepted what a band held, the past of that band begins again with that build, so
 one real change is accepted once. Of every other band it goes on. An error holds the build as a
-table that lost its rows does (build/run.py).
+table that lost its rows does (build/run.py), and in a table that says `reportOnly` it is told.
 """
 
 import json
@@ -225,7 +225,12 @@ def measured(tables: Tables, warehouse: Path) -> dict[str, dict[str, Any]]:
     with duckdb.connect(str(warehouse), read_only=True) as con:
         for one in asked:
             at = f"{one.table.schema}.{quote(one.table.model_name)}"
-            rows = con.execute(one.band.points().replace("{object}", at)).fetchall()
+            try:
+                rows = con.execute(one.band.points().replace("{object}", at)).fetchall()
+            except duckdb.CatalogException:
+                if one.table.reports_only:  # it was not made, which holds no build
+                    continue
+                raise
             values = {json.dumps(series): v for series, _, v in rows}
             found[one.name] = {"values": values}
             if one.band.as_of is not None:
@@ -304,6 +309,7 @@ def judged(tables: Tables, builds: Path, build_id: str) -> list[Off]:
 
 
 def _judge(one: Banded, past: list[_Numbers], last: _Numbers, now: _Numbers) -> list[Off]:
+    severity = one.table.weighed(one.severity)
     steps = [*past, now]
     rows = ", ".join(
         f"({literal(series)}, {step}, {_double(value)})"
@@ -311,7 +317,7 @@ def _judge(one: Banded, past: list[_Numbers], last: _Numbers, now: _Numbers) -> 
         for series, value in run.items()
     )
     if not _numbered(now):
-        return [Off(one.name, one.severity, f"{one.name} found no number to judge", asked=False)]
+        return [Off(one.name, severity, f"{one.name} found no number to judge", asked=False)]
     with duckdb.connect() as con:
         points = f"from (values {rows}) as given(series, step, value)"
         said = con.execute(
@@ -321,7 +327,7 @@ def _judge(one: Banded, past: list[_Numbers], last: _Numbers, now: _Numbers) -> 
     lines = [
         Off(
             one.name,
-            one.severity,
+            severity,
             f"{one.name}: {_found(series, value)}, where {middle:.6g} is usual",
         )
         for series, value, middle, off in said

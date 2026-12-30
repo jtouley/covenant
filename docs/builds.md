@@ -353,8 +353,9 @@ build:
   tests, so a hook on one is refused: it could change a table that the tests had passed.
 - A table with a contract is one of them only if that says so too, with the reason:
   `{property: reportOnly, value: "a person reads it after the release"}`. A build is refused where dbt and the contract disagree,
-  or where a contract without `reportOnly` promises something about a table that reads one. How its rules ended is in `report` and,
-  marked `reported`, in `quality.json` and the manifest; `covenant status` names those that are broken.
+  or where a contract without `reportOnly` promises something about a table that reads one. A `band` over builds and a
+  `latency` of such a table are told, and decide neither whether the build is served nor how a command ends, also with severity
+  `error`. How its rules ended is in `report` and, marked `reported`, in `quality.json` and the manifest; `covenant status` names those that are broken.
 - **`unit_tests: false`** is for a project whose CI runs dbt's unit tests, which judge the SQL over rows written by hand and say
   nothing of a build's data. No step runs them then, and the manifest names each under `unit_tests_left_out`.
 - **`servable_if`** names tests that may warn. The build passes, and `LATEST` stays. To serve one all the same:

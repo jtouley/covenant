@@ -971,6 +971,11 @@ class Table:
         """Whether no rule of its ever decides if a build passes."""
         return self.custom("reportOnly") is not None
 
+    def weighed(self, severity: Severity) -> Severity:
+        """How a rule of its counts that covenant asks beside dbt, which knows the tag of a table
+        that only reports: such a table is told of, and decides nothing."""
+        return "warning" if self.reports_only else severity
+
     @property
     def is_read_from_files(self) -> bool:
         """A raw table that dbt builds nothing for: a model reads its typed files itself."""
