@@ -61,7 +61,7 @@ from covenant.history import history_of
 from covenant.history_steps import ended_at_once
 from covenant.incremental import incremental_of
 from covenant.latest import may_tie
-from covenant.sqltext import exact, literal, number, quote
+from covenant.sqltext import NO_VALUE, exact, literal, number, quote
 from covenant.staging import problem_select, raw_relation, typed
 
 TABLE = "{object}"
@@ -152,7 +152,7 @@ class Check:
 
     def broken_sql(self) -> str:
         """The check's name and value where it is broken, as the odcs_check macro asks one."""
-        missing = "Not evaluated: no row has a value" if self.judges_values else "no number"
+        missing = NO_VALUE if self.judges_values else "no number"
         stop = f"error({literal(f'{missing} ({self.name})')})"
         return (
             f"select {literal(self.name)} as rule, cast(value as double) as value\n"

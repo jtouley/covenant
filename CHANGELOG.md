@@ -210,7 +210,8 @@ and the same for the kinds that `covenant lint sql` prints.
 
 - **`materialized: ephemeral` on a layer.** Its models have contracts and no table, as for an address that is looked up once. Their
   types and rules hold, and a build leaves nothing of their rows: no failing rows with `--store-failures`, and no value in a log, in
-  `run_results.json` or in a record. In a project with such a layer DuckDB's errors say only their kind and the column.
+  `run_results.json` or in a record. In a project with such a layer DuckDB's errors say only their kind and the column, and those of a
+  model in Python their class and the line.
 
 **Silver that is not worked out again** ([docs](docs/builds.md#rows-that-are-not-worked-out-again))
 

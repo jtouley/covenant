@@ -492,6 +492,10 @@ Nothing of its rows is left by `covenant build`, `covenant.build.run.build` or `
   `should_store_failures`, in `macros/covenant/` for this.
 - No value in dbt's words. DuckDB quotes a text that it can't read. covenant takes that out before dbt has it, so the screen,
   `logs/` and `run_results.json` say `Conversion Error in the column minutes` and no more. That goes for every model of the project.
+  Of a model in Python they say the class of what it raised and the line: `the model raised ValueError, line 9`. Words that covenant
+  chose itself stay whole, as they hold no value: where [a function of yours](models.md#rows-that-a-function-of-yours-gives) failed, and
+  that a rule was `Not evaluated`. In the log such a line ends in `[covenant …]`, a mark made with a key that each build has for itself,
+  so that no row and no code of yours can pass for covenant.
 - No value in `quality.json` or `failure.json`, and no `broken_rows.json`, as with `private: true`.
 
 Refused, each with what to do instead: such a layer that is served or asks for `constraints`, a model in it that is written by hand
@@ -505,6 +509,7 @@ What it doesn't do:
 - The staged files are yours. covenant only links them, and takes the links away.
 - DuckDB may put rows on the disk while it sorts more than fits in memory, in a folder beside the build's file. It takes them away
   at the end. A machine that loses its power leaves them there until that build runs again.
+- What your own code prints, logs or writes into the SQL of a model stays as it is.
 - A `dbt` that you start yourself stores nothing of it either, but its log has DuckDB's own words.
 
 Four more things can be given to a build:
