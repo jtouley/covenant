@@ -245,6 +245,19 @@ def test_an_excuse_for_a_file_is_none_for_its_namesake(tmp_path, name) -> None:
     assert f"files/test/{name}" not in str(told.value)
 
 
+def test_so_is_one_for_a_table_file_of_the_projects_own(tmp_path) -> None:
+    rows = f"select {literal(TOKEN)} as body"
+    files = {
+        name: parquet(tmp_path / name, rows)
+        for name in ("own/a/report.2026.parquet", "own/b/report.2026.parquet")
+    }
+    place = "own/a/report.2026.parquet.body"
+    one = NotSecret(place=place, kind="a Hugging Face token", reason="a key made up for tests")
+    with pytest.raises(SecretFound, match="since own/b/report.2026.parquet.body holds") as told:
+        refuse(files, [one])
+    assert place not in str(told.value)
+
+
 def test_what_an_archive_calls_its_files_is_looked_at(tmp_path) -> None:
     def named(path: Path, name: str = "a", said: str = "", of_all: str = "") -> Path:
         with zipfile.ZipFile(path, "w") as archive:

@@ -17,7 +17,7 @@ dataset there holds what: some sources, or some files.
 - Every commit names the state it was worked out from, so a push from another machine in between
   is found by the store and nothing of either is lost.
 - A log keeps every line of both sides, by the time each was written. A pull does that to this
-  lake's logs of files set aside, so a load one machine set aside is read by none.
+  lake's logs of files set aside and of runs, so a load one machine set aside is read by none.
 - Files under `fixed:` are a ledger: a push is refused when one there is missing here or is another
   one, since two machines wrote two of them, and all that is new goes in one commit.
 - The record of a load changes once more, when a refused load is accepted. The further one stands.

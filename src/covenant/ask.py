@@ -10,8 +10,8 @@ dbt compiled for that build, the columns it takes and gives, and the served tabl
 question reads one build from beginning to end. Open the query again to ask the next one: that costs
 a small file, and finds the build that is in use by then.
 
-An app that keeps its tables elsewhere names the relation of each, and may ask on a connection of
-its own: `portrait.ask(rows, con=con, relations={"marts.mart_reviews": "reviews"})`. The query then
+An app that keeps its tables elsewhere asks on a connection of its own, and names the relation of
+each: `portrait.ask(rows, con=con, relations={"marts.mart_reviews": "reviews"})`. The query then
 reaches what that connection does.
 
 This module needs neither the project's contracts nor its dbt.

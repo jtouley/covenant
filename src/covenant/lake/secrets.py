@@ -217,8 +217,10 @@ def _begins(path: Path, mark: bytes) -> bool:
 
 def _place(name: str, path: Path, tables: Collection[str]) -> str:
     """A table by its name, which its file bears here, whatever it is called there. Any other file
-    by its whole path: an excuse for one is none for its namesake in another folder."""
-    return path.stem if name in tables and TABLE.fullmatch(path.stem) else name
+    by its whole path: an excuse for one is none for its namesake in another folder. So is a
+    Parquet file of the project's own, which keeps its folder and its name on the way."""
+    kept = "/" in name and path.as_posix().endswith(f"/{name}")
+    return path.stem if name in tables and not kept and TABLE.fullmatch(path.stem) else name
 
 
 def _look_at_files(

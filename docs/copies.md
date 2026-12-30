@@ -68,7 +68,8 @@ finds nothing of the kind says that the line can go.
 - A shape of your own is a regular expression as DuckDB reads them (RE2). One that fits an empty text is refused. Begin and end it with
   `\b`, not with `^` and `$`: a file is read in pieces.
 - A Parquet file that can't be read refuses the push. What can't be looked into goes, and the push names it: a PDF, a DuckDB file, a
-  damaged archive, a file packed more than three times over or with lz4, zstd, 7z or rar, and a Parquet file inside an archive. What an archive holds beside such a file is still looked at.
+  damaged archive, a file packed more than three times over or with lz4, zstd, 7z or rar, and a Parquet file inside an archive. What
+  an archive holds beside such a file is still looked at.
 - It can't tell a packed file that begins after other bytes, or a value in a column of bytes that is packed or in UTF-16, from other
   bytes, so it names none of those.
 - 5 million rows with 1.4 GB of text take 12 seconds on four busy cores, where writing them as Parquet takes 19. What a dataset has
