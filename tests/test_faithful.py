@@ -532,6 +532,12 @@ def test_no_table_takes_the_name_that_stands_for_the_one_a_rule_is_on(shop) -> N
 INSIDE = {"physicalType": "JSON", "logicalType": "map"}
 
 
+@pytest.mark.parametrize("spelled", ["string", "varchar", "TEXT", "VARCHAR", None])
+def test_the_key_of_a_map_is_a_text_however_it_is_spelled(shop, spelled) -> None:
+    key = {"logicalType": "string"} | ({"physicalType": spelled} if spelled else {})
+    with_x(shop, **INSIDE, map={"key": key, "value": {"logicalType": "number"}})
+
+
 @pytest.mark.parametrize("key", [{"logicalType": "integer"}, {"physicalType": "INTEGER"}])
 def test_the_key_of_a_map_inside_a_json_is_a_text(shop, key) -> None:
     """It was said to be a whole number, and no check asked for one."""
@@ -646,13 +652,22 @@ def test_a_null_that_a_json_holds_breaks_no_promise_of_a_value(shop) -> None:
         assert bool(off) is broken, (value, off)
 
 
-def test_a_null_that_a_json_holds_is_a_missing_value(shop) -> None:
-    lacks = {"name": "none", "type": "library", "metric": "nullValues", "mustBe": 0,
+@pytest.mark.parametrize(
+    ("metric", "missing"),
+    [
+        ({"metric": "nullValues"}, 1),
+        ({"metric": "missingValues", "arguments": {"missingValues": [None]}}, 1),
+        ({"metric": "missingValues", "arguments": {"missingValues": [None, "{}"]}}, 3),
+    ],
+)
+def test_a_null_that_a_json_holds_is_a_missing_value(shop, metric, missing) -> None:
+    lacks = {"name": "none", "type": "library", **metric, "mustBe": 0,
              "description": "d", "dimension": "accuracy", "severity": "error"}  # fmt: skip
     asked = with_x(shop, physicalType="JSON", logicalType="object", quality=[lacks])["none"]
     con = duckdb.connect()
-    con.execute("create table t as select 'null'::json as x union all select '{}'")
-    assert con.execute(asked.sql({"{object}": "t"})).fetchone() == (1,)
+    held = """unnest(['null', '{}', ' { }', '"null"', '{"a": null}'])::json"""
+    con.execute(f"create table t as select {held} as x")
+    assert con.execute(asked.sql({"{object}": "t"})).fetchone() == (missing,)
 
 
 @pytest.mark.parametrize(

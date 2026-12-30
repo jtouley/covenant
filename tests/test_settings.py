@@ -283,6 +283,7 @@ def test_a_value_that_its_type_would_change_stops_the_build(kind, value, said) -
         ("DOUBLE", 0, 0.0),
         ("DOUBLE", 2**60, 2.0**60),
         ("VARCHAR", "no", "no"),
+        ("VARCHAR", 2026, "2026"),
         (
             "TIME WITH TIME ZONE",
             "10:00:00+02",

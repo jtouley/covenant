@@ -143,10 +143,17 @@ def test_a_column_goes_by_the_name_that_duckdb_gives_it(tmp_path) -> None:
     assert rounded(path).keys() == {("a.parquet", names[1])}
 
 
-@pytest.mark.parametrize(("kind", "held"), [("VARCHAR", None), ("BLOB", "caf\\xC3\\xA9")])
-def test_bytes_that_a_file_does_not_call_text_are_no_text(tmp_path, kind, held) -> None:
+@pytest.mark.parametrize(
+    ("kind", "written", "held"),
+    [
+        ("VARCHAR", b"caf\xc3\xa9", None),
+        ("VARCHAR", b"tea", "tea"),
+        ("BLOB", b"caf\xc3\xa9", "caf\\xC3\\xA9"),
+    ],
+)
+def test_bytes_that_a_file_does_not_call_text_are_no_text(tmp_path, kind, written, held) -> None:
     """Old writers leave it out, and a cast made caf\\xC3\\xA9 of a café."""
-    pq.write_table(pa.table({"name": [b"caf\xc3\xa9"]}), tmp_path / "a.parquet")
+    pq.write_table(pa.table({"name": [written]}), tmp_path / "a.parquet")
     wanted = formats.Wanted("file", {"name": "name"}, texts=frozenset(["name"][: kind != "BLOB"]))
     raw = (tmp_path / "a.parquet").read_bytes()
     with duckdb.connect() as con:

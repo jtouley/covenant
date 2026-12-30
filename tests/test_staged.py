@@ -307,6 +307,19 @@ def test_two_files_whose_types_become_one_keep_their_values(
     assert refused is None or refused in said
 
 
+@pytest.mark.parametrize(
+    ("kind", "held"),
+    [
+        ("VARCHAR", "'abc'::blob"),
+        ("VARCHAR", "null::blob"),
+        ("UUID", "'\\x00\\x01\\x02\\x03\\x04\\x05\\x06\\x07\\x08\\x09abcdef'::blob"),
+    ],
+)
+def test_bytes_that_are_the_value_as_they_stand_are_read(typed, capfd, kind, held) -> None:
+    done = read_as(typed, {"v": kind}, f"{held} as v")
+    assert done.passed, capfd.readouterr().out
+
+
 def test_bytes_that_a_file_does_not_call_text_stop_the_build(typed, capfd) -> None:
     done = read_as(typed, {"name": "VARCHAR"}, "'caf\\xC3\\xA9'::blob as name")
     assert not done.passed

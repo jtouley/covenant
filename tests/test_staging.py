@@ -102,6 +102,20 @@ READS = [
     ),
     ("STRUCT(lat DOUBLE, n INTEGER)", "object", {}, '{"lat": 0.5, "n": 1.00000000000000001}', None),
     ("STRUCT(lat DOUBLE, name VARCHAR)", "object", {}, '{"name": 0.10000000000000001}', None),
+    ("BIGINT[]", "array", {}, "[123456789012345000.0]", None),
+    ("STRUCT(n BIGINT)", "object", {}, '{"n": 123456789012345000.0}', None),
+    ("INTEGER[]", "array", {}, "[1.0000000000000000000]", [1]),
+    ("STRUCT(lat DOUBLE, more JSON)", "object", {}, '{"more": {"a": 0.10000000000000001}}', None),
+    ("STRUCT(lat DOUBLE, more VARCHAR)", "object", {}, '{"more": [12345678901234.567890]}', None),
+    (
+        "STRUCT(lat DOUBLE, more JSON)",
+        "object",
+        {},
+        '{"lat": 0.30000000000000004, "more": {"a": 0.1}}',
+        {"lat": 0.30000000000000004, "more": '{"a":0.1}'},
+    ),
+    ("MAP(BOOLEAN, INTEGER)", "object", {}, '{"true": 3, "false": 4}', {True: 3, False: 4}),
+    ("MAP(BOOLEAN, INTEGER)", "object", {}, '{"yes": 3}', None),
     # Bytes are kept as they are sent, blanks too.
     ("BLOB", "string", {}, " a ", b" a "),
     # BST is British to one reader and Bangladesh to DuckDB, and no place is 99 hours off.

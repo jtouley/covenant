@@ -176,8 +176,10 @@ def _fits(value: str, kind: DuckDBPyType, rounded: str, depth: int = 1) -> str:
     else:
         held = [(f"json_extract({value}, '$[*]')", of.get("child"))]
         if kind.id == "map":
-            named_by = f"list_transform(json_keys({value}), lambda k: to_json(k))"
-            held = [(f"json_extract({value}, '$.*')", of["value"]), (named_by, of["key"])]
+            held = [
+                (f"json_extract({value}, '$.*')", of["value"]),
+                (_names(value, of["key"]), of["key"]),
+            ]
         one = f"v{depth}"
         for parts, part in held:
             if part is None or (part is of.get("key") and part.id == "varchar"):
@@ -187,6 +189,14 @@ def _fits(value: str, kind: DuckDBPyType, rounded: str, depth: int = 1) -> str:
     if kind.id == "array":
         said.append(f"json_array_length({value}) = {named['size']}")
     return f"({' AND '.join(said)})"
+
+
+def _names(value: str, kind: DuckDBPyType) -> str:
+    """The keys of a map, as JSON. A name is always a text there, also where it is true or false."""
+    said = "to_json(k)"
+    if kind.id == "boolean":
+        said = f"CASE WHEN k IN ('true', 'false') THEN k::JSON ELSE {said} END"
+    return f"list_transform(json_keys({value}), lambda k: {said})"
 
 
 _NEARLY = {"double", "float"}
@@ -204,13 +214,20 @@ def _rounded(raw: str) -> str:
     """The numbers in JSON text that have more digits than a DOUBLE surely holds, each as DuckDB
     reads it. It takes every one with a fraction for a DOUBLE, before any cast to a decimal, and
     keeps nothing of how it was written."""
-    bare = f"regexp_replace({raw}, {literal(_IN_QUOTES)}, '', 'g')"
-    digits = "trim(replace(split_part(lower(n), 'e', 1), '.', ''), '0')"
-    found = f"regexp_extract_all({bare}, {literal(_FRACTION)})"
-    long = f"list_filter({found}, lambda n: length({digits}) > 15)"
+    # 1.000 has one digit, and 1000.0 has four.
+    said = f"regexp_replace(split_part(lower(n), 'e', 1), {literal(_LAST_NOUGHTS)}, '\\1')"
+    digits = f"ltrim(replace({said}, '.', ''), '0')"
+    long = f"list_filter({_fractions(raw)}, lambda n: length({digits}) > 15)"
     return f"list_transform({long}, lambda n: abs(CAST(n AS DOUBLE)))"
 
 
+def _fractions(text: str) -> str:
+    """The numbers with a fraction or an exponent in JSON text, as they are written."""
+    bare = f"regexp_replace({text}, {literal(_IN_QUOTES)}, '', 'g')"
+    return f"regexp_extract_all({bare}, {literal(_FRACTION)})"
+
+
+_LAST_NOUGHTS = "([.][0-9]*?)0+$"
 _IN_QUOTES = r'"([^"\\]|\\.)*"'
 _FRACTION = "[0-9]+([.][0-9]+([eE][-+]?[0-9]+)?|[eE][-+]?[0-9]+)"
 
@@ -225,8 +242,9 @@ def _is(value: str, kind: DuckDBPyType, rounded: str) -> str:
         return f"json_type({value}) = 'BOOLEAN'"
     whole = ""
     if rounded and kind.id not in _NEARLY:
-        at = f"list_contains({rounded}, abs(TRY_CAST({value} AS DOUBLE)))"
-        whole = f" AND (json_type({value}) <> 'DOUBLE' OR NOT coalesce({at}, false))"
+        # Those of a list or an object too, where the type keeps it as JSON or text.
+        held = f"list_transform({_fractions(f'CAST({value} AS VARCHAR)')}, lambda n: n::DOUBLE)"
+        whole = f" AND NOT coalesce(list_has_any({rounded}, {held}), false)"
     text = f"json_extract_string({value}, '$')"
     read = _date(text, _ISO_DATE) if kind.id == "date" else _scalar(text, str(kind))
     if kind.id == "varchar":
