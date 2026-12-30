@@ -63,10 +63,9 @@ def typed(column: Column) -> str:
         if kind == "JSON":
             return value
         whole, inside = duckdb.type(kind), _inside(duckdb.type(kind))
-        rounded = _rounded(raw) if inside - _NEARLY else ""
-        fits = _fits(value, whole, rounded if inside & _NEARLY else "")
-        if rounded and not inside & _NEARLY:
-            fits = f"len({rounded}) = 0 AND {fits}"
+        fits = _fits(value, whole, raw if inside & _NEARLY and inside - _NEARLY else "")
+        if not inside & _NEARLY:
+            fits = f"len({_rounded(raw, inside)}) = 0 AND {fits}"
         return f"CASE WHEN {fits} THEN TRY_CAST({value} AS {kind}) END"
     read = _scalar(raw, kind, column.type)
     if kind != _WIDE:
@@ -158,11 +157,12 @@ def _scalar(raw: str, kind: str, spelled: str = "") -> str:
 _SHAPE = {"list": "ARRAY", "array": "ARRAY", "map": "OBJECT", "struct": "OBJECT"}
 
 
-def _fits(value: str, kind: DuckDBPyType, rounded: str, depth: int = 1) -> str:
+def _fits(value: str, kind: DuckDBPyType, raw: str, depth: int = 1) -> str:
     """Whether a JSON value is one of the type in every part. DuckDB's cast empties an item it
-    cannot read, rounds 1.5 to 2 and drops a field the type does not have."""
+    cannot read, rounds 1.5 to 2 and drops a field the type does not have. `raw` is the text of it
+    all, where only some of its numbers may be rounded."""
     if kind.id not in _SHAPE:
-        return _is(value, kind, rounded)
+        return _is(value, kind, raw)
     named = dict(kind.children)
     of = {name: part for name, part in named.items() if isinstance(part, DuckDBPyType)}
     said = [f"json_type({value}) = '{_SHAPE[kind.id]}'"]
@@ -170,8 +170,7 @@ def _fits(value: str, kind: DuckDBPyType, rounded: str, depth: int = 1) -> str:
         said.append(f"list_has_all([{', '.join(map(literal, of))}], json_keys({value}))")
         fields = {name: f"json_extract({value}, {literal(f'$.{quote(name)}')})" for name in of}
         said += [
-            f"({_absent(at)} OR {_fits(at, of[name], rounded, depth)})"
-            for name, at in fields.items()
+            f"({_absent(at)} OR {_fits(at, of[name], raw, depth)})" for name, at in fields.items()
         ]
     else:
         held = [(f"json_extract({value}, '$[*]')", of.get("child"))]
@@ -184,7 +183,7 @@ def _fits(value: str, kind: DuckDBPyType, rounded: str, depth: int = 1) -> str:
         for parts, part in held:
             if part is None or (part is of.get("key") and part.id == "varchar"):
                 continue
-            wrong = f"NOT ({_absent(one)} OR {_fits(one, part, rounded, depth + 1)})"
+            wrong = f"NOT ({_absent(one)} OR {_fits(one, part, raw, depth + 1)})"
             said.append(f"len(list_filter({parts}, lambda {one}: {wrong})) = 0")
     if kind.id == "array":
         said.append(f"json_array_length({value}) = {named['size']}")
@@ -210,15 +209,23 @@ def _inside(kind: DuckDBPyType) -> set[str]:
     return {one for part in parts if isinstance(part, DuckDBPyType) for one in _inside(part)}
 
 
-def _rounded(raw: str) -> str:
+def _rounded(raw: str, inside: set[str]) -> str:
     """The numbers in JSON text that have more digits than a DOUBLE surely holds, each as DuckDB
     reads it. It takes every one with a fraction for a DOUBLE, before any cast to a decimal, and
-    keeps nothing of how it was written."""
-    # 1.000 has one digit, and 1000.0 has four.
-    said = f"regexp_replace(split_part(lower(n), 'e', 1), {literal(_LAST_NOUGHTS)}, '\\1')"
-    digits = f"ltrim(replace({said}, '.', ''), '0')"
-    long = f"list_filter({_fractions(raw)}, lambda n: length({digits}) > 15)"
-    return f"list_transform({long}, lambda n: abs(CAST(n AS DOUBLE)))"
+    keeps nothing of how it was written. Where all that is `inside` stays text, only those that
+    DuckDB writes with other digits are meant."""
+
+    def digits(number: str) -> str:
+        # 1.000 has one digit, and 1000.0 has four.
+        bare = f"split_part(lower({number}), 'e', 1)"
+        said = f"regexp_replace({bare}, {literal(_LAST_NOUGHTS)}, '\\1')"
+        return f"ltrim(replace({said}, '.', ''), '0')"
+
+    long = f"length({digits('n')}) > 15"
+    if inside == {"varchar"}:  # as DuckDB calls a JSON too
+        long += f" AND {digits('n')} <> {digits('CAST(CAST(n AS DOUBLE) AS VARCHAR)')}"
+    found = f"list_filter({_fractions(raw)}, lambda n: {long})"
+    return f"list_transform({found}, lambda n: abs(CAST(n AS DOUBLE)))"
 
 
 def _fractions(text: str) -> str:
@@ -236,15 +243,15 @@ def _absent(value: str) -> str:
     return f"coalesce(json_type({value}), 'NULL') = 'NULL'"
 
 
-def _is(value: str, kind: DuckDBPyType, rounded: str) -> str:
+def _is(value: str, kind: DuckDBPyType, raw: str) -> str:
     """Whether a JSON value that is no list or object can be read as the type."""
     if kind.id == "boolean":
         return f"json_type({value}) = 'BOOLEAN'"
     whole = ""
-    if rounded and kind.id not in _NEARLY:
+    if raw and kind.id not in _NEARLY:
         # Those of a list or an object too, where the type keeps it as JSON or text.
         held = f"list_transform({_fractions(f'CAST({value} AS VARCHAR)')}, lambda n: n::DOUBLE)"
-        whole = f" AND NOT coalesce(list_has_any({rounded}, {held}), false)"
+        whole = f" AND NOT coalesce(list_has_any({_rounded(raw, {kind.id})}, {held}), false)"
     text = f"json_extract_string({value}, '$')"
     read = _date(text, _ISO_DATE) if kind.id == "date" else _scalar(text, str(kind))
     if kind.id == "varchar":

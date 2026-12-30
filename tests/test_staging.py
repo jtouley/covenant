@@ -114,6 +114,17 @@ READS = [
         '{"lat": 0.30000000000000004, "more": {"a": 0.1}}',
         {"lat": 0.30000000000000004, "more": '{"a":0.1}'},
     ),
+    # Sixteen digits that DuckDB gives back as they came, and more that it doesn't.
+    (
+        "STRUCT(lat DOUBLE, more JSON)",
+        "object",
+        {},
+        '{"lat": 0.5, "more": {"a": 0.8461538461538461}}',
+        {"lat": 0.5, "more": '{"a":0.8461538461538461}'},
+    ),
+    ("JSON[]", "array", {}, "[51.50735123456789]", ["51.50735123456789"]),
+    ("JSON[]", "array", {}, "[12345678901234567.89]", None),
+    ("STRUCT(n BIGINT, more JSON)", "object", {}, '{"more": 12345678901234567.89}', None),
     ("MAP(BOOLEAN, INTEGER)", "object", {}, '{"true": 3, "false": 4}', {True: 3, False: 4}),
     ("MAP(BOOLEAN, INTEGER)", "object", {}, '{"yes": 3}', None),
     # Bytes are kept as they are sent, blanks too.

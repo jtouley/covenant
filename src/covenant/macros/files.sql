@@ -80,7 +80,7 @@ read_parquet([{% for path in paths %}'{{ covenant_file_path(path) }}'{{ ", " if 
 #}
 {% macro covenant_texts(table, columns, shapes) -%}
 {%- for shape in shapes %}{% for name, type in shape["types"].items() if "BLOB" in type -%}
-{%- for column, asked in columns.items() if column | lower == name | lower and ("VARCHAR" in asked | upper or "JSON" in asked | upper) -%}
+{%- for column, asked in columns.items() if column | lower == name | lower and "BLOB" not in asked | upper and ("VARCHAR" in asked | upper or "JSON" in asked | upper) -%}
 {%- if run_query("select 1 from " ~ covenant_these_files(shape["files"]) ~ " where contains(cast(\"" ~ name | replace('"', '""') ~ "\" as varchar), '\\x') limit 1").rows | length -%}
 {{ exceptions.raise_compiler_error(table ~ "." ~ column ~ ": a file holds it as bytes that it does not call text. Write it as a string, as pyarrow and Spark do, or give the column the type BLOB") }}
 {%- endif -%}

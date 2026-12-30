@@ -190,6 +190,7 @@ def test_a_listed_value_is_found_by_every_digit(kind, values, is_in, is_out) -> 
         ("DECIMAL(38, 2)", [0.125], "takes 39 digits"),
         ("DECIMAL(20, 2)", [1e30, 1e-10], "takes 41 digits"),
         ("DECIMAL(38, 2)", ["0.125"], "takes 39 digits"),
+        ("INTEGER", ["9" * 36 + ".1", "0.125"], "takes 39 digits"),
         ("INTEGER", [float("inf")], "inf is no number to compare with"),
         ("DOUBLE", [float("nan")], "nan is no number to compare with"),
         ("DOUBLE", [2**53 + 1], "9007199254740993: a DOUBLE holds 9007199254740992 in its place$"),

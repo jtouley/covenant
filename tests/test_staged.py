@@ -312,6 +312,7 @@ def test_two_files_whose_types_become_one_keep_their_values(
     [
         ("VARCHAR", "'abc'::blob"),
         ("VARCHAR", "null::blob"),
+        ("STRUCT(path VARCHAR, bytes BLOB)", "{'path': 'a', 'bytes': '\\xFF'::blob}"),
         ("UUID", "'\\x00\\x01\\x02\\x03\\x04\\x05\\x06\\x07\\x08\\x09abcdef'::blob"),
     ],
 )
