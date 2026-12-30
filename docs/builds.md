@@ -157,7 +157,9 @@ select ...
 ```
 
 The last two ask their condition on the finished tables, and the first that says something counts. A test that `covenant_skips_if`
-stops was skipped on purpose, and holds nothing. Write no value of a row into a reason. Not seen without these: a test that has
+stops was skipped on purpose, and holds nothing. A condition is one expression, and may read whatever the test itself may. Only a
+test of yours that calls one of these macros says so of itself: the same words in a contract's rule, or in a text, count for
+nothing. Write no value of a row into a reason. Not seen without these: a test that has
 nothing to compare with because of what the tables hold, and one that `could_not_be_told`. That is one that calls a macro which your
 project makes in DuckDB, as `on-run-start` may, or reads files that lay there only while dbt ran.
 

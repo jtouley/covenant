@@ -39,6 +39,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from covenant.build.lineage import called
 from covenant.build.looked import Asking, Unjudged, at_nothing
 from covenant.build.manifest import BUILD_ID_ENV, node_name
 from covenant.build.mark import own as covenants
@@ -459,11 +460,7 @@ def _replaced(manifest: Mapping[str, Any]) -> list[str]:
     for node in (manifest.get("nodes") or {}).values():
         if node.get("resource_type") == "test":
             todo += (node.get("depends_on") or {}).get("macros") or []
-    reached: set[str] = set()
-    while todo:
-        if (uid := todo.pop()) in macros and uid not in reached:
-            reached.add(uid)
-            todo += (macros[uid].get("depends_on") or {}).get("macros") or []
+    reached = called({"depends_on": {"macros": todo}}, macros)
     # dbt has no macro of these two names, and calls one that stands there.
     names = {plain(uid.split(".")[2]) for uid in reached} | {"ref", "source"}
     judged = names & ({plain(uid.split(".")[2]) for uid in shipped} | {"ref", "source"})

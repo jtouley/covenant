@@ -14,6 +14,9 @@ finished warehouse and without running it:
                         made there, or reads files that lay there only while dbt ran. It counts as
                         passed, as dbt said
 
+Only a test by hand says something of itself, with one of those macros. A contract's rule calls
+none, so the same words in it, or in a model that dbt writes into a test, are a text like any other.
+
 The plan is made over empty tables with the columns of the real ones, and nothing else of them.
 Over the real ones DuckDB also plans an empty result where it knows that the highest price is under
 the limit, or that a view's column is never null, and those are checks that were made.
@@ -29,6 +32,7 @@ from typing import Any, Literal
 
 import duckdb
 
+from covenant.build.lineage import called, tokens
 from covenant.sqltext import quote
 
 Outcome = Literal["not_evaluated", "skipped_on_purpose", "no_rows", "could_not_be_told"]
@@ -42,7 +46,9 @@ GIVES_NOTHING = "its query can give no row, whatever the tables hold"
 _NOT_OF_A_CONTRACT = ("no_rows", "could_not_be_told")
 # The ends of a plan that are read elsewhere in it.
 _READ_ELSEWHERE = {"CTE_SCAN", "REC_CTE_SCAN", "DELIM_SCAN"}
-_MARKED = re.compile(r"/\* covenant_(not_evaluated|judges_if|skips_if) (\{.*?\}) \*/", re.DOTALL)
+# The macros of macros/not_evaluated.sql, and the comment that each leaves.
+_MACRO = re.compile(r"covenant_(not_evaluated|judges_if|skips_if)")
+_MARKED = re.compile(rf"/\* {_MACRO.pattern} (\{{.*\}}) \*/", re.DOTALL)
 
 
 @dataclass(frozen=True)
@@ -68,11 +74,11 @@ class _Tables:
     """The finished tables, read-only, and beside them empty ones with the same columns."""
 
     def __init__(
-        self, connection: duckdb.DuckDBPyConnection, nodes: Mapping[str, Any], *, there: bool
+        self, connection: duckdb.DuckDBPyConnection, made: Mapping[str, Any], *, there: bool
     ) -> None:
         self.connection = connection
         self.there = there
-        self.nodes = nodes
+        self.nodes, self.macros = made["nodes"], made.get("macros") or {}
         self._empty: dict[str, bool] = {}
         self.bare = duckdb.connect()
         self.bare.execute("SET disabled_optimizers = 'statistics_propagation'")
@@ -114,8 +120,12 @@ class _Tables:
         good as missing."""
         if kind == "not_evaluated":
             return "not_evaluated", given["why"]
+        asked = f"SELECT ({given['condition']})"
         try:
-            row = self.connection.execute(f"SELECT ({given['condition']})").fetchone()
+            if len(duckdb.extract_statements(asked)) != 1:
+                raise duckdb.ParserException("a condition is one expression")
+            # It may read a view of files, as the test itself does.
+            row = self.connection.execute(asked).fetchone()
         except duckdb.Error as exc:
             why = f"what it needs could not be asked ({type(exc).__name__}): {given['why']}"
             return "not_evaluated", why
@@ -123,6 +133,18 @@ class _Tables:
         if kind == "skips_if":
             return ("skipped_on_purpose", given["why"]) if holds else None
         return None if holds else ("not_evaluated", given["why"])
+
+    def said(self, uid: str, sql: str) -> Iterator[tuple[str, dict[str, str]]]:
+        """What a test says of itself with covenant's macros, less the models that dbt wrote into
+        it."""
+        node = self.nodes.get(uid) or {}
+        if not any(_MACRO.fullmatch(name.split(".")[-1]) for name in called(node, self.macros)):
+            return
+        for written in node.get("extra_ctes") or []:
+            sql = sql.replace(str(written["sql"]).strip(), "")
+        for kind, text in tokens(sql):
+            if kind == duckdb.token_type.comment and (found := _MARKED.fullmatch(text)):
+                yield found[1], json.loads(found[2])
 
     def of(self, uid: str) -> set[str]:
         """The tables under a node, through the models that dbt writes into what reads them."""
@@ -160,8 +182,8 @@ def _ends(plan: list[dict[str, Any]]) -> Iterator[str]:
 
 def _why(uid: str, sql: str, tables: _Tables) -> tuple[Outcome, str] | None:
     """What kept a test from judging anything, if something did."""
-    for kind, text in _MARKED.findall(sql):
-        if said := tables.marked(kind, json.loads(text)):
+    for kind, given in tables.said(uid, sql):
+        if said := tables.marked(kind, given):
             return said
     planned = tables.planned(sql)
     if planned and planned[0] == "not_evaluated":
@@ -183,13 +205,14 @@ def at_nothing(
     wrote its query."""
     try:
         results = json.loads((target / "run_results.json").read_text(encoding="utf-8"))["results"]
-        nodes = json.loads((target / "manifest.json").read_text(encoding="utf-8"))["nodes"]
+        made = json.loads((target / "manifest.json").read_text(encoding="utf-8"))
+        nodes = made["nodes"]
     except (OSError, ValueError, KeyError):
         return {}  # the gate refuses such a run
     there = asking.warehouse if asking.warehouse and asking.warehouse.is_file() else None
     found: dict[str, Unjudged] = {}
     with duckdb.connect(str(there or ":memory:"), read_only=there is not None) as connection:
-        tables = _Tables(connection, nodes, there=there is not None)
+        tables = _Tables(connection, made, there=there is not None)
         for row in results:
             uid, sql = str(row.get("unique_id", "")), row.get("compiled_code")
             if not (uid.startswith("test.") and row.get("status") == "pass" and sql):

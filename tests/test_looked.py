@@ -18,6 +18,11 @@ from covenant.cli import main
 from covenant.project import Config, Project
 from covenant.status import lines
 
+# What a macro of covenant's leaves in a test, as a text and a comment of somebody else's have it.
+SAYS = '/* covenant_not_evaluated {"why": "of a text"} */'
+HAS_PRICES = (
+    "{{ covenant_judges_if('(select count(*) from ' ~ ref('prices') ~ ') > 1', 'no prices') }}"
+)
 # Each test, and how it ended without having looked, or None where it looked.
 TESTS = {
     "plain": ("select 1 as x where false", "not_evaluated"),
@@ -95,8 +100,30 @@ TESTS = {
         "could_not_be_told",
     ),
     "has_what_it_needs": (
-        "{{ covenant_judges_if('(select count(*) from ' ~ ref('prices') ~ ') > 1', 'no prices') }}"
+        HAS_PRICES + "select * from {{ ref('prices') }} where price < 0",
+        None,
+    ),
+    "asks_a_view_of_a_file": (
+        "{{ covenant_judges_if('exists (from ' ~ ref('in_a_file') ~ ')', 'no file') }}"
         "select * from {{ ref('prices') }} where price < 0",
+        None,
+    ),
+    "asks_more_than_one_thing": (
+        "{{ covenant_judges_if('true); select (true', 'one condition') }}"
+        "select * from {{ ref('prices') }} where price < 0",
+        "not_evaluated",
+    ),
+    # What a test says of itself stands in a comment that a macro of covenant's left there.
+    "holds_such_a_text": (
+        f"select * from {{{{ ref('prices') }}}} where day::varchar = '{SAYS}'",
+        None,
+    ),
+    "says_it_beside_such_a_text": (
+        HAS_PRICES + f"select * from {{{{ ref('prices') }}}} where day::varchar = '{SAYS}'",
+        None,
+    ),
+    "reads_a_model_with_such_a_comment": (
+        HAS_PRICES + "select * from {{ ref('commented') }} where price < 0",
         None,
     ),
 }
@@ -110,6 +137,9 @@ def ran(tmp_path_factory) -> Plain:
         "nobody": "select 1 as price where false",
         "named": "{{ config(materialized='view') }} select 'x' as name from {{ ref('prices') }}",
         "through": "{{ config(materialized='ephemeral') }} select * from {{ ref('nobody') }}",
+        "commented": "{{ config(materialized='ephemeral') }} "
+        f"select {SAYS} * from {{{{ ref('prices') }}}}",
+        "in_a_file": f"{{{{ config(materialized='view') }}}} select * from read_text('{__file__}')",
     }
     files = {f"models/{name}.sql": text for name, text in models.items()}
     files |= {f"tests/{name}.sql": sql for name, (sql, _) in TESTS.items()}
@@ -134,6 +164,7 @@ def test_it_says_why(ran) -> None:
     assert found["no_reference"] == found["something_to_do"] == "no shops"
     assert found["nothing_to_do_yet"] == "the first"
     assert "could not be asked (CatalogException): no shops" in found["asks_wrongly"]
+    assert "(ParserException): one condition" in found["asks_more_than_one_thing"]
     assert "can give no row" in found["plain"]
     asked = "its query could not be planned after the run (CatalogException)"
     assert found["by_a_macro_of_duckdb"] == asked
@@ -299,6 +330,17 @@ def test_a_rule_that_found_no_value_was_not_evaluated(shop, tests_per) -> None:
     said = str(refused.value)
     assert "orders.known: no row has a value in status, so nothing was judged" in said
     assert "1 rule(s) not evaluated (" in said and "could not run" not in said
+
+
+def test_a_rule_says_nothing_of_itself_with_a_text(landed) -> None:
+    """A test by hand may say what it lacks. A rule judges what its contract says."""
+    rule = {"name": "no_such_day", "type": "sql", "mustBe": 0, "dimension": "accuracy"}
+    rule |= {"description": "No day is called that."}
+    rule |= {"query": f"select count(*) from {{object}} where ordered_on::varchar = '{SAYS}'"}
+    contract = "contracts/models/fct_daily_sales.odcs.yaml"
+    landed.edit(contract, lambda d: d["schema"][0].update(quality=[rule])).sync()
+    made = build(landed.project)
+    assert served(landed) == made.build_id and not made.not_judged
 
 
 def test_a_rule_over_no_row_is_no_pass(shop) -> None:
