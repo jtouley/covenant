@@ -252,6 +252,7 @@ def test_a_rule_that_found_no_value_says_so_beside_such_a_model(calls, tests_per
     fresh = {"property": "latency", "element": "calls.day", "value": 3}
     for path in ("contracts/models/raw_calls.odcs.yaml", STEP, MART):
         calls.edit(path, lambda d: columns(d)["day"].pop("required", None))
+    fresh["customProperties"] = [{"property": "severity", "value": "error"}]
     calls.edit(MART, lambda d: d.update(slaProperties=[fresh])).sync()
     with pytest.raises(BuildFailed) as failed:
         build(calls.project, staged=staged(calls, [(1, None, ADDRESS, "4")]))
@@ -262,7 +263,7 @@ def test_a_rule_that_found_no_value_says_so_beside_such_a_model(calls, tests_per
 
 def test_a_value_that_reads_like_covenants_own_words_is_cut(calls) -> None:
     """A test by hand raises it, and so does DuckDB of a text that is no number."""
-    own = "Not evaluated: no row has a value in this column, so there was nothing to check."
+    own = "Not evaluated: no row has a value to judge in this column."
     rows = [(1, "2026-01-01", f"{own} {ADDRESS}", "4")]
     calls.write("transform/tests/raises.sql", "select error(address) from {{ ref('stg_calls') }}")
     with pytest.raises(BuildFailed) as failed:
