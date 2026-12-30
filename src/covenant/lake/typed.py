@@ -80,6 +80,8 @@ def broken_rules(context: Context, entry: Load) -> list[str]:
             [context.source.id],
         )
         _references(con, context.tables[0].project)
+        # A rule reads what is here by now, and nothing else: no guard has judged it yet.
+        con.execute("SET enable_external_access = false")
         return [
             f"{table.id}.{check.name}"
             for table, check in asked

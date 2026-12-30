@@ -657,6 +657,19 @@ def test_a_judged_source_without_a_day_to_judge_by_is_refused(index, no_pause) -
     assert said.startswith("shop-orders is judged: true")
 
 
+def test_a_rule_of_a_judged_load_reads_its_tables_and_the_seeds_alone(index, no_pause) -> None:
+    def contract(d) -> None:
+        rule = d["schema"][0]["quality"][0]
+        rule["query"] = (
+            f"select count(*) from {{object}} semi join read_text('{__file__}') on false"
+        )
+
+    index.edit("contracts/orders.odcs.yaml", contract)
+    answers = client({"/index.csv": b"day,value\n2026-01-01,1\n"})
+    with pytest.raises(ingest.Refused, match=r"no_leap cannot be asked .*PermissionException"):
+        ingest.load(given(index), {"period": "snapshot"}, answers)
+
+
 def test_a_load_taken_later_was_not_held_before_that(index, no_pause) -> None:
     ctx, scope = given(index), {"period": "snapshot"}
     first = ingest.load(ctx, scope, client({"/index.csv": b"day,value\n2026-01-01,1\n"}))
