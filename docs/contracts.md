@@ -284,7 +284,7 @@ quality:
 | `times` | up to so many times the median, and down to the median divided by it |
 | `mads`, `share`, `least` | or so many standard deviations, by the median deviation; so large a share of the median, as in `10%`; so large an amount. The widest counts |
 | `side`, `filter` | `below` or `above` for one side only; which rows count, as SQL |
-| `asOf` | with `builds`: a column whose newest value says which run a build is of. Of several builds of one run the last counts |
+| `asOf` | with `builds`: a column whose newest value says which run a build is of. Of several builds of one run the last counts, and a build is not held against the others of its own run |
 
 `over: builds` holds the numbers of a build against those of the builds that were in use before it, which stand in `builds/runs.jsonl`. No
 rule in SQL can ask that. With severity `error` such a build is not served until somebody accepts it, as after

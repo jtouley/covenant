@@ -24,7 +24,8 @@ all steps where `last` is left out, once there are `atLeast` of them. How far it
     least: 0.02     an amount. With mads, whichever is wider
 
 `asOf`, with builds, names a column whose newest value says which run a build is of: of several
-builds of one run, as after a change of the code, the last one counts. `side: below` or
+builds of one run, as after a change of the code, the last one counts, and a build is not held
+against the others of its own run. `side: below` or
 `side: above` judges one side only, and `filter` takes some of the rows.
 
 Over a column the rule is a dbt test like any other (quality.py). Over builds only covenant can ask
@@ -246,15 +247,24 @@ def _past(builds: Path, build_id: str) -> list[Mapping[str, Any]]:
     return [runs[one] for one in served if one != build_id and one in runs]
 
 
-def _steps(one: Banded, past: list[Mapping[str, Any]]) -> list[Mapping[str, float]]:
-    """The numbers of one rule in each build before, or in the last one of each run."""
+_Numbers = Mapping[str, float]
+
+
+def _steps(
+    one: Banded, past: list[Mapping[str, Any]], run_now: str | None
+) -> tuple[list[_Numbers], _Numbers]:
+    """The numbers of one rule in each build before, or in the last one of each other run, and
+    those of the last build, whichever run it is of."""
     found: dict[Any, Mapping[str, float]] = {}
     for place, bands in enumerate(past):
         if (given := bands.get(one.name)) is not None:
             run = given.get("as_of", place)
             found.pop(run, None)
             found[run] = given["values"]
-    return [*found.values()]
+    last = next(reversed(found.values()), {})
+    if run_now is not None:
+        found.pop(run_now, None)
+    return [*found.values()], last
 
 
 @dataclass(frozen=True)
@@ -275,14 +285,15 @@ def judged(tables: Tables, builds: Path, build_id: str) -> list[Off]:
     runs = [run for run in read_records(builds / release.RUNS) if run["build_id"] == build_id]
     now = runs[-1].get("bands", {}) if runs else {}
     past = _past(builds, build_id)
-    return [
-        off
-        for one in asked
-        for off in _judge(one, _steps(one, past), now.get(one.name, {}).get("values", {}))
-    ]
+    found = []
+    for one in asked:
+        here = now.get(one.name, {})
+        steps, last = _steps(one, past, here.get("as_of"))
+        found += _judge(one, steps, last, here.get("values", {}))
+    return found
 
 
-def _judge(one: Banded, past: list[Mapping[str, float]], now: Mapping[str, float]) -> list[Off]:
+def _judge(one: Banded, past: list[_Numbers], last: _Numbers, now: _Numbers) -> list[Off]:
     steps = [*past, now]
     rows = ", ".join(
         f"({literal(series)}, {step}, '{float(value)!r}'::double)"
@@ -302,11 +313,12 @@ def _judge(one: Banded, past: list[Mapping[str, float]], now: Mapping[str, float
         for series, value, middle, off in said
         if off
     ]
-    if past and (gone := sorted(past[-1].keys() - now.keys())):
+    if gone := sorted(last.keys() - now.keys()):
         named = ", ".join(_called(series, "") for series in gone)
         lines.append(Off("warning", f"{one.name}: no number any more for {named}", asked=False))
     if not said:
-        needs = f"{one.name}: {len(past)} builds came before, and it needs {one.band.at_least}"
+        steps_are = "builds" if one.band.as_of is None else "other runs"
+        needs = f"{one.name}: {len(past)} {steps_are} came before, and it needs {one.band.at_least}"
         lines.append(Off("warning", needs, asked=False))
     return lines
 
