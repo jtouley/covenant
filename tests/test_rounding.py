@@ -168,7 +168,7 @@ def test_a_group_without_a_value_has_no_figure_beside_those_that_have(cups) -> N
 
 @pytest.mark.parametrize("figure", [{"average": "x"}, {"median": "x"}])
 def test_a_figure_that_no_decimal_can_round_is_refused(shop, figure) -> None:
-    said = "n: measure: to round this figure of x, a DECIMAL.38,38., takes 39 decimals"
+    said = "n: measure: to round this figure of x, a DECIMAL.38,38., takes 39 digits"
     with pytest.raises(ContractError, match=said):
         figures_of(shop, "DECIMAL(38,38)", "DECIMAL(38,38)", n=figure)
 

@@ -23,13 +23,12 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-import duckdb
 import yaml
 from pydantic import BaseModel, ConfigDict, Field
 
 from covenant import parquet
 from covenant.build.manifest import BuildManifestError, sha256_file
-from covenant.contracts import Tables
+from covenant.sqltext import UnsupportedPrecision
 
 FOLDER = "staged"
 
@@ -174,19 +173,7 @@ class Prepared:
         return ["--vars", _as_yaml({**self.pinned["vars"], **self.places()})]
 
 
-def _check_read_whole(given: Staged, tables: Tables) -> None:
-    """Refuse a file in which DuckDB would round a column that the contract lists. It is asked of
-    what is in a file and not of its name, as a project's own macro reads what it likes."""
-    with duckdb.connect() as con:
-        for table, files in given.files.items():
-            listed = {column.name.casefold() for column in tables[table].columns}
-            held = {path: name for name, path in files.items() if parquet.is_parquet(path)}
-            for (path, column), said in parquet.rounded(con, held).items():
-                if column.casefold() in listed:
-                    raise BuildManifestError(f"{table}, {held[path]}: {said}")
-
-
-def prepare(given: Staged, tables: Tables) -> Prepared:
+def prepare(given: Staged) -> Prepared:
     """Hash everything given. A file that is not there is refused by name, and so is one that
     DuckDB would not read as it is."""
     if twice := given.vars.keys() & given.paths.keys():
@@ -221,5 +208,9 @@ def prepare(given: Staged, tables: Tables) -> Prepared:
         "paths": {name: held(path) for name, path in given.paths.items()},
         "leave_out": sorted(given.leave_out),
     }
-    _check_read_whole(given, tables)
+    try:  # whatever its name, and whichever macro reads it: no cast could tell afterwards
+        for table, files in given.files.items():
+            parquet.check_whole({path: f"{table}, {name}" for name, path in files.items()})
+    except UnsupportedPrecision as exc:
+        raise BuildManifestError(str(exc)) from None
     return Prepared(given, inputs, pinned, stamps)

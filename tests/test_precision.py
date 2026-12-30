@@ -14,7 +14,7 @@ from covenant import parquet
 from covenant.arrow import as_read
 from covenant.column_types import duckdb_type
 from covenant.lake import formats
-from covenant.sqltext import DIGITS
+from covenant.sqltext import DIGITS, UnsupportedPrecision
 from covenant.transform import _spelled
 
 
@@ -104,19 +104,41 @@ def test_the_column_is_named_that_a_part_with_such_a_decimal_is_in(tmp_path) -> 
     assert rounded(path).keys() == {("a.parquet", "bill"), ("a.parquet", "paid")}
 
 
-def test_files_are_asked_for_in_one_list_and_told_by_how_they_begin(tmp_path) -> None:
+def test_a_file_is_told_by_how_it_begins(tmp_path) -> None:
     assert parquet._named([Path("a.parquet"), Path("b*.x")]) == "['a.parquet', 'b[*].x']"
-    path = file_of(tmp_path / "a.data", 38)
-    assert parquet.is_parquet(path)
-    path.write_bytes(b"id,n\n1,2\n")
-    assert not parquet.is_parquet(path)
+    wide, text = file_of(tmp_path / "a.data", 39), tmp_path / "b.parquet"
+    text.write_bytes(b"id,n\n1,2\n")
+    parquet.check_whole({text: "text", file_of(tmp_path / "c.parquet", 38): "narrow"})
+    with pytest.raises(UnsupportedPrecision, match="^orders, a: price holds a decimal of 39"):
+        parquet.check_whole({text: "text", wide: "orders, a"})
 
 
-def test_a_file_that_is_no_parquet_hides_no_other(tmp_path) -> None:
-    broken = tmp_path / "broken.parquet"
-    broken.write_bytes(b"PAR1 and no more")
-    assert rounded(broken, file_of(tmp_path / "a.parquet", 39)).keys() == {("a.parquet", "price")}
-    assert rounded(broken) == rounded() == {}
+def test_a_file_whose_columns_can_not_be_told_is_refused_and_hides_no_other(tmp_path) -> None:
+    broken, wide = tmp_path / "broken.parquet", file_of(tmp_path / "a.parquet", 39)
+    for begins in (b"PAR1", b"PARE"):  # the second is an encrypted one
+        broken.write_bytes(begins + b" and no more")
+        with pytest.raises(UnsupportedPrecision, match="^it: DuckDB can't list its columns"):
+            parquet.check_whole({broken: "it"})
+    assert rounded(broken, wide).keys() == {("broken.parquet", ""), ("a.parquet", "price")}
+    assert rounded() == {}
+
+
+def test_a_path_is_no_shorthand(tmp_path, monkeypatch) -> None:
+    """DuckDB reads ~x as a home, and would find no file there."""
+    monkeypatch.chdir(tmp_path)
+    Path("~x").mkdir()
+    with pytest.raises(UnsupportedPrecision, match="it: price holds"):
+        parquet.check_whole({file_of(Path("~x/a.parquet"), 39): "it"})
+
+
+def test_a_column_goes_by_the_name_that_duckdb_gives_it(tmp_path) -> None:
+    path = file_of(tmp_path / "a.parquet", 39, PRICE=pa.array([1, 2]))
+    table = pq.read_table(path).select(["PRICE", "price"])
+    pq.write_table(table, path)
+    with duckdb.connect() as con:
+        names = [row[0] for row in con.execute(f"describe from '{path}'").fetchall()]
+    assert names[0] == "PRICE" and names[1] != "price"
+    assert rounded(path).keys() == {("a.parquet", names[1])}
 
 
 def test_a_response_with_a_decimal_that_would_be_rounded_is_refused(tmp_path) -> None:

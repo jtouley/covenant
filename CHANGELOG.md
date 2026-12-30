@@ -37,10 +37,12 @@ and the same for the kinds that `covenant lint sql` prints.
 - A number with a point in a contract or `covenant.yaml` that has more digits than are kept, such as `1000000000000000.01`. It was rounded
   without a word, and a limit stood somewhere else than the contract said. Write it with fewer.
 - A limit of a rule that is no number, such as `mustBe: few`. It ended in an error of Python's.
-- A limit that DuckDB can't compare exactly: more than 38 digits, with the decimals of its column. It was compared as a `DOUBLE`, where
-  two numbers that are apart can be one.
-- A Parquet file with a decimal of more than 38 digits, in a column that the contract lists, alone or inside a list or a struct. DuckDB 2.0.1 reads one
-  as `DOUBLE` without a word, so two prices a cent apart came out as one. The refusal names the file, the column and its digits. Contracts, types
+- A limit that DuckDB can't compare exactly: one that takes more than 38 digits, by itself or beside its column. The digits before the point
+  are those of the longer of the two, and so are those behind it, so `minimum: 0.125` doesn't fit a `DECIMAL(38, 2)`. It was compared as a `DOUBLE`,
+  where two numbers that are apart can be one, or stopped the build at a long value. Write it with fewer decimals. A `DOUBLE` column takes any.
+- A Parquet file with a column of decimals of more than 38 digits, alone or inside a list or a struct, in a staged build and in `adopt`,
+  and in a load where the contract lists the column. DuckDB 2.0.1 reads one as `DOUBLE` without a word, so two prices a cent apart came out as one.
+  The refusal names the file, the column and its digits. Contracts, types
   and generated files stay as they are ([#90](https://github.com/jtouley/covenant/issues/90) has the plan for wider ones).
 - A model written by hand (`.sql` or `.py`) in the folder of the raw models is refused, with `handwritten: allow`
   too. Move it to a folder of its own. Notes and YAML may stay.

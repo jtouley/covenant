@@ -137,7 +137,7 @@ def carries(given: str, asked: str) -> bool:
     if before is None:
         return False
     if asked in _EXACT:
-        return _digits(given) <= _EXACT[asked]
+        return digits(given) <= _EXACT[asked]
     return after is not None and before <= after
 
 
@@ -146,7 +146,7 @@ def carries(given: str, asked: str) -> bool:
 _EXACT = {"FLOAT": 6, "DOUBLE": 15}
 
 
-def _digits(kind: str) -> int:
+def digits(kind: str) -> int:
     """How many digits a value of a type of whole numbers or DECIMAL may have."""
     if of := re.fullmatch(r"DECIMAL\((\d+), ?\d+\)", kind):
         return int(of[1])

@@ -25,11 +25,11 @@ jobs:
     env:
       FUNCTIONS: >-
         bands.x__past
-        column_types.x__digits column_types.x_carries column_types.x_places
-        parquet.x__columns parquet.x__named parquet.x_is_parquet parquet.x_rounded
-        promises.x__at promises.x__at_float promises.x_in_test
+        column_types.x_digits column_types.x_carries column_types.x_places
+        parquet.x__columns parquet.x__named parquet.x__is_parquet parquet.x_check_whole parquet.x_rounded
+        promises.x__at promises.x__held promises.x_in_test
         quality.x__limit_beside quality.x_answered
-        sqltext.x__digits sqltext.x__is_far sqltext.x_exact sqltext.x_number sqltext.x_recorded
+        sqltext.x_check_digits sqltext.x_exact sqltext.x_number sqltext.x_recorded
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -46,7 +46,10 @@ jobs:
       - name: What no test noticed
         run: |
           uv run --no-sync mutmut results --all true > all.txt
-          grep -c ': killed$' all.txt
+          for one in $FUNCTIONS; do # mutmut passes over a name that is gone
+            grep -qE "^ *covenant\.${one}__mutmut_[0-9]+: killed$" all.txt \
+              || { echo "$one: no change of it was tried"; exit 1; }
+          done
           left="$(grep -vE ': (killed|not checked)$' all.txt | sed -E 's/^ *([^:]+): .*/\1/' || true)"
           for one in $left; do uv run --no-sync mutmut show "$one"; done
           test -z "$left"

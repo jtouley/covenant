@@ -36,7 +36,6 @@ import json
 import math
 import operator
 import re
-import struct
 from collections.abc import Callable, Collection, Iterable, Mapping
 from contextlib import suppress
 from dataclasses import dataclass, field, replace
@@ -102,12 +101,17 @@ class Single(float):
 
 def _limit_beside(value: float | Decimal, limit: float | Decimal) -> Any:
     """A limit as DuckDB compares it with that value: a DOUBLE and a FLOAT as such, and any other
-    number digit by digit. Beside a FLOAT it makes a limit one too, unless its SQL says a DOUBLE."""
+    number digit by digit. Beside a FLOAT it makes a limit one too, and is asked for that one:
+    Python would round twice, and can end at the FLOAT beside it."""
     if not isinstance(value, float):
         return Decimal(str(limit))
-    if not isinstance(value, Single) or "e" in number(limit):
+    if not isinstance(value, Single):
         return float(limit)
-    return struct.unpack("f", struct.pack("f", limit))[0]
+    import duckdb
+
+    with duckdb.connect() as con:
+        ((near,),) = con.execute(f"SELECT CAST({number(limit)} AS FLOAT)").fetchall()
+    return near
 
 
 @dataclass(frozen=True)

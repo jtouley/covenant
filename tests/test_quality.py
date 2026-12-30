@@ -281,7 +281,7 @@ def _near(drawn: Random, kind: str) -> tuple[int | Decimal, int | Decimal]:
         limit = drawn.randrange(10 ** drawn.randint(1, 18)) * drawn.choice((-1, 1))
         return limit + drawn.randint(-2, 2), limit
     value = drawn.randrange(-(10**7), 10**7) * Decimal("0.01")
-    return value, value + drawn.randint(-1, 1) * Decimal(1).scaleb(-drawn.randint(1, 30))
+    return value, value + drawn.randint(-1, 1) * Decimal(1).scaleb(-drawn.randint(1, 22))
 
 
 @pytest.mark.parametrize("kind", ["bigint", "decimal(9, 2)", "decimal(18, 2)"])
@@ -308,7 +308,7 @@ def test_exact_numbers_are_judged_as_python_compares_them(linked, kind) -> None:
         assert con.execute(out).fetchone() == (value < limit, value > limit), (value, ends)
 
 
-@pytest.mark.parametrize("limit", [0.1, 0.10000000149, Decimal("0.1000001"), 1e40, 1e-50])
+@pytest.mark.parametrize("limit", [0.1, 0.10000000149, Decimal("0.1000001"), 1e37, 1e-30])
 @pytest.mark.parametrize("word", COMPARE)
 def test_a_number_of_a_float_column_is_judged_as_sql_judges_it(linked, limit, word) -> None:
     """DuckDB makes the limit a FLOAT before it compares the two."""
@@ -341,7 +341,7 @@ def test_a_report_keeps_the_number_that_was_measured(value) -> None:
         ({"mustBe": "few"}, None),
         ({"mustBe": True}, None),
         ({"mustBeLessThan": float("inf")}, None),
-        ({"mustBeGreaterThan": 1e-50}, "value > 1e-50"),
+        ({"mustBeGreaterThan": 1e-50}, None),
         # DuckDB has no exact number as long as these, and would compare a DOUBLE. The last but one
         # has a type that holds it, but no value of 1 or more fits beside it.
         ({"mustBe": "12." + "3" * 37}, None),
@@ -358,7 +358,9 @@ def test_the_limit_of_a_rule_is_the_number_that_the_contract_says(linked, said, 
 
     linked.edit("contracts/models/int_orders.odcs.yaml", limited)
     if asked is None:
-        with pytest.raises(ContractError, match="limited: must.* (takes a number|38 digits)"):
+        with pytest.raises(
+            ContractError, match="limited: must.* (takes a number|has at most 38 digits)"
+        ):
             checks(linked.tables["int_orders"], linked.tables)
         return
     held = checks(linked.tables["int_orders"], linked.tables)

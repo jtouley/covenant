@@ -1503,3 +1503,22 @@ def test_a_required_column_can_be_a_constraint_too(shop) -> None:
     land(shop, HEADER + row("", amount="2"), "2026-02")
     with pytest.raises(BuildFailed, match=r"model\(s\) not built \(stg_orders\)"):
         run.build(shop.project)
+
+
+@pytest.mark.parametrize(("kind", "limit"), [("FLOAT", 1e20), ("HUGEINT", 10**20)])
+def test_a_build_takes_a_limit_past_64_bits(shop, kind, limit) -> None:
+    """dbt can't write its manifest with a whole number as long as these."""
+    logical = "number" if kind == "FLOAT" else "integer"
+
+    def bound(contract) -> None:
+        columns(contract)["amount"].update(
+            physicalType=kind, logicalType=logical, logicalTypeOptions={"maximum": limit}
+        )
+
+    for name in ("contracts/models/int_orders.odcs.yaml", "products/sales.odps.yaml"):
+        (shop.root / name).unlink()
+    (shop.root / "contracts/models/fct_daily_sales.odcs.yaml").unlink()
+    shop.edit("contracts/orders.odcs.yaml", bound)
+    shop.edit("covenant.yaml", lambda doc: doc.update(tests_per="rule")).sync()
+    land(shop, HEADER + row("Z1", amount="5"))
+    run.build(shop.project)

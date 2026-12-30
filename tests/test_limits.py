@@ -3,6 +3,7 @@ dbt's own test and when a load is read. Most of these cases were found by an ind
 the release, and those of the second half by changing the code and seeing no test fail."""
 
 import json
+import re
 from decimal import Decimal
 from types import SimpleNamespace
 
@@ -75,75 +76,76 @@ def test_the_bound_of_a_float_column_is_the_limit_of_a_rule(option, limit, sign)
         assert con.execute(sql).fetchone() == (not at_the_limit, not at_the_limit), sql
 
 
+# More digits than a DECIMAL has, with the 0 before a point: DuckDB would compare each as a DOUBLE.
+TOO_LONG = [
+    "1e-38",
+    "9.99999999999999999e-39",
+    "1e-50",
+    "1e-400",
+    f"0.{'3' * 38}",
+    f"12.{'3' * 37}",
+]
+TOO_LONG += ["1e38", "1e40", "9" * 39]
+
+
 @pytest.mark.parametrize("sign", ["", "-"])
-@pytest.mark.parametrize("limit", ["1e-38", "1.5e-38", "1e38", "3.4028234663852886e38"])
-def test_a_float_column_is_bounded_where_a_rule_is_refused_its_limit(limit, sign) -> None:
-    limit = sign + limit
-    with pytest.raises(ContractError, match="38 digits"):
-        rule_of("mustBe", limit)
-    for option, (_, broken) in RULE.items():
-        (bound,) = limits(bounded(option, limit), "n", "FLOAT")
-        assert "AS FLOAT" in bound.broken
-        with holding(limit, "FLOAT") as con:
-            sql = f"n {broken} {in_test(float(limit), 'number', 'FLOAT')}"
-            assert (
-                con.execute(f"select {bound.broken}, {sql} from orders").fetchone()
-                == (option.startswith("exclusive"),) * 2
-            )
+@pytest.mark.parametrize("limit", TOO_LONG)
+def test_a_limit_that_duckdb_can_not_compare_exactly_is_refused(limit, sign) -> None:
+    refused = (
+        "takes [0-9]+ digits, and a DECIMAL of DuckDB has at most 38 digits .*/covenant/issues/90"
+    )
+    with pytest.raises(ContractError, match=f"limited: mustBe .* {refused}"):
+        rule_of("mustBe", f'"{sign}{limit}"')
+    for kind in ("FLOAT", "HUGEINT", "DECIMAL(9, 2)", "DECIMAL(38, 0)", LONGEST):
+        doc = {"logicalType": "number", "logicalTypeOptions": {"minimum": sign + limit}}
+        with pytest.raises(ValueError, match=f"Options: {re.escape(sign + limit)} {refused}"):
+            limits(doc, "n", kind)
 
 
-@pytest.mark.parametrize("limit", ["1e-38", "-0.00001", "1e38", "0.1"])
+@pytest.mark.parametrize("limit", [f"0.{'0' * 36}1", "1" + "0" * 37, "9" * 38, f"1.{'3' * 37}"])
+def test_a_limit_of_as_many_digits_as_a_decimal_has_is_exact(limit) -> None:
+    assert asked(f"select {number(limit)}") == Decimal(limit)
+    assert asked(f"select {number('-' + limit)}") == Decimal("-" + limit)
+
+
+@pytest.mark.parametrize(
+    ("limit", "kind", "digits"),
+    [
+        ("0.125", "DECIMAL(38, 2)", 39),
+        ("0.5", "HUGEINT", 40),
+        ("1", LONGEST, 39),
+        ("1e36", "DECIMAL(38, 2)", 39),
+        (f"0.{'0' * 36}1", "DECIMAL(9, 2)", 44),
+    ],
+)
+def test_a_limit_that_does_not_fit_beside_its_column_is_refused(limit, kind, digits) -> None:
+    """DuckDB would stop the build at the first value that is too long for the type of both."""
+    with pytest.raises(
+        ValueError, match=f"beside a column with [0-9]+ decimals takes {digits} digits"
+    ):
+        limits(bounded("minimum", limit), "n", kind)
+
+
+def test_a_limit_beside_its_column_may_take_all_38_digits() -> None:
+    most = "9" * 36
+    for limit, kind, held in (
+        ("0.12", "DECIMAL(38, 2)", f"{most}.99"),
+        ("0.125", "DECIMAL(37, 2)", f"{most[1:]}.99"),
+        (f"0.{'1' * 18}", "BIGINT", "9223372036854775807"),
+        ("1" + "0" * 37, "HUGEINT", "9" * 38),
+        (LEAST[:-1], LONGEST, LEAST),
+    ):
+        ((bound,), limit) = limits(bounded("maximum", f'"{limit}"'), "n", kind), Decimal(limit)
+        with holding(held, kind) as con:
+            assert con.execute(f"select {bound.broken} from orders").fetchone() == (True,), limit
+
+
+@pytest.mark.parametrize("limit", ["1e-38", "-0.00001", "1e38", "1e300", "0.1"])
 def test_a_value_at_the_bound_of_a_double_column_is_inside(limit) -> None:
     for option in ("minimum", "maximum"):
         (bound,) = limits(bounded(option, limit), "n", "DOUBLE")
         with holding(limit, "DOUBLE") as con:
             assert con.execute(f"select {bound.broken} from orders").fetchone() == (False,)
-
-
-@pytest.mark.parametrize("limit", ["5e38", "-5e38", "1e40", "1e-39", "-1e-39", "1e-50"])
-def test_a_limit_that_no_float_is_near_to_is_compared_as_a_double(limit) -> None:
-    (bound,) = limits(bounded("minimum", limit), "n", "FLOAT")
-    assert bound.broken == f"n < {float(limit)!r}"
-    for value in ("0", "1e-39", "-3e38"):
-        with holding(value, "FLOAT") as con:
-            ((broken, said),) = con.execute(
-                f"select {bound.broken}, n::double from orders"
-            ).fetchall()
-        assert broken == (said < float(limit))
-
-
-@pytest.mark.parametrize("sign", ["", "-"])
-@pytest.mark.parametrize("operator", ["mustBe", "mustNotBe"])
-def test_a_limit_just_under_the_least_decimal_is_not_rounded_up_to_it(operator, sign) -> None:
-    with pytest.raises(ContractError, match="38 digits"):
-        rule_of(operator, f'"{sign}9.99999999999999999e-39"')
-    told_apart = operator == "mustNotBe"
-    assert kept(rule_of(operator, f'"{sign}1e-50"'), sign + LEAST, LONGEST) == (told_apart,) * 2
-
-
-@pytest.mark.parametrize("sign", ["", "-"])
-def test_a_limit_that_no_whole_number_reaches_is_a_double(sign) -> None:
-    """A UHUGEINT has 39 digits at most, so a DOUBLE of 40 is apart from every one of them."""
-    with pytest.raises(ValueError, match="38 digits"):
-        number(sign + "9" * 39)
-    assert number(sign + "1e39") == sign + "1e+39"
-    least_above, most = (f"{sign}1e39", f"{sign}340282366920938463463374607431768211455")
-    kind = "UHUGEINT" if not sign else "DOUBLE"
-    assert kept(rule_of("mustBe", least_above), most, kind) == (False, False)
-
-
-@pytest.mark.parametrize("sign", ["", "-"])
-@pytest.mark.parametrize("option", ["minimum", "maximum"])
-def test_a_column_of_38_decimals_is_bounded_at_its_last_one(option, sign) -> None:
-    limit = sign + LEAST
-    (bound,) = limits(bounded(option, sign + "1e-38"), "n", LONGEST)
-    argument = in_test(float(limit), "number", LONGEST)
-    for value in ("0", limit, sign + LEAST[:-1] + "2"):
-        apart = Decimal(value) - Decimal(limit)
-        beyond = apart < 0 if option == "minimum" else apart > 0
-        with holding(value, LONGEST) as con:
-            sql = f"select {bound.broken}, n {RULE[option][1]} {argument} from orders"
-            assert con.execute(sql).fetchone() == (beyond, beyond)
 
 
 # ------------------------------------------------- what no test noticed when the code was changed
@@ -186,12 +188,9 @@ def test_a_number_that_is_missing_is_not_zero() -> None:
     [
         ("DOUBLE", "0.1", "0.1", "mustBe"),
         ("FLOAT", "0.1", "0.1", "mustBe"),
-        ("FLOAT", "0", '"1e-50"', "mustBeLessThan"),
-        ("FLOAT", "0", '"-1e-50"', "mustBeGreaterThan"),
     ],
 )
 def test_a_float_and_a_double_are_each_judged_as_what_they_are(kind, value, limit, operator):
-    limit = limit if operator == "mustBe" else limit.strip('"')
     assert kept(rule_of(operator, limit), value, kind) == (True, True)
 
 
@@ -199,10 +198,17 @@ def test_the_argument_of_dbts_test_keeps_every_digit() -> None:
     assert in_test(9007199254740993, "integer", "HUGEINT") == 9007199254740993
     assert in_test(-9007199254740993, "integer", "HUGEINT") == -9007199254740993
     assert in_test(0.125, "number", "DOUBLE") == 0.125
+    for edge, past in ((2**64 - 1, 2**64), (-(2**63), -(2**63) - 1)):  # as dbt's manifest has it
+        assert in_test(edge, "integer", "HUGEINT") == edge
+        assert in_test(past, "integer", "HUGEINT") == str(past)
     long = "-9007199254740993.25"
     assert in_test(long, "number", "DECIMAL(38,2)") == long
-    for text in (LEAST, f"-{LEAST}"):
-        assert asked(f"select {in_test(text, 'number', LONGEST)}") == Decimal(text)
+
+
+def test_a_limit_between_two_floats_is_the_one_that_duckdb_takes() -> None:
+    """Python makes a DOUBLE of it first, which lies in the middle, and then the other FLOAT."""
+    limit, value = "-251.54898834228516", "-251.54898071289062"
+    assert kept(rule_of("mustBeLessOrEqualTo", limit), value, "FLOAT") == (False, False)
 
 
 def test_a_number_is_as_long_as_the_digits_that_count() -> None:
@@ -210,23 +216,10 @@ def test_a_number_is_as_long_as_the_digits_that_count() -> None:
     assert asked(f"select {number(long, 2)}") == Decimal(long)
     most = 10**38 - 1
     assert asked(f"select {number(most)}") == most
-    with pytest.raises(ValueError, match="38 digits that are compared exactly$"):
+    with pytest.raises(ValueError, match="takes 39 digits"):
         number(most + 1)
-    with pytest.raises(ValueError, match="with the 2 decimals of its column$"):
+    with pytest.raises(ValueError, match="beside a column with 2 decimals takes 39 digits"):
         number("9" * 37, 2)
-
-
-@pytest.mark.parametrize("limit", ["1e-38", "1.5e-38", "1e-400", "1e400", "9" * 39])
-def test_a_limit_that_would_be_rounded_is_refused(limit) -> None:
-    with pytest.raises(ValueError, match="38 digits"):
-        number(limit)
-
-
-@pytest.mark.parametrize("limit", ["1e40", "1e-50"])
-def test_a_limit_far_from_every_exact_number_still_has_a_side(limit) -> None:
-    with duckdb.connect(config={"threads": 1}) as con:
-        sql = f"select {number('-' + limit)} < 0, {number(limit)} > 0"
-        assert con.execute(sql).fetchone() == (True, True)
 
 
 @pytest.mark.parametrize(

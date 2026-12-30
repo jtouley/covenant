@@ -91,12 +91,14 @@ def test_a_bound_is_exact_where_its_column_is(kind, bound) -> None:
 def test_a_bound_keeps_its_words_where_a_float_says_the_same() -> None:
     doc = {"logicalType": "number", "logicalTypeOptions": {"maximum": 400}}
     assert limits(doc, "c", "BIGINT")[0].broken == "c > 400.0"
-    assert number(1e17) == "100000000000000000" and number(10**40) == "1e+40"
-    assert number(float("inf")) == "inf" and number(float("nan")) == "nan"
+    assert number(1e17) == "100000000000000000"
+    for endless in ("inf", "nan"):
+        with pytest.raises(ValueError, match="is no number to compare with"):
+            number(float(endless))
 
 
-def test_a_bound_of_38_decimals_is_told_from_the_one_beside_it() -> None:
-    bound = f"0.1{'1':0>37}"
+def test_a_bound_of_37_decimals_is_told_from_the_one_beside_it() -> None:
+    bound = f"0.1{'1':0>36}"
     doc = {"logicalType": "number", "logicalTypeOptions": {"minimum": bound}}
     assert broken_by(doc, "DECIMAL(38, 38)", bound) == []
     assert broken_by(doc, "DECIMAL(38, 38)", "0.1") == ["minimum"]
@@ -107,7 +109,7 @@ def test_a_bound_of_38_decimals_is_told_from_the_one_beside_it() -> None:
 )
 def test_a_bound_that_could_only_be_compared_as_a_double_is_refused(bound, kind) -> None:
     """A value a cent below 1e36 is that same DOUBLE."""
-    with pytest.raises(ValueError, match="more than the 38 digits that are compared exactly"):
+    with pytest.raises(ValueError, match="a DECIMAL of DuckDB has at most 38 digits"):
         limits({"logicalType": "number", "logicalTypeOptions": {"maximum": bound}}, "c", kind)
 
 

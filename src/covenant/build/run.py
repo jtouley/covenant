@@ -407,7 +407,7 @@ def _pinned(
     if code["commit"] is None:
         where = f"No git commit found here{f' or in {named}' if named else ''}"
         print(f"{where}, so the build records none", file=sys.stderr)
-    ready = prepare(staged, tables) if staged is not None else None
+    ready = prepare(staged) if staged is not None else None
     loads = {} if ready else loads_read(tables, lake)
     inputs, dbt = ready.inputs if ready else loads, build_manifest.read_dbt(project)
     pinned = build_manifest.pin(

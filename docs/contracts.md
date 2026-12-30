@@ -128,7 +128,8 @@ contract instead. So it does for one that covenant writes around [a function of
 yours](models.md#rows-that-a-function-of-yours-gives).
 
 The top of [`contracts.py`](../src/covenant/contracts.py) lists every property in a line or two. One it does not know is refused, and so is a
-limit of the standard that covenant would not check, such as a text's `format`.
+limit of the standard that covenant would not check, such as a text's `format`. A limit is compared exactly, and is refused where that takes
+more than the 38 digits that DuckDB's decimals have, by itself or beside its column ([#90](https://github.com/jtouley/covenant/issues/90)).
 
 ## 3. A product
 

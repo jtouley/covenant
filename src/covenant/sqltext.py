@@ -1,6 +1,5 @@
 """Names, values and the few clauses written into SQL in more than one place."""
 
-import math
 import re
 from collections.abc import Iterable
 from decimal import Decimal
@@ -27,12 +26,12 @@ DUCKDBS_KINDS = frozenset(
     "Serialization|Settings|Stat|Syntax|TransactionContext|Unknown Type".split("|")
 )
 KIND = re.compile(r"\b((?:[A-Z]\w*[ ])(?:\w+[ ]){0,3}?)Error\b")
-# The digits that a DECIMAL has at most in an expression of this DuckDB, with which every cast and
-# literal here is written. What a file or an Arrow table can hold is another matter: see
-# covenant.parquet, and tests/test_precision.py for what is to change once DuckDB has wider ones.
+# TODO(jtouley/covenant#90): a DECIMAL of DuckDB has 38 digits. Wider ones are merged there and not
+# released (duckdb/duckdb#26955). Until they are, what takes more is refused by `check_digits`, as
+# DuckDB rounds it without a word (duckdb/duckdb#27195) or fails (duckdb/duckdb#29396). The first
+# test in tests/test_precision.py fails once that is over.
 DIGITS = 38
-_LEAST = Decimal(1).scaleb(-DIGITS)  # above zero that a DECIMAL holds
-_PAST_WHOLE = 10 ** (DIGITS + 1)  # a UHUGEINT goes up to 3.4e38, and has a digit more
+WIDER = "https://github.com/jtouley/covenant/issues/90"
 # How dbt-duckdb opens what a model in Python raised, with every line of it.
 IN_PYTHON = "Python model failed"
 # What the checks of a contract raise themselves (macros/odcs_check.sql, quality.py).
@@ -116,41 +115,37 @@ def recorded(value: float | Decimal) -> float | Decimal:
     return near if Decimal(repr(near)) == value else value
 
 
-def number(value: Any, decimals: int = 0) -> str:
-    """A number as SQL that DuckDB reads as that very number, to compare with an exact column of
-    that many decimals. A float's own words are kept where they say the same. One that DuckDB could
-    only compare as a DOUBLE is refused, as two numbers that are apart can be one there."""
-    near, said = repr(float(value)), Decimal(str(value))
-    if not said.is_finite() or _is_far(said, float(near)):
-        return near
-    whole, part = _digits(said)
-    # DuckDB counts a zero before the point, and reads a DOUBLE where that is one digit too many. As
-    # text it keeps them all, but beside another type DuckDB would make the value one of these too,
-    # and none of them is as large as 1.
-    longest = len(part) == DIGITS and not whole
-    if len(whole) + max(len(part), decimals) > DIGITS or (longest and decimals != DIGITS):
-        beside = f", with the {decimals} decimals of its column" if decimals else ""
-        raise ValueError(
-            f"{value} has more than the {DIGITS} digits that are compared exactly{beside}"
+class UnsupportedPrecision(ValueError):
+    """What is asked for takes a wider decimal than DuckDB has."""
+
+
+def check_digits(digits: int, what: str) -> None:
+    """Refuse what DuckDB can't work out exactly. Everything that is exact here asks this first."""
+    if digits > DIGITS:
+        raise UnsupportedPrecision(
+            f"{what} takes {digits} digits, and a DECIMAL of DuckDB has at most {DIGITS} digits "
+            f"({WIDER})"
         )
+
+
+def number(value: Any, decimals: int = 0, before: int = 1) -> str:
+    """A number as SQL that DuckDB reads as that very number, to compare with an exact column of
+    that many decimals, and digits before the point. A float's own words are kept where they say
+    the same."""
+    said = Decimal(str(value))
+    if not said.is_finite():
+        raise ValueError(f"{value} is no number to compare with")
+    whole, _, part = f"{said.copy_abs():f}".partition(".")
+    whole, part = "" if whole == "0" else whole, re.sub("0+$", "", part)
+    # DuckDB counts a zero before the point as a digit.
+    check_digits(len(whole or "0") + len(part), f"{value}")
+    before, behind = max(len(whole), before), max(len(part), decimals)
+    if behind:  # whole numbers are compared as such, and a HUGEINT has 39 digits
+        check_digits(before + behind, f"{value} beside a column with {decimals} decimals")
+    near = repr(float(value))
     if "e" not in near and Decimal(near) == said:
         return near
-    written = f"{'-' if said.is_signed() else ''}{whole or 0}{part and '.'}{part}"
-    return f"CAST('{written}' AS DECIMAL({DIGITS}, {DIGITS}))" if longest else written
-
-
-def _is_far(said: Decimal, near: float) -> bool:
-    """Whether no exact number of DuckDB comes near it, so that a DOUBLE tells it from them all. It
-    is the DOUBLE that is compared, and one just under the least DECIMAL can be rounded up to it."""
-    size, written = said.copy_abs(), Decimal(repr(near)).copy_abs()  # `abs` rounds to 28 digits
-    far = size >= _PAST_WHOLE or written < _LEAST
-    return far and near != 0 and math.isfinite(near)
-
-
-def _digits(said: Decimal) -> tuple[str, str]:
-    """The digits that count before its point and behind it."""
-    whole, _, part = f"{said.copy_abs():f}".partition(".")
-    return "" if whole == "0" else whole, re.sub("0+$", "", part)
+    return f"{'-' if said.is_signed() else ''}{whole or 0}{part and '.'}{part}"
 
 
 def directed(how: str) -> str:

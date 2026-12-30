@@ -62,7 +62,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 from covenant.build import release
 from covenant.contracts import ContractError, Rule, Severity, Table, Tables
 from covenant.files import read_records
-from covenant.sqltext import DIGITS, literal, quote
+from covenant.sqltext import DIGITS, UnsupportedPrecision, check_digits, literal, quote
 
 BUILDS = "builds"
 ROWS = "rows"
@@ -193,7 +193,8 @@ class Band(BaseModel):
         """Each step of `points` that has enough of a past, with `off` where it is out of its
         band. One without a number is off if it is the newest of its series, and else left out.
 
-        DuckDB's own `median` and `mad` go through a DOUBLE where they take the middle of two, so
+        DuckDB's own `median` and `mad` go through a DOUBLE where they take the middle of two, and
+        cut it off at the decimals of the column (duckdb/duckdb#30602, jtouley/covenant#90), so
         both are worked out here from the two numbers that stand there. Times 0.5 a decimal gets a
         digit more, and all three that are compared end up with two more than the column. What
         overflows is null and then told in words of our own: DuckDB's name the value, which a
@@ -354,11 +355,11 @@ def _read(table: Table, rule: Rule) -> Banded:
     scale = max(
         (_scale(column.kind) for column in table.columns if column.name == band.of), default=0
     )
-    if band.needs(0, scale) > DIGITS:
-        raise ContractError(
-            f"{rule.name}: band: {band.of} has {scale} digits behind the point and a factor "
-            f"{band.digits}, more than a decimal can hold together. Take fewer of either"
-        )
+    beside = f"{band.of} has {scale} digits behind the point, which beside a factor's {band.digits}"
+    try:
+        check_digits(band.needs(0, scale), beside)
+    except UnsupportedPrecision as exc:
+        raise ContractError(f"{rule.name}: band: {exc}. Take fewer of either") from None
     return Banded(table, rule, band)
 
 

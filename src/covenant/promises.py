@@ -16,7 +16,7 @@ from typing import Any
 import duckdb
 from duckdb.sqltypes import DuckDBPyType
 
-from covenant.column_types import agrees, is_nested
+from covenant.column_types import agrees, digits, is_nested, places
 from covenant.sqltext import literal, number, quote
 
 Doc = Mapping[str, Any]
@@ -42,7 +42,6 @@ _SIZES = {
     "minProperties": ("<", "at least", "fields"),
     "maxProperties": (">", "at most", "fields"),
 }
-_MOST_FLOAT = (2 - 2**-23) * 2.0**127
 _NUMBERS, _TIMES = ("integer", "number"), ("date", "timestamp", "time")
 _HOLDS = {
     **dict.fromkeys(_NUMBERS, {*_BOUNDS, "multipleOf"}),
@@ -97,45 +96,36 @@ def logical_type(doc: Doc, kind: str) -> str:
 # ------------------------------------------------------------------ one value's limits
 
 
-def _decimals(kind: str) -> int | None:
-    """How many decimals a type holds exactly. None: it holds a number only nearly."""
-    held = "DOUBLE" if kind == "JSON" else str(duckdb.type(kind))
-    if held.endswith("INT") or held == "INTEGER" or held.startswith("DECIMAL"):
-        return int(held.partition(",")[2].strip(" )") or 0)
-    return None
+def _held(kind: str) -> tuple[int, int] | None:
+    """How many decimals a type holds exactly, and digits before the point. None: it holds a number
+    only nearly."""
+    held = str(duckdb.type(kind))
+    decimals = places(held)
+    return None if decimals is None else (decimals, digits(held) - decimals)
 
 
 def in_test(given: Any, logical: str, kind: str) -> int | float | str:
     """A bound of a column as the argument of a dbt test, which writes it into its SQL: a float
-    past 16 digits would be written as 1e+16, and that is a DOUBLE."""
+    past 16 digits would be written as 1e+16, and that is a DOUBLE. dbt's manifest holds no whole
+    number of more than 64 bits, so a longer one is its digits as text."""
     text, near = _at(given, logical, kind), float(given)
     if text == repr(near):
         return near
-    return int(text) if text.removeprefix("-").isdecimal() else text
+    return int(text) if "." not in text and -(2**63) <= int(text) < 2**64 else text
 
 
 def _at(given: Any, logical: str, kind: str) -> str:
     """A bound as SQL of the column's own type."""
     if logical in _NUMBERS:
-        decimals = _decimals(kind)
-        if decimals is not None:
-            return number(given, decimals)
-        return _at_float(given) if kind == "FLOAT" else repr(float(given))
+        if (held := _held(kind)) is not None:
+            return number(given, *held)
+        # DuckDB makes a FLOAT of a limit in digits, as of a rule's, and a DOUBLE of 1e-05. 0.00001
+        # as a FLOAT is less than that, so the value at the bound would break it.
+        return number(given) if kind == "FLOAT" else repr(float(given))
     read: Any = {"date": dt.date, "timestamp": dt.datetime, "time": dt.time}[logical]
     read.fromisoformat(str(given))
     named = logical.upper()  # pragma: no mutate, as DuckDB reads either case
     return f"CAST({literal(str(given))} AS {named if kind == 'JSON' else kind})"
-
-
-def _at_float(given: Any) -> str:
-    """A bound beside a FLOAT, as a rule's limit is: DuckDB makes a FLOAT of it too where it is
-    written in digits, and not where an exponent says a DOUBLE. 0.00001 as a FLOAT is less than
-    1e-05, so the value at the bound would break it."""
-    try:
-        return number(given)
-    except ValueError:  # more digits than a DECIMAL has, and a FLOAT may still hold the number
-        near = float(given)
-        return f"CAST('{near!r}' AS FLOAT)" if abs(near) <= _MOST_FLOAT else repr(near)
 
 
 def _size(option: str, value: str, kind: str) -> str:
@@ -150,8 +140,9 @@ def _size(option: str, value: str, kind: str) -> str:
 
 def _off_multiple(value: str, given: Any, kind: str) -> str:
     """That a value is no multiple: exact where its type is, near as the type can tell otherwise."""
-    step, decimals = Fraction(str(given)), _decimals(kind)
-    if decimals is not None:
+    step, held = Fraction(str(given)), _held(kind)
+    if held is not None:
+        decimals, _ = held
         # The multiples that this many decimals can hold are those of the least one. A step with
         # more decimals than the column would have DuckDB divide wide columns as DOUBLE.
         ones = 10**decimals

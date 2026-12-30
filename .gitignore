@@ -16,3 +16,7 @@ examples/**/lake/
 *.parquet
 .env
 compat/checkouts/
+# What mutmut leaves (.github/workflows/mutation.yml).
+mutants/
+mutmut.log
+all.txt

@@ -10,6 +10,7 @@ from tempfile import mkdtemp
 
 import duckdb
 import httpx2
+import pyarrow.parquet
 import pytest
 import yaml
 from builds import HEADER, KEPT, SERVED, ask, land, pushed, row, served, tables_there
@@ -1041,6 +1042,11 @@ def test_a_release_from_before_covenant_is_compared_with_and_gone_back_to(
     assert served(shop) == second
     with pytest.raises(ValueError, match="is there already"):
         adopt(project, first, built_at=at, tables={}, reason="x")
+    wide = tmp_path / "wide.parquet"
+    kind = pyarrow.decimal256(39, 2)
+    pyarrow.parquet.write_table(pyarrow.table({"sales": pyarrow.array([1], kind)}), wide)
+    with pytest.raises(ValueError, match="sales holds a decimal of 39 digits"):
+        adopt(project, first, built_at=at, tables={TABLE: wide}, reason="x")
     with pytest.raises(ValueError, match="no contract serves marts.other"):
         adopt(project, "20260105T060000Z-75ac66", built_at=at, tables={"marts.other": tmp_path},
               reason="x")  # fmt: skip
@@ -1122,7 +1128,7 @@ def test_files_of_a_dataset_are_fetched_at_one_state_and_checked(tmp_path) -> No
 
 def test_a_document_a_build_was_given_is_part_of_what_it_is(tmp_path) -> None:
     def pinned(**attached):
-        return prepare(Staged({}, attached=attached), {}).pinned
+        return prepare(Staged({}, attached=attached)).pinned
 
     assert pinned(decisions={"a": 1}) != pinned(decisions={"a": 2})
     assert "Ada" not in json.dumps(pinned(decisions={"by": "Ada"}))

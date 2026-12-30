@@ -31,7 +31,7 @@ from covenant.column_types import places
 from covenant.contracts import Column, ContractError, Table, one_row_per_key
 from covenant.joined import every as read_of_joins
 from covenant.settings import Settings, as_type, named
-from covenant.sqltext import DIGITS, literal, quote
+from covenant.sqltext import DIGITS, UnsupportedPrecision, check_digits, literal, quote
 
 PLAIN = ("count_distinct", "sum", "min", "max", "average", "median", "any", "every")
 FIGURES = ("count", *PLAIN, "quantile", "last", "first")
@@ -266,6 +266,8 @@ def _between(column: Column, given: Mapping[str, Any], source: Table) -> str | N
         return None
     if figure == "average":
         return _mean(column, of, held, only)
+    # TODO(jtouley/covenant#90): the wider type goes once DuckDB doesn't cut off a median at the
+    # decimals of its column (duckdb/duckdb#30602).
     # A quantile lies between two values by the decimals of `at`, a median by a half. DuckDB can
     # end one step below a quantile, so that has a decimal more, which is then rounded away.
     lies = held + (_places_of(given["at"]) if figure == "quantile" else 1)
@@ -295,12 +297,12 @@ def _places_of(at: Any) -> int:
 
 
 def _fits(column: Column, of: Column, wide: int) -> int:
-    if wide <= DIGITS:
-        return wide
-    raise ContractError(
-        f"{column.name}: measure: to round this figure of {of.name}, a {of.kind}, takes {wide} "
-        f"decimals, and a DECIMAL has {DIGITS} at most. Give {of.name}, {column.name} or at fewer"
-    )
+    try:
+        check_digits(wide, f"to round this figure of {of.name}, a {of.kind},")
+    except UnsupportedPrecision as exc:
+        told = f"{exc}. Give {of.name}, {column.name} or at fewer decimals"
+        raise ContractError(f"{column.name}: measure: {told}") from None
+    return wide
 
 
 def _check_measure(column: Column, given: Mapping[str, Any], source: Table) -> None:
