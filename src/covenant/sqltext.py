@@ -27,7 +27,12 @@ DUCKDBS_KINDS = frozenset(
     "Serialization|Settings|Stat|Syntax|TransactionContext|Unknown Type".split("|")
 )
 KIND = re.compile(r"\b((?:[A-Z]\w*[ ])(?:\w+[ ]){0,3}?)Error\b")
-DIGITS = 38  # that a number of DuckDB has at most, where it is exact
+# The digits that a DECIMAL has at most in an expression of this DuckDB, with which every cast and
+# literal here is written. What a file or an Arrow table can hold is another matter: see
+# covenant.parquet, and tests/test_precision.py for what is to change once DuckDB has wider ones.
+DIGITS = 38
+_LEAST = Decimal(1).scaleb(-DIGITS)  # above zero that a DECIMAL holds
+_PAST_WHOLE = 10 ** (DIGITS + 1)  # a UHUGEINT goes up to 3.4e38, and has a digit more
 # How dbt-duckdb opens what a model in Python raised, with every line of it.
 IN_PYTHON = "Python model failed"
 # What the checks of a contract raise themselves (macros/odcs_check.sql, quality.py).
@@ -130,21 +135,22 @@ def number(value: Any, decimals: int = 0) -> str:
         )
     if "e" not in near and Decimal(near) == said:
         return near
-    written = f"{'-' if said < 0 else ''}{whole or 0}{part and '.'}{part}"
+    written = f"{'-' if said.is_signed() else ''}{whole or 0}{part and '.'}{part}"
     return f"CAST('{written}' AS DECIMAL({DIGITS}, {DIGITS}))" if longest else written
 
 
 def _is_far(said: Decimal, near: float) -> bool:
-    """Whether no exact number of DuckDB comes near it, so that a DOUBLE tells it from them all."""
-    size = said.copy_abs()  # `abs` rounds to 28 digits
-    far = size > 10 ** (DIGITS + 1) or 0 < size < Decimal(1).scaleb(-DIGITS)
+    """Whether no exact number of DuckDB comes near it, so that a DOUBLE tells it from them all. It
+    is the DOUBLE that is compared, and one just under the least DECIMAL can be rounded up to it."""
+    size, written = said.copy_abs(), Decimal(repr(near)).copy_abs()  # `abs` rounds to 28 digits
+    far = size >= _PAST_WHOLE or written < _LEAST
     return far and near != 0 and math.isfinite(near)
 
 
 def _digits(said: Decimal) -> tuple[str, str]:
     """The digits that count before its point and behind it."""
     whole, _, part = f"{said.copy_abs():f}".partition(".")
-    return whole.lstrip("0"), part.rstrip("0")
+    return "" if whole == "0" else whole, re.sub("0+$", "", part)
 
 
 def directed(how: str) -> str:

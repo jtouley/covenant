@@ -1,0 +1,52 @@
+# Would a test notice? Once a week each function that decides whether a number passes is changed in
+# small ways, one at a time (`<` to `<=`, a default left out), and the tests that reach it are run.
+# A change that none of them notices fails this run and is shown: it wants a test, or simpler code.
+# No pull request and no release waits for it. One that changes this file runs it too, as GitHub runs a
+# schedule from main alone. What is changed and by which tests it is judged: [tool.mutmut] in pyproject.toml.
+name: Mutation
+on:
+  schedule:
+    - cron: "17 6 * * 6"
+  workflow_dispatch:
+  pull_request:
+    paths: [.github/workflows/mutation.yml]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mutation-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  numbers:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      FUNCTIONS: >-
+        bands.x__past
+        column_types.x__digits column_types.x_carries column_types.x_places
+        parquet.x__columns parquet.x__named parquet.x_is_parquet parquet.x_rounded
+        promises.x__at promises.x__at_float promises.x_in_test
+        quality.x__limit_beside quality.x_answered
+        sqltext.x__digits sqltext.x__is_far sqltext.x_exact sqltext.x_number sqltext.x_recorded
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          sync: --group mutation
+      - name: Change them
+        run: |
+          set -f # each name ends in a * for mutmut
+          # shellcheck disable=SC2046,SC2086 # names, split on purpose
+          uv run --no-sync mutmut run $(printf 'covenant.%s__mutmut_* ' $FUNCTIONS) > mutmut.log 2>&1 \
+            || { tail -c 4000 mutmut.log; exit 1; }
+      - name: What no test noticed
+        run: |
+          uv run --no-sync mutmut results --all true > all.txt
+          grep -c ': killed$' all.txt
+          left="$(grep -vE ': (killed|not checked)$' all.txt | sed -E 's/^ *([^:]+): .*/\1/' || true)"
+          for one in $left; do uv run --no-sync mutmut show "$one"; done
+          test -z "$left"

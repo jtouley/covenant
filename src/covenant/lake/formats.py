@@ -36,6 +36,7 @@ from typing import Any, Literal
 import duckdb
 from pydantic import Field, model_validator
 
+from covenant import parquet
 from covenant.project import Strict
 from covenant.sqltext import file_literal, literal, quote
 
@@ -345,6 +346,7 @@ def file_sql(con: duckdb.DuckDBPyConnection, path: Path, fmt: Format, wanted: Wa
         header = {row[0]: str(row[1]) for row in con.execute(f"DESCRIBE FROM {scan}").fetchall()}
     except duckdb.Error as exc:
         raise Unreadable(f"it does not read as {fmt.format}: {_first_line(exc)}") from None
+    _check_not_rounded(con, path, fmt, wanted)
     columns = []
     for name, key in wanted.fields.items():
         if key in wanted.facts:
@@ -362,6 +364,14 @@ def file_sql(con: duckdb.DuckDBPyConnection, path: Path, fmt: Format, wanted: Wa
             value = f"to_json({value})"
         columns.append(f"CAST({value} AS VARCHAR) AS {quote(name)}")
     return f"SELECT {', '.join(columns)} FROM {scan}"
+
+
+def _check_not_rounded(
+    con: duckdb.DuckDBPyConnection, path: Path, fmt: Format, wanted: Wanted
+) -> None:
+    rounded = parquet.rounded(con, [path]) if fmt.format == "parquet" else {}
+    if lost := [said for key in wanted.fields.values() if (said := rounded.get((path, key)))]:
+        raise Unreadable(f"{wanted.member}: {'; '.join(lost)}")
 
 
 def _header(path: Path, fmt: Format) -> list[str]:

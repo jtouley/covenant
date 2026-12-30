@@ -23,10 +23,13 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+import duckdb
 import yaml
 from pydantic import BaseModel, ConfigDict, Field
 
+from covenant import parquet
 from covenant.build.manifest import BuildManifestError, sha256_file
+from covenant.contracts import Tables
 
 FOLDER = "staged"
 
@@ -171,8 +174,21 @@ class Prepared:
         return ["--vars", _as_yaml({**self.pinned["vars"], **self.places()})]
 
 
-def prepare(given: Staged) -> Prepared:
-    """Hash everything given. A file that is not there is refused by name."""
+def _check_read_whole(given: Staged, tables: Tables) -> None:
+    """Refuse a file in which DuckDB would round a column that the contract lists. It is asked of
+    what is in a file and not of its name, as a project's own macro reads what it likes."""
+    with duckdb.connect() as con:
+        for table, files in given.files.items():
+            listed = {column.name.casefold() for column in tables[table].columns}
+            held = {path: name for name, path in files.items() if parquet.is_parquet(path)}
+            for (path, column), said in parquet.rounded(con, held).items():
+                if column.casefold() in listed:
+                    raise BuildManifestError(f"{table}, {held[path]}: {said}")
+
+
+def prepare(given: Staged, tables: Tables) -> Prepared:
+    """Hash everything given. A file that is not there is refused by name, and so is one that
+    DuckDB would not read as it is."""
     if twice := given.vars.keys() & given.paths.keys():
         raise BuildManifestError(f"{', '.join(sorted(twice))}: given under vars and under paths")
     stamps: dict[Path, Stamp] = {}
@@ -205,4 +221,5 @@ def prepare(given: Staged) -> Prepared:
         "paths": {name: held(path) for name, path in given.paths.items()},
         "leave_out": sorted(given.leave_out),
     }
+    _check_read_whole(given, tables)
     return Prepared(given, inputs, pinned, stamps)

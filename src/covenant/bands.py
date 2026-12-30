@@ -412,7 +412,7 @@ def _past(
     when_in_use: dict[str, _Used | None] = {}
     for entry in log:
         if (action := entry["action"]) == "adopt":  # it was in use, before this log began
-            when_in_use.setdefault(entry["build_id"], None)
+            when_in_use.setdefault(entry["build_id"])
         if action not in release.MOVES:
             continue
         now = entry["to"]

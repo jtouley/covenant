@@ -1,0 +1,135 @@
+"""How many digits a decimal keeps in DuckDB, in Arrow and in a Parquet file. Those are three
+limits, and only the first is DuckDB's own. covenant works with 38 digits; the first test here fails
+in the DuckDB that has more, and jtouley/covenant#90 says what is to be done then."""
+
+from decimal import Decimal
+from pathlib import Path
+
+import duckdb
+import pyarrow as pa
+import pyarrow.parquet as pq
+import pytest
+
+from covenant import parquet
+from covenant.arrow import as_read
+from covenant.column_types import duckdb_type
+from covenant.lake import formats
+from covenant.sqltext import DIGITS
+from covenant.transform import _spelled
+
+
+def apart(digits: int) -> list[Decimal]:
+    """Two amounts of that many digits, a cent apart."""
+    whole = ("1234567890" * 8)[: digits - 2]
+    return [Decimal(f"{whole}.{cents}") for cents in (89, 90)]
+
+
+def file_of(path: Path, digits: int, **more: pa.Array) -> Path:
+    kind = pa.decimal128(digits, 2) if digits <= 38 else pa.decimal256(digits, 2)
+    pq.write_table(pa.table({"price": pa.array(apart(digits), kind), **more}), path)
+    return path
+
+
+def test_covenant_works_with_the_digits_that_this_duckdb_has(tmp_path) -> None:
+    with duckdb.connect() as con:
+
+        def kind_of(value: str) -> str:
+            return con.execute(f"select typeof({value})").fetchone()[0]
+
+        assert kind_of(f"1::decimal({DIGITS}, 2)") == f"DECIMAL({DIGITS},2)"
+        assert kind_of(f"1::decimal({DIGITS}, 2) + 1::decimal({DIGITS}, 2)") == "DECIMAL(38,2)"
+        with pytest.raises(duckdb.Error, match="between 1 and 38"):
+            kind_of(f"1::decimal({DIGITS + 1}, 2)")
+        assert kind_of("9" * 38 + ".5") == "DOUBLE"  # one digit too many, and it says nothing
+        path = file_of(tmp_path / "wide.parquet", 39)
+        assert con.execute(f"select distinct typeof(price) from '{path}'").fetchall() == [
+            ("DOUBLE",)
+        ]
+    assert pq.read_table(path)["price"].to_pylist() == apart(39)  # which Arrow keeps
+
+
+@pytest.mark.parametrize("digits", [38, 39, 76, 77])
+def test_a_contract_may_ask_for_the_decimals_that_duckdb_has(digits) -> None:
+    doc = {"logicalType": "number", "physicalType": f"DECIMAL({digits},2)"}
+    if digits <= DIGITS:
+        assert duckdb_type(doc) == f"DECIMAL({digits},2)"
+    else:
+        with pytest.raises(ValueError, match="is not a DuckDB type"):
+            duckdb_type(doc)
+
+
+@pytest.mark.parametrize(
+    "kind", [pa.decimal128(38, 2), pa.decimal256(38, 2), pa.decimal256(39, 2), pa.decimal256(76, 2)]
+)
+def test_generated_code_names_a_decimal_of_arrow_as_wide_as_it_is(kind) -> None:
+    code = _spelled(kind, {})
+    assert eval(code, {"pa": pa}) == kind  # noqa: S307
+    read = as_read(kind)
+    assert (read == "DECIMAL(38,2)") if kind == pa.decimal128(38, 2) else "does not read" in read
+
+
+def test_arrow_has_no_decimal_of_77_digits() -> None:
+    with pytest.raises(ValueError, match="between 1 and 76"):
+        pa.decimal256(77, 2)
+
+
+def rounded(*paths: Path) -> dict[tuple[str, str], str]:
+    with duckdb.connect() as con:
+        return {(p.name, column): said for (p, column), said in parquet.rounded(con, paths).items()}
+
+
+@pytest.mark.parametrize("digits", [38, 39, 76])
+@pytest.mark.parametrize("name", ["a.parquet", "shop's [1]*.data"])
+def test_a_decimal_that_duckdb_would_round_is_found_in_its_file(tmp_path, digits, name) -> None:
+    found = rounded(file_of(tmp_path / name, digits), file_of(tmp_path / "b.parquet", 38))
+    if digits == 38:
+        assert found == {}
+    else:
+        assert found.keys() == {(name, "price")}
+        assert f"price holds a decimal of {digits} digits, 2 of them behind" in found[name, "price"]
+        assert "would read it as DOUBLE and round it" in found[name, "price"]
+
+
+def test_the_column_is_named_that_a_part_with_such_a_decimal_is_in(tmp_path) -> None:
+    kind, one = pa.decimal256(39, 2), Decimal("1.5")
+    inner = pa.struct([("name", pa.string()), ("due", pa.list_(kind))])
+    held = {
+        "first": pa.array(["a", "b"]),
+        "bill": pa.array([{"name": "x", "due": [one]}] * 2, inner),
+        "paid": pa.array([[("a", one)]] * 2, pa.map_(pa.string(), kind)),
+        "plain": pa.array([{"name": "x"}] * 2, pa.struct([("name", pa.string())])),
+        "last": pa.array([1, 2]),
+    }
+    path = file_of(tmp_path / "a.parquet", 38, **held)
+    assert rounded(path).keys() == {("a.parquet", "bill"), ("a.parquet", "paid")}
+
+
+def test_files_are_asked_for_in_one_list_and_told_by_how_they_begin(tmp_path) -> None:
+    assert parquet._named([Path("a.parquet"), Path("b*.x")]) == "['a.parquet', 'b[*].x']"
+    path = file_of(tmp_path / "a.data", 38)
+    assert parquet.is_parquet(path)
+    path.write_bytes(b"id,n\n1,2\n")
+    assert not parquet.is_parquet(path)
+
+
+def test_a_file_that_is_no_parquet_hides_no_other(tmp_path) -> None:
+    broken = tmp_path / "broken.parquet"
+    broken.write_bytes(b"PAR1 and no more")
+    assert rounded(broken, file_of(tmp_path / "a.parquet", 39)).keys() == {("a.parquet", "price")}
+    assert rounded(broken) == rounded() == {}
+
+
+def test_a_response_with_a_decimal_that_would_be_rounded_is_refused(tmp_path) -> None:
+    """Its rows are kept as text, and it was the text of the DOUBLE."""
+
+    def read(digits: int, *fields: str) -> list[tuple]:
+        raw = file_of(tmp_path / f"{digits}.parquet", digits, id=pa.array([1, 2])).read_bytes()
+        wanted = formats.Wanted("file", {name: name for name in fields})
+        with duckdb.connect() as con:
+            sql = formats.read(con, raw, formats.Format(format="parquet"), wanted, tmp_path / "raw")
+            return con.execute(sql).fetchall()
+
+    assert read(38, "price") == [(str(price),) for price in apart(38)]
+    with pytest.raises(formats.Unreadable, match="file: price holds a decimal of 39 digits"):
+        read(39, "id", "price")
+    assert read(39, "id") == [("1",), ("2",)]  # what no contract asks for says nothing

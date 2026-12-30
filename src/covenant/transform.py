@@ -311,7 +311,7 @@ def _spelled(kind: "DataType", doc: Mapping[str, Any]) -> str:
         parts = (_part(field.name, field.type, said.get(field.name, {})) for field in kind)
         return f"pa.struct([{', '.join(parts)}])"
     if types.is_decimal(kind):
-        return f"pa.decimal128({kind.precision}, {kind.scale})"
+        return f"pa.decimal{kind.bit_width}({kind.precision}, {kind.scale})"
     if types.is_timestamp(kind):
         zone = f', tz="{kind.tz}"' if kind.tz else ""
         return f'pa.timestamp("{kind.unit}"{zone})'

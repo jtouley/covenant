@@ -49,6 +49,7 @@ and `skip_lines` say how one is written. For a file that is not quite a table:
 | `text_field: DESCRIPTION` | a delimiter inside unquoted free text. The surplus ones become spaces |
 
 The last two need `quoted: false`. The file in the lake stays as sent. A header that names a contracted field twice, in any case, is refused.
+So is a Parquet file that holds one as a decimal of more than 38 digits, which DuckDB 2.0.1 would round without a word.
 
 A time with a zone is read in UTC on every machine. A file in an archive may unpack to 20 times `max_bytes`; for one that
 needs more, raise `max_bytes`.

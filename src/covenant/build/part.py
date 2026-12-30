@@ -52,7 +52,7 @@ def run(
     raw = {t.id for t in tables.values() if t.is_raw}
     if unknown := staged.files.keys() - raw:
         raise BuildManifestError(f"no raw contract is named {', '.join(sorted(unknown))}")
-    ready = prepare(staged)
+    ready = prepare(staged, tables)
     if folder.exists():
         shutil.rmtree(folder)
     folder.mkdir(parents=True)

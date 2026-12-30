@@ -39,6 +39,9 @@ and the same for the kinds that `covenant lint sql` prints.
 - A limit of a rule that is no number, such as `mustBe: few`. It ended in an error of Python's.
 - A limit that DuckDB can't compare exactly: more than 38 digits, with the decimals of its column. It was compared as a `DOUBLE`, where
   two numbers that are apart can be one.
+- A Parquet file with a decimal of more than 38 digits, in a column that the contract lists, alone or inside a list or a struct. DuckDB 2.0.1 reads one
+  as `DOUBLE` without a word, so two prices a cent apart came out as one. The refusal names the file, the column and its digits. Contracts, types
+  and generated files stay as they are ([#90](https://github.com/jtouley/covenant/issues/90) has the plan for wider ones).
 - A model written by hand (`.sql` or `.py`) in the folder of the raw models is refused, with `handwritten: allow`
   too. Move it to a folder of its own. Notes and YAML may stay.
 - `covenant lint` judges the contracts, their versions and the SQL of every `covenant.yaml` in the repository. Until now it was the

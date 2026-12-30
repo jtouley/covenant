@@ -5,6 +5,7 @@ import random
 from decimal import Decimal
 from fractions import Fraction
 from itertools import product
+from types import SimpleNamespace
 
 import duckdb
 import pytest
@@ -531,6 +532,44 @@ def test_a_build_that_was_gone_back_to_has_the_past_that_it_had(cups, tmp_path) 
          ("b3", "rollback", forty), ("now", "", {"a": 41}),
          accepted=("int_t.in_band",))  # fmt: skip
     assert told(cups, tmp_path, atLeast=1) == []
+
+
+def in_use(runs: list[dict], log: list[tuple[str, str]], now: str = "now") -> list[int]:
+    """The numbers that a build is held against, oldest first."""
+    moves = [{"action": action, "to": build, "build_id": build} for action, build in log]
+    past = bands._past(SimpleNamespace(name="n"), runs, moves, now)
+    return [step["null"] for step in bands._steps(SimpleNamespace(name="n"), past, None)[0]]
+
+
+def ran(build_id: str, number: int, **more) -> dict:
+    measured = {"n": {"values": {"null": number}}}
+    return {"build_id": build_id, "outcome": "passed", "bands": measured, **more}
+
+
+def test_going_back_to_a_build_from_before_the_log_leaves_no_past() -> None:
+    runs = [ran("old", 9), ran("a", 10), ran("b", 12)]
+    log = [("adopt", "old"), ("serve", "a"), ("rollback", "old")]
+    assert in_use(runs, log) == []
+    assert in_use(runs, [*log, ("serve", "b")]) == [12]
+
+
+@pytest.mark.parametrize(
+    "later",
+    [ran("a", 20, rebuild=True), {"build_id": "a", "outcome": "failed", "rebuild": True}],
+    ids=["rebuilt", "failed"],
+)
+def test_what_was_measured_when_a_build_was_served_stays(later) -> None:
+    assert in_use([ran("a", 10), later], [("serve", "a")]) == [10]
+
+
+def test_a_build_from_before_bands_measured_nothing() -> None:
+    runs = [{"build_id": "old", "outcome": "passed"}, ran("a", 10), ran("b", 12)]
+    assert in_use(runs, [("serve", "old"), ("serve", "a"), ("serve", "b")], now="b") == [10]
+
+
+def test_a_hold_ends_no_past_and_to_serve_again_is_no_going_back() -> None:
+    log = [("serve", "a"), ("hold", "a"), ("serve", "b"), ("serve", "a")]
+    assert in_use([ran("a", 10), ran("b", 12)], log) == [12, 10]
 
 
 def test_only_a_band_that_was_accepted_begins_its_past_again(cups, tmp_path) -> None:

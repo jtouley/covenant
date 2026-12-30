@@ -131,31 +131,39 @@ def carries(given: str, asked: str) -> bool:
         return given == "UUID" or given.startswith("ENUM")
     if asked == "TIMESTAMP":
         return given in ("TIMESTAMP_S", "TIMESTAMP_MS")
+    if given in _EXACT:
+        return asked == "DOUBLE"  # which holds each FLOAT; no other type holds all of either
     before, after = places(given), places(asked)
-    if before is None or after is None or before > after:
+    if before is None:
         return False
-    return asked not in _EXACT or _digits(given) <= _EXACT[asked]
+    if asked in _EXACT:
+        return _digits(given) <= _EXACT[asked]
+    return after is not None and before <= after
 
 
-# How many digits a number may have and still be the same one when it is read back.
+# The types that are binary fractions, and hold a number only nearly: how many digits one may have
+# and still be the same when it is read back.
 _EXACT = {"FLOAT": 6, "DOUBLE": 15}
 
 
 def _digits(kind: str) -> int:
-    """How many digits a value of a type of whole numbers or DECIMAL may have; none of a type that
-    is itself a binary fraction, as a wider one holds each of its values."""
+    """How many digits a value of a type of whole numbers or DECIMAL may have."""
     if of := re.fullmatch(r"DECIMAL\((\d+), ?\d+\)", kind):
         return int(of[1])
-    return _DIGITS_OF.get(kind.removeprefix("U"), 0)
+    return _DIGITS_OF[_signed(kind)]
 
 
-def places(kind: str) -> float | None:
-    """How much a type of numbers holds behind the point: a DOUBLE anything, a FLOAT less."""
-    if kind.lstrip("U") in _WHOLE:
+def _signed(kind: str) -> str:
+    return kind.removeprefix("U")
+
+
+def places(kind: str) -> int | None:
+    """How many decimals each value of a type has. None: it is no exact number."""
+    if _signed(kind) in _WHOLE:
         return 0
     if of := re.fullmatch(r"DECIMAL\(\d+, ?(\d+)\)", kind):
         return int(of[1])
-    return {"FLOAT": 39, "DOUBLE": 40}.get(kind)  # a DECIMAL has 38 at most
+    return None
 
 
 def dbt_spelling(kind: str) -> str:

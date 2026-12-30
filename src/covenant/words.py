@@ -276,9 +276,8 @@ def _between(column: Column, given: Mapping[str, Any], source: Table) -> str | N
 
 
 def _exact_places(kind: str) -> int | None:
-    """The decimals of a type that a DECIMAL can hold."""
-    held = places(kind)
-    return None if held is None or held > DIGITS or kind == "UHUGEINT" else int(held)
+    """The decimals of a type that a DECIMAL can hold: a UHUGEINT has a digit too many."""
+    return None if kind == "UHUGEINT" else places(kind)
 
 
 def _mean(column: Column, of: Column, held: int, only: str) -> str:

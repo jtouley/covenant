@@ -1122,7 +1122,7 @@ def test_files_of_a_dataset_are_fetched_at_one_state_and_checked(tmp_path) -> No
 
 def test_a_document_a_build_was_given_is_part_of_what_it_is(tmp_path) -> None:
     def pinned(**attached):
-        return prepare(Staged({}, attached=attached)).pinned
+        return prepare(Staged({}, attached=attached), {}).pinned
 
     assert pinned(decisions={"a": 1}) != pinned(decisions={"a": 2})
     assert "Ada" not in json.dumps(pinned(decisions={"by": "Ada"}))

@@ -3,15 +3,19 @@ files covenant brought in. With real dbt."""
 
 import json
 import subprocess
+from contextlib import nullcontext
 from pathlib import Path
 
 import duckdb
+import pyarrow
+import pyarrow.parquet
 import pytest
 import yaml
 from conftest import Edit, Shop, columns, custom
 from incremental_shop import KEY, MARK, contract, keep_latest
 
 from covenant.build import part, release, run, steps
+from covenant.build.manifest import BuildManifestError
 from covenant.build.run import BuildFailed, BuildHeld, build
 from covenant.build.staged import Prepared, Staged, prepare
 from covenant.cli import main
@@ -276,6 +280,30 @@ def test_files_of_several_types_are_read_where_no_value_changes(typed) -> None:
         ]
 
 
+@pytest.mark.parametrize("macro", ["lake", None], ids=["its own macro", "covenant's"])
+def test_a_file_whose_decimals_duckdb_would_round_stops_the_build(typed, macro) -> None:
+    """Whatever it is called, and whichever macro would read it. No cast could tell afterwards."""
+    if macro is None:
+        typed.edit("covenant.yaml", raw("macro")).sync()
+    (name, path), *_ = files(typed)["orders"].items()
+    held = pyarrow.parquet.read_table(path)
+    wide = held["amount"].cast(pyarrow.decimal256(39, 2))
+    at = held.schema.get_field_index("amount")
+    for column, refused in (("AMOUNT", True), ("other", False)):
+        there = held if refused else held.append_column("other", wide)
+        there = there.set_column(at, column, wide) if refused else there
+        pyarrow.parquet.write_table(there, typed.root / "wide.data")
+        staged = Staged({"orders": {"day/wide.parquet": typed.root / "wide.data"}})
+        said = "orders, day/wide.parquet: AMOUNT holds a decimal of 39 digits"
+        with pytest.raises(BuildManifestError, match=said) if refused else nullcontext():
+            prepare(staged, typed.tables)
+        with pytest.raises(BuildManifestError, match=said) if refused else nullcontext():
+            part.run(typed.project, staged, ["base_orders"], typed.root / "part")
+        if refused:
+            with pytest.raises(BuildFailed, match=said):
+                build(typed.project, staged=staged)
+
+
 @pytest.mark.parametrize(
     "folder", ["shop[1]", "shop*", "shop's [1]"], ids=["brackets", "star", "quote"]
 )
@@ -538,7 +566,7 @@ def test_what_is_in_a_folder_of_paths_is_followed_and_watched(typed, tmp_path) -
     (folder / "current").symlink_to(real)
 
     def given():
-        return prepare(Staged(files(typed), paths={"terms": folder}))
+        return prepare(Staged(files(typed), paths={"terms": folder}), typed.tables)
 
     first = given()
     assert first.pinned["paths"]["terms"].keys() == {"current/a.csv"} and not first.changed()

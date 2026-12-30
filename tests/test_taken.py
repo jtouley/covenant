@@ -39,6 +39,11 @@ def with_beans(cups):
         ("FLOAT[3]", "FLOAT[]"),
         ("JSON", "VARCHAR"),
         ("UBIGINT", "HUGEINT"),
+        ("INTEGER", "DECIMAL(18,0)"),
+        ("UUID", "VARCHAR"),
+        ("ENUM('a', 'b')", "VARCHAR"),
+        ("TIMESTAMP_S", "TIMESTAMP"),
+        ("TIMESTAMP_MS", "TIMESTAMP"),
     ],
 )
 def test_a_wider_type_holds_the_same_value(given, asked) -> None:
@@ -70,6 +75,8 @@ def test_a_wider_type_holds_the_same_value(given, asked) -> None:
         ("INTEGER[]", "VARCHAR[]"),
         ("VARCHAR[]", "VARCHAR"),
         ("VARCHAR", "VARCHAR[]"),
+        ("TIMESTAMP_NS", "TIMESTAMP"),
+        ("FLOAT", "DECIMAL(38,38)"),
         ("TIME", "TIMESTAMP"),
     ],
 )

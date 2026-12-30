@@ -42,6 +42,7 @@ _SIZES = {
     "minProperties": ("<", "at least", "fields"),
     "maxProperties": (">", "at most", "fields"),
 }
+_MOST_FLOAT = (2 - 2**-23) * 2.0**127
 _NUMBERS, _TIMES = ("integer", "number"), ("date", "timestamp", "time")
 _HOLDS = {
     **dict.fromkeys(_NUMBERS, {*_BOUNDS, "multipleOf"}),
@@ -110,17 +111,31 @@ def in_test(given: Any, logical: str, kind: str) -> int | float | str:
     text, near = _at(given, logical, kind), float(given)
     if text == repr(near):
         return near
-    return text if "." in text else int(text)
+    return int(text) if text.removeprefix("-").isdecimal() else text
 
 
 def _at(given: Any, logical: str, kind: str) -> str:
     """A bound as SQL of the column's own type."""
     if logical in _NUMBERS:
         decimals = _decimals(kind)
-        return repr(float(given)) if decimals is None else number(given, decimals)
+        if decimals is not None:
+            return number(given, decimals)
+        return _at_float(given) if kind == "FLOAT" else repr(float(given))
     read: Any = {"date": dt.date, "timestamp": dt.datetime, "time": dt.time}[logical]
     read.fromisoformat(str(given))
-    return f"CAST({literal(str(given))} AS {logical.upper() if kind == 'JSON' else kind})"
+    named = logical.upper()  # pragma: no mutate, as DuckDB reads either case
+    return f"CAST({literal(str(given))} AS {named if kind == 'JSON' else kind})"
+
+
+def _at_float(given: Any) -> str:
+    """A bound beside a FLOAT, as a rule's limit is: DuckDB makes a FLOAT of it too where it is
+    written in digits, and not where an exponent says a DOUBLE. 0.00001 as a FLOAT is less than
+    1e-05, so the value at the bound would break it."""
+    try:
+        return number(given)
+    except ValueError:  # more digits than a DECIMAL has, and a FLOAT may still hold the number
+        near = float(given)
+        return f"CAST('{near!r}' AS FLOAT)" if abs(near) <= _MOST_FLOAT else repr(near)
 
 
 def _size(option: str, value: str, kind: str) -> str:
