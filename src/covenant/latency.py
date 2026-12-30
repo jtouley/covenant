@@ -11,7 +11,8 @@ where it is over the limit. `customProperties: [{property: severity, value: erro
 holds the build. A value of tomorrow or later is a slip of the source's and makes nothing fresh.
 
 A source that has stopped sends no file, and a build of the same files is not made again, so
-`covenant build` and `covenant status` ask the build in use too, whatever its own checks said.
+`covenant build` and `covenant status` ask the build in use too, whatever its own checks said. A
+model that is never stored is not in it, so a latency of one is refused.
 
 An `element` that is no column of the contract is refused, each of a list by itself. The other
 levels of service (`frequency`, `retention` and so on), and a latency without an element, are for
@@ -130,6 +131,12 @@ def of(table: Table) -> list[Latency]:
 def _read(table: Table, entry: Mapping[str, Any], column: Column) -> Latency:
     limit, unit = entry["value"], _UNITS.get(str(entry.get("unit") or "d").lower())
     where = f"slaProperties, the latency of {column.name}"
+    if table.is_ephemeral:
+        raise ContractError(
+            f"{where}: {table.id} is never stored ({table.layer} is `materialized: ephemeral` in "
+            "covenant.yaml), so nobody can ask the build in use how old its rows are. Say it of a "
+            "column of a table that is stored and made from this one"
+        )
     if isinstance(limit, bool) or not isinstance(limit, int | float) or limit < 0 or unit is None:
         raise ContractError(f"{where}: value is a number, and unit d for days or h for hours")
     if column.kind != "DATE" and not column.kind.startswith("TIMESTAMP"):

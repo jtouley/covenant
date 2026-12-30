@@ -253,7 +253,8 @@ any was not evaluated. To hold the build, add `customProperties: [{property: sev
 
 A source that stopped sends no file, and covenant makes no second build of the same files, so a rule of your own with
 `current_date` is not asked when it matters. `covenant build` and `covenant status` therefore ask a latency of the build in use
-too, and `covenant build` ends with an error where one of severity `error` is over.
+too, and `covenant build` ends with an error where one of severity `error` is over. A model that is
+[never stored](builds.md#models-that-are-never-stored) is not in that build, so there it is refused: say it of a table made from it.
 
 An `element` that is no `<table>.<column>` of the contract is refused. In a list, as in `orders.ordered_on, orders.sent_on`, each is
 judged by itself. A latency without an `element` is a statement for people, so with a severity it is refused too. `covenant generate` names it, and the
