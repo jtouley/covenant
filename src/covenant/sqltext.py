@@ -116,27 +116,35 @@ def number(value: Any, decimals: int = 0) -> str:
     that many decimals. A float's own words are kept where they say the same. One that DuckDB could
     only compare as a DOUBLE is refused, as two numbers that are apart can be one there."""
     near, said = repr(float(value)), Decimal(str(value))
-    if not said.is_finite():
+    if not said.is_finite() or _is_far(said, float(near)):
         return near
-    # No exact number of DuckDB comes near these, so a DOUBLE tells them from all others.
-    far = abs(said) > 10 ** (DIGITS + 1) or 0 < abs(said) < Decimal(1).scaleb(-DIGITS)
-    if far and float(near) and math.isfinite(float(near)):
-        return near
-    whole, _, part = f"{said:f}".partition(".")
-    sign, whole, part = "-" if said < 0 else "", whole.lstrip("-0"), part.rstrip("0")
-    if len(whole) + max(len(part), decimals) > DIGITS:
-        beside = f", {decimals} of them behind the point" if decimals else ""
+    whole, part = _digits(said)
+    # DuckDB counts a zero before the point, and reads a DOUBLE where that is one digit too many. As
+    # text it keeps them all, but beside another type DuckDB would make the value one of these too,
+    # and none of them is as large as 1.
+    longest = len(part) == DIGITS and not whole
+    if len(whole) + max(len(part), decimals) > DIGITS or (longest and decimals != DIGITS):
+        beside = f", with the {decimals} decimals of its column" if decimals else ""
         raise ValueError(
-            f"{value} can't be compared exactly: DuckDB's longest numbers have {DIGITS} digits"
-            f"{beside}"
+            f"{value} has more than the {DIGITS} digits that are compared exactly{beside}"
         )
     if "e" not in near and Decimal(near) == said:
         return near
-    # DuckDB counts a zero before the point, and reads a DOUBLE where that is one digit too many. It
-    # has to be text: a cast of the number itself comes after its digits are lost.
-    if len(part) == DIGITS:
-        return f"CAST('{sign}0.{part}' AS DECIMAL({DIGITS}, {DIGITS}))"
-    return f"{sign}{whole or 0}.{part}" if part else f"{sign}{whole}"
+    written = f"{'-' if said < 0 else ''}{whole or 0}{part and '.'}{part}"
+    return f"CAST('{written}' AS DECIMAL({DIGITS}, {DIGITS}))" if longest else written
+
+
+def _is_far(said: Decimal, near: float) -> bool:
+    """Whether no exact number of DuckDB comes near it, so that a DOUBLE tells it from them all."""
+    size = said.copy_abs()  # `abs` rounds to 28 digits
+    far = size > 10 ** (DIGITS + 1) or 0 < size < Decimal(1).scaleb(-DIGITS)
+    return far and near != 0 and math.isfinite(near)
+
+
+def _digits(said: Decimal) -> tuple[str, str]:
+    """The digits that count before its point and behind it."""
+    whole, _, part = f"{said.copy_abs():f}".partition(".")
+    return whole.lstrip("0"), part.rstrip("0")
 
 
 def directed(how: str) -> str:

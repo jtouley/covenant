@@ -335,17 +335,18 @@ def test_a_report_keeps_the_number_that_was_measured(value) -> None:
     [
         ({"mustBeLessThan": 2**53 + 3}, "value < 9007199254740995"),
         ({"mustBe": "9007199254740993.25"}, "value = 9007199254740993.25"),
+        ({"mustBe": "-" + "7" * 33 + ".25"}, "value = -" + "7" * 33 + ".25"),
         ({"mustBe": 0}, "value = 0.0"),
         ({"mustBeBetween": [0, 0.5]}, "value > 0.0 AND value < 0.5"),
         ({"mustBe": "few"}, None),
         ({"mustBe": True}, None),
         ({"mustBeLessThan": float("inf")}, None),
         ({"mustBeGreaterThan": 1e-50}, "value > 1e-50"),
-        # Written as a number, DuckDB reads this one as a DOUBLE.
-        ({"mustBe": f"0.1{'1':0>37}"}, f"value = CAST('0.1{'1':0>37}' AS DECIMAL(38, 38))"),
-        # DuckDB has no exact number as long as these, and would compare a DOUBLE.
+        # DuckDB has no exact number as long as these, and would compare a DOUBLE. The last but one
+        # has a type that holds it, but no value of 1 or more fits beside it.
         ({"mustBe": "12." + "3" * 37}, None),
         ({"mustNotBe": "0." + "3" * 39}, None),
+        ({"mustNotBe": "0." + "3" * 38}, None),
         ({"mustBe": "1e-400"}, None),
     ],
 )

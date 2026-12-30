@@ -102,10 +102,12 @@ def test_a_bound_of_38_decimals_is_told_from_the_one_beside_it() -> None:
     assert broken_by(doc, "DECIMAL(38, 38)", "0.1") == ["minimum"]
 
 
-@pytest.mark.parametrize(("bound", "kind"), [(1e36, "DECIMAL(38, 2)"), (1, "DECIMAL(38, 38)")])
+@pytest.mark.parametrize(
+    ("bound", "kind"), [(1e36, "DECIMAL(38, 2)"), (1, "DECIMAL(38, 38)"), (1e-38, "DECIMAL(9, 2)")]
+)
 def test_a_bound_that_could_only_be_compared_as_a_double_is_refused(bound, kind) -> None:
     """A value a cent below 1e36 is that same DOUBLE."""
-    with pytest.raises(ValueError, match="can't be compared exactly.*38 digits"):
+    with pytest.raises(ValueError, match="more than the 38 digits that are compared exactly"):
         limits({"logicalType": "number", "logicalTypeOptions": {"maximum": bound}}, "c", kind)
 
 
