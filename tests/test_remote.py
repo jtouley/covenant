@@ -7,13 +7,18 @@ import hashlib
 import json
 import sys
 import traceback
+from contextlib import nullcontext
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import httpx2
 import pytest
 from conftest import Api
+from huggingface_hub import HfApi, set_client_factory
+from huggingface_hub.utils import _http
 
+from covenant.build import kept
 from covenant.cli import main
 from covenant.lake import huggingface, remote
 from covenant.lake.huggingface import HuggingFace
@@ -193,6 +198,66 @@ def test_a_key_with_a_stray_character_is_not_printed(api, store, monkeypatch) ->
     with pytest.raises(RemoteError, match="stray space or line end in HF_TOKEN") as caught:
         store.owner()
     assert "hf_madeUp" not in "".join(traceback.format_exception(caught.value))
+
+
+@pytest.fixture
+def hub(monkeypatch):
+    """The real client on answers of ours, each a status or None for a dropped line; it waits for
+    nothing. What it was asked is in `asked`."""
+    asked, answers = [], {}
+
+    def answer(request: httpx2.Request) -> httpx2.Response:
+        asked.append(f"{request.method} {request.url.path}")
+        found = next((a for path, a in answers.items() if path in str(request.url)), 404)
+        if found is None:
+            raise httpx2.ConnectError("reset", request=request)
+        if isinstance(found, int):
+            return httpx2.Response(found, request=request)
+        return httpx2.Response(200, json=found, request=request)
+
+    monkeypatch.setattr(_http.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(remote, "WAITS_S", (0, 0))
+    before = _http._GLOBAL_CLIENT_FACTORY
+    set_client_factory(lambda: httpx2.Client(transport=httpx2.MockTransport(answer)))
+    api = HfApi(token="hf_madeUp", endpoint="http://hub.invalid")  # noqa: S106
+    yield SimpleNamespace(store=HuggingFace(api), asked=asked, answers=answers)
+    set_client_factory(before)
+
+
+@pytest.mark.parametrize(("status", "again"), [(None, 3), (429, 3), (500, 3), (503, 3), (403, 1)])
+def test_a_download_is_tried_again_as_any_other_request(
+    hub, tmp_path, monkeypatch, status, again
+) -> None:
+    hub.answers["resolve"] = status
+    tried = []
+
+    def fetch():
+        tried.append(1)
+        return hub.store.fetch("o/d", "a.parquet", "0" * 40, tmp_path)
+
+    with pytest.raises(RemoteError, match="reset" if status is None else str(status)):
+        remote.steadily(fetch)
+    assert len(tried) == again
+
+
+def test_an_upload_that_fails_prints_no_address_that_is_signed(
+    hub, tmp_path, monkeypatch, caplog
+) -> None:
+    monkeypatch.setattr("huggingface_hub._commit_api.is_xet_available", lambda: False)
+    (tmp_path / "a.parquet").write_bytes(b"PAR1" * 9)
+    sha = hashlib.sha256(b"PAR1" * 9).hexdigest()
+    signed = "http://store.invalid/a?X-Amz-Signature=madeUp&X-Amz-Expires=900"
+    to = {"oid": sha, "size": 36, "actions": {"upload": {"href": signed, "header": {}}}}
+    hub.answers |= {
+        "preupload": {"files": [{"path": "a.parquet", "uploadMode": "lfs", "shouldIgnore": False}]},
+        "batch": {"objects": [to]},
+        "store.invalid": 503,
+    }
+    with pytest.raises(remote.Unsteady, match="503 .* 'http://store.invalid/a'") as caught:
+        hub.store.commit("o/d", {"a.parquet": tmp_path / "a.parquet"}, "x", "0" * 40)
+    assert "PUT /a" in hub.asked and "store.invalid/a" in caplog.text
+    said = caplog.text + "".join(traceback.format_exception(caught.value))
+    assert "madeUp" not in said
 
 
 def test_a_store_that_answers_private_in_words_is_not_believed(store, monkeypatch) -> None:
@@ -443,6 +508,60 @@ def test_files_of_a_source_go_by_its_terms_and_not_by_a_pattern(shop, pattern, s
         shop.edit("covenant.yaml", lambda d, held=held: d.update(remote=held))
         with pytest.raises(ValueError, match=said):
             remote.configured(shop.project)
+
+
+@pytest.mark.parametrize("kind", ["files", "fixed"])
+def test_files_of_ones_own_never_lie_among_the_tables_of_builds(shop, kind) -> None:
+    for pattern, is_refused in (("served/*", True), ("incr*/x/*", True), ("eval/served/*", False)):
+        held = {"store": "huggingface", "datasets": {"all": {"served": True, kind: [pattern]}}}
+        shop.edit("covenant.yaml", lambda d, held=held: d.update(remote=held))
+        with pytest.raises(ValueError, match="nothing else") if is_refused else nullcontext():
+            remote.configured(shop.project)
+    held["datasets"]["all"] = {kind: ["served/*"]}  # where no tables are kept
+    shop.edit("covenant.yaml", lambda d: d.update(remote=held))
+    assert remote.configured(shop.project)
+
+
+def test_a_push_refuses_a_dataset_with_other_files_among_the_tables(tmp_path, api, store) -> None:
+    api.repos[REPO] = {"served/orders.parquet": b"x", "served.md": b"x"}
+    with pytest.raises(ValueError, match="holds 1 file.* such as served/orders.parquet"):
+        push(store, tmp_path / "lake", REPO, Dataset(served=True))
+    assert not api.commits
+
+
+def _made(lake, build_id: str, at: str) -> None:
+    folder = lake / "builds" / build_id
+    folder.mkdir(parents=True)
+    (folder / "manifest.json").write_text(json.dumps({"built_at": at}))
+
+
+@pytest.mark.parametrize("root", kept.ROOTS)
+def test_a_table_has_one_name_here_and_one_there(tmp_path, root) -> None:
+    """The day is the one in UTC, whatever zone the machine was in."""
+    _made(tmp_path, "b-1", "2026-03-01T23:30:00-05:00")
+    here = f"builds/b-1/{root}/marts.a.parquet"
+    there = f"{root}/marts/a/build_date=2026-03-02/build=b-1/data.parquet"
+    assert kept.names_there(tmp_path, [here]) == [there] and kept.name_here(there) == here
+    assert kept.is_name(there) and kept.build_of(there) == "b-1" and not kept.is_name(here)
+    for other in ("builds/b-1/manifest.json", "builds/LATEST"):
+        assert kept.names_there(tmp_path, [other]) == [other] == [kept.name_here(other)]
+        assert kept.is_name(other)
+    end = "build_date=2026-03-02/build=b-1/data.parquet"
+    for out in ("marts/..", "../a", "marts/.", "../../raw/a", "marts.a", "marts/a/b", "a.b/c"):
+        name = f"{root}/{out}/{end}"
+        assert kept.name_here(name) == name and not kept.is_name(name)
+    for out in (end.replace("b-1", ".."), end.replace("2026-03-02", ".."), end[11:]):
+        assert not kept.is_name(f"{root}/marts/a/{out}")
+
+
+def test_a_build_keeps_the_day_that_the_dataset_has_for_it() -> None:
+    """The same inputs built again elsewhere, on a later day, are the build that is there."""
+    name = "served/marts/{}/build_date={}/build={}/data.parquet".format
+    there = {name("a", "2026-03-01", "b-1"), "builds/b-1/manifest.json"}
+    ours = {name("a", "2026-03-09", "b-1"), name("a", "2026-03-09", "b-2"), "builds/LATEST"}
+    assert kept.as_kept(ours, there) == {
+        name("a", "2026-03-01", "b-1"), name("a", "2026-03-09", "b-2"), "builds/LATEST",
+    }  # fmt: skip
 
 
 def test_a_source_whose_terms_bar_a_copy_is_not_sent(shop) -> None:

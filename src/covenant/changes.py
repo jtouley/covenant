@@ -18,8 +18,8 @@ From QuantFlux's contract_changes.py, itself ported from health-data-registry's.
 """
 
 import re
-from collections.abc import Mapping
-from dataclasses import dataclass
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -166,6 +166,15 @@ def load_config(root: Path) -> ChangeConfig:
     return parse_config(doc)
 
 
+def with_metadata(config: ChangeConfig, properties: Iterable[str]) -> ChangeConfig:
+    """The classes, where a change to one of these customProperties of the project's own asks for no
+    more than its metadata does."""
+    name = next((c.name for c in config.classes if c.compatible), config.default)
+    paths = [f"**customProperties[{p}].**" for p in properties]
+    own = tuple(Rule(name, path, pattern_regex(path)) for path in paths)
+    return replace(config, rules=(*own, *config.rules))
+
+
 def _item_names(node: list[Any]) -> list[str] | None:
     """The key that names each item of a list of mappings, when all differ."""
     for key in _KEYS:
@@ -177,20 +186,19 @@ def _item_names(node: list[Any]) -> list[str] | None:
 
 def flatten(node: Any, prefix: str = "") -> dict[str, Any]:
     """{ODCS path: leaf}. Lists of mappings are keyed by name, id, property
-    or value when each item has a distinct one."""
-    out: dict[str, Any] = {}
+    or value when each item has a distinct one. In a custom property an empty list or mapping says
+    something, as `grain: []` does, and is a leaf; elsewhere it is as good as not there, for its
+    first item changes only that item."""
     if isinstance(node, Mapping):
-        for k, v in node.items():
-            out.update(flatten(v, f"{prefix}.{k}" if prefix else str(k)))
-    elif isinstance(node, list) and not node:
-        pass  # an empty list is no list: its first item changes only that item
-    elif isinstance(node, list) and all(isinstance(i, Mapping) for i in node):
+        parts = [(f"{prefix}.{name}" if prefix else str(name), v) for name, v in node.items()]
+    elif isinstance(node, list) and all(isinstance(item, Mapping) for item in node):
         names = _item_names(node) or range(len(node))
-        for item, name in zip(node, names, strict=True):
-            out.update(flatten(item, f"{prefix}[{name}]"))
+        parts = [(f"{prefix}[{name}]", item) for item, name in zip(node, names, strict=True)]
     else:
-        out[prefix] = node
-    return out
+        return {prefix: node}
+    if not parts and "customProperties[" in prefix:
+        return {prefix: node}
+    return {path: leaf for name, part in parts for path, leaf in flatten(part, name).items()}
 
 
 @dataclass(frozen=True)

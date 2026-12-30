@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "odcs-covenant"
-version = "0.4.0"
+version = "0.5.0"
 description = "Contract-driven ELT: ODCS data contracts in, a tested dbt project and a gated build out."
 readme = "README.md"
 license = "Apache-2.0"
@@ -23,6 +23,8 @@ dependencies = [
     "duckdb==2.0.1",
     "httpx>=0.28,<1",
     "jsonschema>=4.23,<5",
+    # Pinned: tests/test_standards.py holds it to accept nothing that jsonschema refuses.
+    "jsonschema-rs==0.68.0",
     "pyarrow==27.0.0",
     "pydantic>=2.12,<3",
     "pyyaml>=6,<7",
@@ -43,6 +45,7 @@ dev = [
     "pytest-xdist==3.9.0",
     "ruff==0.17.8",
     "shellcheck-py==0.12.0.1",
+    "sqlfluff[rs]==4.6.1",
     "vulture==2.16",
     "zizmor==1.33.1",
 ]
@@ -55,6 +58,7 @@ covenant = "covenant.cli:entry"
 
 [dependency-groups]
 dev = ["odcs-covenant[dev,huggingface]", "sqlglot>=26"]
+mutation = ["mutmut==3.10.0"] # .github/workflows/mutation.yml alone
 
 [tool.uv]
 required-version = ">=0.11.32"
@@ -92,6 +96,34 @@ packages = ["src/covenant"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "--strict-markers"
+
+# Once a week the functions that decide whether a number passes are changed in small ways, one at a
+# time, and these tests have to notice each change (.github/workflows/mutation.yml, which names the
+# functions). A change that no input could tell apart is marked where it stands, with the reason.
+[tool.mutmut]
+source_paths = ["src"]
+only_mutate = [
+    "src/covenant/bands.py",
+    "src/covenant/column_types.py",
+    "src/covenant/parquet.py",
+    "src/covenant/promises.py",
+    "src/covenant/quality.py",
+    "src/covenant/sqltext.py",
+]
+pytest_add_cli_args_test_selection = [
+    "tests/test_limits.py",
+    "tests/test_precision.py",
+    "tests/test_promises.py",
+    "tests/test_quality.py",
+    "tests/test_taken.py",
+    "tests/test_bands.py",
+]
+# These two build a shop several times, and look at the same past from further away.
+pytest_add_cli_args = [
+    "--deselect=tests/test_bands.py::test_a_build_unlike_those_before_it_is_held_until_somebody_accepts_it",
+    "--deselect=tests/test_bands.py::test_rows_that_were_accepted_as_lost_leave_a_band_its_past",
+]
+do_not_mutate_patterns = ['^\s+f?"SELECT '] # which is the same query in small letters
 
 [tool.ruff]
 line-length = 100

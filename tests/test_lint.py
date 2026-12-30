@@ -1,6 +1,7 @@
 """The code gates: each seen to fail on what it is for, and to pass once that is mended."""
 
 import re
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -8,7 +9,7 @@ import pytest
 import yaml
 from conftest import git
 
-from covenant import lint, skills_sync
+from covenant import lint, roads, skills_sync
 from covenant.cli import main
 from covenant.lint import base, copies, sprawl
 
@@ -397,3 +398,95 @@ def test_the_guards_read_a_projects_own_skills_and_the_copied_ones_stay_as_they_
     for pattern in skipping.values():
         assert all(re.search(pattern, name) for name in skills_sync.files())
         assert not re.search(pattern, ".claude/skills/mine/SKILL.md")
+
+
+def copied(shop, *folders: str) -> None:
+    """The shop's project once more, complete in a folder of its own, under Git."""
+    git(shop.root, "init", "-q")
+    whole = shop.root.with_name("whole")
+    shutil.copytree(shop.root, whole, ignore=shutil.ignore_patterns(".git"))
+    for folder in folders:
+        shutil.copytree(whole, shop.root / folder)
+
+
+def wrong(shop, folder: str) -> None:
+    def odd(d):
+        d["schema"][0]["nonsense"] = True
+
+    path = shop.root / folder / "contracts/orders.odcs.yaml"
+    document = yaml.safe_load(path.read_text())
+    odd(document)
+    path.write_text(yaml.safe_dump(document, sort_keys=False))
+
+
+def test_a_project_complete_in_its_own_folder_is_judged_there(shop, capsys) -> None:
+    copied(shop, "second")
+    assert lint.run(shop.root, ["contracts"]) == 0
+    wrong(shop, "second")
+    assert lint.run(shop.root, ["contracts"]) == 1
+    said = capsys.readouterr().out
+    assert "second/covenant.yaml:\n" in said and "nonsense" in said
+    alone = ["--root", str(shop.root), "--config", str(shop.root / "second/covenant.yaml")]
+    assert main([*alone, "lint", "contracts"]) == 1
+
+
+def test_projects_are_judged_where_the_root_has_none(shop, capsys) -> None:
+    copied(shop, "a", "b")
+    for left in ("covenant.yaml", "contracts", "transform"):
+        path = shop.root / left
+        shutil.rmtree(path) if path.is_dir() else path.unlink()
+    assert base.configs(shop.root) == [shop.root / f"{name}/covenant.yaml" for name in "ab"]
+    (shop.root / "b/covenant.yaml").write_text("name: [\n")
+    for gate in ("contracts", "sql", "versions"):
+        assert lint.run(shop.root, [gate]) == 1
+        assert "b/covenant.yaml:\n" in capsys.readouterr().out
+    shutil.rmtree(shop.root / "b")
+    wrong(shop, "a")
+    assert lint.run(shop.root, ["contracts"]) == 1
+
+
+def test_a_config_whose_paths_can_be_read_from_two_folders_is_refused(shop) -> None:
+    copied(shop, "second")
+    config = shop.root / "second/covenant.yaml"
+    assert base.root_of(shop.root, config) == shop.root / "second"
+    (shop.root / "covenant.yaml").unlink()
+    both = rf"second/covenant.yaml: .* two folders, {shop.root}/second .* and {shop.root} "
+    with pytest.raises(ValueError, match=both):
+        base.root_of(shop.root, config)
+    for folder in (shop.root, shop.root / "second"):
+        (folder / "transform").rename(folder / "elsewhere")
+        (folder / "contracts").rename(folder / "others")
+    with pytest.raises(ValueError, match="neither .*/second nor .* has the dbt project"):
+        base.root_of(shop.root, config)
+
+
+def test_the_words_are_put_in_every_project(shop, monkeypatch) -> None:
+    copied(shop, "second")
+    seen = []
+    monkeypatch.setattr(roads, "fix", lambda root, config: seen.append((root, config)))
+    lint.prepare(shop.root, ["contracts"], fix=True, accept_new=False)
+    second = shop.root / "second"
+    assert seen == [(root, root / "covenant.yaml") for root in (shop.root, second)]
+
+
+def test_every_dbt_project_of_a_repository_is_judged(shop, capsys) -> None:
+    """A second covenant.yaml is found in Git, so nobody has to name it."""
+    git(shop.root, "init", "-q")
+    second = yaml.safe_load((shop.root / "covenant.yaml").read_text())
+    second |= {"name": "second", "dbt": "second", "contracts": []}
+    shop.write("second/covenant.yaml", yaml.safe_dump(second, sort_keys=False))
+    project = (shop.root / "transform/dbt_project.yml").read_text()
+    shop.write("second/dbt_project.yml", project)
+    stacked = "with x as (\n    select 1 as a\n), y as (select a from x)\n\nselect a from y\n"
+    shop.write("second/models/intermediate/int_x.sql", stacked)
+    assert base.configs(shop.root) == [
+        shop.root / "covenant.yaml",
+        shop.root / "second/covenant.yaml",
+    ]
+    assert lint.run(shop.root, ["sql"]) == 1
+    said = capsys.readouterr().out
+    assert "second/covenant.yaml:\n" in said and "FAIL stacked: int_x stacks 2 queries" in said
+    alone = ["--root", str(shop.root), "--config", str(shop.root / "covenant.yaml"), "lint"]
+    assert main([*alone, "sql"]) == 0
+    assert main(alone) == 1
+    assert "--config goes with these gates" in capsys.readouterr().err

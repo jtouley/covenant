@@ -10,7 +10,8 @@ stop, so an edited contract explains the values of a table only when
 
 Other words, another version, another rule or another comment in the SQL change neither. Nor does
 what dbt fills in anew each time, such as the folder of a build, a time or a variable that was
-given to one build: the SQL then runs otherwise though nobody wrote it otherwise. An environment
+given to one build, or the build's own id: the SQL then runs otherwise though nobody wrote it
+otherwise. An environment
 variable is such a one too, since a job may set another date in it each day.
 Hand-written SQL is read as generated SQL is. A model that no contract names counts as part of the
 ones that read it.
@@ -32,33 +33,51 @@ VERSION = "contract_version"
 
 # A build's own folder in a text of its SQL: another one in each build and on each machine.
 BUILD_FOLDER = re.compile(r"""^(['"]).*/builds/build-[0-9a-f]{64}(\.rebuild)?(?=/)""", re.DOTALL)
+# A build's id in such a text, as a model that writes it into its rows has it.
+BUILD_ID = re.compile("build-[0-9a-f]{64}")
 # How one model is made, piece by piece, each as dbt ran it and as it was written, and the
 # contracts' models it is built from.
 Made = tuple[dict[str, tuple[Any, Any]], frozenset[str]]
 
 
-def _said(sql: str) -> list[str]:
-    """What a query says, word by word, without its comments and its layout."""
+def tokens(sql: str) -> list[tuple[duckdb.token_type, str]]:
+    """Each word, text and comment of a query, as DuckDB takes it apart."""
     text, found = sql.encode(), duckdb.tokenize(sql)  # which counts in bytes
     ends = [start for start, _ in found[1:]] + [len(text)]
+    # An empty text has no words.
+    return [
+        (kind, text[start:end].decode().strip())
+        for (start, kind), end in zip(found, ends, strict=False)
+    ]
+
+
+def _said(sql: str) -> list[str]:
+    """What a query says, word by word, without its comments and its layout."""
     words = []
-    for (start, kind), end in zip(found, ends, strict=False):  # an empty text has no words
-        word = text[start:end].decode().strip()
+    for kind, word in tokens(sql):
         if kind != duckdb.token_type.comment:
-            word = BUILD_FOLDER.sub(r"\1", word)
+            word = BUILD_ID.sub("", BUILD_FOLDER.sub(r"\1", word))
             words.append(word if kind == duckdb.token_type.string_const else word.lower())
     return words
 
 
+def called(node: Mapping[str, Any], macros: Mapping[str, Any]) -> set[str]:
+    """The macros that a node calls, itself or in another macro, as dbt's manifest has them."""
+    found: set[str] = set()
+    todo = [node]
+    while todo:
+        for uid in (todo.pop().get("depends_on") or {}).get("macros") or []:
+            if uid in macros and uid not in found:
+                found.add(uid)
+                todo.append(macros[uid])
+    return found
+
+
 def _written(node: Mapping[str, Any], macros: Mapping[str, Any]) -> dict[str, list[str]]:
     """What people or covenant wrote of a model: its file, and each macro that it calls."""
-    found = {"": uncommented(str(node.get("raw_code") or "")).split()}
-    todo = list((node.get("depends_on") or {}).get("macros") or [])
-    while todo:
-        if (uid := todo.pop()) in macros and uid not in found:
-            found[uid] = uncommented(str(macros[uid].get("macro_sql") or "")).split()
-            todo += (macros[uid].get("depends_on") or {}).get("macros") or []
-    return found
+    texts = {uid: macros[uid].get("macro_sql") for uid in called(node, macros)}
+    texts[""] = node.get("raw_code")
+    return {uid: uncommented(str(text or "")).split() for uid, text in texts.items()}
 
 
 def _own(node: Mapping[str, Any], macros: Mapping[str, Any]) -> tuple[Any, Any]:
@@ -113,12 +132,15 @@ def explained(
     models: Collection[str],
     edited: Mapping[str, str],
     *,
+    refilled: Collection[str] = (),
     settings_too: bool = False,
 ) -> dict[str, list[str]]:
     """The contracts that changed how each model is made, between the dbt runs in `old` and `new`.
     `models` are those a contract names, `edited` the model of each contract that is new or was
-    edited, with the contract's name. `settings_too` says that the project's settings changed as
-    well, which the SQL may be filled in with. Without both records nothing is explained."""
+    edited, with the contract's name. `refilled` are those of them that read another file of the
+    project's own (seeds.py), which their SQL only names. `settings_too` says that the project's
+    settings changed as well, which the SQL may be filled in with. Without both records nothing is
+    explained."""
     before, after = _made(old, models), _made(new, models)
     if not before or not after:
         return {}
@@ -126,7 +148,8 @@ def explained(
     otherwise = {
         name
         for name in edited
-        if _otherwise(before.get(name, nothing), after.get(name, nothing), settings_too)
+        if name in refilled
+        or _otherwise(before.get(name, nothing), after.get(name, nothing), settings_too)
     }
     found = {name: otherwise & (after[name][1] | before.get(name, nothing)[1]) for name in after}
     return {name: sorted(edited[one] for one in by) for name, by in found.items() if by}

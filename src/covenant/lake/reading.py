@@ -83,7 +83,8 @@ def batches(
             try:
                 got = read(con, raw, fmt, here, target)
             except ValueError as exc:
-                raise PinnedLoadRefused(f"{source.id}, {entry.period}: {exc}") from exc
+                where = f"{source.id}, {entry.period}, load {entry.dataset_version}"
+                raise PinnedLoadRefused(f"{where}: {exc}") from exc
             stamp = (entry.dataset_version, sha256, entry.period)
             if isinstance(got, dict):
                 yield _json_batch(got, stamp, columns)
