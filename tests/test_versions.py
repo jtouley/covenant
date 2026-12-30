@@ -341,7 +341,7 @@ def test_a_word_that_covenant_reads_is_no_metadata(shop, word) -> None:
     shop.edit("covenant.yaml", lambda d: d.update(metadata_properties=[word]))
     _on_main(shop)
     with pytest.raises(ValueError, match=f"metadata_properties .* names {re.escape(word)}"):
-        check(shop.project, "main")
+        _ = shop.tables
     # Taken out again, what main said of it counts for nothing.
     shop.edit("covenant.yaml", lambda d: d.update(metadata_properties=[]))
     model = "contracts/models/int_orders.odcs.yaml"
