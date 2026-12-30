@@ -81,6 +81,7 @@ _THERE = re.compile(
     rf"{_ROOT}/{_SCHEMA}/{_TABLE}/build_date={_DAY}/build={_BUILD}/data[.]parquet", re.ASCII
 )
 _HERE = re.compile(rf"builds/{_BUILD}/{_ROOT}/{_SCHEMA}[.]{_TABLE}[.]parquet", re.ASCII)
+_NAMED = re.compile(rf"{_SCHEMA}[.]{_TABLE}")
 _NAME = re.compile(
     rf"builds/(?:{release.LATEST}|(?P<build>[\w-]+)/"
     rf"(?:{'|'.join(map(re.escape, (*PARTS, NOT_KEPT)))}|{FOLDER}/[^/]+[.]json))"
@@ -175,22 +176,41 @@ def _file(table: str) -> str:
     return f"{TABLES}/{table}.parquet"
 
 
+def _outputs(directory: Path) -> dict[str, Any]:
+    """What a build gave, by its manifest. The manifest may come from a dataset, and the names in it
+    become those of files here, so each has to be a table's."""
+    outputs = json.loads((directory / "manifest.json").read_text(encoding="utf-8")).get("outputs")
+    for name in _copied(outputs or {}):
+        if not _NAMED.fullmatch(name):
+            raise ValueError(f"manifest.json of {directory.name} names {name!r}, which is no table")
+    return outputs or {}
+
+
+def _copied(outputs: Mapping[str, Any]) -> set[str]:
+    """The tables that a build has a copy of, or could have."""
+    return {*outputs.get("served", ()), *outputs.get("incremental", ())}
+
+
 def not_kept(directory: Path) -> set[str]:
     """The tables that a contract said `keepNoCopy` of once the build was made."""
     path = directory / NOT_KEPT
-    return {*json.loads(path.read_text(encoding="utf-8"))} if path.is_file() else set()
+    if not path.is_file():
+        return set()
+    named = {*json.loads(path.read_text(encoding="utf-8"))}
+    if others := sorted(named - _copied(_outputs(directory))):
+        raise ValueError(
+            f"{NOT_KEPT} of {directory.name} names {others[0]!r}, which is no table that it served"
+        )
+    return named
 
 
 def leave_out(directory: Path, never: Collection[str]) -> None:
     """Keep no copy of these tables of a build any more, and write down that it lacks them: its
     manifest, which is never changed, says that it served them."""
-    path = directory / "manifest.json"
-    if not never or not path.is_file():
+    if not never or not (directory / "manifest.json").is_file():
         return
-    outputs = json.loads(path.read_text(encoding="utf-8")).get("outputs") or {}
-    copied = {*outputs.get("served", ()), *outputs.get("incremental", ())}
-    before = not_kept(directory)
-    if more := (copied & {*never}) - {*outputs.get("no_copy", ())} - before:
+    outputs, before = _outputs(directory), not_kept(directory)
+    if more := (_copied(outputs) & {*never}) - {*outputs.get("no_copy", ())} - before:
         atomic_write(directory / NOT_KEPT, json.dumps(sorted(before | more)))
     for table in before | more:
         for part in (TABLES, INCREMENTAL):
@@ -230,7 +250,7 @@ def names(directory: Path) -> list[str]:
 
 def _incremental(directory: Path) -> dict[str, Any]:
     """The digest of each incremental table of a build that is not kept as a served one."""
-    outputs = json.loads((directory / "manifest.json").read_text(encoding="utf-8"))["outputs"]
+    outputs = _outputs(directory)
     apart = {*outputs.get("served", ()), *outputs.get("no_copy", ()), *not_kept(directory)}
     return {n: outputs["tables"][n] for n in outputs.get("incremental", ()) if n not in apart}
 
@@ -317,8 +337,8 @@ def only_served(directory: Path) -> bool:
 
 def served(directory: Path) -> dict[str, Any]:
     """The digest of each table that is kept of a build, as its manifest gives it."""
-    outputs = json.loads((directory / "manifest.json").read_text(encoding="utf-8")).get("outputs")
-    if not outputs or "served" not in outputs:
+    outputs = _outputs(directory)
+    if "served" not in outputs:
         raise ValueError(
             f"{directory.name} was made by an older covenant, which did not write down the tables "
             "it served, so no copy of it can be kept. Build again first"

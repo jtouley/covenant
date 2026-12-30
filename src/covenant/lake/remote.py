@@ -41,6 +41,7 @@ import fcntl
 import hashlib
 import json
 import os
+import re
 import shutil
 import sys
 import time
@@ -618,7 +619,7 @@ def take_newer(
         raise ValueError(f"{name} names no build in use yet. covenant push sends the one that is")
     with one_at_a_time(lake), TemporaryDirectory(dir=lake, prefix=FOLLOWING) as staging:
         fetch = partial(_fetched, store, name, state, Path(staging))
-        build_id = fetch(kept_build.LATEST).read_text(encoding="utf-8").strip()
+        build_id = _in_use_there(name, fetch)
         log = fetch(kept_build.LOG).read_bytes() if kept_build.LOG in listed else b""
         before = release.latest_id(builds)
         _refuse_own_moves(lake, name, log, build_id)
@@ -638,6 +639,19 @@ def take_newer(
         if build_id != before:
             _note(lake, "use", build_id, before=before)
             atomic_write(lake / kept_build.LATEST, build_id + "\n")
+
+
+def _in_use_there(name: str, fetch: Callable[[str], Path]) -> str:
+    """The build that is in use in a dataset. Its id is a folder's name here."""
+    from covenant.build.run import BUILD_ID  # which reads the lake through this package
+
+    build_id = fetch(kept_build.LATEST).read_text(encoding="utf-8").strip()
+    if not re.fullmatch(BUILD_ID, build_id):
+        raise ValueError(
+            f"builds/LATEST in {name} names no build; nothing was taken. Push again from the "
+            "machine that serves"
+        )
+    return build_id
 
 
 def _refuse_own_moves(lake: Path, name: str, log: bytes, build_id: str) -> None:
@@ -749,6 +763,7 @@ def lease(folder: Path, *, alone: bool = False) -> IO[bytes]:
 
 def _take_served(
     lake: Path,
+    name: str,
     there: set[str],
     listed: set[str],
     fetch: Callable[[str], Path],
@@ -778,7 +793,7 @@ def _take_served(
                 file=sys.stderr,
             )
             return 0
-        build_id = fetch(kept_build.LATEST).read_text(encoding="utf-8").strip()
+        build_id = _in_use_there(name, fetch)
         log = fetch(kept_build.LOG).read_bytes() if kept_build.LOG in listed else b""
         parts = _take_build(lake, there, fetch, staging, build_id, limit, never)
         # Before LATEST: what was taken back stays out only where the log says so.
@@ -840,7 +855,9 @@ def pull(
         list(pool.map(take, further))
         taken = 0
         if dataset.served:
-            taken = _take_served(lake, of_build, ours, fetch, Path(staging), memory_limit, never)
+            taken = _take_served(
+                lake, name, of_build, ours, fetch, Path(staging), memory_limit, never
+            )
             unfinished.unlink(missing_ok=True)
         if logs or new or refused or of_build:
             _still_private(store, name, len(logs) + got + len(further) + taken, "the pull")

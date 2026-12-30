@@ -245,9 +245,18 @@ def log_of_another(publisher) -> None:
     held["builds/LATEST"] = publisher.held[0]["builds/LATEST"]
 
 
+def another_folder(publisher) -> None:
+    """The dataset says of itself which folder of a lake it means."""
+    held, folder = publisher.api.repos[KEPT], "../elsewhere"
+    line = json.loads(held["builds/serving_log.jsonl"].splitlines()[-1]) | {"to": folder}
+    held["builds/serving_log.jsonl"] += json.dumps(line).encode() + b"\n"
+    held["builds/LATEST"] = folder.encode()
+
+
 @pytest.mark.parametrize(
     ("trouble", "said"),
     [
+        (another_folder, "builds/LATEST in owner/shop-lake-served names no build"),
         (gone_public, "is not private"),
         (out_of_reach, "no route"),
         (nothing_served, "names no build in use yet"),
