@@ -21,7 +21,7 @@ the limit, or that a view's column is never null, and those are checks that were
 
 import json
 import re
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -201,6 +201,43 @@ def at_nothing(
             ):
                 continue
             found[uid] = _told(name, *why, asking)
+    return found
+
+
+def _written_in(target: Path) -> Iterator[dict[str, str]]:
+    """The SQL of the models that dbt wrote into each node of a run, by name. One that reads another
+    stands after it."""
+    try:
+        nodes = json.loads((target / "manifest.json").read_text(encoding="utf-8"))["nodes"]
+    except (OSError, ValueError, KeyError):
+        return
+    for node in nodes.values():
+        yield {str(c["id"]).split(".")[-1]: str(c["sql"]) for c in node.get("extra_ctes") or []}
+
+
+def without_rows(
+    targets: Iterable[Path], warehouse: Path, models: Collection[str], memory_limit: str
+) -> set[str]:
+    """Those of the `models`, which are never stored, that give no row. Their SQL alone tells: a
+    filter may take out every row of a table that has some. dbt wrote it into each test that reads
+    one. It may read files that are there only while dbt runs, so ask before they are taken away.
+    One that can't be asked is none of them."""
+    asked = {
+        name: f"with {', '.join(written.values())} "
+        f"select 1 from {quote(f'__dbt__cte__{name}')} limit 1"
+        for target in (targets if models else ())
+        for written in _written_in(target)
+        for name in written.keys() & {*models}
+    }
+    if not asked or not warehouse.is_file():
+        return set()
+    found: set[str] = set()
+    config: dict[str, str | bool | int | float | list[str]] = {"memory_limit": memory_limit}
+    with duckdb.connect(str(warehouse), read_only=True, config=config) as connection:
+        for name, sql in asked.items():
+            with suppress(duckdb.Error):  # whose words may hold a value
+                if connection.execute(sql).fetchone() is None:
+                    found.add(name)
     return found
 
 

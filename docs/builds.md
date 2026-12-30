@@ -161,7 +161,8 @@ stops was skipped on purpose, and holds nothing. Write no value of a row into a 
 nothing to compare with because of what the tables hold, and one that `could_not_be_told`. That is one that calls a macro which your
 project makes in DuckDB, as `on-run-start` may, or reads files that lay there only while dbt ran.
 
-A contract's rule about each row of a table without a row is `no_data` in `quality.json`, not `pass`. One that finds no value to
+A contract's rule about each row of a table without a row is `no_data` in `quality.json`, not `pass`. So it is of a
+model that is [never stored](#models-that-are-never-stored) and gave no row. One that finds no value to
 judge holds the build, as `not_evaluated` too.
 
 ## Files for your own readers
