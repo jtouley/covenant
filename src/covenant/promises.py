@@ -122,18 +122,20 @@ def among(values: Iterable[Any], kind: str) -> list[str]:
         near = number if kind == "FLOAT" else partial(_double, logical="number", kind=kind)
         return [near(value) if _counts(value) else literal(value) for value in values]
     decimals, before = held
-    # A text is cast to the column's type, which would round one with more decimals.
-    exact = [_counts(v) or _rounds(v, decimals) for v in values]
     if kind == "UHUGEINT" and (below := [v for v in values if _counts(v) and v < 0]):
         raise ValueError(f"{below[0]} is no {kind}, and DuckDB compares the two as DOUBLE")
-    sizes = [figures(v) for v, one in zip(values, exact, strict=True) if one]
+    # A text is cast to the column's type, which would round one with more decimals.
+    sizes = [figures(v) for v in values if _counts(v) or _rounds(v, decimals)]
     longest = max([decimals, *(len(part) for _, part in sizes)])
     before = max([before, *(len(whole) for whole, _ in sizes)])
-    said = [number(v, longest, before) if one else "" for v, one in zip(values, exact, strict=True)]
-    return [
-        text if text and not isinstance(value, int) else literal(value)
-        for text, value in zip(said, values, strict=True)
-    ]
+
+    def said(value: Any) -> str:
+        if not _counts(value) and not _rounds(value, decimals):
+            return literal(value)
+        text = number(value, longest, before)
+        return literal(value) if isinstance(value, int) else text
+
+    return [said(value) for value in values]
 
 
 def _counts(value: Any) -> bool:

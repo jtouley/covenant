@@ -155,6 +155,7 @@ def test_only_an_exact_number_has_multiples(kind, said) -> None:
         ("DECIMAL(38, 0)", [5.0, 1e37], ["5", "1" + "0" * 37], ["9" * 38, "1" + "0" * 36 + "1"]),
         ("FLOAT", [0.00001, 0.1], ["0.00001", "0.1"], ["0.1000001"]),
         ("DOUBLE", [1e-50, 0.1, 1e300], ["1e-50", "0.1", "1e300"], ["1.0000000000000002e-50"]),
+        ("DECIMAL(9, 2)", ["1.01", 3, 0.5], ["1.01", "3", "0.50"], ["1.00"]),
         ("VARCHAR", ["1.005", "a"], ["1.005", "a"], ["1.01", "b"]),
         ("BOOLEAN", [True], ["true"], ["false"]),
     ],
@@ -190,6 +191,23 @@ def test_a_whole_number_inside_a_json_is_whole() -> None:
     for given, broken in (("3", False), ("-7.0", False), ("1e3", False), ("1.5", True)):
         asked = f"select {told.broken} from (select '{given}'::json as part)"
         assert duckdb.sql(asked).fetchall() == [(broken,)], given
+
+
+@pytest.mark.parametrize(
+    ("value", "said"), [(2**53 + 1, "a DOUBLE holds"), (float("inf"), "no number to compare")]
+)
+def test_a_number_listed_inside_a_json_is_one_that_a_double_holds(value, said) -> None:
+    def listed(logical: str, kind: str, one: float) -> list:
+        field = {"name": "n", "logicalType": logical, "enum": [{"value": one}]}
+        doc = {"name": "c", "logicalType": "object", "properties": [field]}
+        return [part.listed for part in parts(doc, "c", kind) if part.listed]
+
+    with pytest.raises(ValueError, match=said):
+        listed("number", "JSON", value)
+    (inside,) = listed("number", "JSON", 0.1)
+    assert inside.endswith("AS DOUBLE) NOT IN (0.1)")
+    assert listed("integer", "STRUCT(n BIGINT)", 2**53 + 1)
+    assert listed("string", "JSON", "a")
 
 
 @pytest.mark.parametrize("kind", ["HUGEINT", "UHUGEINT", "DECIMAL(38, 0)", "DECIMAL(37, 0)"])
