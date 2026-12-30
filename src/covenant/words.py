@@ -27,11 +27,11 @@ from typing import Any
 
 import duckdb
 
-from covenant.column_types import places
+from covenant.column_types import is_number, places
 from covenant.contracts import Column, ContractError, Table, one_row_per_key
 from covenant.joined import every as read_of_joins
 from covenant.settings import Settings, as_type, named
-from covenant.sqltext import DIGITS, UnsupportedPrecision, check_digits, literal, quote
+from covenant.sqltext import DIGITS, UnsupportedPrecision, check_digits, literal, number, quote
 
 PLAIN = ("count_distinct", "sum", "min", "max", "average", "median", "any", "every")
 FIGURES = ("count", *PLAIN, "quantile", "last", "first")
@@ -92,21 +92,11 @@ def fixed(value: Any, kind: str, what: str, settings: Settings) -> str:
 def _is_one(value: Any, kind: str) -> bool:
     """Whether a value is one of a type of numbers or of times, with nothing lost."""
     if isinstance(value, int | float) and not isinstance(value, bool):
-        held = _cast(repr(value), kind) if _is_number(kind) else None
+        held = _cast(repr(value), kind) if is_number(kind) else None
         return held is not None and _same(held, value)
     if not isinstance(value, str | dt.date):
         return False
-    return not _is_number(kind) and _cast(literal(value), kind) is not None
-
-
-def _is_number(kind: str) -> bool:
-    return kind.startswith("DECIMAL") or kind in _NUMBERS
-
-
-_NUMBERS = frozenset(
-    "TINYINT SMALLINT INTEGER BIGINT HUGEINT UTINYINT USMALLINT UINTEGER UBIGINT UHUGEINT "
-    "FLOAT DOUBLE".split()
-)
+    return not is_number(kind) and _cast(literal(value), kind) is not None
 
 
 def _same(held: str, value: float) -> bool:
@@ -204,6 +194,11 @@ def _one(name: str, of: str, held: Any) -> str:
             f"{name}: measure: where asks that {of} is {held!r}, and {said}. Say that rule as a "
             "BOOLEAN column in the model before, and name it: where: [is_so]"
         )
+    if isinstance(held, float):  # 1e+16 would have DuckDB compare a DECIMAL as a DOUBLE
+        try:
+            return number(held)
+        except ValueError as exc:
+            raise ContractError(f"{name}: measure: where: {of}: {exc}") from None
     return str(held) if named(held) else literal(held)
 
 
@@ -366,7 +361,7 @@ def _check_figure(where: str, figure: str, of: Column) -> None:
     asked = {"any": "BOOLEAN", "every": "BOOLEAN"}
     if figure in asked and of.kind != asked[figure]:
         raise ContractError(f"{where}: {figure} is of a BOOLEAN column, and {of.name} is {of.kind}")
-    if figure in ("sum", "average", "median", "quantile") and not _is_number(of.kind):
+    if figure in ("sum", "average", "median", "quantile") and not is_number(of.kind):
         raise ContractError(f"{where}: {figure} is of a number, and {of.name} is {of.kind}")
 
 
@@ -653,7 +648,7 @@ def elements(table: Table, source: Table) -> tuple[list[str], dict[str, str]]:
         raise ContractError(f"elements: {source.id}.{of.name} is {of.kind}, which is no list")
     if "position" in given:
         position = table.column(str(given["position"]))
-        if not _is_number(position.kind) or position.name in made:
+        if not is_number(position.kind) or position.name in made:
             raise ContractError("elements: position is a column of its own, of whole numbers")
         made[position.name] = f"item.{PLACE}"
     if said := [name for name in made if table.column(name).says]:

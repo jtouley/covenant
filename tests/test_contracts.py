@@ -93,6 +93,26 @@ BROKEN_RAW = [
         "asked: status holds text, and validValues lists True without quotes",
     ),
     (
+        lambda d: columns(d)["amount"].update(
+            physicalType="DECIMAL(38,2)", enum=[{"value": 0.125}]
+        ),
+        "amount: enum: 0.125 beside one with 3 decimals takes 39 digits",
+    ),
+    (
+        lambda d: columns(d)["amount"].update(
+            physicalType="DOUBLE",
+            quality=[
+                {
+                    "name": "asked",
+                    "metric": "invalidValues",
+                    "arguments": {"validValues": [2**53 + 1]},
+                    "mustBe": 0,
+                }
+            ],
+        ),
+        "asked: validValues: 9007199254740993: a DOUBLE holds 9007199254740992 in its place",
+    ),
+    (
         lambda d: d["schema"][0].update(quality=[{"metric": "rowCount", "mustBe": 0}]),
         "give a snake_case name or id",
     ),

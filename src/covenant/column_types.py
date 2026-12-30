@@ -157,6 +157,16 @@ def _signed(kind: str) -> str:
     return kind.removeprefix("U")
 
 
+_NUMBERS = frozenset(
+    "TINYINT SMALLINT INTEGER BIGINT HUGEINT UTINYINT USMALLINT UINTEGER UBIGINT UHUGEINT "
+    "FLOAT DOUBLE".split()
+)
+
+
+def is_number(kind: str) -> bool:
+    return kind.startswith("DECIMAL") or kind in _NUMBERS
+
+
 def places(kind: str) -> int | None:
     """How many decimals each value of a type has. None: it is no exact number."""
     if _signed(kind) in _WHOLE:

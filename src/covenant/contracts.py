@@ -502,12 +502,20 @@ class Rule:
             (said, self.arguments.get(said) or ()) for said in ("missingValues", "validValues")
         )
         for said, values in listed:
+            _check_among([v for v in values if v is not None], column, f"{self.name}: {said}")
             wrong = [v for v in values if v is not None and not isinstance(v, str)]
             if wrong and column.kind == "VARCHAR":
                 raise ContractError(
                     f"{self.name}: {column.name} holds text, and {said} lists {wrong[0]!r} without "
                     "quotes. Write it as the text it is in the data, in quotes"
                 )
+
+
+def _check_among(values: list[Any], column: "Column", what: str) -> None:
+    try:
+        promises.among(values, column.kind)
+    except ValueError as exc:
+        raise ContractError(f"{what}: {exc}") from None
 
 
 @dataclass(frozen=True)
@@ -762,6 +770,7 @@ class Column:
         wrong = str if self.logical in ("integer", "number") else int | float
         if any(isinstance(value, wrong) for value in listed):
             raise ContractError(f"{self.name}: enum values are not of the column's type")
+        _check_among(listed, self, f"{self.name}: enum")
         if any(str(e.label).strip() == "" for e in self.enum):
             raise ContractError(f"{self.name}: an enum label is empty")
 

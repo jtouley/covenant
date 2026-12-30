@@ -42,6 +42,10 @@ and the same for the kinds that `covenant lint sql` prints.
   where two numbers that are apart can be one, or stopped the build at a long value. Write it with fewer decimals. A `DOUBLE` column takes any.
   So is a `multipleOf` that DuckDB would work out as a `DOUBLE`, as of 1 in a `DECIMAL(38, 30)`, and a bound or an `enum` of 2^53 or more for a
   whole number inside a JSON. Leave that bound out.
+- `multipleOf` on a `DOUBLE`, on a `FLOAT` or inside a JSON. A `DOUBLE` that is near a multiple may be a number that is none: 999999999999998
+  passed as a multiple of 3. Give the column a `DECIMAL` or a whole type, or write a rule. No contract of the four repositories has one.
+- A list of allowed or missing values that DuckDB can't compare exactly with its column, for the same reason as a limit, and a whole number that
+  a `DOUBLE` column would hold as another one.
 - A Parquet file with a column of decimals of more than 38 digits, alone or inside a list or a struct, in a staged build and in `adopt`,
   and in a load where the contract lists the column. DuckDB 2.0.1 reads one as `DOUBLE` without a word, so two prices a cent apart came out as one.
   The refusal names the file, the column and its digits. Contracts, types
@@ -123,7 +127,7 @@ and the same for the kinds that `covenant lint sql` prints.
   Else there is nothing to do:
   `covenant pull` reads what v0.4.0 kept, the first build is compared with it, and the next push writes the new files. The same
   holds for a lake that v0.4.0 built. A dataset that v0.3.0 or older filled needs one build and one push with v0.4.0 first.
-- `multipleOf` is asked exactly of whole numbers and decimals ([#60](https://github.com/jtouley/covenant/issues/60)). Before, exact
+- `multipleOf` is asked exactly, of whole numbers and decimals alone ([#60](https://github.com/jtouley/covenant/issues/60)). Before, exact
   cents above 100,000 could be refused, and a very large number that is no multiple could pass.
 - `minimum`, `maximum` and the exclusive two are asked exactly of whole numbers and decimals too, and so is the limit of a rule of yours
   ([#69](https://github.com/jtouley/covenant/issues/69)). Before, a limit above 9,007,199,254,740,992 could be off by a little.

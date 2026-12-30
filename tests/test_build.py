@@ -19,6 +19,7 @@ from conftest import Api, Shop, columns, custom, keyed
 from covenant.build import kept, release, run, steps
 from covenant.build.run import BuildFailed, BuildHeld
 from covenant.cli import main
+from covenant.contracts import ContractError
 from covenant.lake import remote, store
 from covenant.lake.huggingface import HuggingFace
 from covenant.lake.remote import AnotherLedger
@@ -1522,3 +1523,36 @@ def test_a_build_takes_a_limit_past_64_bits(shop, kind, limit) -> None:
     shop.edit("covenant.yaml", lambda doc: doc.update(tests_per="rule")).sync()
     land(shop, HEADER + row("Z1", amount="5"))
     run.build(shop.project)
+
+
+@pytest.mark.parametrize("asked", ["enum", "multipleOf"])
+def test_what_a_double_would_take_for_right_is_never_served(shop, asked) -> None:
+    """Both were published: a cent too much, and 999999999999998 as a multiple of 3."""
+    for name in ("models/int_orders.odcs.yaml", "models/fct_daily_sales.odcs.yaml"):
+        (shop.root / "contracts" / name).unlink()
+    (shop.root / "products/sales.odps.yaml").unlink()
+
+    def limited(contract) -> None:
+        amount = columns(contract)["amount"]
+        amount.update(physicalType="DECIMAL(19,2)", logicalType="number", enum=[{"value": 1e16}])
+        if asked == "multipleOf":
+            del amount["enum"]
+            each = {"logicalType": "integer", "logicalTypeOptions": {"multipleOf": 3}}
+            del amount["logicalTypeOptions"]
+            amount.update(physicalType="JSON", logicalType="object")
+            amount["properties"] = [{"name": "n", **each}]
+
+    shop.edit("covenant.yaml", lambda doc: doc.update(enum_severity="error"))
+    shop.edit("contracts/orders.odcs.yaml", limited)
+    if asked == "multipleOf":
+        with pytest.raises(ContractError, match=r"amount\.n: .*multipleOf 3 is asked of whole"):
+            shop.sync()
+        return
+    shop.sync()
+    land(shop, HEADER + row("Z1", amount="10000000000000000.00"))
+    run.build(shop.project)
+    before = served(shop)
+    land(shop, HEADER + row("Z2", amount="10000000000000000.01"), "2026-02")
+    with pytest.raises(BuildFailed, match="orders.enum_amount: .* 1 breaks this"):
+        run.build(shop.project)
+    assert before is not None and served(shop) == before

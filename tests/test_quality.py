@@ -169,6 +169,28 @@ def test_a_number_that_is_a_code_of_a_text_is_that_text_alone(shop) -> None:
         assert found == {"missingValues": 2, "invalidValues": 1}[metric]
 
 
+@pytest.mark.parametrize("asked", ["enum", "validValues", "missingValues"])
+def test_a_listed_amount_is_told_from_the_one_a_cent_beside_it(shop, asked) -> None:
+    """1e+16 was compared as a DOUBLE, in which the two are one."""
+
+    def lists(doc) -> None:
+        amount = columns(doc)["amount"]
+        amount.update(physicalType="DECIMAL(19,2)", logicalType="number")
+        if asked == "enum":
+            amount["enum"] = [{"value": 1e16}]
+            return
+        rule = {"name": "asked", "description": "d", "dimension": "accuracy", "mustBe": 0}
+        metric = "invalidValues" if asked == "validValues" else asked
+        amount["quality"] = [{**rule, "metric": metric, "arguments": {asked: [1e16]}}]
+
+    shop.edit("contracts/orders.odcs.yaml", lists)
+    rows = "('a', '{}'::decimal(19, 2))) t(order_id, amount)"
+    name = "enum_amount" if asked == "enum" else "asked"
+    for amount, listed in (("10000000000000000.00", 1), ("10000000000000000.01", 0)):
+        found = measured(shop, "orders", rows.format(amount))[name]
+        assert found == (listed if asked == "missingValues" else 1 - listed), amount
+
+
 @pytest.mark.parametrize(
     "query",
     [

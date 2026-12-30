@@ -130,7 +130,9 @@ yours](models.md#rows-that-a-function-of-yours-gives).
 The top of [`contracts.py`](../src/covenant/contracts.py) lists every property in a line or two. One it does not know is refused, and so is a
 limit of the standard that covenant would not check, such as a text's `format`. A limit is compared exactly, and is refused where that takes
 more than the 38 digits that DuckDB's decimals have, by itself or beside its column ([#90](https://github.com/jtouley/covenant/issues/90)).
-A number in a `DOUBLE` or inside a JSON is compared as a `DOUBLE`, which holds 15 digits.
+The same goes for the numbers of an `enum`, `validValues` and `missingValues`.
+A number in a `DOUBLE` or inside a JSON is compared as a `DOUBLE`, which holds 15 digits. It has no `multipleOf`: that is asked of whole
+types and decimals alone.
 
 ## 3. A product
 

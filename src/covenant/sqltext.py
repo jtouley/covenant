@@ -128,20 +128,26 @@ def check_digits(digits: int, what: str) -> None:
         )
 
 
+def figures(value: Any) -> tuple[str, str]:
+    """The digits of a number before its point, and those behind it that count."""
+    said = Decimal(str(value))
+    if not said.is_finite():
+        raise ValueError(f"{value} is no number to compare with")
+    whole, _, part = f"{said.copy_abs():f}".partition(".")
+    return "" if whole == "0" else whole, re.sub("0+$", "", part)
+
+
 def number(value: Any, decimals: int = 0, before: int = 1) -> str:
     """A number as SQL that DuckDB reads as that very number, to compare with an exact column of
     that many decimals, and digits before the point. A float's own words are kept where they say
     the same."""
     said = Decimal(str(value))
-    if not said.is_finite():
-        raise ValueError(f"{value} is no number to compare with")
-    whole, _, part = f"{said.copy_abs():f}".partition(".")
-    whole, part = "" if whole == "0" else whole, re.sub("0+$", "", part)
+    whole, part = figures(value)
     # DuckDB counts a zero before the point as a digit.
     check_digits(len(whole or "0") + len(part), f"{value}")
     before, behind = max(len(whole), before), max(len(part), decimals)
     if behind:  # whole numbers are compared as such, and a HUGEINT has 39 digits
-        check_digits(before + behind, f"{value} beside a column with {decimals} decimals")
+        check_digits(before + behind, f"{value} beside one with {decimals} decimals")
     near = repr(float(value))
     # 100.0 has a decimal, which doesn't fit beside a whole number of 38 digits.
     if "e" not in near and Decimal(near) == said and (behind or before < DIGITS):

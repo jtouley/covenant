@@ -63,6 +63,7 @@ from covenant.history import history_of
 from covenant.history_steps import ended_at_once
 from covenant.incremental import incremental_of
 from covenant.latest import may_tie
+from covenant.promises import among
 from covenant.sqltext import NO_VALUE, exact, literal, number, quote, recorded
 from covenant.staging import problem_select, raw_relation, typed
 
@@ -228,33 +229,31 @@ def relations(tables: Tables) -> dict[str, str]:
 # ------------------------------------------------------------- a rule as a query
 
 
-def _is_invalid(args: dict[str, Any], col: str, values: tuple[Any, ...]) -> str:
+def _is_invalid(args: dict[str, Any], column: Column) -> str:
     """The condition of a value that is none of those that are allowed."""
-    bad = []
+    bad, col = [], quote(column.name)
     if "pattern" in args:
         bad.append(f"NOT regexp_full_match(CAST({col} AS VARCHAR), {literal(args['pattern'])})")
     if "validValues" in args or not args:
-        valid = ", ".join(map(literal, args.get("validValues") or values))
-        bad.append(f"{col} NOT IN ({valid})")
+        valid = args.get("validValues") or [one.value for one in column.enum]
+        bad.append(f"{col} NOT IN ({', '.join(among(valid, column.kind))})")
     return f"{col} IS NOT NULL AND {bad[0] if len(bad) == 1 else f'({" OR ".join(bad)})'}"
 
 
-def _invalid(args: dict[str, Any], col: str, values: tuple[Any, ...]) -> str:
-    count = f"count(*) FILTER (WHERE {_is_invalid(args, col, values)})"
+def _invalid(args: dict[str, Any], column: Column) -> str:
+    count = f"count(*) FILTER (WHERE {_is_invalid(args, column)})"
     if not args:  # the enum's own list: an empty column is not its question
         return count
-    return f"CASE WHEN count(*) = 0 OR count({col}) > 0 THEN {count} END"
+    return f"CASE WHEN count(*) = 0 OR count({quote(column.name)}) > 0 THEN {count} END"
 
 
 def _is_missing(args: dict[str, Any], column: Column | None) -> str:
     """A code that the column's type can't hold, such as '' for a number, is in no row of it."""
     col, kind = (quote(column.name), column.kind) if column else ("None", "VARCHAR")
+    given = [v for v in args.get("missingValues") or () if v is not None]
     values = [
-        literal(v)
-        if kind == "VARCHAR" or not isinstance(v, str)
-        else f"TRY_CAST({literal(v)} AS {kind})"
-        for v in args.get("missingValues") or ()
-        if v is not None
+        f"TRY_CAST({said} AS {kind})" if said.startswith("'") and kind != "VARCHAR" else said
+        for said in among(given, kind)
     ]
     listed = f" OR {col} IN ({', '.join(values)})" if values else ""
     return f"{col} IS NULL{listed}"
@@ -274,7 +273,9 @@ def _count(rule: Rule, column: Column | None) -> str:
         return f"count(*) - (select count(*) from ({distinct}))"
     if rule.metric in ("nullValues", "missingValues"):
         return f"count(*) FILTER (WHERE {_is_missing(args, column)})"
-    return _invalid(args, str(col), tuple(e.value for e in column.enum) if column else ())
+    if column is None:
+        raise ContractError(f"{rule.name}: {rule.metric} is of a column")
+    return _invalid(args, column)
 
 
 def _written(rule: Rule, column: Column | None) -> str:
@@ -327,8 +328,7 @@ def _rows_of(rule: Rule, column: Column | None, table: Table) -> str | None:
     if column is None or rule.metric not in ("nullValues", "missingValues", "invalidValues"):
         return None
     if rule.metric == "invalidValues":
-        listed = tuple(e.value for e in column.enum)
-        return _keys(table, _is_invalid(args, quote(column.name), listed))
+        return _keys(table, _is_invalid(args, column))
     return _keys(table, _is_missing(args, column))
 
 
@@ -515,7 +515,7 @@ def _column_checks(table: Table, column: Column) -> list[Check]:
     said = "one the contract lists; another is new, to review."
     own = [r for r in column.rules if r.metric == "invalidValues"]
     if column.enum and all("pattern" in r.arguments for r in own):
-        other = _is_invalid({}, quote(column.name), tuple(e.value for e in column.enum))
+        other = _is_invalid({}, column)
         ask(f"enum_{column.name}", other, f"Every {column.name} is {said}", severity)
     for limit in column.limits:
         if limit.option in _asked_as_bounds(column):

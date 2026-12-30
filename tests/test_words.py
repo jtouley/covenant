@@ -105,6 +105,18 @@ def test_a_value_that_the_columns_enum_does_not_list_is_refused(cups) -> None:
     assert made(cups, fields, grain=["shop"]) == [("a", 1), ("b", 0)]
 
 
+def test_a_value_of_more_than_16_digits_is_found_by_each_of_them(cups) -> None:
+    """1e+16 is a DOUBLE, and then the price a cent beside it is one of its rows."""
+    table(cups, "int_cups", {**CUPS, "price": "DECIMAL(19, 2)"})
+    count = {"count": "rows", "where": {"price": 1e16}}
+    fields = {"shop": "VARCHAR!", "n": ("BIGINT", {"measure": count})}
+    made(cups, fields, grain=["shop"])
+    assert 'src."price" = 10000000000000000)' in built(cups, "int_made")
+    table(cups, "int_cups", {**CUPS, "price": "DOUBLE"})
+    count["where"] = {"price": 1e-50}
+    refused(cups, "measure: where: price: 1e-50 takes 51 digits", fields, grain=["shop"])
+
+
 def test_the_rows_of_a_value_are_those_of_a_filter_by_hand(cups) -> None:
     figure = {"max": "price", "where": {"grade": "good", "day": "2026-01-01"}}
     fields = {"shop": "VARCHAR!", "n": ("DOUBLE", {"measure": figure})}

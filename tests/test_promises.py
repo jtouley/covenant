@@ -5,7 +5,7 @@ import json
 import duckdb
 import pytest
 
-from covenant.promises import Part, in_test, limits, parts
+from covenant.promises import Part, among, in_test, limits, parts
 from covenant.sqltext import number
 
 
@@ -27,7 +27,6 @@ def broken_by(doc: dict, kind: str, value) -> list[str]:
         ("integer", "INTEGER", {"maximum": 5}, 5, 6),
         ("number", "DECIMAL(9, 2)", {"exclusiveMinimum": 0}, "0.01", 0),
         ("number", "DOUBLE", {"exclusiveMaximum": 1}, 0.99, 1),
-        ("number", "DOUBLE", {"multipleOf": 0.1}, 0.3, 0.25),
         ("integer", "BIGINT", {"multipleOf": 5}, -15, 7),
         ("integer", "BIGINT", {"multipleOf": 5}, 100000000000000000, 100000000000000001),
         ("integer", "UHUGEINT", {"multipleOf": 5}, 10**38, 10**38 + 1),
@@ -37,9 +36,6 @@ def broken_by(doc: dict, kind: str, value) -> list[str]:
         ("number", "DECIMAL(18, 2)", {"multipleOf": 0.125}, "-0.50", "0.10"),
         ("number", "DECIMAL(38, 2)", {"multipleOf": 0.004}, f"{'9' * 36}.98", f"{'9' * 36}.99"),
         ("number", "DECIMAL(4, 1)", {"multipleOf": 100000}, 0, "1.5"),
-        ("number", "DOUBLE", {"multipleOf": 0.01}, 1000000.19, 1000000.195),
-        ("number", "DOUBLE", {"multipleOf": 0.01}, 0.1 + 0.2, float("nan")),
-        ("number", "FLOAT", {"multipleOf": 0.1}, 0.3, 0.35),
         ("string", "VARCHAR", {"minLength": 2}, "ab", "a"),
         ("string", "VARCHAR", {"maxLength": 2}, "é!", "abc"),
         ("string", "VARCHAR", {"pattern": "^[a-z]+$"}, "ab", "aB"),
@@ -124,6 +120,78 @@ def test_a_multiple_that_duckdb_would_work_out_as_a_double_is_refused(kind, step
         limits(doc, "c", kind)
 
 
+@pytest.mark.parametrize(
+    ("kind", "said"),
+    [
+        ("DOUBLE", "a number of type DOUBLE is near"),
+        ("FLOAT", "a number of type FLOAT is near"),
+        ("JSON", "a number inside a JSON is read as a DOUBLE"),
+    ],
+)
+def test_only_an_exact_number_has_multiples(kind, said) -> None:
+    """999999999999998 was a multiple of 3 inside a JSON, as a third of it is near a whole one."""
+    asked = {"logicalType": "integer", "logicalTypeOptions": {"multipleOf": 3}}
+    said = (
+        f"multipleOf 3 is asked of whole numbers and decimals, and {said}. Give it a DECIMAL or a "
+        "whole type, or write a rule$"
+    )
+    with pytest.raises(ValueError, match=said):
+        if kind == "JSON":
+            doc = {"name": "c", "logicalType": "object", "properties": [{"name": "n", **asked}]}
+            list(parts(doc, "c", kind))
+        limits({**asked, "logicalType": "number"}, "c", kind)
+
+
+@pytest.mark.parametrize(
+    ("kind", "values", "is_in", "is_out"),
+    [
+        ("DECIMAL(19, 2)", [1e16], ["10000000000000000.00"], ["10000000000000000.01"]),
+        ("DECIMAL(19, 2)", [1e16, 0.5], ["10000000000000000", "0.5"], ["10000000000000000.01"]),
+        ("DECIMAL(9, 2)", [1e-05, 0, 7], ["0", "7"], ["0.01", "6.99"]),
+        ("DECIMAL(9, 2)", ["1.005", "2.5"], ["2.50"], ["1.00", "1.01"]),
+        ("INTEGER", ["0.5", "3"], ["3"], ["0", "1"]),
+        ("BIGINT", [1e16, 2**53], [10**16, 2**53], [10**16 + 1, 2**53 + 1]),
+        ("UHUGEINT", [1e22, 3], [10**22, 3], [10**22 + 1]),
+        ("DECIMAL(38, 0)", [5.0, 1e37], ["5", "1" + "0" * 37], ["9" * 38, "1" + "0" * 36 + "1"]),
+        ("FLOAT", [0.00001, 0.1], ["0.00001", "0.1"], ["0.1000001"]),
+        ("DOUBLE", [1e-50, 0.1, 1e300], ["1e-50", "0.1", "1e300"], ["1.0000000000000002e-50"]),
+        ("VARCHAR", ["1.005", "a"], ["1.005", "a"], ["1.01", "b"]),
+        ("BOOLEAN", [True], ["true"], ["false"]),
+    ],
+)
+def test_a_listed_value_is_found_by_every_digit(kind, values, is_in, is_out) -> None:
+    listed = ", ".join(among(values, kind))
+    for given, found in [*((v, True) for v in is_in), *((v, False) for v in is_out)]:
+        asked = f"select '{given}'::{kind} in ({listed})"
+        assert duckdb.sql(asked).fetchall() == [(found,)], (given, listed)
+
+
+@pytest.mark.parametrize(
+    ("kind", "values", "said"),
+    [
+        ("DECIMAL(38, 2)", [0.125], "takes 39 digits"),
+        ("DECIMAL(20, 2)", [1e30, 1e-10], "takes 41 digits"),
+        ("DECIMAL(38, 2)", ["0.125"], "takes 39 digits"),
+        ("INTEGER", [float("inf")], "inf is no number to compare with"),
+        ("DOUBLE", [float("nan")], "nan is no number to compare with"),
+        ("DOUBLE", [2**53 + 1], "9007199254740993: a DOUBLE holds 9007199254740992 in its place$"),
+        ("UHUGEINT", [3, -1], "^-1 is no UHUGEINT, and DuckDB compares the two as DOUBLE$"),
+    ],
+)
+def test_a_list_that_can_only_be_compared_nearly_is_refused(kind, values, said) -> None:
+    with pytest.raises(ValueError, match=said):
+        among(values, kind)
+
+
+def test_a_whole_number_inside_a_json_is_whole() -> None:
+    field = {"name": "n", "logicalType": "integer", "logicalTypeOptions": {"minimum": 0}}
+    (part,) = parts({"name": "c", "logicalType": "object", "properties": [field]}, "c", "JSON")
+    told = next(limit for limit in part.limits if limit.option == "type")
+    for given, broken in (("3", False), ("-7.0", False), ("1e3", False), ("1.5", True)):
+        asked = f"select {told.broken} from (select '{given}'::json as part)"
+        assert duckdb.sql(asked).fetchall() == [(broken,)], given
+
+
 @pytest.mark.parametrize("kind", ["HUGEINT", "UHUGEINT", "DECIMAL(38, 0)", "DECIMAL(37, 0)"])
 def test_the_longest_whole_number_may_have_a_bound(kind) -> None:
     longest = "9" * (37 if "37" in kind else 38)
@@ -165,11 +233,10 @@ def test_a_whole_number_inside_a_json_is_bounded_where_a_double_is_exact() -> No
 
 def test_every_cent_is_a_multiple_of_a_cent() -> None:
     doc = {"logicalType": "number", "logicalTypeOptions": {"multipleOf": 0.01}}
-    amounts = "select cast(i / 100 as {}) as c from range(999950000, 1000050000) as t(i)"
-    for kind in ("DECIMAL(18, 2)", "DOUBLE"):
-        (limit,) = limits(doc, "c", kind)
-        found = f"select count(*) from ({amounts.format(kind)}) where {limit.broken}"
-        assert duckdb.sql(found).fetchall() == [(0,)]
+    amounts = "select cast(i / 100 as decimal(18, 2)) as c from range(999950000, 1000050000) t(i)"
+    (limit,) = limits(doc, "c", "DECIMAL(18, 2)")
+    found = f"select count(*) from ({amounts}) where {limit.broken}"
+    assert duckdb.sql(found).fetchall() == [(0,)]
 
 
 def test_a_multiple_inside_a_list_or_an_object_is_asked_exactly() -> None:

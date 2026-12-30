@@ -8,16 +8,18 @@ names it, so a contract never promises what no build looks at.
 
 import datetime as dt
 import math
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
+from decimal import InvalidOperation
 from fractions import Fraction
+from functools import partial
 from typing import Any
 
 import duckdb
 from duckdb.sqltypes import DuckDBPyType
 
-from covenant.column_types import agrees, digits, is_nested, places
-from covenant.sqltext import DIGITS, WIDER, UnsupportedPrecision, literal, number, quote
+from covenant.column_types import agrees, digits, is_nested, is_number, places
+from covenant.sqltext import DIGITS, WIDER, UnsupportedPrecision, figures, literal, number, quote
 
 Doc = Mapping[str, Any]
 
@@ -100,12 +102,50 @@ def _double(given: Any, logical: str, kind: str) -> str:
     near = float(given)
     if not math.isfinite(near):
         raise ValueError(f"{given} is no number to compare with")
+    if isinstance(given, int) and near != given:
+        raise ValueError(f"{given}: a DOUBLE holds {near:.0f} in its place")
     if kind == "JSON" and logical == "integer" and abs(near) >= 2**53:
         raise ValueError(
             f"{given}: a number inside a JSON is read as a DOUBLE, which is exact below 2^53. "
             "Leave it out, or give the field as text and a pattern"
         )
     return repr(near)
+
+
+def among(values: Iterable[Any], kind: str) -> list[str]:
+    """Values that a contract lists, as SQL to look for one of a column's among them. DuckDB makes
+    one type of a list and the column, so each number is held beside the longest of them all."""
+    values = list(values)
+    if not is_number(kind):
+        return [literal(value) for value in values]
+    if (held := _held(kind)) is None:
+        near = number if kind == "FLOAT" else partial(_double, logical="number", kind=kind)
+        return [near(value) if _counts(value) else literal(value) for value in values]
+    decimals, before = held
+    # A text is cast to the column's type, which would round one with more decimals.
+    exact = [_counts(v) or _rounds(v, decimals) for v in values]
+    if kind == "UHUGEINT" and (below := [v for v in values if _counts(v) and v < 0]):
+        raise ValueError(f"{below[0]} is no {kind}, and DuckDB compares the two as DOUBLE")
+    sizes = [figures(v) for v, one in zip(values, exact, strict=True) if one]
+    longest = max([decimals, *(len(part) for _, part in sizes)])
+    before = max([before, *(len(whole) for whole, _ in sizes)])
+    said = [number(v, longest, before) if one else "" for v, one in zip(values, exact, strict=True)]
+    return [
+        text if text and not isinstance(value, int) else literal(value)
+        for text, value in zip(said, values, strict=True)
+    ]
+
+
+def _counts(value: Any) -> bool:
+    return isinstance(value, int | float) and not isinstance(value, bool)
+
+
+def _rounds(value: Any, decimals: int) -> bool:
+    """Whether a text is a number with more decimals than that."""
+    try:
+        return isinstance(value, str) and len(figures(value)[1]) > decimals
+    except (InvalidOperation, ValueError):
+        return False
 
 
 def _held(kind: str) -> tuple[int, int] | None:
@@ -151,23 +191,24 @@ def _size(option: str, value: str, kind: str) -> str:
 
 
 def _off_multiple(value: str, given: Any, kind: str) -> str:
-    """That a value is no multiple: exact where its type is, near as the type can tell otherwise."""
+    """That a value is no multiple. Only an exact number has multiples: a DOUBLE near one may be
+    a number that is none."""
     step, held = Fraction(str(given)), _held(kind)
-    if held is not None:
-        decimals, _ = held
-        # The multiples that this many decimals can hold are those of the least one. A step with
-        # more decimals than the column would have DuckDB divide wide columns as DOUBLE.
-        ones = 10**decimals
-        least = math.lcm(step.numerator * ones, step.denominator) // step.denominator
-        whole, part = divmod(least, ones)
-        said = f"{whole}.{part:0{decimals}}".rstrip("0") if part else str(whole)
-        _check_exact(f"CAST(NULL AS {duckdb.type(kind)}) % {said}", given, kind)
-        return f"{value} % {said} <> 0"
-    small = kind != "JSON" and str(duckdb.type(kind)) == "FLOAT"
-    read, near = (f"CAST({value} AS DOUBLE)", "1.2e-7") if small else (value, "1e-15")
-    share = f"{read} / {float(given)!r}"
-    # A share of the error allowed, so that a NaN breaks it too.
-    return f"abs({share} - round({share})) / (1e-9 + abs({share}) * {near}) > 1"
+    if held is None:
+        raise ValueError(
+            f"multipleOf {given} is asked of whole numbers and decimals, and a number "
+            + ("inside a JSON is read as a DOUBLE" if kind == "JSON" else f"of type {kind} is near")
+            + ". Give it a DECIMAL or a whole type, or write a rule"
+        )
+    decimals, _ = held
+    # The multiples that this many decimals can hold are those of the least one. A step with more
+    # decimals than the column would have DuckDB divide wide columns as DOUBLE.
+    ones = 10**decimals
+    least = math.lcm(step.numerator * ones, step.denominator) // step.denominator
+    whole, part = divmod(least, ones)
+    said = f"{whole}.{part:0{decimals}}".rstrip("0") if part else str(whole)
+    _check_exact(f"CAST(NULL AS {duckdb.type(kind)}) % {said}", given, kind)
+    return f"{value} % {said} <> 0"
 
 
 def _check_exact(sql: str, given: Any, kind: str) -> None:
@@ -276,12 +317,19 @@ def _in_type(doc: Doc, path: str, kind: str) -> Iterator[_Step]:
         yield step, part, took, not step.startswith("."), of[name]
 
 
+def _read(text: str, logical: str) -> tuple[str, str]:
+    """A text inside a JSON as the type its contract gives it, and that it is no such value."""
+    value = f"TRY_CAST({text} AS {'DOUBLE' if logical in _NUMBERS else logical.upper()})"
+    broken = f"{value} IS NULL"
+    return value, f"({broken} OR {value} % 1 <> 0)" if logical == "integer" else broken
+
+
 def _listed(doc: Doc, logical: str, kind: str) -> str:
     values = [one["value"] for one in doc.get("enum") or []]
     if kind == "JSON" and logical == "integer":
         for value in values:
             _double(value, logical, kind)
-    return ", ".join(map(literal, values))
+    return ", ".join(among(values, "DOUBLE" if kind == "JSON" and logical in _NUMBERS else kind))
 
 
 def _part(path: str, doc: Doc, values: str, kind: str) -> Part:
@@ -292,10 +340,8 @@ def _part(path: str, doc: Doc, values: str, kind: str) -> Part:
         # A value inside JSON has only the type its contract gives it.
         value, logical = "json_extract_string(part, '$')", logical_type(doc, "VARCHAR")
         if logical in (*_NUMBERS, *_TIMES):
-            read = "DOUBLE" if logical in _NUMBERS else logical.upper()
-            value = f"TRY_CAST({value} AS {read})"
-            broken = f"part IS NOT NULL AND {value} IS NULL"
-            promised.append(Limit("type", broken, f"is a {logical}"))
+            value, unread = _read(value, logical)
+            promised.append(Limit("type", f"part IS NOT NULL AND {unread}", f"is a {logical}"))
     try:
         found = limits({**doc, "logicalType": logical}, value, kind)
         listed = _listed(doc, logical, kind)

@@ -120,9 +120,7 @@ def test_a_limit_of_as_many_digits_as_a_decimal_has_is_exact(limit) -> None:
 )
 def test_a_limit_that_does_not_fit_beside_its_column_is_refused(limit, kind, digits) -> None:
     """DuckDB would stop the build at the first value that is too long for the type of both."""
-    with pytest.raises(
-        ValueError, match=f"beside a column with [0-9]+ decimals takes {digits} digits"
-    ):
+    with pytest.raises(ValueError, match=f"beside one with [0-9]+ decimals takes {digits} digits"):
         limits(bounded("minimum", limit), "n", kind)
 
 
@@ -218,7 +216,7 @@ def test_a_number_is_as_long_as_the_digits_that_count() -> None:
     assert asked(f"select {number(most)}") == most
     with pytest.raises(ValueError, match="takes 39 digits"):
         number(most + 1)
-    with pytest.raises(ValueError, match="beside a column with 2 decimals takes 39 digits"):
+    with pytest.raises(ValueError, match="beside one with 2 decimals takes 39 digits"):
         number("9" * 37, 2)
 
 
