@@ -214,11 +214,35 @@ def tarred(body: bytes, kind: int = tarfile.PAX_FORMAT) -> bytes:
         lambda body: body.decode().encode("utf-16-be"),
         lambda body: body.decode().encode("utf-32"),
         lambda body: zipped(body.decode().encode("utf-16-le")),
+        lambda body: tarred(body.decode().encode("utf-16")),
     ],
 )
 def test_a_packed_file_is_looked_into(tmp_path, pack) -> None:
     (tmp_path / "f").write_bytes(pack(b"x," * 5000 + MADE_UP["an AWS key"].encode() + b"\n"))
     assert "raw/f holds what looks like an AWS key" in refused({"raw/f": tmp_path / "f"})
+
+
+@pytest.mark.parametrize("coded", ["utf-16", "utf-16-le", "utf-16-be"])
+def test_a_key_alone_in_a_file_of_a_tar_is_found(tmp_path, coded) -> None:
+    """Read as part of the whole, it ran on into what stands before and after the file."""
+    key = MADE_UP["an AWS key"]
+    for text in (f"{key}\n{'x,' * 99}", f"{'x,' * 99}{key}", f"{'x' * (254 - len(key))}\n{key}"):
+        (tmp_path / "f").write_bytes(tarred(text.encode(coded)))
+        assert "f holds what looks like an AWS key" in refused({"f": tmp_path / "f"})
+
+
+@pytest.mark.parametrize("name", ["keys.csv.gz", "orders.odcs.yaml", "report.2026.csv"])
+def test_an_excuse_for_a_file_is_none_for_its_namesake(tmp_path, name) -> None:
+    files = {}
+    for folder in ("test", "live"):
+        (tmp_path / folder).mkdir()
+        files[f"files/{folder}/{name}"] = tmp_path / folder / name
+        (tmp_path / folder / name).write_bytes(MADE_UP["an AWS key"].encode())
+    one = NotSecret(place=f"files/test/{name}", kind="an AWS key", reason="a key made up for tests")
+    with pytest.raises(SecretFound) as told:
+        refuse(files, [one])
+    assert f"since files/live/{name} holds" in str(told.value)
+    assert f"files/test/{name}" not in str(told.value)
 
 
 def test_what_an_archive_calls_its_files_is_looked_at(tmp_path) -> None:

@@ -324,7 +324,8 @@ rows = portrait.ask({"int_portrait_subjects": [{"subject_id": "a", "grape": "rie
 - **It reads that build and nothing else**, no file and no address, since a pull may have brought it. On a connection of your own,
   `ask(rows, con=con)`, it reaches whatever that connection does. So give it one with nothing on it but the tables that it reads,
   and once they are attached say `SET enable_external_access = false` there, which DuckDB takes back for nobody.
-- **A program that runs dbt itself** calls `covenant.build.questions.write`, and names its own tables to `ask` as `relations`.
+- **A program that runs dbt itself** calls `covenant.build.questions.write`, and gives `ask` its own connection as `con` and its own tables as
+  `relations`.
 
 ## A draft
 

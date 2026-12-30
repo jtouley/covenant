@@ -164,7 +164,7 @@ def refuse(
     tables = {name: path for name, path in files.items() if _begins(path, PARQUET)}
     with duckdb.connect() as con:
         con.execute(f"SET memory_limit = '{memory_limit}'")
-        _look_at_files(con, files, found)
+        _look_at_files(con, files, tables, found)
         for name, path in tables.items():
             _look_in_table(con, name, path, found)
         _look_in_texts(con, {n: p for n, p in files.items() if n not in tables}, found)
@@ -215,14 +215,17 @@ def _begins(path: Path, mark: bytes) -> bool:
         return handle.read(len(mark)) == mark
 
 
-def _place(name: str, path: Path) -> str:
-    """A table by its name, which its file bears here, whatever it is called there."""
-    return path.stem if TABLE.fullmatch(path.stem) else name
+def _place(name: str, path: Path, tables: Collection[str]) -> str:
+    """A table by its name, which its file bears here, whatever it is called there. Any other file
+    by its whole path: an excuse for one is none for its namesake in another folder."""
+    return path.stem if name in tables and TABLE.fullmatch(path.stem) else name
 
 
-def _look_at_files(con: Any, files: Mapping[str, Path], found: _Found) -> None:
+def _look_at_files(
+    con: Any, files: Mapping[str, Path], tables: Collection[str], found: _Found
+) -> None:
     """Look at what the files are called, and give each its place. A hit is in no message."""
-    found.called = {name: _place(name, path) for name, path in files.items()}
+    found.called = {name: _place(name, path, tables) for name, path in files.items()}
     if not _fit(con, "\n".join([*found.called, *found.called.values()]), [found.any])[0]:
         return
     for name, place in [*found.called.items()]:
@@ -388,9 +391,9 @@ def _read(stream: BinaryIO) -> Iterator[bytes]:
         last = read[-OVERLAP:]
 
 
-def _unpacked(handle: BinaryIO, deep: int, seen: bool = False) -> Iterator[bytes]:
-    """The file itself in pieces, or each file that is packed in it. One that was `seen` as text
-    already is only unpacked."""
+def _unpacked(handle: BinaryIO, deep: int) -> Iterator[bytes]:
+    """The file itself in pieces, or each file that is packed in it. A tar is both: what stands
+    beside its files is in no other place, and a file has to be read from its own first letter."""
     stream: Any = io.BufferedReader(handle)
     head = stream.read(tarfile.BLOCKSIZE)
     stream.seek(0)
@@ -398,7 +401,7 @@ def _unpacked(handle: BinaryIO, deep: int, seen: bool = False) -> Iterator[bytes
         raise EOFError("its text is packed in a way that is not undone here")
     unpack = next((opened for mark, opened in PACKED if head.startswith(mark)), None)
     zipped, tarred = head.startswith(ZIP), _is_tar(head)
-    if not (unpack or zipped or seen):
+    if not (unpack or zipped):
         yield from _read(stream)
     if not deep and (unpack or zipped or tarred):
         raise EOFError("it is packed deeper than is undone here")
@@ -415,7 +418,7 @@ def _unpacked(handle: BinaryIO, deep: int, seen: bool = False) -> Iterator[bytes
         stream.seek(0)
         # Past what is no header too, where tar itself would stop without a word.
         with tarfile.open(fileobj=stream, mode="r:", ignore_zeros=True) as tar:
-            yield from _members((f for f in tar if f.isfile()), tar.extractfile, deep - 1, True)
+            yield from _members((f for f in tar if f.isfile()), tar.extractfile, deep - 1)
 
 
 def _is_tar(head: bytes) -> bool:
@@ -426,15 +429,13 @@ def _is_tar(head: bytes) -> bool:
         return False
 
 
-def _members(
-    files: Iterable[Any], opened: Callable[[Any], Any], deep: int, seen: bool = False
-) -> Iterator[bytes]:
+def _members(files: Iterable[Any], opened: Callable[[Any], Any], deep: int) -> Iterator[bytes]:
     """Each file of an archive that can be looked into, also after one that can't."""
     closed = None
     for file in files:
         try:
             with opened(file) as inside:
-                yield from _unpacked(inside, deep, seen)
+                yield from _unpacked(inside, deep)
         except BROKEN as exc:
             closed = exc
     if closed:

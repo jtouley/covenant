@@ -152,9 +152,14 @@ class Query:
         if con is not None:
             named = relations or {t: ".".join(map(quote, t.split(".", 1))) for t in self.reads}
             return self._answer(con, asked, named)
+        if relations:
+            raise AskError(
+                f"{self.name} was given relations and no connection that has them. Give that too: "
+                "ask(rows, con=con, relations=relations)"
+            )
         with duckdb.connect() as own:
             own.execute("SET TimeZone = 'UTC'")
-            named = relations or self._attached(own)
+            named = self._attached(own)
             # The query may have come from a dataset, and reads nothing but what stands here now.
             # DuckDB takes this back for nobody.
             own.execute("SET enable_external_access = false")
@@ -186,7 +191,10 @@ class Query:
             return {}
         file = tables_file(self.folder) if self.folder else None
         if file is None or not file.is_file():
-            raise AskError(f"the tables of {self.build_id} are not here; name their relations")
+            raise AskError(
+                f"the tables of {self.build_id} are not here; give a connection that has them, as "
+                "con, and name their relations"
+            )
         con.execute(f"ATTACH {literal(str(file))} AS {_BUILD} (READ_ONLY)")
         return {t: ".".join([_BUILD, *map(quote, t.split(".", 1))]) for t in self.reads}
 

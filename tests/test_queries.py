@@ -108,9 +108,11 @@ def test_on_a_connection_and_tables_of_its_own(app, tmp_path) -> None:
     apart = tmp_path / "app"
     shutil.copytree(folder / "queries", apart / "queries")
     query = Query.open(apart, "order_answer")
-    with pytest.raises(AskError, match="the tables of build-.* are not here; name their relations"):
+    with pytest.raises(AskError, match="the tables of build-.* are not here; give a connection"):
         query.ask({"int_orders": [NEW]})
     named = {"marts.mart_weights": "weights"}
+    with pytest.raises(AskError, match="given relations and no connection that has them"):
+        query.ask({"int_orders": [NEW]}, relations=named)
     with duckdb.connect() as con:
         con.execute("create table weights as select 'placed' as status, 7::bigint as orders")
         found = query.ask({"int_orders": [NEW]}, con=con, relations=named)
