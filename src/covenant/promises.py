@@ -17,7 +17,7 @@ import duckdb
 from duckdb.sqltypes import DuckDBPyType
 
 from covenant.column_types import agrees, digits, is_nested, places
-from covenant.sqltext import literal, number, quote
+from covenant.sqltext import DIGITS, WIDER, UnsupportedPrecision, literal, number, quote
 
 Doc = Mapping[str, Any]
 
@@ -96,6 +96,15 @@ def logical_type(doc: Doc, kind: str) -> str:
 # ------------------------------------------------------------------ one value's limits
 
 
+def _double(given: Any, logical: str, kind: str) -> str:
+    near = float(given)
+    if not math.isfinite(near):
+        raise ValueError(f"{given} is no number to compare with")
+    if kind == "JSON" and logical == "integer" and abs(near) >= 2**53:
+        raise ValueError(f"{given}: a number inside a JSON is read as a DOUBLE, exact below 2^53")
+    return repr(near)
+
+
 def _held(kind: str) -> tuple[int, int] | None:
     """How many decimals a type holds exactly, and digits before the point. None: it holds a number
     only nearly."""
@@ -121,7 +130,7 @@ def _at(given: Any, logical: str, kind: str) -> str:
             return number(given, *held)
         # DuckDB makes a FLOAT of a limit in digits, as of a rule's, and a DOUBLE of 1e-05. 0.00001
         # as a FLOAT is less than that, so the value at the bound would break it.
-        return number(given) if kind == "FLOAT" else repr(float(given))
+        return number(given) if kind == "FLOAT" else _double(given, logical, kind)
     read: Any = {"date": dt.date, "timestamp": dt.datetime, "time": dt.time}[logical]
     read.fromisoformat(str(given))
     named = logical.upper()  # pragma: no mutate, as DuckDB reads either case
@@ -149,12 +158,24 @@ def _off_multiple(value: str, given: Any, kind: str) -> str:
         least = math.lcm(step.numerator * ones, step.denominator) // step.denominator
         whole, part = divmod(least, ones)
         said = f"{whole}.{part:0{decimals}}".rstrip("0") if part else str(whole)
+        _check_exact(f"CAST(NULL AS {duckdb.type(kind)}) % {said}", given, kind)
         return f"{value} % {said} <> 0"
     small = kind != "JSON" and str(duckdb.type(kind)) == "FLOAT"
     read, near = (f"CAST({value} AS DOUBLE)", "1.2e-7") if small else (value, "1e-15")
     share = f"{read} / {float(given)!r}"
     # A share of the error allowed, so that a NaN breaks it too.
     return f"abs({share} - round({share})) / (1e-9 + abs({share}) * {near}) > 1"
+
+
+def _check_exact(sql: str, given: Any, kind: str) -> None:
+    """DuckDB says by the type of what it would work out whether that is exact."""
+    with duckdb.connect() as con:
+        ((made,),) = con.execute(f"SELECT typeof({sql})").fetchall()
+    if made == "DOUBLE":
+        raise UnsupportedPrecision(
+            f"a multiple of {given} in a {kind} takes more than the {DIGITS} digits that a DECIMAL "
+            f"of DuckDB has ({WIDER})"
+        )
 
 
 def _limit(option: str, given: Any, logical: str, value: str, kind: str) -> Limit:

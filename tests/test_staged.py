@@ -297,6 +297,17 @@ def test_a_file_whose_decimals_duckdb_would_round_stops_the_build(typed, macro) 
         build(typed.project, staged=staged)
 
 
+def test_a_file_given_by_its_path_is_asked_too(tmp_path) -> None:
+    (tmp_path / "terms/day").mkdir(parents=True)
+    file, kind = tmp_path / "terms/day/w.data", pyarrow.decimal256(39, 2)
+    pyarrow.parquet.write_table(pyarrow.table({"amt": pyarrow.array([1], kind)}), file)
+    for path, called in ((file, "w.data"), (tmp_path / "terms", "day/w.data")):
+        with pytest.raises(
+            BuildManifestError, match=f"^terms, {called}: amt holds a decimal of 39"
+        ):
+            prepare(Staged({}, paths={"terms": path}))
+
+
 @pytest.mark.parametrize(
     "folder", ["shop[1]", "shop*", "shop's [1]"], ids=["brackets", "star", "quote"]
 )

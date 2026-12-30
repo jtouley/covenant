@@ -27,7 +27,7 @@ jobs:
         bands.x__past
         column_types.x_digits column_types.x_carries column_types.x_places
         parquet.x__columns parquet.x__named parquet.x__is_parquet parquet.x_check_whole parquet.x_rounded
-        promises.x__at promises.x__held promises.x_in_test
+        promises.x__at promises.x__check_exact promises.x__double promises.x__held promises.x_in_test
         quality.x__limit_beside quality.x_answered
         sqltext.x_check_digits sqltext.x_exact sqltext.x_number sqltext.x_recorded
     steps:
@@ -47,7 +47,7 @@ jobs:
         run: |
           uv run --no-sync mutmut results --all true > all.txt
           for one in $FUNCTIONS; do # mutmut passes over a name that is gone
-            grep -qE "^ *covenant\.${one}__mutmut_[0-9]+: killed$" all.txt \
+            grep -qE "^ *covenant\.${one}__mutmut_[0-9]+: (killed|survived|no tests|timeout|susp)" all.txt \
               || { echo "$one: no change of it was tried"; exit 1; }
           done
           left="$(grep -vE ': (killed|not checked)$' all.txt | sed -E 's/^ *([^:]+): .*/\1/' || true)"

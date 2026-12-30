@@ -117,7 +117,9 @@ def test_a_file_whose_columns_can_not_be_told_is_refused_and_hides_no_other(tmp_
     broken, wide = tmp_path / "broken.parquet", file_of(tmp_path / "a.parquet", 39)
     for begins in (b"PAR1", b"PARE"):  # the second is an encrypted one
         broken.write_bytes(begins + b" and no more")
-        with pytest.raises(UnsupportedPrecision, match="^it: DuckDB can't list its columns"):
+        with pytest.raises(
+            UnsupportedPrecision, match="^it: DuckDB can't list its columns.*without encryption$"
+        ):
             parquet.check_whole({broken: "it"})
     assert rounded(broken, wide).keys() == {("broken.parquet", ""), ("a.parquet", "price")}
     assert rounded() == {}

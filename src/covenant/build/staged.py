@@ -195,6 +195,10 @@ def prepare(given: Staged) -> Prepared:
             return hashed(path)
         return {name: hashed(file) for name, file in _under(path).items()}
 
+    def named(name: str, path: Path) -> dict[Path, str]:
+        beside = _under(path) if path.is_dir() else {"": path}
+        return {file: f"{name}, {inside or file.name}" for inside, file in beside.items()}
+
     inputs = {
         table: [
             StagedFile(name=_named(table, name), sha256=hashed(path))
@@ -211,6 +215,8 @@ def prepare(given: Staged) -> Prepared:
     try:  # whatever its name, and whichever macro reads it: no cast could tell afterwards
         for table, files in given.files.items():
             parquet.check_whole({path: f"{table}, {name}" for name, path in files.items()})
+        for name, path in given.paths.items():
+            parquet.check_whole(named(name, path))
     except UnsupportedPrecision as exc:
         raise BuildManifestError(str(exc)) from None
     return Prepared(given, inputs, pinned, stamps)

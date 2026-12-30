@@ -143,7 +143,8 @@ def number(value: Any, decimals: int = 0, before: int = 1) -> str:
     if behind:  # whole numbers are compared as such, and a HUGEINT has 39 digits
         check_digits(before + behind, f"{value} beside a column with {decimals} decimals")
     near = repr(float(value))
-    if "e" not in near and Decimal(near) == said:
+    # 100.0 has a decimal, which doesn't fit beside a whole number of 38 digits.
+    if "e" not in near and Decimal(near) == said and (behind or before < DIGITS):
         return near
     return f"{'-' if said.is_signed() else ''}{whole or 0}{part and '.'}{part}"
 

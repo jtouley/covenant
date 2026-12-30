@@ -40,6 +40,7 @@ from collections.abc import Callable, Collection, Iterable, Mapping
 from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from decimal import Decimal
+from functools import cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, get_args
 
@@ -107,11 +108,16 @@ def _limit_beside(value: float | Decimal, limit: float | Decimal) -> Any:
         return Decimal(str(limit))
     if not isinstance(value, Single):
         return float(limit)
+    return _single(number(limit))
+
+
+@cache
+def _single(written: str) -> float:
     import duckdb
 
     with duckdb.connect() as con:
-        ((near,),) = con.execute(f"SELECT CAST({number(limit)} AS FLOAT)").fetchall()
-    return near
+        ((near,),) = con.execute(f"SELECT CAST({written} AS FLOAT)").fetchall()
+    return float(near)
 
 
 @dataclass(frozen=True)

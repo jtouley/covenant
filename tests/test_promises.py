@@ -5,7 +5,7 @@ import json
 import duckdb
 import pytest
 
-from covenant.promises import Part, limits, parts
+from covenant.promises import Part, in_test, limits, parts
 from covenant.sqltext import number
 
 
@@ -111,6 +111,48 @@ def test_a_bound_that_could_only_be_compared_as_a_double_is_refused(bound, kind)
     """A value a cent below 1e36 is that same DOUBLE."""
     with pytest.raises(ValueError, match="a DECIMAL of DuckDB has at most 38 digits"):
         limits({"logicalType": "number", "logicalTypeOptions": {"maximum": bound}}, "c", kind)
+
+
+@pytest.mark.parametrize(
+    ("kind", "step"),
+    [("DECIMAL(38, 30)", 1), ("DECIMAL(9, 2)", 10**19), ("DECIMAL(38, 38)", 0.05)],
+)
+def test_a_multiple_that_duckdb_would_work_out_as_a_double_is_refused(kind, step) -> None:
+    """1.000000000000000000000000000001 was a multiple of 1."""
+    doc = {"logicalType": "number", "logicalTypeOptions": {"multipleOf": step}}
+    with pytest.raises(ValueError, match=f"a multiple of {step} in a DECIMAL.* takes more than"):
+        limits(doc, "c", kind)
+
+
+@pytest.mark.parametrize("kind", ["HUGEINT", "UHUGEINT", "DECIMAL(38, 0)", "DECIMAL(37, 0)"])
+def test_the_longest_whole_number_may_have_a_bound(kind) -> None:
+    longest = "9" * (37 if "37" in kind else 38)
+    for bound in (0, 100):
+        doc = {"logicalType": "number", "logicalTypeOptions": {"minimum": bound}}
+        assert broken_by(doc, kind, longest) == []
+        argument = in_test(bound, "number", kind)
+        asked = f"select '{longest}'::{kind} < {argument}"
+        assert duckdb.sql(asked).fetchall() == [(False,)]
+
+
+@pytest.mark.parametrize("bound", [float("inf"), float("nan"), "1e400"])
+def test_a_double_has_no_endless_bound(bound) -> None:
+    """DuckDB took it for the name of a column."""
+    doc = {"logicalType": "number", "logicalTypeOptions": {"maximum": bound}}
+    with pytest.raises(ValueError, match=f"Options: {bound} is no number to compare with"):
+        limits(doc, "c", "DOUBLE")
+
+
+def test_a_whole_number_inside_a_json_is_bounded_where_a_double_is_exact() -> None:
+    def bounded(logical: str, most: int) -> tuple:
+        field = {"name": "n", "logicalType": logical, "logicalTypeOptions": {"maximum": most}}
+        (part,) = parts({"name": "c", "logicalType": "object", "properties": [field]}, "c", "JSON")
+        return part.limits
+
+    for sign in (1, -1):
+        assert bounded("integer", sign * (2**53 - 1)) and bounded("number", sign * 2**53)
+        with pytest.raises(ValueError, match="a number inside a JSON is read as a DOUBLE"):
+            bounded("integer", sign * 2**53)
 
 
 def test_every_cent_is_a_multiple_of_a_cent() -> None:

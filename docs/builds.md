@@ -466,7 +466,7 @@ covenant reads the Parquet files there by the raw contract, so a contract names 
   a list or a struct such files stop it once a number would change. A file in which the column is empty may give it any type.
 - A column of decimals of more than 38 digits stops the build, also where it is empty or no contract lists it, and whichever macro reads the
   file: DuckDB 2.0.1 would read it as `DOUBLE` and round it. Write it with fewer digits, or as text. So does an encrypted file, whose columns
-  can't be told.
+  can't be told. The files that are given under `paths` are asked too.
 - A table of which not every file is found stops the build. `$COVENANT_STAGED_FILES` says how many each has.
 - A file of another kind is refused. Read those in a macro of your own that takes the table's name, `macro: lake_rows`, which then
   has to see to all of this itself.

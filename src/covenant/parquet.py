@@ -16,6 +16,10 @@ import duckdb
 from covenant.sqltext import DIGITS, WIDER, UnsupportedPrecision, file_literal
 
 MAGIC = (b"PAR1", b"PARE")  # with which every Parquet file begins; the second is encrypted
+_UNKNOWN = (
+    "DuckDB can't list its columns, so nothing says which it would round. Write the file whole, "
+    "with a column in it and without encryption"
+)
 _IS_DECIMAL = "(converted_type = 'DECIMAL' OR starts_with(logical_type, 'Decimal'))"
 _IS_ROUNDED = f"{_IS_DECIMAL} AND NOT starts_with(duckdb_type, 'DECIMAL')"
 
@@ -42,7 +46,7 @@ def rounded(con: duckdb.DuckDBPyConnection, files: Iterable[Path]) -> dict[tuple
         ).fetchall()
     except duckdb.Error:
         if len(listed) == 1:
-            return {(listed[0], ""): "DuckDB can't list its columns, so nothing says it is whole"}
+            return {(listed[0], ""): _UNKNOWN}
         return {at: said for one in listed for at, said in rounded(con, [one]).items()}
     return {at: said for (name,) in found for at, said in _columns(con, Path(name))}
 
