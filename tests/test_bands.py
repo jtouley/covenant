@@ -550,7 +550,9 @@ def test_a_build_that_was_held_has_the_past_of_then(cups, tmp_path) -> None:
     ten, forty = {"a": 10}, {"a": 40}
     past(tmp_path, ("b1", "serve", ten), ("b2", "hold", ten), ("b3", "serve", forty),
          ("b2", "rollback", ten), ("now", "", {"a": 41}))  # fmt: skip
-    assert told(cups, tmp_path) == [("int_t.in_band: a is 41, where 10 is usual", True)]
+    assert told(cups, tmp_path, last=2, atLeast=2) == [
+        ("int_t.in_band: a is 41, where 10 is usual", True)
+    ]
 
 
 def test_who_serves_a_build_that_a_band_held_accepts_it(cups, tmp_path) -> None:
