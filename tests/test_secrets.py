@@ -360,7 +360,10 @@ def test_a_table_inside_an_archive_is_named(tmp_path, capsys, pack) -> None:
     assert "could not be looked into for secrets: f" in capsys.readouterr().err
 
 
-@pytest.mark.parametrize("closed", [b"%PDF-1.7", gzip.compress(b"abc" * 100)[:20]])
+CUT = gzip.compress(b"abc" * 100)[:20]  # it holds the time, so it can't name a test
+
+
+@pytest.mark.parametrize("closed", [b"%PDF-1.7", CUT], ids=["pdf", "gzip"])
 def test_what_is_beside_a_closed_file_in_an_archive_is_looked_at(tmp_path, closed) -> None:
     with zipfile.ZipFile(tmp_path / "f.zip", "w", zipfile.ZIP_DEFLATED) as archive:
         archive.writestr("a.pdf", closed)
