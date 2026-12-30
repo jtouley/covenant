@@ -90,5 +90,7 @@ def run(
         if record.is_file():
             nodes = json.loads(record.read_text(encoding="utf-8"))["results"]
             found |= {str(node["unique_id"]): str(node["status"]) for node in nodes}
-            apart |= looked.at_nothing(target, asking)
+            found_apart = looked.at_nothing(target, asking).items()
+            # One of which that can't be told passed, as its status says.
+            apart |= {u: one for u, one in found_apart if one.outcome != "could_not_be_told"}
     return Part(status == 0, found, warehouse, apart)

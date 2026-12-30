@@ -10,6 +10,9 @@ finished warehouse and without running it:
     skipped_on_purpose  the same, of a test that `build.may_skip` lets a build do without, or one
                         that says itself when it has nothing to do
     no_rows             every table that the test reads is empty, so no row was judged
+    could_not_be_told   DuckDB has no plan of its query any more: it calls a macro that the project
+                        made there, or reads files that lay there only while dbt ran. It counts as
+                        passed, as dbt said
 
 The plan is made over empty tables with the columns of the real ones, and nothing else of them.
 Over the real ones DuckDB also plans an empty result where it knows that the highest price is under
@@ -28,13 +31,15 @@ import duckdb
 
 from covenant.sqltext import quote
 
-Outcome = Literal["not_evaluated", "skipped_on_purpose", "no_rows"]
+Outcome = Literal["not_evaluated", "skipped_on_purpose", "no_rows", "could_not_be_told"]
 SAID: dict[str, str] = {
     "not_evaluated": "was not evaluated",
     "skipped_on_purpose": "was skipped on purpose",
     "no_rows": "judged no row",
+    "could_not_be_told": "whether it looked at anything could not be told",
 }
 GIVES_NOTHING = "its query can give no row, whatever the tables hold"
+_NOT_OF_A_CONTRACT = ("no_rows", "could_not_be_told")
 # The ends of a plan that are read elsewhere in it.
 _READ_ELSEWHERE = {"CTE_SCAN", "REC_CTE_SCAN", "DELIM_SCAN"}
 _MARKED = re.compile(r"/\* covenant_(not_evaluated|judges_if|skips_if) (\{.*?\}) \*/", re.DOTALL)
@@ -42,7 +47,7 @@ _MARKED = re.compile(r"/\* covenant_(not_evaluated|judges_if|skips_if) (\{.*?\})
 
 @dataclass(frozen=True)
 class Unjudged:
-    """A test that dbt passed and that had nothing to judge."""
+    """A test that dbt passed and that had nothing to judge, or of which nobody can tell."""
 
     test: str
     outcome: Outcome
@@ -62,8 +67,11 @@ class Asking:
 class _Tables:
     """The finished tables, read-only, and beside them empty ones with the same columns."""
 
-    def __init__(self, connection: duckdb.DuckDBPyConnection, nodes: Mapping[str, Any]) -> None:
+    def __init__(
+        self, connection: duckdb.DuckDBPyConnection, nodes: Mapping[str, Any], *, there: bool
+    ) -> None:
         self.connection = connection
+        self.there = there
         self.nodes = nodes
         self._empty: dict[str, bool] = {}
         self.bare = duckdb.connect()
@@ -88,15 +96,18 @@ class _Tables:
             with suppress(duckdb.Error):
                 self.bare.execute(f"CREATE TABLE {into}.{quote(table)} ({columns})")
 
-    def gives_nothing(self, sql: str) -> bool:
-        """Whether a query is one of no row. One that can't be planned any more, as its files were
-        there only while dbt ran, was read then."""
+    def planned(self, sql: str) -> tuple[Outcome, str] | None:
+        """What the plan of a query says against it, or that there is none. Without a database no
+        query that names a table has one."""
         try:
             row = self.bare.execute(f"EXPLAIN (FORMAT json) {sql}").fetchone()
-        except duckdb.Error:
-            return False
+        except duckdb.Error as exc:
+            if not self.there:
+                return None
+            why = f"its query could not be planned after the run ({type(exc).__name__})"
+            return "could_not_be_told", why
         ends = {*_ends(json.loads(row[1]))} - _READ_ELSEWHERE if row else set()
-        return ends == {"EMPTY_RESULT"}
+        return ("not_evaluated", GIVES_NOTHING) if ends == {"EMPTY_RESULT"} else None
 
     def marked(self, kind: str, given: Mapping[str, str]) -> tuple[Outcome, str] | None:
         """What a test says of itself, once its condition is asked. One that can't be asked is as
@@ -152,13 +163,14 @@ def _why(uid: str, sql: str, tables: _Tables) -> tuple[Outcome, str] | None:
     for kind, text in _MARKED.findall(sql):
         if said := tables.marked(kind, json.loads(text)):
             return said
-    if tables.gives_nothing(sql):
-        return "not_evaluated", GIVES_NOTHING
+    planned = tables.planned(sql)
+    if planned and planned[0] == "not_evaluated":
+        return planned
     read = tables.of(uid)
     if read and all(map(tables.empty, read)):
         named = ", ".join(sorted(name.replace('"', "") for name in read))
         return "no_rows", f"no row stands in {named}"
-    return None
+    return planned
 
 
 def at_nothing(
@@ -167,7 +179,8 @@ def at_nothing(
     contracted: Callable[[str, Mapping[str, Any]], bool] = lambda uid, node: False,
 ) -> dict[str, Unjudged]:
     """The tests of one dbt run that passed and had nothing to judge, by dbt's id. `contracted`
-    says whether one is a contract's: quality.py tells whether its table has a row."""
+    says whether one is a contract's: quality.py tells whether its table has a row, and covenant
+    wrote its query."""
     try:
         results = json.loads((target / "run_results.json").read_text(encoding="utf-8"))["results"]
         nodes = json.loads((target / "manifest.json").read_text(encoding="utf-8"))["nodes"]
@@ -176,14 +189,16 @@ def at_nothing(
     there = asking.warehouse if asking.warehouse and asking.warehouse.is_file() else None
     found: dict[str, Unjudged] = {}
     with duckdb.connect(str(there or ":memory:"), read_only=there is not None) as connection:
-        tables = _Tables(connection, nodes)
+        tables = _Tables(connection, nodes, there=there is not None)
         for row in results:
             uid, sql = str(row.get("unique_id", "")), row.get("compiled_code")
             if not (uid.startswith("test.") and row.get("status") == "pass" and sql):
                 continue
             name = str((nodes.get(uid) or {}).get("name") or uid.split(".")[2])
             why = _why(uid, str(sql), tables)
-            if why is None or (why[0] == "no_rows" and contracted(uid, nodes.get(uid) or {})):
+            if why is None or (
+                why[0] in _NOT_OF_A_CONTRACT and contracted(uid, nodes.get(uid) or {})
+            ):
                 continue
             found[uid] = _told(name, *why, asking)
     return found

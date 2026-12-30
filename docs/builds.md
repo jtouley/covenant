@@ -129,9 +129,10 @@ either. So a build asks each test that passed whether it had anything to judge:
 | `not_evaluated` | no row could come of its query, whatever the tables hold, or the test says itself what was missing | yes. With severity `warn` the build says so and goes on |
 | `skipped_on_purpose` | the same, and `build.may_skip` or the test itself says why that is right | no |
 | `no_rows` | every table that it reads is empty | no |
+| `could_not_be_told` | DuckDB has no plan for its query after the run | no. It counts as passed, as dbt said |
 
 A build that is held names each test and what it lacked. One that passes prints them, and they stand in the manifest under
-`not_judged`, in `runs.jsonl` and in `covenant status`. None of the three counts as a pass for `servable_if`.
+`not_judged`, in `runs.jsonl` and in `covenant status`. None of the first three counts as a pass for `servable_if`.
 
 Whether a query can give a row is asked of DuckDB, which plans it over empty copies of your tables and runs nothing. A test that
 needs something says so better itself. covenant writes these macros into your project once a test calls one:
@@ -157,7 +158,8 @@ select ...
 
 The last two ask their condition on the finished tables, and the first that says something counts. A test that `covenant_skips_if`
 stops was skipped on purpose, and holds nothing. Write no value of a row into a reason. Not seen without these: a test that has
-nothing to compare with because of what the tables hold.
+nothing to compare with because of what the tables hold, and one that `could_not_be_told`. That is one that calls a macro which your
+project makes in DuckDB, as `on-run-start` may, or reads files that lay there only while dbt ran.
 
 A contract's rule about each row of a table without a row is `no_data` in `quality.json`, not `pass`. One that finds no value to
 judge holds the build, as `not_evaluated` too.
