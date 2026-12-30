@@ -1,5 +1,7 @@
 # covenant working agreement
 
+@AGENTS.md
+
 One library for contract-driven ELT, used by several repositories. A change here reaches all of them.
 
 ## Rules
