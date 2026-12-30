@@ -312,4 +312,5 @@ def _judge(one: Banded, past: list[Mapping[str, float]], now: Mapping[str, float
 
 
 def _called(series: str, end: str = " is ") -> str:
-    return f"{', '.join(json.loads(series))}{end}" if json.loads(series) else ""
+    names = ["(none)" if name is None else name for name in json.loads(series)]
+    return f"{', '.join(names)}{end}" if names else ""
