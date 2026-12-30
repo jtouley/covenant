@@ -487,16 +487,58 @@ def test_config_typos_are_refused(shop) -> None:
         ({"physicalType": "FLOAT[8]", "logicalType": "array"}, "FLOAT[8]"),
         ({"physicalType": "JSON", "logicalType": "object"}, "JSON"),
         ({"physicalType": "int", "logicalType": "integer"}, "INTEGER"),
+        ({"physicalType": "DECIMAL(9, 2)[]", "logicalType": "array"}, "DECIMAL(9,2)[]"),
+        ({"physicalType": "MAP(VARCHAR, INTEGER[3])"}, "MAP(VARCHAR, INTEGER[3])"),
+        ({"physicalType": 'STRUCT("Of it" DATE, b JSON)[]'}, 'STRUCT("Of it" DATE, b JSON)[]'),
+        ({"physicalType": "UNION(n INTEGER, s VARCHAR)"}, "UNION(n INTEGER, s VARCHAR)"),
+        ({"physicalType": "double precision"}, "DOUBLE"),
+        ({"physicalType": "TIMESTAMP(3) "}, "TIMESTAMP_MS"),
+        ({"physicalType": "INTEGER ARRAY"}, "INTEGER[]"),
+        ({"physicalType": "timestamp with time zone"}, "TIMESTAMP WITH TIME ZONE"),
+        (
+            {
+                "physicalType": "struct<>",
+                "properties": [{"name": 'a" INTEGER, "b', "physicalType": "int32"}],
+            },
+            'STRUCT("a"" INTEGER, ""b" INTEGER)',
+        ),
     ],
 )
 def test_duckdb_and_arrow_spellings_are_read(prop, kind) -> None:
     assert duckdb_type(prop) == kind
 
 
-@pytest.mark.parametrize("text", ["", "VARCHAR); drop table x", "read_csv('/x')", "nope"])
+MORE_THAN_A_TYPE = [
+    "INTEGER) + (1",
+    "INTEGER) IN (1",
+    "INTEGER) AND (1",
+    "INTEGER) AS one, (2",
+    "INTEGER) FROM (SELECT 1",
+    "INTEGER) WHERE (true",
+    "INTEGER) UNION (SELECT 1",
+    "INTEGER) WINDOW w AS (",
+    'STRUCT("a" INTEGER)) + (1',
+    "DECIMAL(9, 2)) + (1",
+]
+
+
+@pytest.mark.parametrize(
+    "text", ["", "VARCHAR); drop table x", "read_csv('/x')", "nope", *MORE_THAN_A_TYPE]
+)
 def test_a_type_is_never_more_than_a_type(text) -> None:
     with pytest.raises(ValueError):
         canonical(text)
+
+
+def test_a_contract_with_more_than_a_type_is_refused(shop) -> None:
+    def more(d):
+        amount = columns(d)["amount"]
+        amount.clear()
+        amount.update(name="amount", physicalType="INTEGER) IN (1", description="How much.")
+
+    shop.edit("contracts/orders.odcs.yaml", more)
+    with pytest.raises(ContractError, match=r"amount: 'INTEGER\) IN \(1' is not a DuckDB type"):
+        _ = shop.tables
 
 
 def test_a_raw_column_may_have_to_name_its_field(shop) -> None:

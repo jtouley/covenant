@@ -81,6 +81,7 @@ and the same for the kinds that `covenant lint sql` prints.
   holds the other row's key.
 - A number or a yes/no without quotes under `missingValues` or `validValues` of a text column
   ([#70](https://github.com/jtouley/covenant/issues/70)). `0` counted `00` too, and stopped at a text that is no number. Write `'0'`.
+- A `physicalType` that is more than one type, or one that only an extension of DuckDB knows, such as `INET`. Take that as `VARCHAR`.
 - A property of a quality rule that covenant doesn't know, and a `dbt` or `pytest` rule whose test is not there.
 - `covenant build` refuses where the serving log names a build in use and `builds/LATEST` is gone, if a dataset has `served: true`,
   and after a pull that failed. Before, it was compared with nothing and served. The refusal says how to go on.
