@@ -23,6 +23,7 @@ def instead(shop, kind: str, expression: str, **customs) -> dict | None:
 
 
 GROUP = {"grain": ["shop"]}
+ROUNDED = "round(cast(cast({} as varchar) as decimal(38, 7)), 1)"
 ALONG = {"per": ["shop"], "by": ["day", "cup"]}
 
 
@@ -93,6 +94,26 @@ ALONG = {"per": ["shop"], "by": ["day", "cup"]}
             GROUP,
             {"measure": {"last": "grade", "by": ["day", "cup"]}},
         ),
+        (
+            "DOUBLE",
+            f"cast({ROUNDED.format('avg(price)')} as double)",
+            GROUP,
+            {"measure": {"average": "price"}, "rounded": 1},
+        ),
+        (
+            "DOUBLE",
+            f"coalesce({ROUNDED.format('avg(price)')}, 0.5)",
+            GROUP,
+            {"measure": {"average": "price"}, "rounded": 1, "default": 0.5},
+        ),
+        (
+            "DOUBLE",
+            ROUNDED.format("coalesce(avg(cup), 0.25)"),
+            GROUP,
+            {"measure": {"average": "cup"}, "default": 0.25, "rounded": 1},
+        ),
+        ("DOUBLE", ROUNDED.format("price * 2"), {}, {"expression": "price * 2", "rounded": 1}),
+        ("DOUBLE", ROUNDED.format("src.price"), {}, {"expression": "src.price", "rounded": 1}),
         ("DOUBLE", "coalesce(sum(price), 0)", GROUP, {"measure": {"sum": "price"}, "default": 0}),
         ("VARCHAR", "coalesce(grade, 'none')", {}, {"sourceField": "grade", "default": "none"}),
         ("VARCHAR", "coalesce(grade, '')", {}, {"sourceField": "grade", "default": ""}),
@@ -184,6 +205,12 @@ def test_what_a_word_says_is_found_and_the_word_gives_the_same(
         ("INTEGER", "case when grade = 'good' or is_hot then 1 end", {}),
         ("INTEGER", "cup + 1", {}),
         ("INTEGER", "coalesce(cup + 1, cup * 2)", {}),
+        # The first of three that is there: `default` would forget the one in the middle.
+        ("VARCHAR", "coalesce(coalesce(grade, 'none'), 'empty')", {}),
+        # `rounded` keeps six decimals more than it gives, and is of a DOUBLE.
+        ("DOUBLE", "round(cast(cast(price * 2 as varchar) as decimal(38, 9)), 1)", {}),
+        ("DOUBLE", "round(cast(price * 2 as decimal(38, 7)), 1)", {}),
+        ("DECIMAL(9, 1)", ROUNDED.format("price * 2"), {}),
     ],
 )
 def test_what_no_word_says_stands(cups, kind, expression, customs) -> None:
@@ -376,6 +403,19 @@ def test_what_goes_through_another_type_is_told(cups, kind, expression, customs,
     assert [bool(road.changes) for road in roads.found(cups.tables)] == (
         [] if changes is None else [changes]
     )
+
+
+@pytest.mark.parametrize("beside", [0.25, {"column": "cup"}])
+def test_a_default_that_the_word_would_round_too_leaves_the_sql(cups, beside) -> None:
+    asked = {"expression": ROUNDED.format("price * 2"), "default": beside}
+    table(cups, "int_made", {"cup": "INTEGER!", "x": ("DOUBLE", asked)}, source="int_cups")
+    assert roads.found(cups.tables) == []
+    asked["default"] = 0.5
+    table(cups, "int_made", {"cup": "INTEGER!", "x": ("DOUBLE", asked)}, source="int_cups")
+    (road,) = roads.found(cups.tables)
+    assert road.instead == {"expression": "price * 2", "rounded": 1}
+    inside = f"coalesce({ROUNDED.format('price * 2')}, 0.25)"
+    assert instead(cups, "DOUBLE", inside) is None
 
 
 def test_an_order_that_ties_is_told_and_left(cups) -> None:

@@ -12,6 +12,7 @@ says in two steps is two models, so nothing written here selects from a query of
     mapped                                    a value for each value
     matching                                  on a column: whether a row matches
     default                                   what stands where there is no value
+    rounded                                   with how many decimals a DOUBLE is given
 
 A form that depends on how rows happen to lie is refused, naming the column that would decide.
 """
@@ -474,15 +475,32 @@ def check_values(where: str, of: Column, pairs: Mapping[Any, Any], closed: bool)
         )
 
 
+def rounding(made: str, places: int) -> str:
+    """A value with so many decimals, half away from zero, as macros/round.sql does it. A DOUBLE
+    is written out first, and so is the number that it stands for."""
+    return f"round(CAST(CAST({made} AS VARCHAR) AS DECIMAL({_DIGITS}, {places + 6})), {places})"
+
+
 def with_default(
     column: Column, made: str, source: Table, taken: Callable[[str, str | None], str]
 ) -> str:
-    """What the column holds, of its own type, or else what `default` names. `taken` gives a column
-    of a model that is joined."""
+    """What the column holds, of its own type, or else what `default` names, with the decimals that
+    `rounded` gives. `taken` gives a column of a model that is joined."""
+    held = made
+    if column.custom("default") is not None:
+        held = _or_default(column, made, source, taken)
+    if (places := column.custom("rounded")) is not None:
+        held = rounding(held, places)
+    elif held is not made:
+        return held  # each part has the type
+    return f"CAST({held} AS {column.type})"
+
+
+def _or_default(
+    column: Column, made: str, source: Table, taken: Callable[[str, str | None], str]
+) -> str:
     given = column.custom("default")
     typed = f"CAST({made} AS {column.type})"
-    if given is None:
-        return typed
     where = f"{column.name}: default"
     parts = given if isinstance(given, list) and given else [given]
     found = []

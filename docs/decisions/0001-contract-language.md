@@ -60,6 +60,7 @@ These came from trying to replace each part that coffee kept by hand. Each gave 
 | `transform`: covenant writes the dbt model around a function of the project's package | Six Python models needed the same 60 to 100 lines each to read, type and keep their rows. The rules stay Python, because a crawler and jobs call them too. |
 | A layer that is never stored | An address is looked up once and may stand in no table |
 | The nearest row, more than once, and a join by any unique column | Coffee's usage needs two nearest rows. It is one of the four features that decision 2 had left for health. |
+| `rounded`, and a `where` that gives a column its value | The same SQL stood in contracts again and again: about 100 figures of the rows that hold a value, in all four repositories, and about 24 roundings in two |
 | `band`, a checked `latency`, `noKey`, and tests that passed without looking | Coffee did the first two by hand. The other two are faults: a check could be silent, or a table could hold a row twice, and nobody was told. |
 
 Tried and left out: a join by "contains" and a running median, with one use each. So was a trace of one private column through all SQL, which is 573 lines for one column. A function that is given a whole batch, or a group of rows, had no use left once the one that is given a row was there.

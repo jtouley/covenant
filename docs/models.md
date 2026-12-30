@@ -57,6 +57,7 @@ Each word is the only way to say its thing. **What a row is**, on the table:
 | `measure` | it is one figure of a group, in a table with a `grain` |
 | `previous`, `next`: `{column, per, by, steps}` | it is that column of the row before or after, among the rows with the same `per`, in the order of `by`. Rows that `filter` or `matching` leaves out are no neighbours |
 | `expression: <SQL>` | none of these says it |
+| `rounded: 2`, beside one of these | a `DOUBLE` is given with so many decimals, 0 to 12, and [a half goes away from zero](contracts.md#rounding). It comes last: what a `default` puts in is rounded too, and a column that reads this one reads the rounded value |
 
 **A column may be read below**, by an `expression` or by `keep`, whichever word says what it holds, and is worked out once. A
 figure of a figure, or of a row before or after, is refused with the column to read in a model after.
@@ -99,7 +100,7 @@ rule is worked out once, in a true or false column with a name.
   every number: it holds 15 digits, so a `BIGINT`, or a `DECIMAL` of 16 digits or more, may come out as its neighbour and is refused. An
   `INTEGER` is fine. A `FLOAT` holds 6: a `SMALLINT` is fine. Where that is what you want, say `cast(n as double)`.
 - **An average, a median or a quantile in a `DECIMAL` column** is rounded from the exact figure, so no half cent goes
-  [the wrong way](contracts.md#rounding). A median or a quantile of a `DECIMAL` column keeps its half cents in a `DOUBLE` too.
+  [the wrong way](contracts.md#rounding). In a `DOUBLE` one, `rounded` says the decimals. A median or a quantile of a `DECIMAL` column keeps its half cents in a `DOUBLE` too.
 
 A new word is added only when a real model needs it and no word here says it.
 

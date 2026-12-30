@@ -92,6 +92,8 @@ Columns:
     default                 what stands where there is no value: a value, {column: ...}, {from: ...}
                             or a list of these
     expression              SQL over the source's columns, for what no word above says (roads.py)
+    rounded                 with how many decimals, 0 to 12, a DOUBLE is given that one of from,
+                            measure, expression and so on works out. A half goes away from zero
     expectedToChange        why its value moves with every build, such as "one more each week". The
                             release gate leaves it out when it counts the rows that changed
     keyMayBeEmpty           why this part of the primary key may be empty. Empty then counts as a
@@ -181,6 +183,9 @@ DERIVES = (
 _ROWS = ("elements", "pairs", "latest", "grain")
 # What says which value a column holds, where it does not take the source's: one of them (words.py).
 WAYS = ("from", "expression", "measure", "previous", "next", "mapped", "matching")
+# What may be done to that value then.
+AFTER = ("default", "rounded")
+MOST_PLACES = 12  # of `rounded`: 20 digits are left before the point
 MODEL_ONLY = (
     "source",
     "filter",
@@ -206,7 +211,7 @@ TABLE_PROPERTIES = frozenset(
 )
 READING = ("dateFormat", "booleanValues", "missingCodes", "mayBeAbsent", "tolerateUnreadable")
 COLUMN_PROPERTIES = frozenset(
-    ("sourceField", "via", "default", *WAYS, "expectedToChange", "keyMayBeEmpty", "mayEmpty")
+    ("sourceField", "via", *AFTER, *WAYS, "expectedToChange", "keyMayBeEmpty", "mayEmpty")
     + ("promises", "notInModel", *READING)
 )
 # What a column of a seed can't say: how it is worked out, or how its publisher's file differs.
@@ -645,6 +650,7 @@ class Column:
         self._check_missing_codes()
         self._check_leniency()
         self._check_ways()
+        self._check_rounded()
         if (taken := self.custom("from")) and not re.fullmatch(r"\w+\.\w+", str(taken)):
             raise ContractError(f"{self.name}: from names model.column")
         if self.custom("via") and not taken:
@@ -664,6 +670,26 @@ class Column:
         idle = {*ways} & {"measure", "previous", "next", "matching"}
         if idle and self.custom("sourceField") is not None:
             raise ContractError(f"{self.name}: {ways[0]} names what it reads, not sourceField")
+
+    def _check_rounded(self) -> None:
+        places = self.custom("rounded")
+        if places is None:
+            return
+        if type(places) is not int or not 0 <= places <= MOST_PLACES:
+            raise ContractError(
+                f"{self.name}: rounded is a number of decimals from 0 to {MOST_PLACES}, not "
+                f"{places!r}"
+            )
+        if self.kind != "DOUBLE":
+            raise ContractError(
+                f"{self.name}: rounded is for a DOUBLE, and this is {self.kind}. A DECIMAL column "
+                "says its decimals in its type, and a measure there is rounded to them"
+            )
+        if self.is_handed_on:
+            raise ContractError(
+                f"{self.name}: rounded goes with the word that works the value out. For a column "
+                f"of the source say {{property: expression, value: {self.source_field}}} beside it"
+            )
 
     @property
     def is_of_the_build(self) -> bool:
@@ -1117,7 +1143,7 @@ class Table:
                 f"unknown customProperties {', '.join(sorted(unknown))}; list the ones your own "
                 "code reads under custom_properties in covenant.yaml"
             )
-        both = declared & {*WAYS, "default"} if not self.is_raw else set()
+        both = declared & {*WAYS, *AFTER} if not self.is_raw else set()
         for column in self.columns:
             if clash := both & set(column.customs):
                 raise ContractError(
@@ -1272,7 +1298,7 @@ class Table:
                 raise ContractError(f"{name} belongs to a model contract, with a layer")
         for column in self.columns:
             # A name that the project declared as its own says there what its own code reads.
-            words = {*WAYS, "via", "default"} - set(self.project.config.custom_properties)
+            words = {*WAYS, "via", *AFTER} - set(self.project.config.custom_properties)
             if set(column.customs) & words:
                 raise ContractError(f"{column.name}: raw columns are not derived")
         self._check_latest_by()

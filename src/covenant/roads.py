@@ -28,7 +28,16 @@ import yaml
 
 from covenant import rules, words
 from covenant.column_types import holds_every
-from covenant.contracts import Column, ContractError, Table, Tables, load_tables, model_named
+from covenant.contracts import (
+    AFTER,
+    WAYS,
+    Column,
+    ContractError,
+    Table,
+    Tables,
+    load_tables,
+    model_named,
+)
 from covenant.guard import takes_rules
 from covenant.handed_on import repeated
 from covenant.project import Project, read_yaml
@@ -205,6 +214,34 @@ def _part(sql: str, node: Node) -> str | None:
     return text if tree and _alike(tree, node) else None
 
 
+def _rounded(sql: str, node: Node) -> tuple[Node, int] | None:
+    """What an expression rounds just as the word does (macros/round.sql), and to how many
+    decimals. It may give the result as a DOUBLE, as that macro does."""
+    if node["type"] == "OPERATOR_CAST" and _alike(node, _tree(_double(_part(sql, node["child"])))):
+        node = node["child"]
+    if str(node.get("function_name")).lower() != "round" or len(_arguments(node)) != 2:
+        return None
+    value, places = _arguments(node)[0], _value(_arguments(node)[1])
+    for _ in range(2):  # the cast to a decimal, and to a text
+        value = value.get("child") or {}
+    if not value or type(places) is not int or places < 0:
+        return None
+    given = _part(sql, value)
+    same = given is not None and _alike(node, _tree(words.rounding(given, places)))
+    return (value, places) if same else None
+
+
+def _double(text: str | None) -> str:
+    return f"cast({text or 'null'} as double)"
+
+
+def _keeps(default: Any, places: int) -> bool:
+    """Whether what a default gives is the same once it is rounded."""
+    if isinstance(default, bool) or not isinstance(default, int | float):
+        return False
+    return round(Decimal(repr(default)), places) == Decimal(repr(default))
+
+
 def _alike(one: Any, other: Any) -> bool:
     """Whether two trees say the same, wherever their parts stand in the text."""
     return bool(_bare(one) == _bare(other))
@@ -253,7 +290,32 @@ class _Reader:
         said = self._said(tree, column) if tree else None
         if tree is None or said is None:
             return None
+        if any(column.custom(word) is not None for word in AFTER if word in said):
+            return None  # the word stands there already, with another value
+        if self._rounds_a_default(said, column, tree):
+            return None
         return said if self._holds(said, column, tree) else None
+
+    def _rounds_a_default(self, said: Said, column: Column, tree: Node) -> bool:
+        """Whether the word would round a default that the expression leaves as it is."""
+        default = said.get("default", column.custom("default"))
+        if "rounded" not in said or default is None:
+            return False
+        rounds_it = "default" in said and _rounded(self._sql(column), tree) is not None
+        return not rounds_it and not _keeps(default, said["rounded"])
+
+    @staticmethod
+    def _sql(column: Column) -> str:
+        return str(column.custom("expression"))
+
+    def _core(self, said: Said, column: Column, tree: Node) -> Node:
+        """The part of an expression without the default and the decimals that `said` gives it."""
+        for _ in {*said} & {*AFTER}:
+            if "rounded" in said and (found := _rounded(self._sql(column), tree)):
+                tree = found[0]
+            elif "default" in said and tree["type"] == "OPERATOR_COALESCE":
+                tree = tree["children"][0]
+        return tree
 
     def _holds(self, said: Said, column: Column, tree: Node) -> bool:
         """Whether covenant takes the words, and works out what the expression did."""
@@ -271,9 +333,8 @@ class _Reader:
         if {"last", "first"} & {*(said.get("measure") or {})}:
             return True  # written another way (_last), and `changes` says where it differs
         if there.custom("measure") or there.custom("previous") or there.custom("next"):
-            whole = tree["children"][0] if "default" in said else tree
             text = words.text(there)
-            return text is not None and _alike(_tree(text), whole)
+            return text is not None and _alike(_tree(text), self._core(said, column, tree))
         return True
 
     def changes(self, said: Said, column: Column) -> str:
@@ -299,8 +360,9 @@ class _Reader:
         key = {c.name.lower() for c in self.source.key}
         if key and key <= {name.lower() for name in measure["by"]} | self._of_the_group():
             return True
-        tree = _tree(str(column.custom("expression"))) or {}
-        taken = tree["children"][0] if tree.get("children") else tree
+        if (tree := _tree(self._sql(column))) is None:
+            return False
+        taken = self._core({"default": 0, "rounded": 0}, column, tree)
         return self._column(_order_of(taken)[-1]) == self._column(_arguments(taken)[0])
 
     def _of_the_group(self) -> set[str]:
@@ -311,12 +373,15 @@ class _Reader:
 
     def _keeps_types(self, column: Column) -> bool:
         """Whether no part of a coalesce is another value once DuckDB gave them all one type."""
-        text = str(column.custom("expression"))
-        parts = (_tree(text) or {"children": [None]})["children"]
+        text = self._sql(column)
+        tree = _tree(text) or {}
+        if tree and (found := _rounded(text, tree)):
+            tree = found[0]
+        parts = tree.get("children") or [None]
         written = [part and _part(text, part) for part in parts]
         if None in written:
             return False
-        shared = self._type(text)
+        shared = self._type(str(_part(text, tree)))
 
         def keeps(part: Node, sql: str) -> bool:
             if shared in (self._type(sql), column.kind):
@@ -342,6 +407,8 @@ class _Reader:
     def _said(self, tree: Node, column: Column) -> Said | None:
         if name := self._column(tree):
             return self._taken(name, column)
+        if column.kind == "DOUBLE" and (found := _rounded(self._sql(column), tree)):
+            return self._rounding(*found, column)
         if tree["type"] == "OPERATOR_COALESCE":
             return self._default(tree, column)
         if tree["class"] == "CASE":
@@ -366,9 +433,17 @@ class _Reader:
             return None  # it stands alone only in a group, where DuckDB refuses it
         return {} if name == column.name else {"sourceField": name}
 
+    def _rounding(self, tree: Node, places: int, column: Column) -> Said | None:
+        said = self._said(tree, column) or {}
+        if "rounded" in said:
+            return None
+        if not {*said} & {*WAYS}:  # `rounded` goes with a word that works the value out
+            said = {"expression": _part(self._sql(column), tree)}
+        return {**said, "rounded": places}
+
     def _default(self, tree: Node, column: Column) -> Said | None:
         first, *rest = tree["children"]
-        sql = str(column.custom("expression"))
+        sql = self._sql(column)
         parts: list[Any] = []
         for at, part in enumerate(rest, 1):
             name = self._column(part)
@@ -379,6 +454,8 @@ class _Reader:
             else:
                 return None
         said = self._said(first, column)
+        if said and "default" in said:
+            return None  # a coalesce in a coalesce: the first default would be lost
         if said is None:
             if (written := _part(sql, first)) is None:
                 return None

@@ -381,8 +381,12 @@ no rounding after it can bring the half cent back.
 - A median takes one decimal more than its source while it is worked out, and a quantile one more for each decimal of `at` too. A `DECIMAL` has 38
   digits. The contract is refused where the decimals alone are more, and the build stops at a value whose digits before the
   point no longer fit. Give the source fewer decimals then.
-- **In an `expression`**, a `DOUBLE` that is rounded is refused, and so is a value whose type can't be told. Write
-  `round(cast(cast(x as varchar) as decimal(38, 8)), 2)`, with the cast to text: straight from the `DOUBLE`, amounts of millions miss some half
+- **`rounded: 2` beside the word** that works a `DOUBLE` out gives it two decimals: `{property: measure, value: {median: price}}` and
+  `{property: rounded, value: 2}`. The number is written out first, as `{{ covenant_round(...) }}` does, so it is right up to 15 digits. It keeps
+  six decimals more until then, so 0.00499999996 to two decimals is 0.01. A value that is not finite, or that has over 26 digits before
+  the point with six decimals, stops the build. `covenant lint --fix contracts` writes it for that same SQL by hand in a `DOUBLE` column.
+- **In an `expression`**, a `DOUBLE` that is rounded is refused, and so is a value whose type can't be told. Say `rounded` beside it, or
+  inside a longer one write `round(cast(cast(x as varchar) as decimal(38, 8)), 2)`, with the cast to text: straight from the `DOUBLE`, amounts of millions miss some half
   cents. For the median of a `DECIMAL(9,2)` write `round(median(cast(price as decimal(38, 3))), 2)`, with a decimal more than the
   column has. `round(median(price), 2)` is let through, and gives the median that was cut off.
 - **In SQL you write yourself**, `{{ covenant_round('avg(price)', 2) }}` rounds a `DOUBLE` as the number it is written as, which is right up

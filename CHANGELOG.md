@@ -267,6 +267,10 @@ and the same for the kinds that `covenant lint sql` prints.
 - **A `measure` may be of the rows that hold a value**: `{max: words, where: {kind: note}}`, for one column or several, a
   fixed value or a `$setting` each ([docs](docs/models.md#the-words-of-a-model)). A value that the column's type or `enum` lacks is refused. `covenant
   check` names each `filter (where kind = 'note')` in an `expression` that says no more than that, and `covenant lint --fix contracts` writes the word.
+- **`rounded: 2`** beside the word that works a `DOUBLE` out gives it so many decimals, a half away from zero
+  ([docs](docs/contracts.md#rounding)), so no contract needs `round(cast(cast(... as varchar) as decimal(38, 8)), 2)` or a macro for it. `covenant check`
+  names that SQL by hand, with the word to put, and `covenant lint --fix contracts` writes it where no figure changes.
+- `covenant lint --fix contracts` leaves a `coalesce` in a `coalesce` alone. It wrote the last value as the `default`, and lost the one before.
 - **`keep: [name, not name]`** has rows stay by true or false columns that the table itself works out: joined, measured, or
   one of the first of a group.
 - **Each model of a `source` of several** may have a `filter`, a `matching` and values worked out by an `{expression: ...}` of

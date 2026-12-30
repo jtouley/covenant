@@ -8,9 +8,13 @@ from pathlib import Path
 
 import duckdb
 import pytest
+from builds import HEADER, ask, land, row
 from conftest import custom
+from incremental_shop import ANY, HISTORY, beside_a_plain_one, contract
 from models import built, made, run, table
 
+from covenant import roads
+from covenant.build.run import build
 from covenant.cli import main
 from covenant.contracts import ContractError
 from covenant.generate import MACROS
@@ -167,6 +171,178 @@ def test_a_figure_that_no_decimal_can_round_is_refused(shop, figure) -> None:
     said = "n: measure: to round this figure of x, a DECIMAL.38,38., takes 39 decimals"
     with pytest.raises(ContractError, match=said):
         figures_of(shop, "DECIMAL(38,38)", "DECIMAL(38,38)", n=figure)
+
+
+HALF = {"int_cups": "(1, 6.79::double), (1, 6.80), (2, null), (3, -1.005)) t(g, x)"}
+
+
+def test_a_figure_has_the_decimals_that_rounded_says(shop) -> None:
+    table(shop, "int_cups", {"cup": "INTEGER!", "g": "INTEGER*", "x": "DOUBLE"})
+    middle = {"measure": {"median": "x"}}
+    fields = {
+        "g": "INTEGER!",
+        "as_is": ("DOUBLE", middle),
+        "cents": ("DOUBLE", {**middle, "rounded": 2}),
+        "whole": ("DOUBLE", {**middle, "rounded": 0}),
+        "twice": ("DOUBLE", {"expression": "median(x) * 2", "rounded": 1}),
+        # What stands in for a value has no more decimals than the value.
+        "filled": ("DOUBLE", {**middle, "rounded": 1, "default": 0.25}),
+    }
+    table(shop, "int_made", fields, source="int_cups", grain=["g"])
+    shop.generate()
+    sql = built(shop, "int_made")
+    assert run(f"select * from ({sql}) order by g", HALF) == [
+        (1, 6.795, 6.8, 7.0, 13.6, 6.8),
+        (2, None, None, None, None, 0.3),
+        (3, -1.005, -1.01, -1.0, -2.0, -1.0),
+    ]
+    by_hand = rounded('median(src."x")', 2).partition("cast(")[2]
+    assert f"cast({by_hand}" in sql.lower()
+
+
+def test_rounded_goes_with_any_word_that_works_a_value_out(cups) -> None:
+    table(cups, "int_shops", {"shop": "VARCHAR!", "rent": "DOUBLE"})
+    table(cups, "int_cups", {"cup": "INTEGER!", "shop": ("VARCHAR*", {"to": "int_shops.shop"}),
+                             "price": "DOUBLE"})  # fmt: skip
+    before = {"previous": {"column": "price", "by": ["cup"]}}
+    fields = {
+        "cup": "INTEGER!",
+        "rent": ("DOUBLE", {"from": "int_shops.rent", "rounded": 1}),
+        "before": ("DOUBLE", {**before, "rounded": 1}),
+        "price": ("DOUBLE", {"expression": "src.price", "rounded": 1}),
+        # Another column reads the value as it is given here.
+        "share": ("DOUBLE", {"expression": "rent / 0.1", "rounded": 0}),
+    }
+    rows = {
+        "int_cups": "(1, 'a', 2.25), (2, 'a', 2.35)) t(cup, shop, price)",
+        "int_shops": "('a', 0.85::double)) t(shop, rent)",
+    }
+    assert made(cups, fields, rows) == [(1, 0.9, None, 2.3, 9.0), (2, 0.9, 2.3, 2.4, 9.0)]
+
+
+@pytest.mark.parametrize(
+    ("kind", "words", "said"),
+    [
+        ("DOUBLE", {"expression": "price", "rounded": -1}, "from 0 to 12, not -1"),
+        ("DOUBLE", {"expression": "price", "rounded": 13}, "from 0 to 12, not 13"),
+        ("DOUBLE", {"expression": "price", "rounded": 2.0}, "from 0 to 12, not 2.0"),
+        ("DOUBLE", {"expression": "price", "rounded": "2"}, "from 0 to 12, not '2'"),
+        ("DOUBLE", {"expression": "price", "rounded": True}, "from 0 to 12, not True"),
+        ("DECIMAL(9, 2)", {"expression": "price", "rounded": 1}, "this is DECIMAL.9,2.. A DECIMAL"),
+        (
+            "VARCHAR",
+            {"expression": "grade", "rounded": 1},
+            "rounded is for a DOUBLE, and this is V",
+        ),
+        ("DOUBLE", {"rounded": 2}, "say {property: expression, value: price} beside it"),
+        ("DOUBLE", {"default": 0, "rounded": 2}, "goes with the word that works the value out"),
+    ],
+)
+def test_rounded_is_refused_where_it_says_nothing(cups, kind, words, said) -> None:
+    with pytest.raises(ContractError, match=said):
+        made(cups, {"cup": "INTEGER!", "price": (kind, words)})
+
+
+def test_a_group_is_not_made_of_what_is_rounded(cups) -> None:
+    fields = {
+        "price": ("DOUBLE!", {"expression": "price", "rounded": 0}),
+        "n": ("BIGINT", {"measure": {"count": "rows"}}),
+    }
+    table(cups, "int_made", fields, source="int_cups", grain=["price"])
+    (road,) = roads.found(cups.tables)
+    assert "price is worked out on the way" in str(road)
+
+
+def test_a_value_that_is_no_number_stops_the_build_and_an_empty_one_does_not(cups) -> None:
+    fields = {"cup": "INTEGER!", "x": ("DOUBLE", {"expression": "price::double / 0", "rounded": 2})}
+    with pytest.raises(duckdb.ConversionException):
+        made(cups, fields)
+    assert made(cups, fields, filter="price is null") == [(3, None)]
+
+
+def test_a_table_of_several_sources_rounds_nothing(cups) -> None:
+    fields = {"cup": "INTEGER", "price": ("DOUBLE", {"expression": "price", "rounded": 1})}
+    both = [{"model": "int_cups"}, {"model": "int_cups"}]
+    with pytest.raises(ContractError, match="price: a table of several sources only puts"):
+        made(cups, fields, source=both)
+
+
+def test_a_history_rounds_nothing(shop) -> None:
+    fields = [f.replace("amount DECIMAL(18, 2)", "amount DOUBLE") for f in HISTORY]
+    path = "contracts/models/int_past.odcs.yaml"
+    given = [("source", "stg_orders"), ("history", {"from": "snapshots", "mayEnd": ANY})]
+    shop.write(path, contract("int_past", fields, *given))
+
+    def change(d) -> None:
+        (amount,) = (c for c in d["schema"][0]["properties"] if c["name"] == "amount")
+        custom(amount, "expression", "amount")
+        custom(amount, "rounded", 1)
+
+    with pytest.raises(ContractError, match="amount: history takes its source's columns as is"):
+        shop.edit(path, change).generate()
+
+
+def test_other_decimals_work_a_table_that_keeps_its_rows_out_again(shop) -> None:
+    beside_a_plain_one(shop, "int_cost", "cost DOUBLE", "amount::double / 3")
+    path = "contracts/models/int_cost.odcs.yaml"
+
+    def decimals(places: int) -> dict[str, bool]:
+        """The tables that kept rows, of a build with so many decimals."""
+
+        def change(d) -> None:
+            cost = d["schema"][0]["properties"][2]
+            of = [c for c in cost["customProperties"] if c["property"] == "expression"]
+            cost["customProperties"] = [*of, {"property": "rounded", "value": places}]
+
+        shop.edit(path, change).sync()
+        carried = build(shop.project).carried
+        return {name: bool(carried[name]["from"]) for name in ("int_cost", "int_plain")}
+
+    def wrong(places: int) -> list[tuple]:
+        # In whole numbers: 160.35 / 3 is 53.45, a half that DuckDB's own division misses.
+        exact = f"(((amount * 100)::bigint * {2 * 10**places} + 300) // 600)::double"
+        exact += f" / {10**places}"
+        newest = "select * from staging.stg_orders qualify row_number() over "
+        newest += "(partition by order_id order by updated_at desc) = 1"
+        sql = f"select order_id, cost, amount from intermediate.int_cost join ({newest}) "
+        return ask(shop, f"{sql} using (order_id) where cost is distinct from {exact}")
+
+    land(shop, shop.sample)
+    assert decimals(2) == {"int_cost": False, "int_plain": False} and wrong(2) == []
+    land(shop, HEADER + row("Z1", amount="0.05") + row("Z2", amount="10.00"), "2026-02")
+    assert decimals(2) == {"int_cost": True, "int_plain": True} and wrong(2) == []
+    costs = "select cost from intermediate.int_cost where order_id in ('Z1', 'Z2') order by all"
+    assert ask(shop, costs) == [(0.02,), (3.33,)]
+    assert decimals(1) == {"int_cost": False, "int_plain": True} and wrong(1) == []
+    assert ask(shop, costs) == [(0.0,), (3.3,)]
+
+
+def test_a_figure_of_a_derived_output_may_be_rounded(cups) -> None:
+    asked = {"reason": "what cups cost", "reviewed": "2026-01-02", "minimumRows": 10}
+    mean = ("DOUBLE", {"measure": {"average": "price"}, "rounded": 0})
+    fields = {"shop": "VARCHAR!", "mean": mean}
+    customs = {"source": "int_cups", "grain": ["shop"], "derivedOutput": asked, "layer": "marts"}
+    table(cups, "fct_made", fields, **customs)
+    # Ten cups of shop a cost 2.5 on the mean, and shop b has nine.
+    sold = [(n, "a", 2 + n % 2) for n in range(10)] + [(n, "b", 1) for n in range(10, 19)]
+    rows = {"int_cups": f"{', '.join(map(str, sold))}) t(cup, shop, price)"}
+    assert run(built(cups, "fct_made"), rows) == [("a", 3.0)]
+    fields["mean"] = ("DOUBLE", {"expression": "max(price)", "rounded": 0})
+    table(cups, "fct_made", fields, **customs)
+    with pytest.raises(ContractError, match="may be a single row's"):
+        cups.generate()
+
+
+def test_what_is_taken_and_rounded_says_what_it_is(cups) -> None:
+    """It is not the column below any more, so it takes over neither its type nor its words."""
+    table(cups, "int_shops", {"shop": "VARCHAR!", "rent": "DOUBLE"})
+    joins = {"of_shop": {"model": "int_shops", "on": {"shop": "shop"}}}
+    fields = {"cup": "INTEGER!", "rent": ("DOUBLE", {"from": "of_shop.rent", "rounded": 1})}
+    table(cups, "int_made", fields, source="int_cups", joins=joins)
+    path = "contracts/models/int_made.odcs.yaml"
+    cups.edit(path, lambda d: d["schema"][0]["properties"][1].pop("description"))
+    with pytest.raises(ValueError, match="description"):
+        cups.generate()
 
 
 def rounds(shop, sql: str) -> None:
