@@ -1,7 +1,9 @@
 """A number that a contract holds against its own past: over a column, and over builds."""
 
 import json
+import random
 from decimal import Decimal
+from fractions import Fraction
 from itertools import product
 
 import duckdb
@@ -256,6 +258,62 @@ def test_every_price_of_a_small_shop_is_judged_as_decimals_are() -> None:
             assert found[str(a * 1000 + b)] == is_off, (said, a, b)
 
 
+def middle(numbers: list[Fraction]) -> Fraction:
+    ranked = sorted(numbers)
+    return (ranked[(len(ranked) - 1) // 2] + ranked[len(ranked) // 2]) / 2
+
+
+def off_by_fractions(words: dict, past_: list[Fraction], value: Fraction) -> bool:
+    """The rule of the docs, asked a second time in exact fractions."""
+    usual = middle(past_)
+    if "times" in words:
+        times = Fraction(str(words["times"]))
+        if usual < 0:
+            return value < usual * times or value * times > usual
+        return value * times < usual or value > usual * times
+    wide = [Fraction(0)]
+    if "mads" in words:
+        spread = middle([abs(one - usual) for one in past_])
+        wide.append(Fraction(str(words["mads"])) * Fraction("1.4826") * spread)
+    wide.append(Fraction(words.get("share", "0%").rstrip("%")) / 100 * abs(usual))
+    wide.append(Fraction(str(words.get("least", 0))))
+    return abs(value - usual) > max(wide)
+
+
+@pytest.mark.parametrize("words", [
+    {"times": 3}, {"times": 1.1}, {"share": "10%"}, {"share": "0%"}, {"mads": 1}, {"mads": 0.5},
+    {"mads": 2, "share": "0.1%", "least": 0.01},
+], ids=str)  # fmt: skip
+@pytest.mark.parametrize("last", [None, 1, 2, 5])
+def test_long_histories_are_judged_as_fractions_are(words, last) -> None:
+    """Numbers of every length, and beside them the ones on an edge. The middle of two long ones is
+    what DuckDB's own median rounds."""
+    dice = random.Random(str((words, last)))  # noqa: S311 - made-up numbers, the same each time
+    band = Band(of="n", over="week", per=("s",), last=last, **words)
+    series = []
+    for _ in range(60):
+        size = 10 ** dice.randint(1, 24)
+        steps = [dice.choice([1, 1, -1]) * dice.randint(1, size) for _ in range(dice.randint(2, 7))]
+        before = [Fraction(n, 100) for n in steps[-(last or 0) :]]
+        reach = Fraction(str(words.get("times", 1))) + Fraction(words.get("share", "0%")[:-1]) / 100
+        steps.append(round(middle(before) * reach * 100) + dice.choice([-1, 0, 1]))
+        series.append(steps)
+    rows = ", ".join(
+        f"({s}, {week}, '{Decimal(n).scaleb(-2):f}'::decimal(38, 2))"
+        for s, steps in enumerate(series) for week, n in enumerate(steps)
+    )  # fmt: skip
+    points = band.points().replace("{object}", f"(values {rows}) t(s, week, n)")
+    asked = f"select series[1]::int, step, off from ({band.judged(points)})"
+    expected = {}
+    for s, steps in enumerate(series):
+        numbers = [Fraction(n, 100) for n in steps]
+        for week, value in enumerate(numbers):
+            if window := numbers if last is None else numbers[max(0, week - last) : week]:
+                expected[s, week] = off_by_fractions(words, window, value)
+    assert {(s, week): said for s, week, said in duckdb.sql(asked).fetchall()} == expected
+    assert len(set(expected.values())) == 2
+
+
 @pytest.mark.parametrize(
     ("before", "value", "words", "is_off"),
     [
@@ -273,6 +331,29 @@ def test_every_price_of_a_small_shop_is_judged_as_decimals_are() -> None:
 )
 def test_a_double_is_off_only_past_its_own_noise(before, value, words, is_off) -> None:
     assert off(Band(of="x", over="week", last=8, **words), before, value) == [(1, is_off)]
+
+
+@pytest.mark.parametrize("values", [("1e36", "1e36"), ("1e34", "1e34"), ("1", "1e36")])
+def test_a_column_too_long_to_compare_says_so_and_shows_no_value(values) -> None:
+    band = Band(of="n", over="week", last=1, times=1.0001)
+    rows = ", ".join(f"({i}, '{n}'::decimal(38, 0))" for i, n in enumerate(values))
+    points = band.points().replace("{object}", f"(values {rows}) t(week, n)")
+    with pytest.raises(duckdb.Error, match="a number is too long to compare exactly") as failed:
+        duckdb.sql(f"select off from ({band.judged(points)})").fetchall()
+    assert "0000" not in str(failed.value)
+
+
+def test_a_factor_that_no_decimal_holds_beside_its_column_is_refused(cups) -> None:
+    with pytest.raises(ContractError, match="a factor of 30 digits"):
+        of_weeks(cups, times=None, least=1e-29)
+    cups.edit("contracts/models/int_made.odcs.yaml", lambda d: next(
+        c for c in d["schema"][0]["properties"] if c["name"] == "events"
+    ).update(physicalType="DECIMAL(38,30)", logicalType="number"))  # fmt: skip
+    quality = [rule(of="events", over="week", per=["shop"], last=8, times=1.0000001)]
+    cups.edit("contracts/models/int_made.odcs.yaml",
+              lambda d: d["schema"][0].update(quality=quality))  # fmt: skip
+    with pytest.raises(ContractError, match="events has 30 digits behind the point"):
+        bands.of(cups.tables["int_made"])
 
 
 # Over builds ---------------------------------------------------------------------
@@ -337,9 +418,11 @@ def past(
 
 
 def told(shop, tmp_path, severity: str = "warning", **band) -> list[tuple[str, bool]]:
+    """What the build `now` is told. A word that is None is left out of the band."""
     table(shop, "int_t", {"shop": "VARCHAR!", "n": "BIGINT"})
     given = {"of": "n", "per": ["shop"], "over": "builds", "last": 3, "atLeast": 2, "times": 2}
-    asked = rule(severity=severity, **given | band)
+    said = {word: value for word, value in (given | band).items() if value is not None}
+    asked = rule(severity=severity, **said)
     shop.edit("contracts/models/int_t.odcs.yaml", lambda d: d["schema"][0].update(quality=[asked]))
     return [(one.line, one.asked) for one in bands.judged(shop.tables, tmp_path, "now")]
 
@@ -445,14 +528,78 @@ def test_rows_that_were_accepted_as_lost_leave_a_band_its_past(counted) -> None:
 
 
 def test_a_number_too_long_to_compare_exactly_is_told_and_not_rounded(cups, tmp_path) -> None:
-    long = {"a": 10**26}
+    """Of the 38 digits of a decimal the factor takes 1, the middles 2 and a distance 1."""
+    long, short = {"a": 10**34, "b": 10}, {"a": 10**33, "b": 10}
     past(tmp_path, ("b1", "serve", long), ("b2", "serve", long), ("now", "", long))
-    said = "int_t.in_band: a number has more than 26 digits, too many to compare exactly"
+    said = "int_t.in_band: a has a number too long to compare exactly with the factor of the band"
     assert told(cups, tmp_path) == [(said, False)]
-    # One digit less, and it is judged.
-    past(tmp_path, *(("b1", "serve", {"a": 10**25}), ("b2", "serve", {"a": 10**25})),
-         ("now", "", {"a": 2 * 10**25 + 1}))  # fmt: skip
-    assert [asked for _, asked in told(cups, tmp_path)] == [True]
+    # The other series is judged all the same.
+    past(tmp_path, ("b1", "serve", long), ("b2", "serve", long), ("now", "", long | {"b": 21}))
+    assert told(cups, tmp_path) == [
+        (said, False),
+        ("int_t.in_band: b is 21, where 10 is usual", True),
+    ]
+    # One digit less, and it is judged to the last of them.
+    for value, off_ in ((2 * 10**33, []), (2 * 10**33 + 1, [True])):
+        past(tmp_path, ("b1", "serve", short), ("b2", "serve", short),
+             ("now", "", {"a": value, "b": 10}))  # fmt: skip
+        assert [asked for _, asked in told(cups, tmp_path)] == off_
+
+
+def test_a_long_factor_leaves_the_numbers_fewer_digits(cups, tmp_path) -> None:
+    words = {"last": 1, "atLeast": 1, "times": 1.00000000001}
+    past(tmp_path, ("b1", "serve", {"a": 10**25}), ("now", "", {"a": 10**25 + 1}))
+    said = "int_t.in_band: a has a number too long to compare exactly with the factor of the band"
+    assert told(cups, tmp_path, **words) == [(said, False)]
+    # 10^22 times that is 10^22 + 10^11.
+    for value, off_ in ((10**22 + 10**11, 0), (10**22 + 10**11 + 1, 1)):
+        past(tmp_path, ("b1", "serve", {"a": 10**22}), ("now", "", {"a": value}))
+        assert len(told(cups, tmp_path, **words)) == off_
+
+
+ONCE = {"last": 1, "atLeast": 1, "times": None, "share": "0%"}
+
+
+def told_of(shop, tmp_path, *numbers: dict, **words) -> list[tuple[str, bool]]:
+    """What the last of these builds is told, where each before it was in use."""
+    *before, now = numbers
+    past(tmp_path, *((f"b{i}", "serve", one) for i, one in enumerate(before)), ("now", "", now))
+    return told(shop, tmp_path, **ONCE | words)
+
+
+@pytest.mark.parametrize("before", [[], [{"a": 1e12}], [{"a": 1e12}, {"a": 10**40}]])
+def test_what_a_series_held_before_its_window_changes_nothing(cups, tmp_path, before) -> None:
+    held, now = {"a": 10**12}, {"a": 10**12 + 1}
+    assert [asked for _, asked in told_of(cups, tmp_path, *before, held, now)] == [True]
+    assert told_of(cups, tmp_path, *before, held, held) == []
+
+
+def test_each_series_is_compared_as_its_own_numbers_are(cups, tmp_path) -> None:
+    """Of one the window holds a DOUBLE, of one a number that is too long, and one is exact."""
+    before = {"a": 1e12, "b": 10**40, "c": 10**12}
+    now = {"a": 10**12, "b": 10**40, "c": 10**12 + 1}
+    said = "int_t.in_band: b has a number too long to compare exactly with the factor of the band"
+    assert told_of(cups, tmp_path, before, now) == [
+        (said, False),
+        ("int_t.in_band: c is 1e+12, where 1e+12 is usual", True),
+    ]
+
+
+def test_a_series_that_left_out_builds_is_held_against_its_own_last_ones(cups, tmp_path) -> None:
+    """Three builds without it are no steps of it: its last two are 10 and 12, not the DOUBLE and
+    not the long one before them."""
+    words = {"last": 2, "atLeast": 2, "share": None, "least": 1}
+    gaps = [{"a": 1e40, "b": 1}, {"a": 10**40, "b": 1}, {"a": 10}, {"b": 1}, {"a": 12}]
+    gaps += [{"b": 1}, {"b": 1}]
+    assert told_of(cups, tmp_path, *gaps, {"a": 12, "b": 1}, **words) == []
+    assert told_of(cups, tmp_path, *gaps, {"a": 13, "b": 1}, **words) == [
+        ("int_t.in_band: a is 13, where 11 is usual", True),
+    ]
+
+
+def test_a_long_number_without_enough_of_a_past_is_not_judged(cups, tmp_path) -> None:
+    said = told_of(cups, tmp_path, {"a": 10**40}, {"a": 10**40}, last=2, atLeast=2)
+    assert said == [("int_t.in_band: 1 builds came before, and it needs 2", False)]
 
 
 def test_a_column_that_was_a_double_is_held_against_what_it_was(cups, tmp_path) -> None:
