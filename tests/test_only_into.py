@@ -84,6 +84,32 @@ def test_another_database_is_not_even_opened(till, path) -> None:
     assert {*till.root.rglob("*.duckdb")} == before
 
 
+def test_the_rows_that_a_test_kept_are_the_projects_own(till) -> None:
+    at = till.root / "build/till.duckdb"
+    holding(at)
+    till.write("tests/odd.sql", "select * from {{ ref('sales') }} where sale = 1")
+    till.write(
+        "models/s.yml", "models: [{name: sales, columns: [{name: sale, data_tests: [unique]}]}]"
+    )
+    given = {"SMALL_DB": "build/till.duckdb"}
+    ended = till.build("--store-failures", **given)
+    assert ended["sales"] == "success" and ended["odd"] == "fail"
+    assert {"odd", "unique_sales_sale"} <= tables(at)
+    assert till.build(**given)["sales"] == "success", till.said
+    # A table of that name in another place is none of them.
+    with duckdb.connect(str(at)) as con:
+        con.execute("create table main.odd as select 7 as x")
+    assert "success" not in till.build(**given).values()
+    # Once the test is gone, what it left may be anybody's.
+    (till.dbt / "tests/odd.sql").unlink()
+    (till.dbt / "models/s.yml").unlink()
+    assert "success" not in till.build(**given).values()
+    said = " ".join(till.said.split())
+    assert "not of the project small: " in said and "odd" in said
+    assert "Drop a table that the project left behind, as after a model was renamed or" in said
+    assert "or check the path" in said
+
+
 @pytest.mark.parametrize("foreign", ["customers", "customers__dbt_tmp", "sales__dbt_tmpx", "named"])
 def test_a_table_that_is_not_its_own_stops_it_before_a_table_is_made(till, foreign) -> None:
     at = till.root / "build/till.duckdb"
