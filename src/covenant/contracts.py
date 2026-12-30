@@ -134,7 +134,7 @@ from covenant.project import (
     Seeds,
     read_yaml,
 )
-from covenant.sqltext import exact, quote
+from covenant.sqltext import exact, number, quote
 from covenant.standards import conform
 
 OPERATORS = {
@@ -433,11 +433,18 @@ class Rule:
         given = bound if isinstance(bound, list | tuple) else (bound,)
         try:
             found = tuple(map(exact, given))
-            if not any(isinstance(one, bool) for one in given) and all(map(math.isfinite, found)):
-                return found
+            fits = not any(isinstance(one, bool) for one in given)
+            fits = fits and all(map(math.isfinite, found))
         except (ArithmeticError, TypeError, ValueError):
-            pass
-        raise ContractError(f"{self.name}: {self.operator} takes a number")
+            fits = False
+        if not fits:
+            raise ContractError(f"{self.name}: {self.operator} takes a number")
+        try:
+            for one in found:
+                number(one)  # it refuses a limit that SQL would be off by a little
+        except ValueError as exc:
+            raise ContractError(f"{self.name}: {self.operator} {exc}") from None
+        return found
 
     def check(self) -> None:
         if not re.fullmatch(r"[a-z][a-z0-9_]{0,80}", self.name):

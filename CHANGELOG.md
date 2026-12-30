@@ -37,6 +37,8 @@ and the same for the kinds that `covenant lint sql` prints.
 - A number with a point in a contract or `covenant.yaml` that has more digits than are kept, such as `1000000000000000.01`. It was rounded
   without a word, and a limit stood somewhere else than the contract said. Write it with fewer.
 - A limit of a rule that is no number, such as `mustBe: few`. It ended in an error of Python's.
+- A limit that DuckDB can't compare exactly: more than 38 digits, with the decimals of its column. It was compared as a `DOUBLE`, where
+  two numbers that are apart can be one.
 - A model written by hand (`.sql` or `.py`) in the folder of the raw models is refused, with `handwritten: allow`
   too. Move it to a folder of its own. Notes and YAML may stay.
 - `covenant lint` judges the contracts, their versions and the SQL of every `covenant.yaml` in the repository. Until now it was the

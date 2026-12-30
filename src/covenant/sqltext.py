@@ -1,5 +1,6 @@
 """Names, values and the few clauses written into SQL in more than one place."""
 
+import math
 import re
 from collections.abc import Iterable
 from decimal import Decimal
@@ -26,6 +27,7 @@ DUCKDBS_KINDS = frozenset(
     "Serialization|Settings|Stat|Syntax|TransactionContext|Unknown Type".split("|")
 )
 KIND = re.compile(r"\b((?:[A-Z]\w*[ ])(?:\w+[ ]){0,3}?)Error\b")
+DIGITS = 38  # that a number of DuckDB has at most, where it is exact
 # How dbt-duckdb opens what a model in Python raised, with every line of it.
 IN_PYTHON = "Python model failed"
 # What the checks of a contract raise themselves (macros/odcs_check.sql, quality.py).
@@ -92,27 +94,47 @@ def file_literal(path: Any) -> str:
 
 
 def exact(value: Any) -> int | float | Decimal:
-    """A number without a digit lost: a whole one stays whole, as two that are apart can be one
-    float. A decimal is told as a float where that is written with the same digits."""
+    """A number without a digit lost, to compare: a whole one stays whole, as two that are apart can
+    be one float, and a decimal stays one. Only what was a float to begin with is one here."""
     if isinstance(value, int | float):
         return int(value) if isinstance(value, bool) else value
     value = Decimal(value)  # what stands in quotes keeps its digits too
-    if value == value.to_integral_value():
-        return int(value)
+    return int(value) if value == value.to_integral_value() else value
+
+
+def recorded(value: float | Decimal) -> float | Decimal:
+    """A number for a record, once it is judged: a decimal as a float, as JSON has no other, where
+    that is written with the same digits."""
+    if not isinstance(value, Decimal):
+        return value
     near = float(value)
     return near if Decimal(repr(near)) == value else value
 
 
 def number(value: Any, decimals: int = 0) -> str:
     """A number as SQL that DuckDB reads as that very number, to compare with an exact column of
-    that many decimals. A float's own words are kept where they say the same."""
+    that many decimals. A float's own words are kept where they say the same. One that DuckDB could
+    only compare as a DOUBLE is refused, as two numbers that are apart can be one there."""
     near, said = repr(float(value)), Decimal(str(value))
-    if not said.is_finite() or ("e" not in near and Decimal(near) == said):
+    if not said.is_finite():
+        return near
+    # No exact number of DuckDB comes near these, so a DOUBLE tells them from all others.
+    far = abs(said) > 10 ** (DIGITS + 1) or 0 < abs(said) < Decimal(1).scaleb(-DIGITS)
+    if far and float(near) and math.isfinite(float(near)):
         return near
     whole, _, part = f"{said:f}".partition(".")
-    # Past 38 digits DuckDB has no exact number to compare.
-    fits = len(whole.lstrip("-")) + max(len(part), decimals) <= 38
-    return f"{said:f}" if fits else near
+    whole, part = whole.lstrip("-"), part.rstrip("0")
+    # A zero before the point is a digit too of a number that is written, and none of a column's.
+    if max(len(whole + part), len(whole.lstrip("0")) + decimals) > DIGITS:
+        beside = f", {decimals} of them behind the point" if decimals else ""
+        raise ValueError(
+            f"{value} can't be compared exactly: DuckDB's longest numbers have {DIGITS} digits"
+            f"{beside}"
+        )
+    if "e" not in near and Decimal(near) == said:
+        return near
+    sign = "-" if said < 0 else ""
+    return f"{sign}{whole}.{part}" if part else f"{sign}{whole}"
 
 
 def directed(how: str) -> str:

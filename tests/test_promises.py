@@ -92,7 +92,14 @@ def test_a_bound_keeps_its_words_where_a_float_says_the_same() -> None:
     doc = {"logicalType": "number", "logicalTypeOptions": {"maximum": 400}}
     assert limits(doc, "c", "BIGINT")[0].broken == "c > 400.0"
     assert number(1e17) == "100000000000000000" and number(10**40) == "1e+40"
-    assert number(float("inf")) == "inf"
+    assert number(float("inf")) == "inf" and number(float("nan")) == "nan"
+
+
+@pytest.mark.parametrize(("bound", "kind"), [(1e36, "DECIMAL(38, 2)"), (1, "DECIMAL(38, 38)")])
+def test_a_bound_that_could_only_be_compared_as_a_double_is_refused(bound, kind) -> None:
+    """A value a cent below 1e36 is that same DOUBLE."""
+    with pytest.raises(ValueError, match="can't be compared exactly.*38 digits"):
+        limits({"logicalType": "number", "logicalTypeOptions": {"maximum": bound}}, "c", kind)
 
 
 def test_every_cent_is_a_multiple_of_a_cent() -> None:

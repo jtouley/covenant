@@ -62,7 +62,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 from covenant.build import release
 from covenant.contracts import ContractError, Rule, Severity, Table, Tables
 from covenant.files import read_records
-from covenant.sqltext import literal, quote
+from covenant.sqltext import DIGITS, literal, quote
 
 BUILDS = "builds"
 ROWS = "rows"
@@ -72,8 +72,8 @@ SIGMA = Decimal("1.4826")
 NOISE = "1e-12"
 # The digits of a DuckDB decimal, and those that go to the middle of two numbers, to the middle of
 # the distances from it (behind the point), and to the distance of two numbers (before it).
-_DIGITS, _MIDDLES, _APART = 38, 2, 1
-_MOST = _DIGITS // 2  # of a factor
+_MIDDLES, _APART = 2, 1
+_MOST = DIGITS // 2  # of a factor
 TOO_LONG = "too long to compare exactly with the factor of the band"
 # The middle of the two numbers that stand there, which are one and the same of an odd count.
 _MIDDLE = "try(low * 0.5 + high * 0.5)"
@@ -354,7 +354,7 @@ def _read(table: Table, rule: Rule) -> Banded:
     scale = max(
         (_scale(column.kind) for column in table.columns if column.name == band.of), default=0
     )
-    if band.needs(0, scale) > _DIGITS:
+    if band.needs(0, scale) > DIGITS:
         raise ContractError(
             f"{rule.name}: band: {band.of} has {scale} digits behind the point and a factor "
             f"{band.digits}, more than a decimal can hold together. Take fewer of either"
@@ -393,6 +393,10 @@ def measured(tables: Tables, warehouse: Path) -> dict[str, dict[str, Any]]:
     return found
 
 
+# A build that was in use, and what was in use before it.
+_Used = tuple[str, "_Used | None"]
+
+
 def _past(
     one: Banded, runs: list[dict[str, Any]], log: list[dict[str, Any]], build_id: str
 ) -> list[Mapping[str, Any]]:
@@ -403,20 +407,25 @@ def _past(
         for run in runs
         if run.get("outcome") == "passed" and not run.get("rebuild")
     }
-    served: list[str] = []
-    when_in_use: dict[str, list[str]] = {}
+    # Each build in use with the one before it, so that going back is to take up an older end.
+    last: _Used | None = None
+    when_in_use: dict[str, _Used | None] = {}
     for entry in log:
         if (action := entry["action"]) == "adopt":  # it was in use, before this log began
-            when_in_use.setdefault(entry["build_id"], [])
+            when_in_use.setdefault(entry["build_id"], None)
         if action not in release.MOVES:
             continue
         now = entry["to"]
         if action == "rollback" and now in when_in_use:
-            served = when_in_use[now]
+            last = when_in_use[now]
             continue
-        before = [] if one.name in entry.get("bands", ()) else served
-        served = when_in_use[now] = [*(build for build in before if build != now), now]
-    return [measured_by[b] for b in served if b != build_id and b in measured_by]
+        before = None if one.name in entry.get("bands", ()) else last
+        last = when_in_use[now] = (now, before)
+    served: dict[str, None] = {}  # newest first, and one that was served twice as of its last time
+    while last is not None:
+        build, last = last
+        served.setdefault(build)
+    return [measured_by[b] for b in reversed(served) if b != build_id and b in measured_by]
 
 
 # One number of a build, as its log keeps it: a whole number as it is, a decimal as its text and a
@@ -542,9 +551,9 @@ def _type(band: Band, numbers: list[_Number | None]) -> str | None:
         return "double"
     places = [_places(value) for value in given]
     whole, scale = (max((one[at] for one in places), default=0) for at in (0, 1))
-    if band.needs(whole, scale) > _DIGITS:
+    if band.needs(whole, scale) > DIGITS:
         return None
-    return f"decimal(38, {scale})"
+    return f"decimal({DIGITS}, {scale})"
 
 
 def _numbered(values: _Numbers) -> set[str]:

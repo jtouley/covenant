@@ -36,12 +36,13 @@ import json
 import math
 import operator
 import re
+import struct
 from collections.abc import Callable, Collection, Iterable, Mapping
 from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from pathlib import Path
-from typing import Any, Literal, get_args
+from typing import TYPE_CHECKING, Any, Literal, get_args
 
 from pydantic import BaseModel, ConfigDict
 
@@ -62,8 +63,11 @@ from covenant.history import history_of
 from covenant.history_steps import ended_at_once
 from covenant.incremental import incremental_of
 from covenant.latest import may_tie
-from covenant.sqltext import NO_VALUE, exact, literal, number, quote
+from covenant.sqltext import NO_VALUE, exact, literal, number, quote, recorded
 from covenant.staging import problem_select, raw_relation, typed
+
+if TYPE_CHECKING:
+    import duckdb
 
 TABLE = "{object}"
 # no_data: it held on a table without a row, or whose source has no file, or no step of its band has
@@ -90,6 +94,20 @@ SHAPE = "columns_and_types"
 NO_NAME = re.compile(r"[^\w.:-]+")
 # A file this small says nothing by a column it leaves empty.
 EMPTY_COLUMN_ROWS = 20
+
+
+class Single(float):
+    """A number of a FLOAT column."""
+
+
+def _limit_beside(value: float | Decimal, limit: float | Decimal) -> Any:
+    """A limit as DuckDB compares it with that value: a DOUBLE and a FLOAT as such, and any other
+    number digit by digit. Beside a FLOAT it makes a limit one too, unless its SQL says a DOUBLE."""
+    if not isinstance(value, float):
+        return Decimal(str(limit))
+    if not isinstance(value, Single) or "e" in number(limit):
+        return float(limit)
+    return struct.unpack("f", struct.pack("f", limit))[0]
 
 
 @dataclass(frozen=True)
@@ -144,11 +162,7 @@ class Check:
             if self.warns_without:
                 return "warn"
             return "not_evaluated" if self.judges_values else "error"
-        # SQL compares a DOUBLE as one, and any other number with the digits of the contract.
-        limits: list[Any] = [
-            float(limit) if isinstance(value, float) else Decimal(str(limit))
-            for limit in self.threshold
-        ]
+        limits = [_limit_beside(value, limit) for limit in self.threshold]
         if len(self.threshold) == 2:
             low, high = limits
             holds = (low < value < high) == (self.operator == "mustBeBetween")
@@ -877,13 +891,19 @@ def _measured(warehouse: Path, tables: Tables, asked: Iterable[tuple[Table, Chec
         for table, check in asked:
             try:
                 sql = check.sql({**known, TABLE: relation(table)})
-                row = connection.execute(sql).fetchone()
+                values[check.test_name] = answered(connection, sql)
             except duckdb.Error:
                 values[check.test_name] = None
-                continue
-            value = row[0] if row else None
-            values[check.test_name] = None if value is None else exact(value)
     return values
+
+
+def answered(connection: "duckdb.DuckDBPyConnection", sql: str) -> float | Decimal | None:
+    """The one number that a check's query gives, as the kind of number that DuckDB compares."""
+    asked = connection.execute(sql)
+    kind, row = str(asked.description[0][1]), asked.fetchone()
+    if row is None or row[0] is None:
+        return None
+    return Single(row[0]) if kind == "FLOAT" else exact(row[0])
 
 
 def without_rows(warehouse: Path, tables: Tables) -> set[str]:
@@ -932,7 +952,8 @@ def _outcome(alone: bool, check: Check, said: Status, value: float | Decimal | N
 def _recorded(check: Check, value: float | Decimal | None, private: bool) -> dict[str, Any]:
     """The value as a record may hold it, where the project's values are private."""
     hidden = private and check.measures and value is not None
-    return {"value": None if hidden else value, "value_hidden": hidden}
+    shown = None if hidden or value is None else recorded(value)
+    return {"value": shown, "value_hidden": hidden}
 
 
 def _judged_nothing(table: Table, check: Check, empty: Collection[str]) -> bool:

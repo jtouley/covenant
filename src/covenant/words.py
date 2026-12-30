@@ -31,14 +31,13 @@ from covenant.column_types import places
 from covenant.contracts import Column, ContractError, Table, one_row_per_key
 from covenant.joined import every as read_of_joins
 from covenant.settings import Settings, as_type, named
-from covenant.sqltext import literal, quote
+from covenant.sqltext import DIGITS, literal, quote
 
 PLAIN = ("count_distinct", "sum", "min", "max", "average", "median", "any", "every")
 FIGURES = ("count", *PLAIN, "quantile", "last", "first")
 _CALLS = {"count_distinct": "count", "average": "avg", "any": "bool_or", "every": "bool_and"}
 # Between two values, where DuckDB gives a DOUBLE, or cuts off what the column's own decimals lack.
 MADE_EXACT = ("average", "median", "quantile")
-_DIGITS = 38  # that a DECIMAL has at most
 ROWS = "rows"  # in {count: rows}
 HAS = "has "  # before a column in `where`: it is not empty
 _ASKED = re.compile(f"(not |{HAS})?(.*)", re.DOTALL)
@@ -260,9 +259,9 @@ def _between(column: Column, given: Mapping[str, Any], source: Table) -> str | N
     into, held = column.kind.startswith("DECIMAL"), _exact_places(of.kind)
     if into and held is None:
         # As covenant_round does: written out, a DOUBLE is the number that it stands for.
-        wide = min(_DIGITS, (_exact_places(column.kind) or 0) + 6)
+        wide = min(DIGITS, (_exact_places(column.kind) or 0) + 6)
         made = _figure(figure, of.name, given, src(of.name))
-        return f"CAST(CAST({made}{only} AS VARCHAR) AS DECIMAL({_DIGITS}, {wide}))"
+        return f"CAST(CAST({made}{only} AS VARCHAR) AS DECIMAL({DIGITS}, {wide}))"
     if held is None or not (into or (of.kind.startswith("DECIMAL") and figure != "average")):
         return None
     if figure == "average":
@@ -271,22 +270,22 @@ def _between(column: Column, given: Mapping[str, Any], source: Table) -> str | N
     # end one step below a quantile, so that has a decimal more, which is then rounded away.
     lies = held + (_places_of(given["at"]) if figure == "quantile" else 1)
     wide = _fits(column, of, lies + (figure == "quantile"))
-    taken = f"CAST({src(of.name)} AS DECIMAL({_DIGITS}, {wide}))"
+    taken = f"CAST({src(of.name)} AS DECIMAL({DIGITS}, {wide}))"
     made = f"{_figure(figure, of.name, given, taken)}{only}"
-    return made if wide == lies else f"CAST({made} AS DECIMAL({_DIGITS}, {lies}))"
+    return made if wide == lies else f"CAST({made} AS DECIMAL({DIGITS}, {lies}))"
 
 
 def _exact_places(kind: str) -> int | None:
     """The decimals of a type that a DECIMAL can hold."""
     held = places(kind)
-    return None if held is None or held > _DIGITS or kind == "UHUGEINT" else int(held)
+    return None if held is None or held > DIGITS or kind == "UHUGEINT" else int(held)
 
 
 def _mean(column: Column, of: Column, held: int, only: str) -> str:
     """The sum is exact, and so is a division of whole numbers. What it cuts off stands behind the
     digit by which the column rounds, and never turns that one."""
     wide = _fits(column, of, max(held, (_exact_places(column.kind) or 0) + 1))
-    total = f"CAST(sum({src(of.name)}){only} AS DECIMAL({_DIGITS}, {wide}))"
+    total = f"CAST(sum({src(of.name)}){only} AS DECIMAL({DIGITS}, {wide}))"
     whole = f"CAST(replace(CAST({total} AS VARCHAR), '.', '') AS HUGEINT)"
     return f"{whole} // count({src(of.name)}){only} * {Decimal(1).scaleb(-wide):f}"
 
@@ -297,11 +296,11 @@ def _places_of(at: Any) -> int:
 
 
 def _fits(column: Column, of: Column, wide: int) -> int:
-    if wide <= _DIGITS:
+    if wide <= DIGITS:
         return wide
     raise ContractError(
         f"{column.name}: measure: to round this figure of {of.name}, a {of.kind}, takes {wide} "
-        f"decimals, and a DECIMAL has {_DIGITS} at most. Give {of.name}, {column.name} or at fewer"
+        f"decimals, and a DECIMAL has {DIGITS} at most. Give {of.name}, {column.name} or at fewer"
     )
 
 
@@ -478,7 +477,7 @@ def check_values(where: str, of: Column, pairs: Mapping[Any, Any], closed: bool)
 def rounding(made: str, places: int) -> str:
     """A value with so many decimals, half away from zero, as macros/round.sql does it. A DOUBLE
     is written out first, and so is the number that it stands for."""
-    return f"round(CAST(CAST({made} AS VARCHAR) AS DECIMAL({_DIGITS}, {places + 6})), {places})"
+    return f"round(CAST(CAST({made} AS VARCHAR) AS DECIMAL({DIGITS}, {places + 6})), {places})"
 
 
 def with_default(
