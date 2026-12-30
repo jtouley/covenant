@@ -1,6 +1,6 @@
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/mark-dark.svg">
-  <img src="assets/mark-light.svg" height="64" alt="A sheet cut in two along a jagged line; the halves fit.">
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/jtouley/covenant/main/assets/mark-dark.svg">
+  <img src="https://raw.githubusercontent.com/jtouley/covenant/main/assets/mark-light.svg" height="64" alt="A sheet cut in two along a jagged line; the halves fit.">
 </picture>
 
 # covenant
@@ -15,11 +15,11 @@ You write down what each table holds, once, in a data contract: its columns, typ
 the [dbt](https://docs.getdbt.com/) project that turns them into tables, runs every rule, and decides whether the new
 warehouse replaces the old one.
 
-**Pre-alpha.** Until 1.0 a minor version may ask you to change something; the [changelog](CHANGELOG.md) says what.
+**Pre-alpha.** Until 1.0 a minor version may ask you to change something; the [changelog](https://github.com/jtouley/covenant/blob/main/CHANGELOG.md) says what.
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/pipeline-dark.svg">
-  <img src="assets/pipeline-light.svg" alt="covenant pipeline: contracts and sources to build, check, and serve or refuse">
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/jtouley/covenant/main/assets/pipeline-dark.svg">
+  <img src="https://raw.githubusercontent.com/jtouley/covenant/main/assets/pipeline-light.svg" alt="covenant pipeline: contracts and sources to build, check, and serve or refuse">
 </picture>
 
 ## A bad file
@@ -44,7 +44,7 @@ Refused: build-c648d2b3… is still served.
 
 covenant wrote that test from `minimum: 0`. Whoever reads the warehouse still has the last good build.
 
-![covenant refusing a bad file and rebuilding cleanly](assets/demo.gif)
+![covenant refusing a bad file and rebuilding cleanly](https://raw.githubusercontent.com/jtouley/covenant/main/assets/demo.gif)
 
 ## Start
 
@@ -66,7 +66,7 @@ That took a made-up shop's orders from its file to sales by day:
 | 2026-01-04 | 1 | 78.15 |
 | 2026-01-05 | 1 | 180.83 |
 
-[Builds](docs/builds.md) shows how to query it. To see the refusal above, spoil the file:
+[Builds](https://github.com/jtouley/covenant/blob/main/docs/builds.md) shows how to query it. To see the refusal above, spoil the file:
 
 ```sh
 sed '4s/171/-171/' sample/2026-01.csv > bad.csv
@@ -74,7 +74,7 @@ uv run covenant ingest shop-orders 2026-01 --file bad.csv
 uv run covenant build
 ```
 
-Then replace the shop's files with [your own](docs/contracts.md).
+Then replace the shop's files with [your own](https://github.com/jtouley/covenant/blob/main/docs/contracts.md).
 
 ## What it does
 
@@ -99,15 +99,15 @@ Streams, warehouses other than DuckDB, or multi-machine builds.
 
 | Page | Covers |
 | --- | --- |
-| [Contracts](docs/contracts.md) | the four files you write, layers, what is checked |
-| [Models](docs/models.md) | saying what a table is without SQL |
-| [Sources](docs/sources.md) | fetching, formats, publishers' terms, bad files |
-| [Builds](docs/builds.md) | what a build promises, reading it, going back |
-| [Copies](docs/copies.md) | private copies, other machines, servers |
-| [Commands](docs/commands.md) | all of them |
-| [SQL](docs/sql.md) | the forms, and what `covenant lint sql` finds |
-| [Several repositories](docs/repositories.md) | versions, code checks, what belongs here |
-| [Moving a repository](docs/migrating.md) | the steps |
+| [Contracts](https://github.com/jtouley/covenant/blob/main/docs/contracts.md) | the four files you write, layers, what is checked |
+| [Models](https://github.com/jtouley/covenant/blob/main/docs/models.md) | saying what a table is without SQL |
+| [Sources](https://github.com/jtouley/covenant/blob/main/docs/sources.md) | fetching, formats, publishers' terms, bad files |
+| [Builds](https://github.com/jtouley/covenant/blob/main/docs/builds.md) | what a build promises, reading it, going back |
+| [Copies](https://github.com/jtouley/covenant/blob/main/docs/copies.md) | private copies, other machines, servers |
+| [Commands](https://github.com/jtouley/covenant/blob/main/docs/commands.md) | all of them |
+| [SQL](https://github.com/jtouley/covenant/blob/main/docs/sql.md) | the forms, and what `covenant lint sql` finds |
+| [Several repositories](https://github.com/jtouley/covenant/blob/main/docs/repositories.md) | versions, code checks, what belongs here |
+| [Moving a repository](https://github.com/jtouley/covenant/blob/main/docs/migrating.md) | the steps |
 
-[Questions and requests](https://github.com/jtouley/covenant/issues) · [Contributing](CONTRIBUTING.md) ·
-[Security](SECURITY.md) · Apache-2.0, with [credits](NOTICE)
+[Questions and requests](https://github.com/jtouley/covenant/issues) · [Contributing](https://github.com/jtouley/covenant/blob/main/CONTRIBUTING.md) ·
+[Security](https://github.com/jtouley/covenant/blob/main/SECURITY.md) · Apache-2.0, with [credits](https://github.com/jtouley/covenant/blob/main/NOTICE)

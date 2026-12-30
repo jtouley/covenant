@@ -1,12 +1,14 @@
 # Publishes a GitHub release of odcs-covenant to PyPI with Trusted Publishing (OIDC).
-# Runs as a top-level workflow because PyPI Trusted Publishing does not accept reusable workflows
-# (release.yml). Downloads the exact wheel and sdist attached to the GitHub release, verifies their
-# SLSA provenance, and uploads them without a stored token.
+# release.yml starts it on main once a release is out; to try one again, run it on main with its tag.
+# It is a workflow of its own because PyPI Trusted Publishing does not accept reusable workflows.
+# Downloads the exact wheel and sdist attached to the GitHub release, verifies that release.yml signed
+# them on main, and uploads them without a stored token. A file that PyPI has already is skipped.
 #
 # First-time setup (once, by the repository owner):
 #   1. On pypi.org, register a pending Trusted Publisher for `odcs-covenant`:
 #      owner `jtouley`, repository `covenant`, workflow `pypi.yml`, environment `pypi`.
-#   2. Create the `pypi` environment in GitHub repository settings, restricted to `main`.
+#   2. Create the `pypi` environment in GitHub repository settings, restricted to the branch `main`,
+#      with no required reviewers, or each upload waits for a click.
 name: PyPI
 on:
   workflow_dispatch:
@@ -55,8 +57,29 @@ jobs:
           mkdir -p dist
           gh release download "$tag" --pattern '*.whl' --pattern '*.tar.gz' --dir dist
           for file in dist/*.whl dist/*.tar.gz; do
-            gh attestation verify "$file" --repo "$GH_REPO"
+            gh attestation verify "$file" --repo "$GH_REPO" \
+              --signer-workflow "$GH_REPO/.github/workflows/release.yml" --source-ref refs/heads/main
           done
       - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
         with:
           packages-dir: dist/
+          skip-existing: true # a second run for one tag ends green, and the log says what was there
+
+  # GitHub notifies whoever triggered a run. release.yml triggers this one as github-actions, so no person hears.
+  failed:
+    needs: publish
+    if: failure()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write # the one open issue about it
+    steps:
+      - env:
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          title="PyPI upload failed"
+          body="An upload to PyPI failed: $RUN. Nothing tries it again: run PyPI on main with the release's tag. Close this once it is there."
+          open="$(gh api "repos/$GITHUB_REPOSITORY/issues?state=open&creator=github-actions%5Bbot%5D&per_page=100" --jq "map(select(.title == \"$title\")) | .[0].number // empty")"
+          if [ -n "$open" ]; then gh api "repos/$GITHUB_REPOSITORY/issues/$open/comments" -f body="$body" --silent
+          else gh api "repos/$GITHUB_REPOSITORY/issues" -f title="$title" -f body="$body" --silent; fi
