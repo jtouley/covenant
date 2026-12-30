@@ -11,7 +11,8 @@ question reads one build from beginning to end. Open the query again to ask the 
 a small file, and finds the build that is in use by then.
 
 An app that keeps its tables elsewhere names the relation of each, and may ask on a connection of
-its own: `portrait.ask(rows, con=con, relations={"marts.mart_reviews": "reviews"})`.
+its own: `portrait.ask(rows, con=con, relations={"marts.mart_reviews": "reviews"})`. The query then
+reaches what that connection does.
 
 This module needs neither the project's contracts nor its dbt.
 """
@@ -153,7 +154,11 @@ class Query:
             return self._answer(con, asked, named)
         with duckdb.connect() as own:
             own.execute("SET TimeZone = 'UTC'")
-            return self._answer(own, asked, relations or self._attached(own))
+            named = relations or self._attached(own)
+            # The query may have come from a dataset, and reads nothing but what stands here now.
+            # DuckDB takes this back for nobody.
+            own.execute("SET enable_external_access = false")
+            return self._answer(own, asked, named)
 
     def _checked(self, given: Mapping[str, Rows]) -> dict[str, list[dict[str, Any]]]:
         wanted = {name: one for name, one in self.inputs.items() if one.source == GIVEN}

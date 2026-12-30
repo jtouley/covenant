@@ -319,6 +319,9 @@ rows = portrait.ask({"int_portrait_subjects": [{"subject_id": "a", "grape": "rie
   served tables go. Rows that don't fit, and tables of another build, stop it with a message that says which. A value that the
   column's type would change, such as 2.7 for a whole number or a time for a `DATE`, is refused by its table, column and row. The
   message doesn't repeat the value, which may be private.
+- **It reads that build and nothing else**, no file and no address, since a pull may have brought it. On a connection of your own,
+  `ask(rows, con=con)`, it reaches whatever that connection does. So give it one with nothing on it but the tables that it reads,
+  and once they are attached say `SET enable_external_access = false` there, which DuckDB takes back for nobody.
 - **A program that runs dbt itself** calls `covenant.build.questions.write`, and names its own tables to `ask` as `relations`.
 
 ## A draft

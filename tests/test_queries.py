@@ -3,6 +3,7 @@
 import datetime as dt
 import json
 import shutil
+from dataclasses import replace
 from decimal import Decimal
 from uuid import UUID
 
@@ -253,6 +254,18 @@ def test_it_goes_where_the_served_tables_go(app, tmp_path) -> None:
     query = Query.served(elsewhere, "order_answer")
     assert query.build_id == served(app)
     assert query.ask({"int_orders": [NEW]})[0]["like_it"] == 2
+
+
+@pytest.mark.parametrize("beside", [False, True])
+def test_a_query_reads_its_build_and_no_file(app, beside) -> None:
+    """It may have come with the build from a dataset."""
+    query = Query.served(app.project.lake(), "order_answer")
+    inputs = {"int_orders": query.inputs["int_orders"]}
+    inputs |= {"int_weights": query.inputs["int_weights"]} if beside else {}
+    steps = {"int_words": f"select content from read_text('{__file__}')"}
+    asked = replace(query, steps=steps, inputs=inputs, gives={"content": "VARCHAR"})
+    with pytest.raises(duckdb.PermissionException):
+        asked.ask({"int_orders": [NEW]})
 
 
 def test_a_query_that_is_added_makes_a_new_build(app) -> None:

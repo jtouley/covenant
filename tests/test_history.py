@@ -349,6 +349,12 @@ def test_what_an_older_covenant_pulled_is_pushed_as_this_one_keeps_it(
     monkeypatch.setenv("COVENANT_LAKE", str(tmp_path / "another"))
     assert covenant(built, "pull") == 1
     assert f"the copy of {first} can't be read" in capsys.readouterr().err
+    # One is made of rows. A view in it would read what is on this machine.
+    with duckdb.connect(str(tmp_path / "view.duckdb")) as con:
+        con.execute(f"create schema marts; create view {TABLE} as from read_text('{__file__}')")
+    held[f"builds/{first}/served.duckdb"] = (tmp_path / "view.duckdb").read_bytes()
+    assert covenant(built, "pull") == 1
+    assert "can't be read (PermissionException), so it is damaged" in capsys.readouterr().err
     # A whole one is read as it is (test_upgrade.py has one that v0.4.0 made).
     held[f"builds/{first}/served.duckdb"] = (lake / f"builds/{first}/served.duckdb").read_bytes()
     assert covenant(built, "pull") == 0 and served(built) == first

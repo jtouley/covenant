@@ -380,6 +380,8 @@ def put_together(
         con.execute(f"SET memory_limit = '{limit}'")
         if older:
             con.execute(f"ATTACH {literal(str(older))} AS older (READ_ONLY)")
+            # A view may stand in it, whose SQL came with the dataset.
+            con.execute("SET enable_external_access = false")
         for table in sorted(tables):
             schema, name = map(quote, table.split(".", 1))
             con.execute(f"CREATE SCHEMA IF NOT EXISTS {schema}")
