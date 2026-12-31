@@ -1,8 +1,10 @@
 """Every promise of a value, of every type and in every place, asked at its limit and one step to
 either side, and held against an answer that neither covenant nor DuckDB gave (judge.py)."""
 
+import datetime as dt
 import json
 import math
+import os
 from collections.abc import Iterator
 from decimal import Decimal
 from typing import Any
@@ -15,8 +17,11 @@ from hypothesis import example, given, settings
 from hypothesis import strategies as st
 from judge import Moment, Pairs, Single
 
-from covenant import quality
+from covenant import promises, quality
 
+# Daily CI samples new cases. A pull request repeats the same short run.
+DAILY = os.getenv("GITHUB_EVENT_NAME") == "schedule"
+GENERATE = settings(max_examples=50 if DAILY else 12, deadline=None, derandomize=not DAILY)
 BOUNDS = ("minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum")
 WHOLE = {
     **{"TINYINT": 2**7, "SMALLINT": 2**15, "INTEGER": 2**31, "BIGINT": 2**63, "HUGEINT": 2**127},
@@ -88,11 +93,15 @@ def _single(kind: str, logical: str, limit: Any, values: list[tuple[str, Any]]) 
 
 
 def _moments() -> Iterator[Case]:
-    for kind, (logical, limit, step) in MOMENTS.items():
-        zoned = kind.endswith("ZONE")
-        at = judge.moment(limit, logical, zoned)
-        near = [Moment(at + round(n * step * 10**9)) for n in (-1, 0, 1)]
-        yield from _single(kind, logical, limit, [(_said(kind, n), n) for n in near])
+    for kind, (_, limit, _) in MOMENTS.items():
+        yield from _single(*_moment(kind, limit))
+
+
+def _moment(kind, limit) -> Limited:
+    logical, _, step = MOMENTS[kind]
+    at = judge.moment(limit, logical, kind.endswith("ZONE"))
+    near = [Moment(at + round(n * step * 10**9)) for n in (-1, 0, 1)]
+    return kind, logical, limit, [(_said(kind, n), n) for n in near]
 
 
 def _said(kind: str, at: Moment) -> str:
@@ -190,6 +199,9 @@ def _broken(shop, cases: list[Case], is_json: bool = False) -> list[tuple[set[in
                     check.sql({quality.TABLE: f"t_{check.column}"})
                 ).fetchall()
                 assert count == len(rows), check.query
+                assert (check.judged(count) == "pass") == (not rows), check.name
+                sql = check.broken_sql().replace(quality.TABLE, f"t_{check.column}")
+                assert bool(con.execute(sql).fetchall()) == bool(rows), check.name
     judged = []
     for column, (_, kind, values) in zip(columns, cases, strict=True):
         says = [
@@ -217,7 +229,7 @@ def test_whole_bounds_agree_with_the_judge(shop, kind) -> None:
     edge = 10**38 - 1
     first, last = max(low, -edge), min(high, edge)
 
-    @settings(max_examples=12, deadline=None, derandomize=True)
+    @GENERATE
     @example(first, "in a list")
     @example(last, "in a struct")
     @example(0, "alone")
@@ -225,14 +237,131 @@ def test_whole_bounds_agree_with_the_judge(shop, kind) -> None:
     @given(st.integers(first, last), st.sampled_from(tuple(PLACES)))
     def check(limit, place):
         near = [(str(n), n) for n in (limit - 1, limit, limit + 1) if low <= n <= high]
-        cases = []
-        for option in BOUNDS:
-            doc = {"logicalType": "integer", "logicalTypeOptions": {option: limit}}
-            cases.append(_placed(place, (doc, kind, near)))
-        for option, (ours, expected) in zip(BOUNDS, _broken(shop, cases), strict=True):
-            assert ours == expected, (kind, option, limit, place)
+        _check_bounds(shop, place, (kind, "integer", limit, near))
 
     check()
+
+
+def _check_bounds(shop, place, *limits: Limited) -> None:
+    cases = []
+    for kind, logical, limit, near in limits:
+        for option in BOUNDS:
+            doc = {"logicalType": logical, "logicalTypeOptions": {option: limit}}
+            cases.append(_placed(place, (doc, kind, near)))
+    for case, (ours, expected) in zip(cases, _broken(shop, cases), strict=True):
+        assert ours == expected, case
+
+
+def _price(size, scale, units) -> Limited:
+    # Construct each neighbour separately. Adding a step can round a wide Decimal.
+    near = []
+    for n in (units - 1, units, units + 1):
+        value = Decimal(f"{n}e-{scale}")
+        near.append((f"{value:f}", value))
+    return f"DECIMAL({size},{scale})", "number", float(near[1][1]), near
+
+
+def _real(kind, limit) -> Limited:
+    if kind == "FLOAT":
+        # A 24-bit significand in [1, 2) has this spacing, also at negative values.
+        step = 2**-23
+        values = [Single(limit + i * step) for i in (-1, 0, 1)]
+    else:
+        values = [math.nextafter(limit, -math.inf), limit, math.nextafter(limit, math.inf)]
+    return kind, "number", limit, [(repr(float(n)), n) for n in values]
+
+
+def test_generated_numeric_limits(shop) -> None:
+    @GENERATE
+    @given(st.data(), st.sampled_from(tuple(PLACES)))
+    def check(data, place):
+        size, scale = data.draw(st.sampled_from(DECIMALS))
+        # Keep the contract's float spelling exact in decimal, even at scale 37.
+        cap = 10 ** min(15, size) - 2
+        units = data.draw(st.integers(-cap, cap))
+        mantissa = data.draw(st.integers(2**23 + 1, 2**24 - 2))
+        sign = data.draw(st.sampled_from([-1, 1]))
+        limit = data.draw(st.floats(-1e25, 1e25, allow_subnormal=False))
+        _check_bounds(
+            shop,
+            place,
+            _price(size, scale, units),
+            _real("FLOAT", sign * mantissa / 2**23),
+            _real("DOUBLE", limit),
+        )
+
+    check()
+
+
+def test_generated_moments(shop) -> None:
+    @GENERATE
+    @given(
+        st.dates(dt.date(1900, 1, 1), dt.date(2100, 12, 31)),
+        st.integers(1, 86398),
+        st.sampled_from(tuple(PLACES)),
+    )
+    def check(day, second, place):
+        when = dt.datetime.combine(day, dt.time()) + dt.timedelta(seconds=second)
+        limits = []
+        for kind, (logical, _, _) in MOMENTS.items():
+            text = {"date": str(day), "time": str(when.time()), "timestamp": str(when)}[logical]
+            zoned = kind.endswith("ZONE")
+            limit = text + ("+00:00" if zoned else "")
+            limits.append(_moment(kind, limit))
+        _check_bounds(shop, place, *limits)
+
+    check()
+
+
+def _options(n, text):
+    """Other options, with a value and its neighbours or a field present and absent."""
+    items = list(range(n))
+    lists = [items[:-1], items, items + [0]]
+    objects = [{str(i): i for i in range(size)} for size in (n - 1, n, n + 1)]
+    return [
+        ("integer", "INTEGER", {"multipleOf": n}, [n - 1, n, n + 1]),
+        ("number", "DECIMAL(9,2)", {"multipleOf": n}, [n - 1, n, n + 1]),
+        ("string", "VARCHAR", {"minLength": n, "maxLength": n, "pattern": "^a"}, [text]),
+        ("array", "INTEGER[]", {"minItems": n, "maxItems": n, "uniqueItems": True}, lists),
+        ("vector", "FLOAT[]", {"dimensions": n}, lists),
+        ("object", "JSON", {"minProperties": n, "maxProperties": n, "required": ["0"]}, objects),
+    ]
+
+
+def test_every_checked_option_has_examples():
+    generated = {logical: set(options) for logical, _, options, _ in _options(1, "a")}
+    for logical in ("integer", "number", "date", "timestamp", "time"):
+        generated.setdefault(logical, set()).update(BOUNDS)
+    assert generated == promises._HOLDS
+
+
+@GENERATE
+@given(st.integers(1, 8), st.text("abcé' ", max_size=10))
+def test_generated_options(n, text):
+    with duckdb.connect() as con:
+        for logical, kind, options, values in _options(n, text):
+            doc = {"logicalType": logical, "logicalTypeOptions": options}
+            checks = promises.limits(doc, "v", kind)
+            assert {check.option for check in checks} == set(options)
+            conditions = ", ".join(check.broken for check in checks)
+            sql = f"select {conditions} from (select cast(? as {kind}) as v)"
+            for value in values:
+                held = json.dumps(value) if kind == "JSON" else value
+                actual = con.execute(sql, [held]).fetchone()
+                expected = tuple(
+                    not judge.option(c.option, options[c.option], value, logical, False)
+                    for c in checks
+                )
+                assert actual == expected, (kind, options, value)
+
+
+@GENERATE
+@given(st.integers(39, 76), st.sampled_from(BOUNDS), st.sampled_from([-1, 1]))
+def test_a_whole_limit_beyond_38_digits_is_refused(digits, option, sign):
+    given = sign * 10 ** (digits - 1)
+    doc = {"logicalType": "integer", "logicalTypeOptions": {option: given}}
+    with pytest.raises(ValueError, match=f"takes {digits} digits"):
+        promises.limits(doc, "x", "HUGEINT")
 
 
 @pytest.mark.parametrize("place", PLACES)
