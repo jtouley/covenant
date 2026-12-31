@@ -320,9 +320,11 @@ def _diff(args: argparse.Namespace) -> int:
 
         if args.new or args.out or args.rows or args.warehouses:
             raise ValueError("--against takes only an optional build id")
-        report = against(project, tables, args.against, args.old)
+        report = against(project, tables, args.against, args.old, args.staged_from)
         print(json.dumps(report, indent=2))
         return 0 if report["same"] else 1
+    if args.staged_from:
+        raise ValueError("--staged-from needs --against")
     if args.warehouses:
         from covenant.build.compare import warehouses
 
@@ -561,6 +563,9 @@ def parser() -> argparse.ArgumentParser:
     c.add_argument("new", nargs="?")
     c.add_argument(
         "--against", type=Path, metavar="CHECKOUT", help="rebuild one pin in two checkouts"
+    )
+    c.add_argument(
+        "--staged-from", type=Path, help="folder of pinned files and paths for --against"
     )
     c.add_argument(
         "--warehouses",
