@@ -24,7 +24,7 @@ from collections.abc import Callable
 from importlib import metadata
 from pathlib import Path
 from threading import Lock
-from typing import Any
+from typing import Any, cast
 
 import duckdb
 import pyarrow
@@ -40,6 +40,7 @@ from covenant.lake.store import Load, manifests, newest_per_period
 from covenant.project import Project
 
 _POSITIONAL = (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+_WRAP_LOCK = Lock()
 _FIX = (
     "covenant cannot guard source loading against concurrent models. Run `covenant check` to "
     "verify the dbt-duckdb version, or update covenant.dbt_plugin for this dbt-duckdb release"
@@ -91,15 +92,7 @@ def _dbt_duckdb_version() -> str:
         return "unknown"
 
 
-def wrap_load_source(env: Any) -> None:
-    """Wrap `env.load_source` with `once`, failing loudly if dbt-duckdb changed its internal API."""
-    version = _dbt_duckdb_version()
-    env_dict = getattr(env, "__dict__", None)
-    if not isinstance(env_dict, dict):
-        raise RuntimeError(f"dbt-duckdb {version} env does not expose __dict__; {_FIX}")
-    if isinstance(env_dict.get("load_source"), _Once):
-        return
-    load = getattr(env, "load_source", None)
+def _check_load_source(load: Any, version: str) -> Callable[[str, SourceConfig], Any]:
     if not callable(load):
         raise RuntimeError(f"dbt-duckdb {version} has no callable env.load_source; {_FIX}")
     try:
@@ -114,7 +107,24 @@ def wrap_load_source(env: Any) -> None:
             f"dbt-duckdb {version} changed env.load_source signature to {sig} "
             f"(expected 2 positional arguments); {_FIX}"
         )
-    env_dict.setdefault("load_source", once(load))
+    return cast(Callable[[str, SourceConfig], Any], load)
+
+
+def wrap_load_source(env: Any) -> None:
+    """Wrap `env.load_source` with `once`, failing loudly if dbt-duckdb changed its internal API."""
+    version = _dbt_duckdb_version()
+    env_dict = getattr(env, "__dict__", None)
+    if not isinstance(env_dict, dict):
+        raise RuntimeError(f"dbt-duckdb {version} env does not expose __dict__; {_FIX}")
+    with _WRAP_LOCK:
+        if isinstance(env_dict.get("load_source"), _Once):
+            return
+        load = _check_load_source(getattr(env, "load_source", None), version)
+        env_dict["load_source"] = once(load)
+        if not isinstance(getattr(env, "load_source", None), _Once):
+            raise RuntimeError(
+                f"dbt-duckdb {version} env.load_source could not be wrapped via __dict__; {_FIX}"
+            )
 
 
 class Plugin(BasePlugin):

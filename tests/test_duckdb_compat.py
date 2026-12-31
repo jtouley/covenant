@@ -11,7 +11,7 @@ from typing import Any
 import duckdb
 import pytest
 
-from covenant import guard, sqlread, sqltree
+from covenant import column_types, guard, sqlread, sqltree
 
 COLUMNS = {
     "n": "DOUBLE",
@@ -364,7 +364,7 @@ def test_guard_and_sqltree_ast_shape_contracts() -> None:
         # json_deserialize_sql round-trip used by _Sandbox._type
         assert sandbox._type(dec["select_list"][0], "select n from t") == "DECIMAL(10,0)"
 
-        # Refused AST shapes: PARAMETER, sample, RECURSIVE_CTE_NODE, TABLE_FUNCTION
+        # Refused AST shapes: PARAMETER, sample, RECURSIVE_CTE_NODE, TABLE_FUNCTION, qualified
         for sql, expected in (
             ("select i from t where i = $1", "no setting"),
             ("select i from t using sample 1", "sample"),
@@ -374,15 +374,29 @@ def test_guard_and_sqltree_ast_shape_contracts() -> None:
                 "RECURSIVE_CTE_NODE",
             ),
             ("select * from read_csv('/no/such/file.csv')", "table function"),
+            ("select i from main.t", "not its own table"),
         ):
             with pytest.raises(guard.ContractSqlRefused, match=expected):
                 sandbox.check(sql)
+
+        # column_types._is_all_of relies on CAST + query_location_length
+        assert column_types._is_all_of(sandbox.connection, "CAST(NULL AS DECIMAL(10, 2))")
+        assert not column_types._is_all_of(sandbox.connection, "CAST(NULL AS INTEGER) + 1")
     finally:
         sandbox.connection.close()
 
     # sqltree expectations on sqlread.parsed()
-    parsed = sqlread.parsed("select null, 42, cast(1 as integer) from t where i > 0")
+    sql = (
+        "select null, 42, cast(1 as integer), "
+        "list_filter(xs, lambda x, idx: x > idx) from t "
+        "where i between 1 and 10 group by i, xs order by i"
+    )
+    parsed = sqlread.parsed(sql)
     constants = [sqltree.constant(n) for n in sqltree.of_type(parsed, "VALUE_CONSTANT")]
-    assert constants == [None, "42", "1", "0"]
-    assert sqltree.of_type(parsed, "COMPARE_GREATERTHAN")
+    assert constants == [None, "42", "1", "1", "10"]
+    assert sqltree.of_type(parsed, "COMPARE_BETWEEN")
+    assert sqltree.of_type(parsed, "ORDER_DEFAULT")
+    assert parsed.get("group_expressions") and parsed.get("group_sets")
     assert sqltree.span(parsed)[1] > 0
+    model = sqltree.Model(sqlread.Rendered("t", sql.encode(), parsed, ("t.sql",), ((0, 0, 1),)))
+    assert model.shape(parsed)
