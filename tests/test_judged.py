@@ -11,6 +11,8 @@ import duckdb
 import judge
 import pytest
 import yaml
+from hypothesis import example, given, settings
+from hypothesis import strategies as st
 from judge import Moment, Pairs, Single
 
 from covenant import quality
@@ -200,12 +202,42 @@ def _broken(shop, cases: list[Case], is_json: bool = False) -> list[tuple[set[in
     return list(zip(found.values(), judged, strict=True))
 
 
+def _placed(place: str, case: Case) -> Case:
+    doc, kind, values = case
+    held, of, sql, value = PLACES[place](doc, kind)
+    return held, of, [(sql.format(_as_sql(s, kind)), value(v)) for s, v in values]
+
+
+@pytest.mark.parametrize("kind", WHOLE)
+def test_whole_bounds_agree_with_the_judge(shop, kind) -> None:
+    """Each example replaces the contract and opens a fresh database in _broken."""
+    most = WHOLE[kind]
+    low, high = (0 if kind.startswith("U") else -most), most - 1
+    # Limits may have 38 digits. A neighbouring value can have 39.
+    edge = 10**38 - 1
+    first, last = max(low, -edge), min(high, edge)
+
+    @settings(max_examples=12, deadline=None, derandomize=True)
+    @example(first, "in a list")
+    @example(last, "in a struct")
+    @example(0, "alone")
+    @example(last // 2, "in a map")
+    @given(st.integers(first, last), st.sampled_from(tuple(PLACES)))
+    def check(limit, place):
+        near = [(str(n), n) for n in (limit - 1, limit, limit + 1) if low <= n <= high]
+        cases = []
+        for option in BOUNDS:
+            doc = {"logicalType": "integer", "logicalTypeOptions": {option: limit}}
+            cases.append(_placed(place, (doc, kind, near)))
+        for option, (ours, expected) in zip(BOUNDS, _broken(shop, cases), strict=True):
+            assert ours == expected, (kind, option, limit, place)
+
+    check()
+
+
 @pytest.mark.parametrize("place", PLACES)
 def test_each_promise_is_judged_as_python_judges_it(shop, place) -> None:
-    cases = []
-    for doc, kind, values in _cases():
-        held, of, sql, value = PLACES[place](doc, kind)
-        cases.append((held, of, [(sql.format(_as_sql(s, kind)), value(v)) for s, v in values]))
+    cases = [_placed(place, case) for case in _cases()]
     said = _broken(shop, cases)
     wrong = [
         f"{cases[n][:2]}: covenant {sorted(ours)}, the judge {sorted(judged)}"

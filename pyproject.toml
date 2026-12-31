@@ -57,7 +57,7 @@ Repository = "https://github.com/jtouley/covenant"
 covenant = "covenant.cli:entry"
 
 [dependency-groups]
-dev = ["odcs-covenant[dev,huggingface]", "sqlglot>=26"]
+dev = ["odcs-covenant[dev,huggingface]", "sqlglot>=26", "hypothesis==6.151.9"]
 mutation = ["mutmut==3.10.0"] # .github/workflows/mutation.yml alone
 
 [tool.uv]
