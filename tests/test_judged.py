@@ -437,3 +437,98 @@ def test_a_json_that_is_no_array_is_none(shop) -> None:
     values = [[1], {"a": 1}, "text", 5, None, []]
     ((ours, judged),) = _broken(shop, [(doc, "JSON", [(_json(v), v) for v in values])], True)
     assert ours == judged == {1, 2, 3, 4, 6}  # the last row has no JSON at all
+
+
+def test_generated_nested_json(shop):
+    """Keep the original token in the SQL so 7, 7.0, 7e0 and "7" take distinct paths."""
+
+    @GENERATE
+    @example(7, "integer", True, "minimum")
+    @example(-1, "number", False, "exclusiveMaximum")
+    @given(
+        st.integers(-10000, 10000),
+        st.sampled_from(["integer", "number"]),
+        st.booleans(),
+        st.sampled_from(BOUNDS),
+    )
+    def check(n, logical, required, option):
+        leaf = {
+            "name": "x",
+            "logicalType": logical,
+            "required": required,
+            "logicalTypeOptions": {option: n},
+        }
+        obj = {"logicalType": "object", "properties": [leaf]}
+        tokens = [
+            str(n - 1),
+            str(n + 1),
+            str(n),
+            f"{n}.0",
+            f"{n}e0",
+            f"{n}.5",
+            f'"{n}"',
+            "null",
+            "true",
+            "[]",
+        ]
+        cases = []
+        for doc, pattern in [
+            ({"logicalType": "array", "items": obj}, '[{"x": TOKEN}]'),
+            (
+                {"logicalType": "map", "map": {"key": {"logicalType": "string"}, "value": obj}},
+                '{"a":{"x":TOKEN}}',
+            ),
+        ]:
+            texts = [pattern.replace("TOKEN", token) for token in tokens]
+            rows = [(f"'{text}'", json.loads(text, parse_float=Decimal)) for text in texts]
+            cases.append((doc, "JSON", rows))
+        for ours, expected in _broken(shop, cases, is_json=True):
+            assert ours == expected, [tokens[i] for i in ours ^ expected]
+
+    check()
+
+
+@pytest.mark.parametrize("logical", ["integer", "number", "object", "array", "string"])
+def test_json_uniqueness_needs_text_items(logical):
+    doc = {
+        "logicalType": "array",
+        "logicalTypeOptions": {"uniqueItems": True},
+        "items": {"logicalType": logical},
+    }
+    if logical == "string":
+        assert promises.limits(doc, "v", "JSON")
+    else:
+        with pytest.raises(ValueError, match="uniqueItems"):
+            promises.limits(doc, "v", "JSON")
+
+
+@pytest.mark.parametrize("kind", [k for k in MOMENTS if k.startswith("TIMESTAMP")])
+@pytest.mark.parametrize("option", BOUNDS)
+def test_a_calendar_day_cannot_bound_an_instant(kind, option):
+    doc = {"logicalType": "date", "logicalTypeOptions": {option: "2026-01-01"}}
+    with pytest.raises(ValueError, match="midnight"):
+        promises.limits(doc, "v", kind)
+
+
+@pytest.mark.parametrize("digits", [6, 15, 16, 18, 19, 37, 38, 39, 76])
+@GENERATE
+@given(st.integers(1, 9), st.sampled_from([-1, 1]))
+def test_same_rule_limit_in_each_spelling(digits, leading, sign):
+    from covenant.contracts import ContractError, Rule
+
+    whole = sign * (leading * 10 ** (digits - 1) + 1)
+    for limit in (whole, str(whole), f"{whole}.0", f"{whole}00e-2"):
+        rule = Rule(
+            {
+                "name": "amount",
+                "type": "sql",
+                "query": "select count(*) from {object}",
+                "mustBe": limit,
+            }
+        )
+        if digits > 38:
+            with pytest.raises(ContractError, match=f"takes {digits} digits"):
+                rule.check()
+        else:
+            rule.check()
+            assert rule.threshold == (whole,)

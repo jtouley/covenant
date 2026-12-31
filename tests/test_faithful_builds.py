@@ -198,6 +198,17 @@ def _measured_cases():
 
     import judge
 
+    # #54: a measured 12.30 used to equal the quoted, slightly larger limit.
+    amount = Decimal("12.30")
+    query = "select coalesce(max(amount), -1) from {object} where order_id = 'A1230'"
+    for name, limit in (
+        ("equal", "12.30"),
+        ("above", "12.3000000000000001"),
+        ("below", "1.22999999999999999e1"),
+    ):
+        doc = rule(name, query, severity="warning") | {"mustBe": limit}
+        yield "A1230", amount, doc, "pass" if judge.compare(amount, limit) == 0 else "warn"
+
     for cents in (0, 9, 10, 11, 20, 21):
         amount = Decimal(cents).scaleb(-2)
         order = f"A{cents}"
