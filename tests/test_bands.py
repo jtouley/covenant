@@ -2,7 +2,7 @@
 
 import json
 import random
-from decimal import Decimal
+from decimal import Decimal, localcontext
 from fractions import Fraction
 from itertools import product
 from types import SimpleNamespace
@@ -726,3 +726,9 @@ def test_a_column_that_was_a_double_is_held_against_what_it_was(cups, tmp_path) 
     assert told(cups, tmp_path) == []
     past(tmp_path, *before, ("now", "", {"a": "0.44"}))
     assert told(cups, tmp_path) == [("int_t.in_band: a is 0.44, where 0.9 is usual", True)]
+
+
+def test_a_band_keeps_its_factor_even_in_a_low_precision_application():
+    with localcontext(prec=4):
+        band = Band(of="n", over="week", share="12.3456789%")
+    assert "0.123456789::decimal(10, 9)" in band._out

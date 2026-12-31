@@ -27,9 +27,9 @@ jobs:
         bands.x__past bands.x__in_use
         column_types.x_digits column_types.x_carries column_types.x_places
         parquet.x__columns parquet.x__named parquet.x__is_parquet parquet.x_check_whole parquet.x_rounded
-        promises.x__at promises.x__check_exact promises.x__counts promises.x__double promises.x__held
-        promises.x__listed promises.x__off_multiple promises.x__rounds promises.x_among promises.x_in_test
-        thresholds.x__limit_beside quality.x_answered
+        promises.x__at thresholds.x__check_exact thresholds.x_counts thresholds.x_double thresholds.x__held
+        promises.x__listed thresholds.x_off_multiple thresholds.x__rounds thresholds.x_among thresholds.x_in_test
+        thresholds.x_numeric_bound thresholds.x__limit_beside quality.x_answered
         sqltext.x_check_digits sqltext.x_exact sqltext.x_figures sqltext.x_number sqltext.x_recorded
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

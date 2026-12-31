@@ -404,3 +404,18 @@ def test_the_limit_of_a_rule_is_the_number_that_the_contract_says(linked, said, 
         return
     held = checks(linked.tables["int_orders"], linked.tables)
     assert [c.condition for c in held if c.name == "limited"] == [asked]
+
+
+def test_a_columns_lists_keep_the_type_and_purpose_of_each_code():
+    from covenant.contracts import Column, Rule
+
+    column = Column({"name": "price", "physicalType": "DECIMAL(9,2)", "logicalType": "number"})
+    assert column.codes([1]) == ("1",)
+    assert column.codes([1.0]) == ("1.0",)
+    assert column.codes(["1"]) == ("'1'",)
+    assert column.codes(["1"], missing=True) == ("TRY_CAST('1' AS DECIMAL(9,2))",)
+    rule = Rule(
+        {"name": "absent", "metric": "missingValues", "arguments": {"missingValues": [10**38]}}
+    )
+    with pytest.raises(ContractError, match="absent: missingValues.*digits"):
+        rule.check_on(column)

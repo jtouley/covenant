@@ -46,7 +46,7 @@ from pydantic import BaseModel, BeforeValidator, ConfigDict
 
 from covenant import bands, latency
 from covenant.build.manifest import node_name
-from covenant.column_types import differences, hashed, is_number
+from covenant.column_types import differences, hashed
 from covenant.contracts import (
     Column,
     ContractError,
@@ -61,11 +61,10 @@ from covenant.history import history_of
 from covenant.history_steps import ended_at_once
 from covenant.incremental import incremental_of
 from covenant.latest import may_tie
-from covenant.promises import among, fault_of, there
+from covenant.promises import fault_of, there
 from covenant.sqltext import APART, IN_UTC, NO_VALUE, exact, literal, quote, recorded, shown
 from covenant.staging import problem_select, raw_relation, typed
 from covenant.thresholds import Comparison, Single
-from covenant.written import pattern
 
 if TYPE_CHECKING:
     import duckdb
@@ -205,7 +204,7 @@ def _is_invalid(args: dict[str, Any], column: Column) -> str:
         bad.append(f"NOT regexp_full_match(CAST({col} AS VARCHAR), {literal(args['pattern'])})")
     if "validValues" in args or not args:
         valid = args.get("validValues") or [one.value for one in column.enum]
-        listed = among([one for one in valid if one is not None], column.kind)
+        listed = column.codes(valid)
         bad.append(f"{col} NOT IN ({', '.join(listed)})" if listed else "true")
     return f"{col} IS NOT NULL AND {bad[0] if len(bad) == 1 else f'({" OR ".join(bad)})'}"
 
@@ -217,26 +216,12 @@ def _invalid(args: dict[str, Any], column: Column) -> str:
     return f"CASE WHEN count(*) = 0 OR count({quote(column.name)}) > 0 THEN {count} END"
 
 
-def _may_be(code: Any, kind: str) -> bool:
-    """Whether a column of the type can hold a code. DuckDB reads 'no' as false, 'epoch' as 1970,
-    and stops at a backslash in a BLOB."""
-    if kind == "BOOLEAN":
-        return isinstance(code, bool) or code in ("true", "false")
-    if isinstance(code, str) and (said := pattern(kind)) and not is_number(kind):
-        return re.fullmatch(said, code) is not None
-    return kind != "BLOB" or "\\" not in str(code)
-
-
 def _is_missing(args: dict[str, Any], column: Column | None) -> str:
     """A code that the column's type can't hold, such as '' for a number, is in no row of it."""
     col, kind = (quote(column.name), column.kind) if column else ("None", "VARCHAR")
-    given = [v for v in args.get("missingValues") or () if v is not None and _may_be(v, kind)]
-    values = [
-        f"TRY_CAST({said} AS {kind})" if said.startswith("'") and kind != "VARCHAR" else said
-        for said in among(given, kind)
-    ]
+    values = column.codes(args.get("missingValues") or (), missing=True) if column else ()
     if kind == "JSON":  # without the blanks between its parts, as { } is {}
-        col, values = f"json({col})", [f"json({value})" for value in values]
+        col, values = f"json({col})", tuple(f"json({value})" for value in values)
     listed = f" OR {col} IN ({', '.join(values)})" if values else ""
     return f"{there(col, kind)} IS NULL{listed}"
 
