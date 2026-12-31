@@ -43,3 +43,21 @@ same exact decimal formatter as other written values.
 Order a measured range using the decimal values of its two SQL literals. Comparing
 a Python float with an integer directly could accept an inverted range near 1e23
 or reject a valid one. This changes which contracts pass validation there.
+
+## Lists, multiples and history
+
+The column keeps the prepared list by spelling and purpose for its own lifetime. Validation,
+the count and the query for broken rows share that list. Missing codes need their own
+entry because a code the column cannot hold never matches. Reject unsupported numeric
+missing codes while reading the contract. A list uses the widest whole and fractional
+parts across its entries and the column. A multiple uses the smallest exact step the
+column can represent. The SQL renderer and the precision checks live in thresholds.py.
+
+A table keeps the bands it has checked. Each factor carries its width and the two
+same-scale SQL literals used on opposite sides of a comparison. Check the input width
+before multiplying in a local decimal context. The type of a window over prior builds
+still depends on the measurements in that window and is checked at runtime.
+
+This costs one cached entry per distinct list and one prepared band per rule. It removes
+repeated list conversion in the quality checks and repeated factor formatting in bands.
+The mutation job follows the moved functions.

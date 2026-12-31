@@ -68,10 +68,10 @@ from covenant.sqltext import (
     UnsupportedPrecision,
     check_digits,
     literal,
-    plainly,
     quote,
     shown,
 )
+from covenant.thresholds import Factor
 
 BUILDS = "builds"
 ROWS = "rows"
@@ -82,7 +82,6 @@ NOISE = "1e-12"
 # The digits of a DuckDB decimal, and those that go to the middle of two numbers, to the middle of
 # the distances from it (behind the point), and to the distance of two numbers (before it).
 _MIDDLES, _APART = 2, 1
-_MOST = DIGITS // 2  # of a factor
 TOO_LONG = "too long to compare exactly with the factor of the band"
 # The middle of the two numbers that stand there, which are one and the same of an odd count.
 _MIDDLE = "try(low * 0.5 + high * 0.5)"
@@ -117,41 +116,32 @@ class Band(BaseModel):
             raise ValueError("atLeast asks for more steps than last takes")
         if self.as_of is not None and self.over != BUILDS:
             raise ValueError("asOf goes with builds")
-        # As they were written, before any arithmetic: Python's rounds what is longer than 28.
-        written = max(sum(_digits(said)) for said in self._said.values())
-        if (digits := written if written > _MOST else self.digits) > _MOST:
-            raise ValueError(f"a factor of {digits} digits is more than a band can say")
+        _ = self._factors
         return self
 
     @cached_property
-    def _said(self) -> dict[str, Decimal]:
-        """Each number that the contract says of how far, a share in percent."""
+    def _factors(self) -> dict[str, Factor]:
         percent = None if self.share is None else Decimal(self.share.rstrip("%"))
-        said = {"times": self.times, "mads": self.mads, "share": percent, "least": self.least}
-        return {word: number for word, number in said.items() if number is not None}
-
-    @cached_property
-    def _factors(self) -> dict[str, Decimal]:
-        """Each of them as what it is a factor of, in the SQL of a step."""
+        given = {"times": self.times, "mads": self.mads, "share": percent, "least": self.least}
         of = {
             "times": ("times", Decimal(1)),
             "mads": ("spread", SIGMA),
             "share": ("abs(middle)", Decimal("0.01")),
             "least": ("least", Decimal(1)),
         }
-        return {of[word][0]: number * of[word][1] for word, number in self._said.items()}
+        return {of[k][0]: Factor.read(v, of[k][1]) for k, v in given.items() if v is not None}
 
     @property
     def digits(self) -> int:
         """The most digits that one of the factors has."""
-        return max(sum(_places(plainly(factor))) for factor in self._factors.values())
+        return max(factor.whole + factor.scale for factor in self._factors.values())
 
     def needs(self, whole: int, scale: int) -> int:
         """The digits that a decimal has to have, to compare numbers of so many before the point
         and behind it. `least` is an amount: no number is multiplied by what it has before it."""
         needed = []
         for of, factor in self._factors.items():
-            before, behind = _places(plainly(factor))
+            before, behind = factor.whole, factor.scale
             apart = whole + _APART
             wide = max(apart, before) if of == "least" else apart + before
             needed.append(wide + scale + _MIDDLES + behind)
@@ -161,7 +151,8 @@ class Band(BaseModel):
     def _out(self) -> str:
         """The condition of a step that is off, over `value`, `middle` and `spread`."""
         if self.times is not None:
-            times, one = _factor(self._factors["times"])
+            factor = self._factors["times"]
+            times, one = factor.sql, factor.one
             nearer, farther = f"value * {times}", f"middle * {times}"
             value, middle = f"value * {one}", f"middle * {one}"
             below = (
@@ -180,7 +171,7 @@ class Band(BaseModel):
         """Whether a value is so far from the middle that it passes each width: so, the widest."""
         passed = []
         for of, said in self._factors.items():
-            factor, one = _factor(said)
+            factor, one = said.sql, said.one
             width = factor if of == "least" else f"{factor} * {of}"
             passed.append(_exceeds(f"({far}) * {one}", width, "value", "middle"))
         return f"({' and '.join(passed)})"
@@ -257,31 +248,10 @@ def _two(value: str, over: str) -> str:
     )
 
 
-def _digits(said: Decimal) -> tuple[int, int]:
-    """How many digits a number of the contract has before the point, and behind it without the
-    zeros at its end."""
-    _, digits, power = said.as_tuple()
-    text = "".join(map(str, digits))
-    kept = text.rstrip("0")
-    power = int(power) + len(text) - len(kept)
-    return max(len(kept) + power, 1), max(-power, 0)
-
-
 def _places(number: object) -> tuple[int, int]:
     """How many digits a number has before the point, and behind it."""
     whole, _, behind = str(number).lstrip("-").partition(".")
     return len(whole), len(behind)
-
-
-def _factor(said: Decimal) -> tuple[str, str]:
-    """A number of the contract as SQL's decimal, and a 1 with as many digits behind the point.
-    What is multiplied by the one and by the other has the same scale, and DuckDB compares two
-    wide decimals of one scale without rounding either."""
-    whole, scale = _places(plainly(said))
-    return (
-        f"{plainly(said)}::decimal({whole + scale}, {scale})",
-        f"1::decimal({scale + 1}, {scale})",
-    )
 
 
 def _exceeds(greater: str, less: str, *sizes: str) -> str:
@@ -327,7 +297,7 @@ class Banded:
 
 
 def of(table: Table) -> list[Banded]:
-    return [_read(table, rule) for rule in table.table_rules if rule.is_covenants]
+    return list(table.bands)
 
 
 def every(tables: Tables, *, over_builds: bool) -> list[Banded]:
@@ -350,7 +320,7 @@ def check(tables: Tables) -> None:
             )
 
 
-def _read(table: Table, rule: Rule) -> Banded:
+def read_band(table: Table, rule: Rule) -> Banded:
     given = rule.doc.get("implementation")
     if not isinstance(given, Mapping) or given.keys() != {"band"}:
         raise ContractError(f"{rule.name}: engine covenant runs `implementation: {{band: ...}}`")

@@ -118,7 +118,10 @@ from dataclasses import dataclass
 from decimal import Decimal
 from functools import cached_property
 from pathlib import Path
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
+
+if TYPE_CHECKING:
+    from covenant.bands import Banded
 
 from covenant import handed_on, promises, served
 from covenant.changes import flatten
@@ -142,7 +145,7 @@ from covenant.project import (
 )
 from covenant.sqltext import plainly, quote
 from covenant.standards import conform
-from covenant.thresholds import OPERATORS, Comparison
+from covenant.thresholds import OPERATORS, Comparison, codes
 
 METRICS = ("nullValues", "missingValues", "invalidValues", "duplicateValues", "rowCount")
 ARGUMENTS = {
@@ -506,7 +509,9 @@ class Rule:
                 raise ContractError(
                     f"{self.name}: {said} is a list of one value or more, such as [{values!r}]"
                 )
-            if said == "validValues":  # a code that the type can't hold is in no row of it
+            if said == "missingValues" and values:
+                _check_among(list(values), column, f"{self.name}: {said}", missing=True)
+            if said == "validValues":
                 given = [v for v in values if v is not None]
                 _check_among(given, column, f"{self.name}: {said}")
                 self._check_flags(given, column)
@@ -527,9 +532,9 @@ class Rule:
             )
 
 
-def _check_among(values: list[Any], column: "Column", what: str) -> None:
+def _check_among(values: list[Any], column: "Column", what: str, *, missing: bool = False) -> None:
     try:
-        promises.among(values, column.kind)
+        column.codes(values, missing=missing)
     except ValueError as exc:
         raise ContractError(f"{what}: {exc}") from None
 
@@ -648,6 +653,18 @@ class Column:
             return tuple(promises.parts(self.doc, quote(self.name), self.kind))
         except ValueError as exc:
             raise ContractError(str(exc)) from None
+
+    @cached_property
+    def _codes(self) -> dict[tuple[bool, tuple[str, ...]], tuple[str, ...]]:
+        return {}
+
+    def codes(self, values: Iterable[Any], *, missing: bool = False) -> tuple[str, ...]:
+        # A cache local to this column. Python equality collapses True, 1 and 1.0.
+        given = tuple(values)
+        key = missing, tuple(map(repr, given))
+        if key not in self._codes:
+            self._codes[key] = codes(given, self.kind, missing)
+        return self._codes[key]
 
     @cached_property
     def enum(self) -> tuple[EnumValue, ...]:
@@ -1102,6 +1119,12 @@ class Table:
         """What the contract allows a new build to lose and to change, where it says so."""
         given = {name: self.custom(name) for name in MOVES}
         return {n: Allowance.read(n, value) for n, value in given.items() if value is not None}
+
+    @cached_property
+    def bands(self) -> tuple["Banded", ...]:
+        from covenant.bands import read_band
+
+        return tuple(read_band(self, rule) for rule in self.table_rules if rule.is_covenants)
 
     @cached_property
     def table_rules(self) -> tuple[Rule, ...]:
