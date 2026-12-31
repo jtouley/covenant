@@ -190,3 +190,123 @@ def test_a_function_is_not_handed_a_value_that_arrow_changes(shop, kind, changes
         return
     with pytest.raises(ContractError, match=r"int_long.n is .*, and Arrow hands on another value"):
         check_read(one, tables)
+
+
+def _measured_cases():
+    """At each end and inside the range, with a cent either side of the single limit."""
+    from decimal import Decimal
+
+    import judge
+
+    # #54: a measured 12.30 used to equal the quoted, slightly larger limit.
+    amount = Decimal("12.30")
+    query = "select coalesce(max(amount), -1) from {object} where order_id = 'A1230'"
+    for name, limit in (
+        ("equal", "12.30"),
+        ("above", "12.3000000000000001"),
+        ("below", "1.22999999999999999e1"),
+    ):
+        doc = rule(name, query, severity="warning") | {"mustBe": limit}
+        yield "A1230", amount, doc, "pass" if judge.compare(amount, limit) == 0 else "warn"
+
+    for cents in (0, 9, 10, 11, 20, 21):
+        amount = Decimal(cents).scaleb(-2)
+        order = f"A{cents}"
+        query = f"select coalesce(max(amount), -1) from {{object}} where order_id = '{order}'"
+        offset = judge.compare(amount, 0.1)
+        inside = judge.compare(amount, 0) > 0 and judge.compare(amount, 0.2) < 0
+        for word, limit, holds in (
+            ("mustBe", 0.1, offset == 0),
+            ("mustNotBe", 0.1, offset != 0),
+            ("mustBeGreaterThan", 0.1, offset > 0),
+            ("mustBeLessThan", 0.1, offset < 0),
+            ("mustBeGreaterOrEqualTo", 0.1, offset >= 0),
+            ("mustBeLessOrEqualTo", 0.1, offset <= 0),
+            ("mustBeBetween", [0, 0.2], inside),
+            ("mustNotBeBetween", [0, 0.2], not inside),
+        ):
+            name = f"{word.lower()}_{cents}"
+            doc = rule(name, query, severity="warning")
+            del doc["mustBe"]
+            yield order, amount, doc | {word: limit}, "pass" if holds else "warn"
+
+
+def _amount_promises(shop, amounts):
+    import judge
+
+    options = {"minimum": 0, "maximum": 12.3, "multipleOf": 0.01}
+    listed = [0, 0.1, 12.3]
+
+    def change(d):
+        columns(d)["amount"].update(logicalTypeOptions=options, enum=[{"value": n} for n in listed])
+
+    shop.edit(ORDERS, change)
+
+    def holds(*names):
+        return all(
+            judge.option(name, options[name], amount, "number", False)
+            for amount in amounts
+            for name in names
+        )
+
+    outside = sum(
+        not any(judge.same(amount, n, "number", False) for n in listed) for amount in amounts
+    )
+    return {
+        "between_amount": "pass" if holds("minimum", "maximum") else "fail",
+        "multiple_of_amount": "pass" if holds("multipleOf") else "fail",
+        "enum_amount": "warn" if outside else "pass",
+    }, outside
+
+
+@pytest.mark.parametrize("tests_per", ["rule", "table"])
+def test_measured_rules_agree_from_load_to_dbt_to_report(shop, tests_per):
+    """Exercise the actual generated tests in one build for the whole set of examples."""
+    from covenant import quality
+    from covenant.lake import sources, typed
+
+    cases = list(_measured_cases())
+    orders = {order: amount for order, amount, _, _ in cases}
+    expected = {doc["name"]: status for _, _, doc, status in cases}
+    promises, outside = _amount_promises(shop, orders.values())
+    expected.update(promises)
+    rules = [doc for _, _, doc, _ in cases]
+    shop.edit(ORDERS, lambda d: d["schema"][0].update(quality=rules))
+    shop.edit("covenant.yaml", lambda d: d.update(tests_per=tests_per)).sync()
+    data = b"".join(row(order, amount=str(amount)) for order, amount in orders.items())
+    entry = land(shop, HEADER + data)
+    project, tables = shop.project, shop.tables
+    source = sources.load_catalog(project)["shop-orders"]
+    ctx = sources.context(project, source, tables)
+    table = tables["orders"]
+    with typed.typed(ctx, entry) as con:
+        here = {quality.TABLE: quality.relation(table)}
+        loaded = {
+            c.name: typed._outcome(con, c, here)
+            for c in quality.checks(table, tables, promises=True)
+            if c.name in expected
+        }
+    assert loaded == expected
+
+    made = build(project, draft="check measured rules")
+    path = project.lake() / "builds" / made.build_id / "dbt" / "run_results.json"
+    actual = quality.read_run_results(path)
+    if tests_per == "rule":
+        # dbt owns the generic bounds test in this mode. It has no separate report row.
+        bounds = [
+            v
+            for k, v in actual.items()
+            if "value_between" in k and table.model_name in k and "amount" in k
+        ]
+        assert bounds == [expected.pop("between_amount")], actual
+    seen = set()
+    for test, checks in quality.dbt_tests(table, tables).items():
+        names = {c.name for c in checks} & expected.keys()
+        if names:
+            seen.update(names)
+            assert actual[test] == ("warn" if any(expected[n] == "warn" for n in names) else "pass")
+    assert seen == expected.keys()
+    assert {r.rule: r.status for r in made.quality if r.rule in expected} == expected
+    assert [
+        r.value for r in made.quality if r.rule == "enum_amount" and r.contract == "orders"
+    ] == [outside]
