@@ -26,6 +26,7 @@ from typing import Any
 
 from covenant.contracts import Column, ContractError, Severity, Table, Tables, customs_of
 from covenant.sqltext import quote
+from covenant.thresholds import Comparison
 
 _UNITS = {"d": "day", "day": "day", "days": "day", "h": "hour", "hour": "hour", "hours": "hour"}
 
@@ -34,7 +35,7 @@ _UNITS = {"d": "day", "day": "day", "days": "day", "h": "hour", "hour": "hour", 
 class Latency:
     table: Table
     column: Column
-    limit: float
+    comparison: Comparison
     unit: str  # day or hour
     severity: Severity
 
@@ -59,8 +60,10 @@ class Latency:
 
     @property
     def said(self) -> str:
-        many = "" if self.limit == 1 else "s"
-        return f"The newest {self.column.name} is at most {self.limit:g} {self.unit}{many} old."
+        (limit,) = self.comparison.values
+        many = "" if limit == 1 else "s"
+        text = str(limit) if isinstance(limit, int) else f"{limit:g}"
+        return f"The newest {self.column.name} is at most {text} {self.unit}{many} old."
 
 
 def _is_latency(entry: Mapping[str, Any]) -> bool:
@@ -151,7 +154,11 @@ def _read(table: Table, entry: Mapping[str, Any], column: Column) -> Latency:
     severity = customs_of(entry).get("severity", "warning")
     if severity not in ("warning", "error"):
         raise ContractError(f"{where}: severity is warning or error")
-    return Latency(table, column, float(limit), unit, severity)
+    try:
+        comparison = Comparison.read("mustBeLessOrEqualTo", limit)
+    except ValueError as exc:
+        raise ContractError(f"{where}: {exc}") from None
+    return Latency(table, column, comparison, unit, severity)
 
 
 def for_people(tables: Tables) -> list[str]:

@@ -17,22 +17,18 @@ says in two steps is two models, so nothing written here selects from a query of
 A form that depends on how rows happen to lie is refused, naming the column that would decide.
 """
 
-import datetime as dt
 import re
 from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass, field
-from decimal import Decimal, InvalidOperation
-from functools import cache
+from decimal import Decimal
 from typing import Any
-
-import duckdb
 
 from covenant.column_types import is_number, places
 from covenant.contracts import Column, ContractError, Table, one_row_per_key
 from covenant.joined import every as read_of_joins
 from covenant.settings import Settings, as_type, named
-from covenant.sqltext import DIGITS, UnsupportedPrecision, check_digits, literal, number, quote
-from covenant.written import is_a_moment
+from covenant.sqltext import DIGITS, UnsupportedPrecision, check_digits, literal, quote
+from covenant.thresholds import fixed_sql, measure_value, quantile
 
 PLAIN = ("count_distinct", "sum", "min", "max", "average", "median", "any", "every")
 FIGURES = ("count", *PLAIN, "quantile", "last", "first")
@@ -60,15 +56,6 @@ def _shape(given: Any, needs: Collection[str], may: Collection[str] = ()) -> boo
 # ----------------------------------------------------------------- fixed values
 
 
-@cache
-def _cast(text: str, kind: str) -> str | None:
-    try:
-        ((found,),) = duckdb.execute(f"SELECT CAST(CAST({text} AS {kind}) AS VARCHAR)").fetchall()
-    except duckdb.Error:
-        return None
-    return str(found)
-
-
 def fixed(value: Any, kind: str, what: str, settings: Settings) -> str:
     """A fixed value or a setting as SQL of that type, or a refusal if it is no such value."""
     if name := named(value):
@@ -80,43 +67,10 @@ def fixed(value: Any, kind: str, what: str, settings: Settings) -> str:
         if value != []:
             raise ContractError(f"{what}: the only fixed list is an empty one, []")
         return f"CAST([] AS {kind})"
-    asked = {"VARCHAR": str, "BOOLEAN": bool}.get(kind)
-    if asked is not None and isinstance(value, asked):
-        return literal(value)
-    if asked is None and _is_one(value, kind):
-        text = _said(value) if isinstance(value, int | float) else literal(value)
-        return f"CAST({text} AS {kind})"
+    if (sql := fixed_sql(value, kind)) is not None:
+        return sql
     quotes = "; put it in quotes" if kind == "VARCHAR" else ""
     raise ContractError(f"{what}: {value!r} is no {kind}{quotes}")
-
-
-def _is_one(value: Any, kind: str) -> bool:
-    """Whether a value is one of a type of numbers or of times, with nothing lost."""
-    if isinstance(value, int | float) and not isinstance(value, bool):
-        held = _cast(_said(value), kind) if is_number(kind) else None
-        return held is not None and _same(held, value)
-    if not isinstance(value, str | dt.date):
-        return False
-    if is_number(kind) or not is_a_moment(str(value), kind):
-        return False
-    return _cast(literal(value), kind) is not None
-
-
-def _said(value: float) -> str:
-    """A number of a contract with every digit: DuckDB makes a DOUBLE of 1e+23, which is less."""
-    try:
-        return number(value) if isinstance(value, float) else repr(value)
-    except ValueError:  # it has more digits than a DECIMAL, as a DOUBLE of 1e300 has
-        return repr(value)
-
-
-def _same(held: str, value: float) -> bool:
-    try:
-        # What a DOUBLE holds is written another way: 1e+23 comes back as 9.999999999999999e+22.
-        same = float(held) == value if isinstance(value, float) and "e" in held.lower() else False
-        return Decimal(held) == Decimal(repr(value)) or same
-    except InvalidOperation:
-        return False
 
 
 # ------------------------------------------------------------ what a column holds
@@ -164,7 +118,7 @@ def _figure(figure: str, of: str, given: Mapping[str, Any], taken: str) -> str:
         return f"{figure}({src(of)} order by {by})"
     if figure == "quantile":
         at = given["at"]
-        return f"quantile_cont({taken}, {at if named(at) else repr(at)})"
+        return f"quantile_cont({taken}, {at if named(at) else quantile(at)})"
     distinct = "distinct " if figure == "count_distinct" else ""
     return f"{_CALLS.get(figure, figure)}({distinct}{taken})"
 
@@ -207,12 +161,10 @@ def _one(name: str, of: str, held: Any) -> str:
             f"{name}: measure: where asks that {of} is {held!r}, and {said}. Say that rule as a "
             "BOOLEAN column in the model before, and name it: where: [is_so]"
         )
-    if isinstance(held, float):  # 1e+16 would have DuckDB compare a DECIMAL as a DOUBLE
-        try:
-            return number(held)
-        except ValueError as exc:
-            raise ContractError(f"{name}: measure: where: {of}: {exc}") from None
-    return str(held) if named(held) else literal(held)
+    try:
+        return str(held) if named(held) else measure_value(held)
+    except ValueError as exc:
+        raise ContractError(f"{name}: measure: where: {of}: {exc}") from None
 
 
 def _asked(how: str, of_sql: str) -> str:
@@ -301,7 +253,7 @@ def _mean(column: Column, of: Column, held: int, only: str) -> str:
 
 def _places_of(at: Any) -> int:
     """The decimals of an `at`: of a setting, which only the build knows, the first six count."""
-    return 6 if named(at) else -int(Decimal(repr(at)).as_tuple().exponent)
+    return 6 if named(at) else -int(Decimal(quantile(at)).as_tuple().exponent)
 
 
 def _fits(column: Column, of: Column, wide: int) -> int:

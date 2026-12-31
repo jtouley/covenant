@@ -1,4 +1,4 @@
-# One comparison for a measured quality rule
+# One numeric policy for contract checks
 
 Proposed for [#97](https://github.com/jtouley/covenant/issues/97). The first step depends on
 the independent tests in [#120](https://github.com/jtouley/covenant/pull/120).
@@ -28,9 +28,7 @@ that comparison in place of two separate arguments. Generated SQL and contract f
 stay the same. The tests compare the load, the SQL used by dbt and the verdict after a build.
 A malformed range fails while reading the contract.
 
-Lists, multiples and bands each need their own tests before adopting this form.
-Keep the gate against other number renderers for last, when those callers have moved. This
-decision adds no project setting and changes no source or published table.
+This decision adds no project setting and changes no source or published table.
 
 ## Column bounds
 
@@ -61,3 +59,17 @@ still depends on the measurements in that window and is checked at runtime.
 This costs one cached entry per distinct list and one prepared band per rule. It removes
 repeated list conversion in the quality checks and repeated factor formatting in bands.
 The mutation job follows the moved functions.
+
+## Measures and enforcement
+
+A latency promise keeps the same comparison as a measured rule. This removes a conversion
+to DOUBLE that lost large whole limits. A measure's `where` keeps the spelling of an
+integer after checking its width. Fixed values still have to round-trip through their
+declared type. A quantile position is a DOUBLE argument to DuckDB.
+
+Run `covenant lint numbers` to check the Python source. The default lint run includes it.
+Use thresholds.py for contract decisions and sqltext.py for primitive SQL spelling.
+The gate follows known contract fields, local assignments and iteration into conversions
+and SQL casts. It leaves observations and already prepared predicates alone. New contract
+keys need coverage in the gate. Dynamic lookups and values passed between functions
+under unrelated names still require review and the independent comparison tests in #92.

@@ -370,9 +370,9 @@ def measured(tables: Tables, warehouse: Path) -> dict[str, dict[str, Any]]:
     with duckdb.connect(str(warehouse), read_only=True) as con:
         con.execute(IN_UTC)
         for one in asked:
-            at = f"{one.table.schema}.{quote(one.table.model_name)}"
+            relation = f"{one.table.schema}.{quote(one.table.model_name)}"
             try:
-                rows = con.execute(one.band.points().replace("{object}", at)).fetchall()
+                rows = con.execute(one.band.points().replace("{object}", relation)).fetchall()
             except duckdb.CatalogException:
                 if one.table.reports_only:  # it was not made, which holds no build
                     continue
@@ -380,7 +380,7 @@ def measured(tables: Tables, warehouse: Path) -> dict[str, dict[str, Any]]:
             values = {json.dumps(series): _kept(v) for series, _, v in rows}
             found[one.name] = {"values": values}
             if one.band.as_of is not None:
-                newest = f"select cast(max({quote(one.band.as_of)}) as varchar) from {at}"
+                newest = f"select cast(max({quote(one.band.as_of)}) as varchar) from {relation}"
                 found[one.name]["as_of"] = con.execute(newest).fetchall()[0][0]
     return found
 
