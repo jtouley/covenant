@@ -14,12 +14,14 @@ From QuantFlux's dbt_raw.py.
 """
 
 import atexit
+import inspect
 import json
 import os
 import shutil
 import sys
 import tempfile
 from collections.abc import Callable
+from importlib import metadata
 from pathlib import Path
 from threading import Lock
 from typing import Any
@@ -36,6 +38,12 @@ from covenant.lake.reading import PinnedLoadRefused, batches, schema
 from covenant.lake.sources import load_catalog
 from covenant.lake.store import Load, manifests, newest_per_period
 from covenant.project import Project
+
+_POSITIONAL = (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+_FIX = (
+    "covenant cannot guard source loading against concurrent models. Run `covenant check` to "
+    "verify the dbt-duckdb version, or update covenant.dbt_plugin for this dbt-duckdb release"
+)
 
 
 def read_pin(path: Path) -> dict[str, list[Load]]:
@@ -55,20 +63,58 @@ def read_known(pin: Path) -> dict[str, list[str]]:
     return {name: loads for name, loads in known.items() if name in carried}
 
 
-def once(load: Callable[[str, SourceConfig], Any]) -> Callable[[str, SourceConfig], None]:
+class _Once:
     """dbt-duckdb reads a source and writes its raw table for every model that names it, and two
     models at once would both create it. The first to ask writes it, and the others wait for it."""
-    locks: dict[str, Lock] = {}
-    written: set[str] = set()
 
-    def load_once(plugin: str, source: SourceConfig) -> None:
+    def __init__(self, load: Callable[[str, SourceConfig], Any]) -> None:
+        self._load = load
+        self._locks: dict[str, Lock] = {}
+        self._written: set[str] = set()
+
+    def __call__(self, plugin: str, source: SourceConfig) -> None:
         name = source.table_name()
-        with locks.setdefault(name, Lock()):
-            if name not in written:
-                load(plugin, source)
-                written.add(name)
+        with self._locks.setdefault(name, Lock()):
+            if name not in self._written:
+                self._load(plugin, source)
+                self._written.add(name)
 
-    return load_once
+
+def once(load: Callable[[str, SourceConfig], Any]) -> Callable[[str, SourceConfig], None]:
+    return _Once(load)
+
+
+def _dbt_duckdb_version() -> str:
+    try:
+        return metadata.version("dbt-duckdb")
+    except metadata.PackageNotFoundError:
+        return "unknown"
+
+
+def wrap_load_source(env: Any) -> None:
+    """Wrap `env.load_source` with `once`, failing loudly if dbt-duckdb changed its internal API."""
+    version = _dbt_duckdb_version()
+    env_dict = getattr(env, "__dict__", None)
+    if not isinstance(env_dict, dict):
+        raise RuntimeError(f"dbt-duckdb {version} env does not expose __dict__; {_FIX}")
+    if isinstance(env_dict.get("load_source"), _Once):
+        return
+    load = getattr(env, "load_source", None)
+    if not callable(load):
+        raise RuntimeError(f"dbt-duckdb {version} has no callable env.load_source; {_FIX}")
+    try:
+        sig = inspect.signature(load)
+    except (TypeError, ValueError) as exc:
+        raise RuntimeError(
+            f"dbt-duckdb {version} env.load_source signature could not be inspected; {_FIX}"
+        ) from exc
+    params = list(sig.parameters.values())
+    if len(params) != 2 or not all(p.kind in _POSITIONAL for p in params):
+        raise RuntimeError(
+            f"dbt-duckdb {version} changed env.load_source signature to {sig} "
+            f"(expected 2 positional arguments); {_FIX}"
+        )
+    env_dict.setdefault("load_source", once(load))
 
 
 class Plugin(BasePlugin):
@@ -99,8 +145,13 @@ class Plugin(BasePlugin):
 
     def configure_connection(self, conn: duckdb.DuckDBPyConnection) -> None:
         conn.execute("CREATE SCHEMA IF NOT EXISTS raw")
-        env = DuckDBConnectionManager.env()
-        env.__dict__.setdefault("load_source", once(env.load_source))
+        get_env = getattr(DuckDBConnectionManager, "env", None)
+        if not callable(get_env):
+            raise RuntimeError(
+                f"dbt-duckdb {_dbt_duckdb_version()} has no callable "
+                f"DuckDBConnectionManager.env(); {_FIX}"
+            )
+        wrap_load_source(get_env())
 
     def _entries(self, source: str, every: bool, new_for: str | None = None) -> list[Load]:
         """`every` load of each period, or its newest; less those that the history `new_for` holds

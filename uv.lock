@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = "==3.13.*"
 
 [manifest]
@@ -989,7 +989,7 @@ wheels = [
 
 [[package]]
 name = "odcs-covenant"
-version = "0.5.0"
+version = "0.5.1"
 source = { editable = "." }
 dependencies = [
     { name = "dbt-core" },
@@ -998,6 +998,7 @@ dependencies = [
     { name = "httpx" },
     { name = "jsonschema" },
     { name = "jsonschema-rs" },
+    { name = "packaging" },
     { name = "pyarrow" },
     { name = "pydantic" },
     { name = "pyyaml" },
@@ -1046,6 +1047,7 @@ requires-dist = [
     { name = "jsonschema", specifier = ">=4.23,<5" },
     { name = "jsonschema-rs", specifier = "==0.68.0" },
     { name = "mypy", marker = "extra == 'dev'", specifier = "==2.5.0" },
+    { name = "packaging", specifier = ">=24,<27" },
     { name = "pre-commit", marker = "extra == 'dev'", specifier = "==4.7.0" },
     { name = "pyarrow", specifier = "==27.0.0" },
     { name = "pydantic", specifier = ">=2.12,<3" },
@@ -1065,7 +1067,7 @@ provides-extras = ["huggingface", "dev"]
 [package.metadata.requires-dev]
 dev = [
     { name = "odcs-covenant", extras = ["dev", "huggingface"], editable = "." },
-    { name = "sqlglot", specifier = ">=26" },
+    { name = "sqlglot", specifier = "==30.41.0" },
 ]
 mutation = [{ name = "mutmut", specifier = "==3.10.0" }]
 

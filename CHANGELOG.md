@@ -2,6 +2,20 @@
 
 What each release asks of a repository on covenant. [Releases](docs/repositories.md#releases) says what the numbers promise.
 
+## v0.5.1
+
+Hardening of covenant's boundaries with its upstream dependencies. Contracts and generated files stay the same.
+
+**To take it**
+
+1. Raise the tag, then `uv lock` and `uv sync`.
+
+**Mended**
+
+- `covenant check` now parses requirement pins with `packaging.requirements` instead of a regex, so pinned tools with extras (such as `sqlfluff[rs]`) are enforced and non-matching environment markers are respected.
+- The `dbt-duckdb` plugin now verifies `DuckDBConnectionManager.env()` and `env.load_source`'s attribute and arity before wrapping it, failing loudly with the installed `dbt-duckdb` version if an upstream release changes the internal hook.
+- Clarified the DuckDB exact-hold comment and pinned `sqlglot` in covenant's own dev group.
+
 ## v0.5.0
 
 What coffee-data-tracker needed to give up its own copies of builds, releases and contract checks
