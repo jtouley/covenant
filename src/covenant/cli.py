@@ -315,6 +315,14 @@ def _diff(args: argparse.Namespace) -> int:
 
     project = _project(args)
     tables = load_tables(project)
+    if args.against:
+        from covenant.build.replay import against
+
+        if args.new or args.out or args.rows or args.warehouses:
+            raise ValueError("--against takes only an optional build id")
+        report = against(project, tables, args.against, args.old)
+        print(json.dumps(report, indent=2))
+        return 0 if report["same"] else 1
     if args.warehouses:
         from covenant.build.compare import warehouses
 
@@ -549,6 +557,9 @@ def parser() -> argparse.ArgumentParser:
     c = add("diff", _diff, "Compare two builds (default: the served one and the one before)")
     c.add_argument("old", nargs="?")
     c.add_argument("new", nargs="?")
+    c.add_argument(
+        "--against", type=Path, metavar="CHECKOUT", help="rebuild one pin in two checkouts"
+    )
     c.add_argument(
         "--warehouses",
         nargs=2,

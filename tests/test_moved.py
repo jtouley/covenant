@@ -3,6 +3,9 @@ guard."""
 
 import json
 import random
+import shutil
+import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 import duckdb
@@ -253,3 +256,29 @@ def test_diff_warehouses_prints_counts_without_serving(shop, tmp_path, capsys):
     assert main([*args, "--rows", TABLE]) == 1
     assert main([*args[:-1], str(tmp_path / "missing.db")]) == 1
     assert not (tmp_path / "missing.db").exists()
+
+
+def test_against_replays_only_the_pin_in_two_drafts(built, tmp_path, capsys):
+    other = tmp_path / "other"
+    shutil.copytree(built.root, other, ignore=shutil.ignore_patterns("lake", ".venv"))
+    (other / ".venv").symlink_to(Path(sys.prefix), target_is_directory=True)
+    lake = built.project.lake()
+    original = served(built)
+    land(built, built.sample, period="2026-02")
+    before = set(lake.rglob("*"))
+    args = ["--root", str(built.root), "diff", "--against", str(other)]
+    capsys.readouterr()
+    assert main(args) == 0, capsys.readouterr()
+    report = json.loads(capsys.readouterr().out)
+    assert report["same"] and report["pin"] == original
+    assert "fct_daily_sales" in {row["table"] for row in report["tables"]}
+    assert served(built) == original and before == set(lake.rglob("*"))
+    assert not (other / "lake").exists()
+    assert report["drafts"]["old"]["engines"] == report["drafts"]["new"]["engines"]
+    assert main([*args, "--rows", TABLE]) == 1
+    # A copy cannot be trusted just because its name is a digest.
+    for file in (lake / "raw").iterdir():
+        file.unlink()
+        file.write_bytes(b"changed")
+    assert main([*args, original]) == 1
+    assert "pinned hash" in capsys.readouterr().err

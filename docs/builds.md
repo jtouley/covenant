@@ -201,6 +201,28 @@ remote:
 - They are never read back, and a push writes them only when a build was served or ran. So what you delete from one stays
   deleted until the next release. `covenant serve LATEST --reason WHY` has the next push write them once more.
 
+## Rebuilding one pin in two checkouts
+
+```sh
+covenant diff --against ../baseline > comparison.json
+covenant diff BUILD_ID --against ../baseline > comparison.json
+```
+
+Run from the candidate project. Use a trusted baseline checkout with its own environment
+prepared by `uv sync --locked`. The command runs that checkout's code with your permissions.
+The baseline uses its `.venv/bin/python`, the candidate the Python running covenant.
+Both must support `covenant build --draft` with the default project config.
+
+The input is the current served build's pin unless you name one. Each checkout gets a new
+temporary lake containing just the pinned loads. The command checks their hashes, builds two
+drafts, verifies their input manifests, environment hashes, seeds and configured pinned folders,
+then compares their warehouses as below. The report includes the original pin, both draft ids
+and engine versions. Neither draft is served. Allow space for both copies and builds.
+
+Use this with ordinary catalog loads. A build that needs staged inputs, a previous warehouse,
+or a project's own build command cannot be replayed this way. Use the two-file comparison for
+those. Run a failing checkout's build separately to diagnose it. The comparison hides child logs.
+
 ## Comparing two warehouse files
 
 ```sh
