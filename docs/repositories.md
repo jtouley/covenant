@@ -25,7 +25,7 @@ exclude-dependencies = ["dbt-core-experimental-parser"]
 build-constraint-dependencies = [...]  # copy the list from covenant's pyproject.toml
 
 [tool.uv.sources]
-odcs-covenant = { git = "https://github.com/jtouley/covenant", tag = "v0.5.0" }
+odcs-covenant = { git = "https://github.com/jtouley/covenant", tag = "v0.6.0" }
 ```
 
 The last list holds what builds covenant and actionlint-py, which come without a wheel. `uv.lock` doesn't hold it, and uv
@@ -51,7 +51,7 @@ Nobody makes a release. A change here that ships raises the version, or its test
 check has passed on `main`.
 
 Dependabot raises the tag in `pyproject.toml` and `uv.lock`, and the commit of covenant's actions in `.github/workflows/`
-where the tag stands beside it: `@<commit> # v0.5.0`. The [template](../src/covenant/template/dependabot.yml) has it look every
+where the tag stands beside it: `@<commit> # v0.6.0`. The [template](../src/covenant/template/dependabot.yml) has it look every
 week, and lets covenant's releases skip the week that others wait.
 
 Each release has the built package and signed provenance, which says what run built it from which commit:
@@ -135,3 +135,24 @@ workarounds:
 An entry without an issue number is refused, and so is one that no longer excuses anything. The gate reads Python and SQL and
 doesn't run it, so it catches drift, not someone set on getting round it; a Makefile, shell script or workflow that runs dbt
 passes. Tests are left alone. It blocks a merge only where the repository's CI check is a required one.
+
+## Tests that run dbt again and again
+
+A repository that still runs dbt in its tests may use `covenant.testing`. `covenant build` is unchanged: it starts dbt in a
+process of its own, so DuckDB closes the warehouse before the file is hashed.
+
+```python
+from covenant.testing import Runner
+
+dbt = Runner(project_dir)
+done = dbt.invoke("build", "--select", "+stg_orders", env=env, warehouse=path, cwd=root)
+assert done.returncode == 0, done.stdout
+```
+
+`Runner` keeps a parsed project while its files, its `--vars` and the warehouse file's name stay the same. That name is
+DuckDB's catalog. Close every handle on the warehouse before the next invoke that writes it: a read-only handle left open
+makes DuckDB refuse the rebuild. The words of a run are the console's, once. Each repository keeps its own pytest groups,
+model selections and CI workflow.
+
+Use a process of its own where a run must be stopped by a time limit, where a crash must not take the test process with it,
+or where `covenant build` itself is what the test is for.

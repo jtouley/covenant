@@ -1,14 +1,13 @@
 """A dbt project of a few files with no covenant.yaml, and dbt over it."""
 
 import json
-import os
-import subprocess
-import sys
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
 import duckdb
+
+from covenant.testing import invoke
 
 PROJECT = """\
 name: small
@@ -48,14 +47,20 @@ class Plain:
         """How each node ended, by its name. Empty where dbt ran none."""
         results = self.target / "run_results.json"
         results.unlink(missing_ok=True)
-        command = [sys.executable, "-m", "dbt.cli.main", "build", "--no-use-colors"]
-        command += ["--project-dir", str(self.dbt), "--profiles-dir", str(self.dbt)]
-        command += ["--target-path", str(self.target), "--log-path", str(self.root / "logs")]
-        command += ["--vars", json.dumps(variables or {}), *flags]
-        env = {**os.environ, "SMALL_DB": str(self.warehouse), **env}
-        self.said = subprocess.run(
-            command, cwd=self.root, env=env, capture_output=True, text=True
-        ).stdout
+        env = {"SMALL_DB": str(self.warehouse), **env}
+        done = invoke(
+            "build",
+            "--vars",
+            json.dumps(variables or {}),
+            *flags,
+            project_dir=self.dbt,
+            env=env,
+            cwd=self.root,
+            warehouse=self.warehouse,
+            target_path=self.target,
+            log_path=self.root / "logs",
+        )
+        self.said = done.stdout + done.stderr
         if not results.exists():
             return {}
         ended = json.loads(results.read_text())["results"]

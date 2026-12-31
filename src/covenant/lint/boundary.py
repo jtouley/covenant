@@ -43,6 +43,7 @@ PUBLIC = {
     "covenant.project",
     "covenant.quality",
     "covenant.status",
+    "covenant.testing",
     "covenant.versions",
     "covenant.build.adopt",
     "covenant.build.questions",

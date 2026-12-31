@@ -18,6 +18,7 @@ from covenant.build.manifest import BuildManifestError
 from covenant.build.run import BuildFailed, BuildHeld, build
 from covenant.build.staged import Prepared, Staged, prepare
 from covenant.cli import main
+from covenant.testing import invoke
 
 MACRO = """
 {% macro lake(table) %}
@@ -393,9 +394,15 @@ def test_a_table_whose_files_are_not_all_found_stops_the_build(typed, monkeypatc
 def dbt(shop: Shop, *command: str) -> subprocess.CompletedProcess[str]:
     env = steps.dbt_environment(shop.project, shop.project.lake())
     env = {name: v for name, v in env.items() if not name.startswith("COVENANT_STAGED")}
-    env["COVENANT_WAREHOUSE"] = str(shop.root / "by-hand.duckdb")
-    asked = steps.dbt_command(shop.project, *command)
-    return subprocess.run(asked, env=env, capture_output=True, text=True, check=False)
+    warehouse = shop.root / "by-hand.duckdb"
+    env["COVENANT_WAREHOUSE"] = str(warehouse)
+    return invoke(
+        *command,
+        project_dir=shop.project.dbt_dir,
+        env=env,
+        cwd=shop.root,
+        warehouse=warehouse,
+    )
 
 
 def test_dbt_reads_the_project_without_files_and_builds_no_table_of_them(typed) -> None:
