@@ -23,6 +23,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    StringConstraints,
     ValidationError,
     field_validator,
     model_validator,
@@ -242,6 +243,10 @@ class Build(Strict):
     # The layers whose tables are served, so guarded against shrinking. Unset, the last one of
     # `layers:` that dbt builds.
     served_layers: list[str] = []
+    diff_exclude: dict[
+        Annotated[str, Field(pattern=r"^[A-Za-z_][A-Za-z0-9_]*\.[A-Za-z_][A-Za-z0-9_]*$")],
+        Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)],
+    ] = {}
     memory_limit: str = Field(default="6GB", pattern=r"^[0-9]+(MB|GB)$")
     # How long dbt may take before it is stopped; unset, as long as it needs.
     time_limit_s: float | None = Field(default=None, gt=0)

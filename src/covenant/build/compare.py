@@ -1,6 +1,7 @@
 """Compare two local warehouses without serving either or printing any row values."""
 
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from decimal import Decimal
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
@@ -53,7 +54,26 @@ def _counts(column: str, kind: str) -> tuple[str, str]:
             f"WHEN {b} < {a} THEN {b} + '{unit}'::{kind} = {a} ELSE false END"
         )
         count += f", bool_and({close}) FILTER (WHERE {differs})"
+    elif kind in ("FLOAT", "DOUBLE"):
+        # Diagnose the displayed values only if both round-trip without loss.
+        x, y = (f"try_cast({v}::varchar as decimal(30,12))" for v in (a, b))
+        delta = (
+            f"CASE WHEN {x}::varchar::{kind} = {a} AND {y}::varchar::{kind} = {b} "
+            f"THEN abs({x}-{y}) ELSE 0 END"
+        )
+        for agg in ("min", "max"):
+            count += f", {agg}({delta}) FILTER (WHERE {differs})"
     return differs, count
+
+
+def _hint(kind: str, values: Iterator[Any]) -> Report:
+    if unit := _unit(kind):
+        return {"each_by": unit} if next(values) else {}
+    if kind in ("FLOAT", "DOUBLE"):
+        low, high = next(values), next(values)
+        if low and low == high and low in {Decimal(1).scaleb(-n) for n in range(1, 13)}:
+            return {"possible_rounding": format(low.normalize(), "f")}
+    return {}
 
 
 def _keyed(
@@ -70,10 +90,9 @@ def _keyed(
     columns = {}
     for name, kind in fields.items():
         n = next(values)
-        unit = _unit(kind)
-        one = unit and next(values)
+        hint = _hint(kind, values)
         if n:
-            columns[name] = {"changed": n} | ({"each_by": unit} if one else {})
+            columns[name] = {"changed": n} | hint
     removed, added = (
         con.execute(f"SELECT count(*) FROM {side}").fetchall()[0][0] - matched
         for side in (left, right)
@@ -101,7 +120,26 @@ def _table(con: Connection, name: Name, keys: list[str], shape: dict[str, str]) 
     return {"same": old == new == 0, "only_old": old, "only_new": new}
 
 
-def warehouses(old: Path, new: Path, keys: Mapping[Name, list[str]], memory_limit: str) -> Report:
+def _included(names: set[Name], exclude: Mapping[str, str]) -> list[Name]:
+    omitted = {
+        name
+        for name in names
+        if "." not in name[0] and "." not in name[1] and ".".join(name) in exclude
+    }
+    if len(omitted) != len(exclude):
+        raise ValueError("diff_exclude names a table absent from both warehouses")
+    if omitted and omitted == names:
+        raise ValueError("diff_exclude leaves nothing to compare")
+    return sorted(names - omitted)
+
+
+def warehouses(
+    old: Path,
+    new: Path,
+    keys: Mapping[Name, list[str]],
+    memory_limit: str,
+    exclude: Mapping[str, str] | None = None,
+) -> Report:
     """One entry per table or view, including those without contracts."""
     try:
         with (
@@ -111,7 +149,7 @@ def warehouses(old: Path, new: Path, keys: Mapping[Name, list[str]], memory_limi
             con.execute("SET enable_external_access = false")
             before, after = (_catalog(con, side) for side in ("a_db", "b_db"))
             tables = []
-            for name in sorted(before.keys() | after.keys()):
+            for name in _included(before.keys() | after.keys(), exclude or {}):
                 if name not in before or name not in after:
                     diff = {"same": False, "missing_from": "old" if name not in before else "new"}
                 elif list(before[name].items()) != list(after[name].items()):
@@ -121,4 +159,8 @@ def warehouses(old: Path, new: Path, keys: Mapping[Name, list[str]], memory_limi
                 tables.append({"schema": name[0], "table": name[1], **diff})
     except duckdb.Error as exc:
         raise ValueError(f"cannot compare both warehouses ({type(exc).__name__})") from None
-    return {"same": all(t["same"] for t in tables), "tables": tables}
+    return {
+        "same": all(t["same"] for t in tables),
+        "tables": tables,
+        "excluded": dict(exclude or {}),
+    }

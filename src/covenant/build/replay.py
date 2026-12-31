@@ -129,5 +129,11 @@ def against(project: Project, tables: Tables, other: Path, build_id: str | None)
             except ValueError as exc:
                 raise ValueError(f"{side} checkout: {exc}") from None
         keys = {(t.schema, t.model_name): [c.name for c in t.key] for t in tables.values()}
-        report = compare.warehouses(pair[0], pair[1], keys, project.config.build.memory_limit)
+        report = compare.warehouses(
+            pair[0],
+            pair[1],
+            keys,
+            project.config.build.memory_limit,
+            project.config.build.diff_exclude,
+        )
         return report | {"pin": anchor, "drafts": drafts}

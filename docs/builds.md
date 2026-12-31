@@ -241,6 +241,22 @@ at scale two. Rounding may explain it. It still counts. Without a usable key the
 found only on either side, including repeated copies. Comparisons use DuckDB equality, with no
 allowance for floating-point noise. The command exits zero only if everything compared equal.
 
+For FLOAT and DOUBLE, `"possible_rounding": "0.01"` means every changed pair's displayed
+values differ by a cent. The hint requires a common step from 0.1 through 0.000000000001
+and both values must round-trip through DECIMAL(30,12). It never changes the verdict.
+
+For either warehouse comparison you can omit a table in the invoking project's covenant.yaml.
+
+```yaml
+build:
+  diff_exclude:
+    main.run_log: Each draft writes its own run time
+```
+
+Use exact schema and table names. The report lists each exclusion and its reason under
+`excluded`. An empty reason, a name absent on both sides or excluding everything stops
+the comparison. These exclusions have no effect on publication checks.
+
 ## Which rows moved
 
 ```sh

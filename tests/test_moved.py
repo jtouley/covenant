@@ -282,3 +282,45 @@ def test_against_replays_only_the_pin_in_two_drafts(built, tmp_path, capsys):
         file.write_bytes(b"changed")
     assert main([*args, original]) == 1
     assert "pinned hash" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("kind", ["FLOAT", "DOUBLE"])
+def test_rounding_hint_requires_uniform_changes_and_never_passes(tmp_path, kind):
+    def side(name, second):
+        return warehouse(
+            tmp_path / name,
+            f"select id, x::{kind} as price from (values (1,6.80),(2,{second})) v(id,x)",
+        )
+
+    old = side("old", "1.01")
+    with duckdb.connect(str(old)) as con:
+        con.execute("update marts.t set price = 6.79 where id = 1")
+    for i, value in enumerate(["1.00", "1.03", "null", "'inf'", "1e-20"]):
+        new = side(str(i), value)
+        report = compare.warehouses(old, new, {("marts", "t"): ["id"]}, "1GB")
+        assert not report["same"]
+        price = report["tables"][0]["columns"]["price"]
+        assert price["changed"] == 2
+        assert price.get("possible_rounding") == ("0.01" if i == 0 else None)
+
+
+def test_diff_exclusions_are_explicit_and_reported(shop, tmp_path, capsys):
+    a, b = (warehouse(tmp_path / name, "select 1 as x") for name in ("a", "b"))
+    args = ["--root", str(shop.root), "diff", "--warehouses", str(a), str(b)]
+
+    def exclude(name, reason):
+        shop.edit(
+            "covenant.yaml", lambda d: d.setdefault("build", {}).update(diff_exclude={name: reason})
+        )
+        return main(args)
+
+    assert exclude(TABLE, "everything") == 1
+    with duckdb.connect(str(b)) as con:
+        con.execute("create table extra as select 2")
+    assert exclude("main.typo", "unmatched") == 1
+    assert exclude("main.extra", "   ") == 1
+    capsys.readouterr()
+    assert exclude("main.extra", "run metadata") == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["excluded"] == {"main.extra": "run metadata"}
+    assert [t["table"] for t in report["tables"]] == ["t"]

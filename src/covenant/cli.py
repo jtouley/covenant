@@ -330,7 +330,9 @@ def _diff(args: argparse.Namespace) -> int:
             raise ValueError("--warehouses takes two files alone")
         keys = {(t.schema, t.model_name): [c.name for c in t.key] for t in tables.values()}
         old, new = args.warehouses
-        report = warehouses(old, new, keys, project.config.build.memory_limit)
+        report = warehouses(
+            old, new, keys, project.config.build.memory_limit, project.config.build.diff_exclude
+        )
         print(json.dumps(report, indent=2))
         return 0 if report["same"] else 1
     lake = project.lake()
