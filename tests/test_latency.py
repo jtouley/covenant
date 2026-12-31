@@ -201,3 +201,10 @@ def test_rows_without_a_date_up_to_now_hold_a_build_only_if_the_contract_says_so
     shop.edit(RAW, lambda d: d["slaProperties"][0].update(customProperties=holds)).sync()
     with pytest.raises(BuildFailed, match="no row has a value in ordered_on up to now"):
         build(shop.project)
+
+
+def test_latency_keeps_a_whole_limit_above_double_precision(cups) -> None:
+    limit = 2**53 + 1
+    (check,) = with_latency(cups, promise(value=limit))
+    assert check.condition == f"value <= {limit}"
+    assert [check.judged(n) for n in (limit, limit + 1)] == ["pass", "warn"]

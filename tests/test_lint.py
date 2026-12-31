@@ -490,3 +490,43 @@ def test_every_dbt_project_of_a_repository_is_judged(shop, capsys) -> None:
     assert main([*alone, "sql"]) == 0
     assert main(alone) == 1
     assert "--config goes with these gates" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "float(rule.comparison.values[0])",
+        "sql(given)",
+        "float(doc['where'][column.name])",
+        "repr(doc['fixed'])",
+        "repr(doc.get('multipleOf'))",
+        "repr(doc['mustBeBetween'][0])",
+        "literal(column.enum[0].value)",
+        "f'CAST({rule.threshold} AS DOUBLE)'",
+        "f'{given}::DECIMAL(38,2)'",
+        "'cast(%s as float)' % given",
+        "literal(v) for v in doc['missingValues']",
+    ],
+)
+def test_numbers_gate_stops_local_bypasses(tmp_path, capsys, expression):
+    folder = tmp_path / "src/covenant"
+    folder.mkdir(parents=True)
+    (folder / "other.py").write_text(
+        "from covenant.sqltext import literal as sql\n"
+        "def render(rule, column, doc):\n"
+        "    given = doc['maximum']\n"
+        f"    return ({expression})\n"
+    )
+    assert lint.GATES["numbers"](tmp_path) == 1
+    assert "other.py:4:" in capsys.readouterr().out
+
+
+def test_numbers_gate_allows_observations_and_prepared_sql(tmp_path):
+    folder = tmp_path / "src/covenant"
+    folder.mkdir(parents=True)
+    (folder / "thresholds.py").write_text("text = repr(limit)")
+    (folder / "other.py").write_text(
+        "def render(rule, row, name):\n"
+        "    return float(row[0]), literal(name), rule.comparison.condition\n"
+    )
+    assert lint.GATES["numbers"](tmp_path) == 0

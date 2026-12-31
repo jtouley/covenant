@@ -143,9 +143,9 @@ from covenant.project import (
     Seeds,
     read_yaml,
 )
-from covenant.sqltext import plainly, quote
+from covenant.sqltext import quote
 from covenant.standards import conform
-from covenant.thresholds import OPERATORS, Comparison, codes
+from covenant.thresholds import OPERATORS, Comparison, codes, share_text
 
 METRICS = ("nullValues", "missingValues", "invalidValues", "duplicateValues", "rowCount")
 ARGUMENTS = {
@@ -273,12 +273,12 @@ class Allowance:
     def __str__(self) -> str:
         if self.rows is not None:
             return f"{self.rows:,} row{'' if self.rows == 1 else 's'}"
-        return "any number of rows" if self.share is None else f"{plainly(self.share * 100)}%"
+        return "any number of rows" if self.share is None else f"{share_text(self.share * 100)}%"
 
     def most_of(self, held: str) -> str:
         """The most of the rows that `held` counts, in SQL. A decimal times a whole number is
         exact there, as it is in `covers`."""
-        return str(self.rows) if self.share is None else f"{plainly(self.share)} * {held}"
+        return str(self.rows) if self.share is None else f"{share_text(self.share)} * {held}"
 
 
 def refuse_templates(document: Any) -> None:

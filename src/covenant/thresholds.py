@@ -1,5 +1,6 @@
 """Contract numbers for measured rules, columns, lists, bands and measures."""
 
+import datetime as dt
 import math
 import operator
 import re
@@ -295,3 +296,66 @@ def numeric_bound(given: Any, logical: str, kind: str) -> str:
     # DuckDB makes a FLOAT of a limit in digits, as of a rule's, and a DOUBLE of 1e-05. 0.00001
     # as a FLOAT is less than that, so the value at the bound would break it.
     return number(given) if kind == "FLOAT" else double(given, logical, kind)
+
+
+@cache
+def _cast(text: str, kind: str) -> str | None:
+    try:
+        ((found,),) = bare().execute(f"SELECT CAST(CAST({text} AS {kind}) AS VARCHAR)").fetchall()
+    except duckdb.Error:
+        return None
+    return str(found)
+
+
+def _said(value: float) -> str:
+    """A number of a contract with every digit: DuckDB makes a DOUBLE of 1e+23, which is less."""
+    try:
+        return number(value) if isinstance(value, float) else repr(value)
+    except ValueError:  # it has more digits than a DECIMAL, as a DOUBLE of 1e300 has
+        return repr(value)
+
+
+def _same(held: str, value: float) -> bool:
+    try:
+        # What a DOUBLE holds is written another way: 1e+23 comes back as 9.999999999999999e+22.
+        same = float(held) == value if isinstance(value, float) and "e" in held.lower() else False
+        return Decimal(held) == Decimal(repr(value)) or same
+    except InvalidOperation:
+        return False
+
+
+def fixed_sql(value: Any, kind: str) -> str | None:
+    """The cast and its round-trip check use the same literal."""
+    asked = {"VARCHAR": str, "BOOLEAN": bool}.get(kind)
+    if asked is not None:
+        return literal(value) if isinstance(value, asked) else None
+    if counts(value) and is_number(kind):
+        text = _said(value)
+        held = _cast(text, kind)
+        if held is None or not _same(held, value):
+            return None
+    elif isinstance(value, str | dt.date) and not is_number(kind):
+        text = literal(value)
+        if not is_a_moment(str(value), kind) or _cast(text, kind) is None:
+            return None
+    else:
+        return None
+    return f"CAST({text} AS {kind})"
+
+
+def measure_value(value: Any) -> str:
+    """A where literal keeps the spelling of whole numbers after the precision check."""
+    if not counts(value):
+        return literal(value)
+    written = number(value)
+    return str(value) if isinstance(value, int) else written
+
+
+def quantile(at: float) -> str:
+    """DuckDB's quantile argument is a DOUBLE."""
+    return repr(at)
+
+
+def share_text(share: Decimal) -> str:
+    """A fractional allowance in reports and generated SQL."""
+    return plainly(share)

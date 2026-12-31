@@ -8,6 +8,7 @@ ruff, format    lint and formatting
 types           mypy
 complexity      no new or worsened function over LIMIT in cognitive complexity
 sprawl          no new test-to-test imports, duplicate fixtures or dead code
+numbers         contract numbers are rendered by the shared threshold policy
 copies          no new copy-pasted blocks
 workflows       actionlint, with shellcheck on every `run:` block, and zizmor: actions pinned to a
                 commit, least permissions, no untrusted input in a script
@@ -35,7 +36,7 @@ from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from pathlib import Path
 
-from covenant.lint import boundary, complexity, copies, openssf, sprawl, sql
+from covenant.lint import boundary, complexity, copies, numbers, openssf, sprawl, sql
 from covenant.lint.base import (
     NOTE,
     SKIPPED,
@@ -181,6 +182,7 @@ GATES: dict[str, Gate] = {
     "types": _python(_types),
     "complexity": _python(complexity.run),
     "sprawl": _python(sprawl.run),
+    "numbers": numbers.run,
     "copies": _python(copies.run),
     "workflows": _workflows,
     "openssf": openssf.run,

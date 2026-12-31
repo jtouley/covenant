@@ -146,13 +146,13 @@ def _check_same(
     query: Query,
     models: Mapping[str, Table],
     warehouse: Path,
-    limit: str,
+    memory_limit: str,
 ) -> None:
     """Whether it gives the rows of its model, from the rows that this one was made from."""
     model = [*query.steps][-1]
     with duckdb.connect(str(warehouse), read_only=True) as con:
         con.execute(IN_UTC)
-        con.execute(f"SET memory_limit = {literal(limit)}")
+        con.execute(f"SET memory_limit = {literal(memory_limit)}")
         relations = {table: ".".join(map(quote, table.split(".", 1))) for table in query.reads}
         own = {
             name: _relation(models[name])

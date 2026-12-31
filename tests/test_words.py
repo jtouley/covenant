@@ -115,6 +115,8 @@ def test_a_value_of_more_than_16_digits_is_found_by_each_of_them(cups) -> None:
     table(cups, "int_cups", {**CUPS, "price": "DOUBLE"})
     count["where"] = {"price": 1e-50}
     refused(cups, "measure: where: price: 1e-50 takes 51 digits", fields, grain=["shop"])
+    count["where"] = {"price": 10**38}
+    refused(cups, "measure: where: price: .* takes 39 digits", fields, grain=["shop"])
 
 
 def test_the_rows_of_a_value_are_those_of_a_filter_by_hand(cups) -> None:

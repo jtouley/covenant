@@ -592,7 +592,7 @@ def _latency_checks(table: Table) -> list[Check]:
             name=f"latency_{one.column.name}",
             column=one.column.name,
             query=one.query,
-            comparison=Comparison("mustBeLessOrEqualTo", (one.limit,)),
+            comparison=one.comparison,
             severity=one.severity,
             dimension="timeliness",
             description=one.said,
