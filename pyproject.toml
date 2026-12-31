@@ -109,6 +109,7 @@ only_mutate = [
     "src/covenant/promises.py",
     "src/covenant/quality.py",
     "src/covenant/sqltext.py",
+    "src/covenant/thresholds.py",
 ]
 pytest_add_cli_args_test_selection = [
     "tests/test_limits.py",

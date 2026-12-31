@@ -239,3 +239,28 @@ def test_a_day_in_a_json_is_bounded_as_a_day() -> None:
         with holding(json.dumps({"day": given}), "JSON") as con:
             sql = f"select {part.broken(limit.broken)} from orders"
             assert con.execute(sql).fetchone() == (broken,)
+
+
+@pytest.mark.parametrize("word", ["mustBeBetween", "mustNotBeBetween"])
+@pytest.mark.parametrize("value", [-1, 0, 1, 99, 100, 101])
+def test_between_leaves_both_ends_out(word, value):
+    rule = rule_of(word, "[0, 100]")
+    expected = (0 < value < 100) == (word == "mustBeBetween")
+    assert kept(rule, str(value), "INTEGER") == (expected, expected)
+    assert (rule.judged(value) == "pass") == expected
+
+
+@pytest.mark.parametrize(
+    ("word", "limit", "reason"),
+    [
+        ("mustBeBetween", "1", "takes .*low, high"),
+        ("mustNotBeBetween", "[1, 2, 3]", "takes .*low, high"),
+        ("mustBeBetween", "[2, 1]", "low first"),
+        ("mustBeBetween", "[1, 1]", "low first"),
+        ("mustBe", "[1]", "takes a number"),
+        ("mustBe", "[1, 2]", "takes a number"),
+    ],
+)
+def test_an_operator_requires_its_own_number_of_limits(word, limit, reason):
+    with pytest.raises(ContractError, match=reason):
+        rule_of(word, limit)
