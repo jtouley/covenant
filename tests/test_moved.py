@@ -289,7 +289,7 @@ def test_rounding_hint_requires_uniform_changes_and_never_passes(tmp_path, kind)
     def side(name, second):
         return warehouse(
             tmp_path / name,
-            f"select id, x::{kind} as price from (values (1,6.80),(2,{second})) v(id,x)",
+            f"select id, x as price from (values (1,6.80::{kind}),(2,{second}::{kind})) v(id,x)",
         )
 
     old = side("old", "1.01")
