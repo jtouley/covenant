@@ -65,8 +65,11 @@ class Comparison:
         ):
             raise ValueError("takes a number")
         object.__setattr__(self, "written", tuple(map(number, self.values)))
-        if self.name in _RANGES and self.values[0] >= self.values[1]:
-            raise ValueError("between takes [low, high], low first")
+        if self.name in _RANGES:
+            # A Python float for 1e23 lies below the integer one less than its SQL spelling.
+            low, high = map(Decimal, self.written)
+            if low >= high:
+                raise ValueError("between takes [low, high], low first")
 
     @classmethod
     def read(cls, name: str, bound: Any) -> "Comparison":

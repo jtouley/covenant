@@ -28,6 +28,18 @@ that comparison in place of two separate arguments. Generated SQL and contract f
 stay the same. The tests compare the load, the SQL used by dbt and the verdict after a build.
 A malformed range fails while reading the contract.
 
-Column bounds, lists, multiples and bands each need their own tests before adopting this form.
+Lists, multiples and bands each need their own tests before adopting this form.
 Keep the gate against other number renderers for last, when those callers have moved. This
 decision adds no project setting and changes no source or published table.
+
+## Column bounds
+
+Keep the checked SQL predicate and the dbt argument on the same immutable column limit.
+The generator reads the cached limits on the column. It no longer opens the contract a
+second time to choose how to spell a number. Only inclusive numeric bounds use dbt's
+generic range test. Exclusive bounds remain separate predicates. A multiple uses the
+same exact decimal formatter as other written values.
+
+Order a measured range using the decimal values of its two SQL literals. Comparing
+a Python float with an integer directly could accept an inverted range near 1e23
+or reject a valid one. This changes which contracts pass validation there.

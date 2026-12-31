@@ -12,7 +12,7 @@ from conftest import Shop, columns, custom
 
 from covenant.contracts import ContractError
 from covenant.lake.typed import _outcome
-from covenant.promises import in_test
+from covenant.promises import limits
 from covenant.quality import (
     TABLE,
     QualityResult,
@@ -331,7 +331,11 @@ def test_exact_numbers_are_judged_as_python_compares_them(linked, kind) -> None:
         asked = replace(check, comparison=Comparison(word, (exact(limit),)), severity="error",
                         query="select max(n) from {object}", reads={})  # fmt: skip
         logical = "integer" if kind == "bigint" else "number"
-        ends = {end: in_test(limit, logical, kind.upper()) for end in ("minimum", "maximum")}
+        doc = {
+            "logicalType": logical,
+            "logicalTypeOptions": dict.fromkeys(("minimum", "maximum"), limit),
+        }
+        ends = {x.option: x.argument for x in limits(doc, "n", kind.upper())}
         said = {
             "dbt": con.execute(f"select {asked.condition} from (select n as value from one)")
             .fetchone()[0],

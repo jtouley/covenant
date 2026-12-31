@@ -63,7 +63,6 @@ from covenant.joins import Joins, Resolver
 from covenant.layers import Medallion, reads
 from covenant.products import refs
 from covenant.project import EARLIER, EPHEMERAL, Project, Setting, read_yaml
-from covenant.promises import in_test
 from covenant.readable import Beside, Query, may_stop, selected
 from covenant.settings import asked_of_dbt
 from covenant.sqllayout import laid_out
@@ -421,14 +420,10 @@ def _column(table: Table, column: Column, resolver: Resolver) -> dict[str, Any]:
         tests.append("unique")
     parents = _parent_tests(table, column, resolver)
     tests += parents if column.severity("relationships") == "error" else []
-    given = column.doc.get("logicalTypeOptions") or {}
-    bounds = {k: given.get(k) for k in ("minimum", "maximum")}
-    if column.logical in ("integer", "number") and any(v is not None for v in bounds.values()):
-        limits = {
-            k: None if v is None else in_test(v, column.logical, column.kind)
-            for k, v in bounds.items()
-        }
-        tests.append({"value_between": {"arguments": limits}})
+    bounds = {limit.option: limit.argument for limit in column.limits if limit.argument is not None}
+    ends = {key: bounds.get(key) for key in ("minimum", "maximum")}
+    if any(v is not None for v in ends.values()):
+        tests.append({"value_between": {"arguments": ends}})
     entry: dict[str, Any] = {
         "name": column.name,
         "data_type": column.dbt_type,
