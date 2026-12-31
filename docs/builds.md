@@ -201,6 +201,24 @@ remote:
 - They are never read back, and a push writes them only when a build was served or ran. So what you delete from one stays
   deleted until the next release. `covenant serve LATEST --reason WHY` has the next push write them once more.
 
+## Comparing two warehouse files
+
+```sh
+covenant diff --warehouses old.duckdb new.duckdb > comparison.json
+```
+
+Use two trusted local files built from the same inputs. You supply both files and check the inputs.
+The command opens both read-only, serves neither and reports every table and view, including those
+without contracts. Views run on the current engine. A view that needs external files stops the comparison.
+
+The JSON gives table names, counts and changed column names, with no row values. A missing table
+or a change of column names, order or types counts as a difference and skips that table's rows.
+With a unique key from this project's contracts, each changed row counts once and each column has
+its own count. For a decimal, `"each_by": "0.01"` means every difference in that column was one cent
+at scale two. Rounding may explain it. It still counts. Without a usable key the report counts rows
+found only on either side, including repeated copies. Comparisons use DuckDB equality, with no
+allowance for floating-point noise. The command exits zero only if everything compared equal.
+
 ## Which rows moved
 
 ```sh

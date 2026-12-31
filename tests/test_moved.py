@@ -1,6 +1,7 @@
 """The rows that moved between two builds: the list, and that it agrees with the numbers of the
 guard."""
 
+import json
 import random
 from types import SimpleNamespace
 
@@ -8,7 +9,7 @@ import duckdb
 import pytest
 from builds import land, served
 
-from covenant.build import moved, rows
+from covenant.build import compare, moved, rows
 from covenant.build.run import BuildHeld, build
 from covenant.cli import main
 from covenant.sqltext import file_literal
@@ -194,3 +195,61 @@ def test_numbers_without_a_key_are_told_apart_as_with_one(tmp_path, old, new, ch
     without.mkdir()
     assert guard(with_a_key, *sides)["changed"] == changed
     assert guard(without, *sides, key=())["changed"] == changed
+
+
+def test_a_warehouse_reports_changed_figures_and_rows_separately(tmp_path):
+    def figures(cents):
+        return f"""select i as id, 'private example' as label,
+                   {cents}::decimal(38, 2) as price,
+                   if(i < 3, {cents}, 0)::decimal(9, 2) as fee from range(22) t(i)"""
+
+    old = warehouse(tmp_path / "old.db", figures("3.01"))
+    new = warehouse(tmp_path / "new.db", figures("3.00"))
+    report = compare.warehouses(old, new, {("marts", "t"): ["id"]}, "1GB")
+    assert not report["same"]
+    assert "private example" not in json.dumps(report)
+    (table,) = report["tables"]
+    assert table["changed"] == 22
+    assert table["columns"] == {
+        "price": {"changed": 22, "each_by": "0.01"},
+        "fee": {"changed": 3, "each_by": "0.01"},
+    }
+
+
+def test_an_added_row_does_not_cancel_a_lost_one(tmp_path):
+    old = warehouse(
+        tmp_path / "old.db", values("(1, 'x', 1.00)", "(2, 'y', 1.00)", "(3, 'z', 3.00)")
+    )
+    new = warehouse(
+        tmp_path / "new.db", values("(1, 'x', 1.01)", "(2, 'Y', null)", "(4, 'z', 3.00)")
+    )
+    (table,) = compare.warehouses(old, new, {("marts", "t"): ["id"]}, "1GB")["tables"]
+    assert (table["removed"], table["added"], table["changed"]) == (1, 1, 2)
+    assert table["columns"] == {"name": {"changed": 1}, "price": {"changed": 2}}
+
+
+def test_warehouses_count_unmatched_copies_and_include_views(tmp_path):
+    old = warehouse(tmp_path / "old.db", "select 1 as id from range(2)")
+    new = warehouse(tmp_path / "new.db", "select 1 as id")
+    with duckdb.connect(str(new)) as con:
+        con.execute("create view extra as select * from marts.t")
+    report = compare.warehouses(old, new, {("marts", "t"): ["id"]}, "1GB")
+    extra, base = report["tables"]
+    assert extra["table"] == "extra" and extra["missing_from"] == "old"
+    assert (base["only_old"], base["only_new"]) == (1, 0)
+
+
+def test_diff_warehouses_prints_counts_without_serving(shop, tmp_path, capsys):
+    a, b = tmp_path / "a.db", tmp_path / "b.db"
+    for path in (a, b):
+        warehouse(path, "select 'unnamed' as x")
+    args = ["--root", str(shop.root), "diff", "--warehouses", str(a), str(b)]
+    assert main(args) == 0
+    assert json.loads(capsys.readouterr().out)["same"]
+    with duckdb.connect(str(b)) as con:
+        con.execute("alter table marts.t add column y int")
+    assert main(args) == 1
+    assert json.loads(capsys.readouterr().out)["tables"][0]["schema_changed"]
+    assert main([*args, "--rows", TABLE]) == 1
+    assert main([*args[:-1], str(tmp_path / "missing.db")]) == 1
+    assert not (tmp_path / "missing.db").exists()

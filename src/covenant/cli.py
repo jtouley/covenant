@@ -314,7 +314,18 @@ def _diff(args: argparse.Namespace) -> int:
     from covenant.contracts import load_tables
 
     project = _project(args)
-    tables, lake = load_tables(project), project.lake()
+    tables = load_tables(project)
+    if args.warehouses:
+        from covenant.build.compare import warehouses
+
+        if args.rows or args.out or args.old or args.new:
+            raise ValueError("--warehouses takes two files alone")
+        keys = {(t.schema, t.model_name): [c.name for c in t.key] for t in tables.values()}
+        old, new = args.warehouses
+        report = warehouses(old, new, keys, project.config.build.memory_limit)
+        print(json.dumps(report, indent=2))
+        return 0 if report["same"] else 1
+    lake = project.lake()
     if args.rows:
         return _diff_rows(args, project, tables, lake)
     if args.out:
@@ -538,6 +549,13 @@ def parser() -> argparse.ArgumentParser:
     c = add("diff", _diff, "Compare two builds (default: the served one and the one before)")
     c.add_argument("old", nargs="?")
     c.add_argument("new", nargs="?")
+    c.add_argument(
+        "--warehouses",
+        nargs=2,
+        type=Path,
+        metavar=("OLD", "NEW"),
+        help="compare two local DuckDB files and print JSON counts",
+    )
     c.add_argument("--rows", metavar="TABLE", help="list the rows that moved, with their values")
     c.add_argument("--out", type=Path, metavar="FILE", help="write the whole list as Parquet")
     c = add("rollback", _rollback, "Serve an earlier build that passed")
