@@ -13,6 +13,6 @@ uv run pytest -n auto tests/test_guard.py   # the test files that your change to
 ```
 
 A change to what a repository gets raises the version and says so in `CHANGELOG.md`; CI releases it once it is on `main`.
-Tests use made-up data only. Copy-paste checks need Node 18 or later. A pull request passes when "CI result" does.
+Tests use made-up data only. Copy-paste checks need Node 18 or later. A pull request passes when "CI result" and "Reviews" do.
 
 **You found a vulnerability.** See [SECURITY.md](SECURITY.md); please do not open an issue.

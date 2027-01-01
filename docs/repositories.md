@@ -15,7 +15,7 @@ covenant's `pyproject.toml` is the one place the versions are chosen, and every 
   actionlint, shellcheck and zizmor.
 
 A project lists none of these itself. `covenant check` fails if one of its engines differs, naming both versions and the
-fix. The package is `odcs-covenant`, installed from Git; it is not on PyPI. An existing project adds:
+fix. The package is `odcs-covenant`. A repository installs it from Git, by tag. An existing project adds:
 
 ```toml
 dependencies = ["odcs-covenant"]
@@ -49,7 +49,8 @@ go](decisions/0003-rows-that-had-to-go.md).
 A fix for a hole in security comes as a patch, even where it refuses something that passed.
 
 Nobody makes a release. A change here that ships raises the version, or its tests fail, and CI releases that version once every
-check has passed on `main`.
+check has passed on `main`. The release then starts its upload to PyPI
+([pypi.yml](../.github/workflows/pypi.yml)).
 
 Dependabot raises the tag in `pyproject.toml` and `uv.lock`, and the commit of covenant's actions in `.github/workflows/`
 where the tag stands beside it: `@<commit> # v0.6.0`. The [template](../src/covenant/template/dependabot.yml) has it look every

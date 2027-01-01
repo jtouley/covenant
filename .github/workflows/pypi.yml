@@ -1,0 +1,83 @@
+# Publishes a GitHub release of odcs-covenant to PyPI with Trusted Publishing (OIDC).
+# release.yml starts it on main once a release is out; to try one again, run it on main with its tag.
+# It is a workflow of its own because PyPI Trusted Publishing does not accept reusable workflows.
+# Downloads the tag's wheel and sdist from the GitHub release, by name, verifies that release.yml signed
+# them on main, and uploads them without a stored token. Running a tag again is safe: PyPI accepts the
+# very same file, and refuses other bytes under a name that is taken.
+#
+# First-time setup (once, by the repository owner):
+#   1. On pypi.org, register a pending Trusted Publisher for `odcs-covenant`:
+#      owner `jtouley`, repository `covenant`, workflow `pypi.yml`, environment `pypi`.
+#   2. Create the `pypi` environment in GitHub repository settings, restricted to the branch `main`,
+#      with no required reviewers, or each upload waits for a click.
+name: PyPI
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to publish, newer than v0.5.0 (e.g. v1.2.3)
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: pypi
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: pypi
+      url: https://pypi.org/p/odcs-covenant
+    permissions:
+      contents: read # download the release files
+      attestations: read # verify the release's SLSA provenance
+      id-token: write # OIDC token for PyPI Trusted Publishing
+    steps:
+      - env:
+          TAG: ${{ inputs.tag }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::$TAG is no version such as v1.2.3"
+            exit 1
+          fi
+          if [ "$(printf '%s\n' "$TAG" v0.5.0 | sort -V | tail -n 1)" = v0.5.0 ]; then
+            echo "::error::$TAG is not uploaded: up to v0.5.0 the README's links do not work on PyPI"
+            exit 1
+          fi
+          mkdir -p dist
+          wheel="odcs_covenant-${TAG#v}-py3-none-any.whl"
+          sdist="odcs_covenant-${TAG#v}.tar.gz"
+          gh release download "$TAG" --pattern "$wheel" --pattern "$sdist" --dir dist
+          for file in "dist/$wheel" "dist/$sdist"; do
+            gh attestation verify "$file" --repo "$GH_REPO" \
+              --signer-workflow "$GH_REPO/.github/workflows/release.yml" --source-ref refs/heads/main
+          done
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          packages-dir: dist/
+
+  # GitHub notifies whoever triggered a run. release.yml triggers this one as github-actions, so no person hears.
+  failed:
+    needs: publish
+    if: ${{ always() && needs.publish.result != 'success' }} # also after a time-out or a cancel
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write # the one open issue about it
+    steps:
+      - env:
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          title="PyPI upload failed"
+          body="The upload of $TAG to PyPI failed: $RUN. Nothing tries it again: run PyPI on main with that tag. Close this once it is there."
+          open="$(gh api "repos/$GITHUB_REPOSITORY/issues?state=open&creator=github-actions%5Bbot%5D&per_page=100" --jq "map(select(.title == \"$title\")) | .[0].number // empty")"
+          if [ -n "$open" ]; then gh api "repos/$GITHUB_REPOSITORY/issues/$open/comments" -f body="$body" --silent
+          else gh api "repos/$GITHUB_REPOSITORY/issues" -f title="$title" -f body="$body" --silent; fi
