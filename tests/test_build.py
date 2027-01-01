@@ -787,7 +787,7 @@ def mart_by_hand(shop: Shop, sql: str) -> Shop:
     return shop.write("transform/models/marts/fct_daily_sales.sql", sql).edit(MART, contract)
 
 
-@pytest.mark.parametrize("settings", [False, True])
+@pytest.mark.parametrize("settings", [False, True, "vars.yml"])
 def test_what_moves_by_itself_explains_no_restated_value(shop, monkeypatch, settings) -> None:
     monkeypatch.setenv("AS_OF", "2026-12-24")
     mart_by_hand(shop, HAND).sync()
@@ -800,7 +800,10 @@ def test_what_moves_by_itself_explains_no_restated_value(shop, monkeypatch, sett
     shop.write("transform/models/marts/fct_daily_sales.sql", HAND.replace("a day", "per day"))
     shop.edit(MART, lambda c: c["schema"][0].update(description="Other words.")).sync()
     more = {"vars": {"least": 1}} if settings else {"version": "9.9.9"}
-    shop.edit("transform/dbt_project.yml", lambda d: d.update(more))
+    if settings == "vars.yml":  # where dbt reads them too
+        shop.write("transform/vars.yml", "vars: {least: 1}\n")
+    else:
+        shop.edit("transform/dbt_project.yml", lambda d: d.update(more))
     if settings:  # which a person wrote there, and which the contract's edit answers for
         run.build(shop.project)
         assert served(shop) != first

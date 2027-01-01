@@ -944,13 +944,30 @@ def test_what_a_macro_says_behind_one_that_returned_is_judged(shop) -> None:
     assert "macro held" in said and "macro_text.sql:11" in said
 
 
+def read_of_sides(shop) -> list[str]:
+    (read,) = Reader(shop.project.dbt_dir, shop.project.relative).macro("sides")
+    return unmarked(read.sql.decode()).split()
+
+
 def test_a_list_of_a_macro_in_a_later_file_is_gone_through(shop) -> None:
     write(
         shop, macro_a="{% macro sides() %}{% for x in words() %}{{ x }} {% endfor %}{% endmacro %}"
     )
     write(shop, macro_text=HELD)
-    (read,) = Reader(shop.project.dbt_dir, shop.project.relative).macro("sides")
-    assert unmarked(read.sql.decode()).split() == ["select", "x", "y"]
+    assert read_of_sides(shop) == ["select", "x", "y"]
+
+
+@pytest.mark.parametrize("file", ["dbt_project.yml", "vars.yml"])
+def test_a_loop_over_a_list_of_the_project_is_read_whole(shop, file) -> None:
+    write(
+        shop,
+        macro_a="{% macro sides() %}{% for x in var('words') %}{{ x }} {% endfor %}{% endmacro %}",
+    )
+    if file == "vars.yml":
+        shop.write(f"transform/{file}", "vars: {words: [x, y]}\n")
+    else:
+        shop.edit(f"transform/{file}", lambda d: d.update(vars={"words": ["x", "y"]}))
+    assert read_of_sides(shop) == ["select", "x", "y"]
 
 
 def test_a_macro_that_calls_itself_is_read(shop, capsys) -> None:

@@ -76,7 +76,7 @@ from covenant.history import loads_read
 from covenant.lake import store
 from covenant.lake.store import Load
 from covenant.products import load_products
-from covenant.project import EARLIER, Project
+from covenant.project import EARLIER, Project, dbt_variables
 from covenant.quality import (
     HELD,
     QualityResult,
@@ -1596,10 +1596,11 @@ def _pair(builds: Path, old: str | None, new: str | None) -> tuple[str, str]:
 
 
 def _settings(project: Project) -> str:
-    """The hash of what dbt_project.yml has dbt fill into the SQL. The rest of it, such as its
-    version, makes no table otherwise."""
+    """The hash of what dbt_project.yml and vars.yml have dbt fill into the SQL. The rest of the
+    former, such as its version, makes no table otherwise."""
     text = (project.dbt_dir / "dbt_project.yml").read_text(encoding="utf-8")
     said = {part: (yaml.safe_load(text) or {}).get(part) for part in ("vars", "models", "seeds")}
+    said["vars"] = dbt_variables(project.dbt_dir, said) or said["vars"]
     return hashlib.sha256(json.dumps(said, sort_keys=True, default=str).encode()).hexdigest()
 
 

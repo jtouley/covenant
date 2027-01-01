@@ -273,7 +273,7 @@ run.remember(target)  # dbt's target folder
   failed or was stopped, where a file changed while dbt ran, and when the warehouse is not the file that the last run left. So a new
   contract or macro is always seen.
 - **What can't be known always runs**, with all that is made from it: SQL that asks for the time, for chance or for a file that you
-  did not name, a table that no model makes, a function that is none of DuckDB's own (a macro that a hook made may read any table),
+  did not name, a table that no model makes, a function that is none of DuckDB's own or has the name of a macro that was made (such a macro may read any table),
   a query while dbt compiles, a source, a snapshot, a Python model, and a test that warned. DuckDB says which functions are its own
   and which depend on the moment, so one that a later version brings counts too.
 - A plugin, `module_paths` or `attach` in `profiles.yml` reads what lies outside the project. Give those files as `code`, or it refuses.

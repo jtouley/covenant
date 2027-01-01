@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import duckdb
 import jinja2
 import pytest
+import yaml
 from builds import ask, land
 from conftest import Shop, custom
 from incremental_shop import ANY, HISTORY, beside_a_plain_one, contract
@@ -184,12 +185,19 @@ def test_an_expression_with_a_setting_is_still_only_a_default(kept) -> None:
     assert "$usual" in built(kept, "int_made")
 
 
-def test_another_value_works_out_again_the_models_that_name_it_and_no_other(shop, capfd) -> None:
+@pytest.mark.parametrize("file", ["dbt_project.yml", "vars.yml"])
+def test_another_value_works_out_again_the_models_that_name_it_and_no_other(
+    shop, capfd, file
+) -> None:
     beside_a_plain_one(shop, "int_dear", "is_dear BOOLEAN", "amount >= $dear_from")
     shop.edit("covenant.yaml", lambda d: d.update(settings=KINDS))
 
     def built_with(**limits) -> dict[str, str | None]:
-        shop.edit("transform/dbt_project.yml", lambda d: d.update(vars={"limits": limits}))
+        given = {"vars": {"limits": limits}}
+        if file == "vars.yml":
+            shop.write(f"transform/{file}", yaml.safe_dump(given))
+        else:
+            shop.edit(f"transform/{file}", lambda d: d.update(given))
         manifest = build(shop.project)
         return {name: said.get("why") for name, said in manifest.carried.items()}
 

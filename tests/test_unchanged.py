@@ -307,6 +307,16 @@ def test_what_can_not_be_known_runs_each_time_with_all_that_is_made_from_it(tmp_
         ("select getvariable('x')", set(), True),
         ("", set(), True),
         ("select * from rows_of()", set(), True),
+        # A quoted name of a function is that function.
+        ("select * from \"query_table\"('t')", set(), True),
+        ("select * from main.\"query\"('select * from t')", set(), True),
+        ("select * from \"QUERY_TABLE\" /* t */ ('t')", set(), True),
+        ('select "now"() from t', set(), True),
+        ("select * from \"read_parquet\"('a.parquet')", {"a.parquet"}, False),
+        # A macro in the place of one of DuckDB\'s: in the warehouse, or made by a file.
+        ("select lower(k) from t", set(), True),
+        ("select s.upper(k) from t", set(), True),
+        ("select reverse(k) from t", set(), True),
         ("select k, main.value_of(k) from t", set(), True),
         (
             "select 5!, -k, k like 'a%', k || 'a', coalesce(k, 1), count(*) over () from t",
@@ -327,7 +337,13 @@ def test_what_a_query_says_that_it_reads(tmp_path: Path, sql: str, reads: set[st
     node = {"resource_type": "model", "depends_on": {}, "compiled_code": sql}
     made = {"t": {"resource_type": "model", "name": "t", "schema": "main"}}
     node["unique_id"] = "own"
-    found = unchanged._Looking(tmp_path, {}, ["a.parquet"], made).at(node, "success")
+    (tmp_path / "dbt_project.yml").write_text(
+        'on-run-start: "CREATE OR REPLACE TEMP MACRO {{ target.schema }}.reverse(x) AS 1"\n'
+    )
+    with duckdb.connect(str(tmp_path / "kept.duckdb")) as con:
+        con.execute("create schema s; create macro s.upper(x) as 1; create macro lower(x) as 2")
+    macros = unchanged._macros_made([tmp_path], tmp_path / "kept.duckdb")
+    found = unchanged._Looking(tmp_path, {}, ["a.parquet"], made, macros).at(node, "success")
     assert (found.files & {"a.parquet"}, bool(found.always)) == (reads, always), found.always
 
 

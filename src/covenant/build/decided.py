@@ -12,8 +12,9 @@ else of the project:
     the macros that dbt calls by itself: one with the name of a macro of dbt's own or of the
     adapter's, or with a prefix that adapter.dispatch looks for, and every materialization;
     the dbt variables and the environment variables that any of these ask for. Of a variable that
-    holds several values, `var("a")["b"]` asks for that one. The `vars:` of dbt_project.yml count
-    so too, and not as a part of that file, unless some are given for one package alone;
+    holds several values, `var("a")["b"]` asks for that one. The `vars:` of dbt_project.yml or of
+    vars.yml count so too, and not as a part of that file, unless some are given for one package
+    alone;
     for a Python model, the files of the packages under build.packages that it reaches (imports.py);
     for one in SQL by hand all of them, since a plugin of dbt-duckdb can give DuckDB functions that
     are written there. So too for one that covenant writes where `sql_functions` names any.
@@ -38,7 +39,7 @@ from covenant.build import manifest as build_manifest
 from covenant.build.imports import reached
 from covenant.generate import is_generated
 from covenant.incremental import LOADS, PENDING, Incremental
-from covenant.project import Project, read_yaml
+from covenant.project import Project, dbt_variables, read_yaml
 
 # What of the pinned code counts for every table. The commit and what is not committed do not: they
 # move with every edit of any file, and those that count are hashed by themselves.
@@ -100,6 +101,7 @@ class Deciding:
         self.folders = _folders(project)
         self.settings = os.path.normpath(Path(project.config.dbt) / "dbt_project.yml")
         self.vars, self.rest = _vars_apart(project)
+        self.vars_file = os.path.normpath(Path(project.config.dbt) / "vars.yml")
         self.macros = [
             macro
             for file in pinned["files"]
@@ -109,7 +111,9 @@ class Deciding:
 
     def of(self, one: Incremental) -> dict[str, str | None]:
         """Everything that decides the rows of this table beside its input, with what it is now."""
-        files = [name for name in self.pinned["files"] if self._sets(one, name)]
+        # Where each of its variables counts by itself, vars.yml does not count as a file.
+        apart = self.vars_file if self.vars else None
+        files = [n for n in self.pinned["files"] if n != apart and self._sets(one, n)]
         said = [
             _said((self.project.root / name).read_text(encoding="utf-8", errors="replace"))
             for name in files
@@ -241,15 +245,16 @@ def _contracts(one: Incremental) -> list[str]:
 
 
 def _vars_apart(project: Project) -> tuple[dict[str, Any], str | None]:
-    """The `vars:` of dbt_project.yml, and a hash of the rest of it. Nothing where some stand under
-    the name of a package, since then a name alone does not say which value counts."""
+    """The `vars:` of the dbt project, and a hash of dbt_project.yml without them. Nothing where
+    some stand under the name of a package, since then a name alone does not say which value
+    counts."""
     said = read_yaml(project.dbt_dir / "dbt_project.yml") or {}
-    given = said.get("vars") or {}
+    given = dbt_variables(project.dbt_dir, said)
     install = project.dbt_dir / str(said.get("packages-install-path") or "dbt_packages")
     packages = [read_yaml(path) or {} for path in install.glob("*/dbt_project.yml")]
     if not given or {one.get("name") for one in [said, *packages]} & given.keys():
         return {}, None
-    return dict(given), _hash({part: value for part, value in said.items() if part != "vars"})
+    return given, _hash({part: value for part, value in said.items() if part != "vars"})
 
 
 def _at(given: Any, path: Sequence[str]) -> Any:
