@@ -401,8 +401,20 @@ LIST = ["placed", "shipped", "cancelled"]
     ("status", "customs", "where"),
     [
         ({}, {}, "odcs__orders__enum_status"),
-        ({"sourceField": "status"}, {"filter": "amount > 1"}, "odcs__orders__enum_status"),
-        ({}, {"source": "int_orders"}, "odcs__orders__enum_status"),  # a view over a view
+        ({"sourceField": "status"}, {}, "odcs__orders__enum_status"),
+        # Anything that may leave a row out, or give one several times, keeps its own.
+        ({}, {"filter": "amount > 1"}, None),
+        ({}, {"latest": {"key": ["order_id"], "order": ["updated_at desc"]}}, None),
+        ({}, {"matching": [{"model": "stg_orders", "rows": "keep", "on": {
+            "order_id": "order_id", "updated_at": "updated_at"}}]}, None),
+        ({}, {"keep": ["is_sound"]}, None),
+        ({}, {"joins": {"near": {"model": "stg_orders", "equal": ["order_id"],
+            "on_or_before": "updated_at", "key": "updated_at", "unmatched": "drop"}}}, None),
+        ({}, {"joins": {"near": {"model": "stg_orders", "equal": ["order_id"],
+            "on_or_before": "updated_at", "key": "updated_at"}}}, "odcs__orders__enum_status"),
+        ({}, {"joins": {"near": {"model": "stg_orders", "on": {
+            "order_id": "order_id", "updated_at": "updated_at"}}}}, "odcs__orders__enum_status"),
+        ({}, {"source": "int_orders"}, "odcs__int_orders__enum_status"),  # which keeps its own
         ({}, {"layer": "marts"}, None),  # a table of its own, which costs one look
         ({}, {"grain": ["order_id", "status"]}, None),  # grouped, so stored in a layer of views
         ({"enum": [*LIST, "lost"]}, {}, None),
@@ -420,7 +432,12 @@ def test_a_view_asks_no_list_again_that_the_table_below_asks(shop, status, custo
     if customs.get("source") == "int_orders" or "grain" in customs:
         fields = {"order_id": "VARCHAR!"}
     column = ("VARCHAR", {"enum": LIST, **status})
-    table(shop, "int_seen", {**fields, "status": column}, **{"source": "stg_orders", **customs})
+    fields["status"] = column
+    if "near" in customs.get("joins", {}):  # a join that no column reads is refused
+        fields["paid"] = ("DOUBLE", {"from": "near.amount"})
+    if "keep" in customs:
+        fields["is_sound"] = ("BOOLEAN", {"expression": "order_id is not null"})
+    table(shop, "int_seen", fields, **{"source": "stg_orders", **customs})
     tables = shop.tables
     (found,) = [c for c in checks(tables["int_seen"], tables) if c.name == "enum_status"]
     assert found.judged_by == where
@@ -455,3 +472,12 @@ def test_views_that_name_each_other_are_left_for_dbt_to_refuse(shop) -> None:
     table(shop, "int_seen", fields, source="int_again")
     table(shop, "int_again", fields, source="int_seen")
     assert checks(shop.tables["int_seen"], shop.tables)
+
+
+def test_a_view_over_a_view_is_answered_by_the_table_that_asks(shop) -> None:
+    fields = {"order_id": "VARCHAR!", "updated_at": "TIMESTAMP!"}
+    fields["status"] = ("VARCHAR", {"enum": LIST})
+    table(shop, "int_mid", fields, source="stg_orders")
+    table(shop, "int_seen", fields, source="int_mid")
+    (found,) = [c for c in checks(shop.tables["int_seen"], shop.tables) if c.name == "enum_status"]
+    assert found.judged_by == "odcs__orders__enum_status"

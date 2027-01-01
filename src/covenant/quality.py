@@ -582,12 +582,13 @@ def _is_listed(column: Column) -> str:
 def _asked_once(table: Table, column: Column, tables: Tables, asked: list[Check]) -> list[Check]:
     """These checks, less the question of a view whether the contract lists a value that it takes as
     it is from a table that asks the same. To ask it again is to work the view out again."""
-    if not _is_view(table) or all(c.name != _is_listed(column) for c in asked):
+    own = next((c for c in asked if c.name == _is_listed(column)), None)
+    if not _is_view(table) or own is None or _is_named(table, own):
         return asked
     other = _judges_list(table, column, tables)
     if other is None:
         return asked
-    beside = f"Judged on {other.table}, which it is taken from as it is."
+    beside = f"Judged on {other.table}, which it is taken from as it is, row for row."
     return [
         replace(c, judged_by=other.test_name, description=f"{c.description} {beside}")
         if c.name == _is_listed(column)
@@ -597,26 +598,42 @@ def _asked_once(table: Table, column: Column, tables: Tables, asked: list[Check]
 
 
 def _is_view(table: Table) -> bool:
-    """Whether covenant.yaml makes it a view and generate.py leaves it one: a model in Python, an
-    incremental one and a grouped one that is not served are stored."""
-    if table.materialized != "view" or table.is_python or table.custom("incremental") is not None:
+    """Whether covenant.yaml makes it a view and generate.py leaves it one: a model in Python and an
+    incremental one are stored."""
+    stored = table.is_python or table.custom("incremental") is not None
+    return table.materialized == "view" and not stored
+
+
+def _is_named(table: Table, check: Check) -> bool:
+    """Whether a setting of the build names a dbt test that this check may be asked by."""
+    build = table.project.config.build
+    return not {check.test_name, _bundle(check)}.isdisjoint((*build.servable_if, *build.may_skip))
+
+
+# What may leave a row of the source out, or give one more than once.
+_OTHER_ROWS = ("filter", "matching", "keep", "latest", "grain", "elements", "pairs", "history")
+
+
+def _has_every_row(table: Table) -> bool:
+    """Whether it holds each row of its source once, so that a count over either is a count over
+    both. A join that a contract declares gives a row one match at most."""
+    if any(table.custom(way) is not None for way in _OTHER_ROWS):
         return False
-    grouped = table.custom("grain") is not None or table.custom("history") is not None
-    return table.is_served or not grouped
+    joins = [table.custom("asofJoin"), *(table.custom("joins") or {}).values()]
+    return not any(one and one.get("unmatched") == "drop" for one in joins)
 
 
 def _judges_list(
     table: Table, column: Column, tables: Tables, passed: frozenset[str] = frozenset()
 ) -> Check | None:
     """The check of another table, which a build asks, that every value of the column is one of the
-    same list; None where the column could hold another value than that table, or where unsure."""
+    same list; None where the two could differ in a value or a row, or where unsure."""
     if table.source is None or table.hand_written or table.is_python or table.is_raw:
         return None
     # Views that name each other as source, which dbt is the one to refuse.
     if table.id in passed:
         return None
-    # A field of `elements` and the other side of `pairs` may bear the name of the source's column.
-    if any(table.custom(way) is not None for way in ("elements", "pairs", "history")):
+    if not _has_every_row(table):
         return None
     if not column.is_handed_on or any(column.custom(way) is not None for way in AFTER):
         return None
@@ -980,9 +997,13 @@ def dbt_tests(table: Table, tables: Tables) -> dict[str, list[Check]]:
         if unseen(check):
             bundles[check.test_name] = [check]
             continue
-        name = f"odcs__{table.id}" + ("" if check.severity == "error" else "__warnings")
-        bundles.setdefault(name, []).append(check)
+        bundles.setdefault(_bundle(check), []).append(check)
     return bundles
+
+
+def _bundle(check: Check) -> str:
+    """The one test of a table that asks this check, where the table has one for each severity."""
+    return f"odcs__{check.table}" + ("" if check.severity == "error" else "__warnings")
 
 
 def expected_tests(tables: Tables) -> dict[str, str]:

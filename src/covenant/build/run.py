@@ -92,7 +92,7 @@ from covenant.quality import (
     without_a_past,
     without_rows,
 )
-from covenant.sqltext import DISK_FULL, MEMORY_FULL, file_literal, literal, no_room
+from covenant.sqltext import DISK_FULL, MEMORY_FULL, SPILL_FULL, file_literal, literal, no_room
 from covenant.versions import git
 
 PINNED_ID = r"build-[0-9a-f]{64}"
@@ -684,8 +684,11 @@ def _no_room(verdict: release.Verdict, project: Project, free: int) -> list[str]
     given, found = project.config.build, []
     now = f"; now it is {given.threads}" if given.threads else ""
     fewer = f", or lower build.threads in covenant.yaml, so that fewer run at once{now}"
+    room = f"{free / 1e9:.1f} GB were free when dbt began"
+    spill = "Raise it where profiles.yml sets it; where not, it is 90% of the free disk: free some"
     for full, what, mend in (
-        (DISK_FULL, f"{free / 1e9:.1f} GB were free when dbt began", "Free some"),
+        (DISK_FULL, room, "Free some"),
+        (SPILL_FULL, room, spill),
         (MEMORY_FULL, f"build.memory_limit is {given.memory_limit}", "Raise it"),
     ):
         failed = (*verdict.model_errors, *verdict.rule_errors)

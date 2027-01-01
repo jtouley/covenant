@@ -15,6 +15,7 @@ import pytest
 import yaml
 from builds import HEADER, KEPT, SERVED, ask, copy_there, land, pushed, row, served
 from conftest import Api, Shop, columns, custom, keyed
+from models import table
 
 from covenant.build import kept, release, run, steps
 from covenant.build.run import BuildFailed, BuildHeld
@@ -492,9 +493,6 @@ def test_bad_data_is_never_served(built, bad, said) -> None:
     assert (str(keys) in str(failed.value)) is keys.is_file() is (said != "not kept")
 
 
-VIEWED = ("int_orders", "enum_status")
-
-
 @pytest.mark.parametrize("severity", ["warning", "error"])
 def test_a_value_the_enum_does_not_list_warns_or_holds_as_the_project_says(built, severity) -> None:
     before = served(built)
@@ -513,11 +511,65 @@ def test_a_value_the_enum_does_not_list_warns_or_holds_as_the_project_says(built
     held = json.loads(listed)["orders.enum_status"]
     assert held["rows"] == 1 and [row["order_id"] for row in held["first"]] == ["B1"]
     assert "B1" not in manifest.model_dump_json()
-    # The view above takes the column as it is, and the record says who was asked.
-    (above,) = [r for r in manifest.quality if (r.contract, r.rule) == VIEWED]
-    assert (above.status, above.value) == ("warn", 1)
-    assert above.condition == "value = 0.0, asked of orders"
-    assert "int_orders.enum_status" not in json.loads(listed)
+
+
+# A view above a table that lists the values of a column ----------------------------
+
+
+def _seen(shop, **customs) -> None:
+    """int_seen: a view that takes the status of stg_orders as it is."""
+    status = ("VARCHAR", {"enum": ["placed", "shipped", "cancelled"]})
+    fields = {"order_id": "VARCHAR!", "updated_at": "TIMESTAMP!", "status": status}
+    table(shop, "int_seen", fields, source="stg_orders", **customs)
+    shop.sync()
+
+
+def _line(manifest, contract: str):
+    (found,) = [r for r in manifest.quality if (r.contract, r.rule) == (contract, "enum_status")]
+    return found
+
+
+def test_a_view_of_every_row_takes_the_line_of_the_table_below(built) -> None:
+    _seen(built)
+    land(built, HEADER + row("B1", status="lost"), "2026-02")
+    manifest = run.build(built.project)
+    seen = _line(manifest, "int_seen")
+    assert (seen.status, seen.value) == ("warn", 1)
+    assert seen.condition == "value = 0.0, asked of orders"
+    listed = built.project.lake() / "builds" / manifest.build_id / "broken_rows.json"
+    assert "int_seen.enum_status" not in json.loads(listed.read_text())
+
+
+@pytest.mark.parametrize(
+    ("view", "customs", "status"),
+    [
+        ("int_orders", None, "pass"),  # the latest row of each order, as the template has it
+        ("int_seen", {"filter": "status <> 'lost'"}, "pass"),
+        ("int_seen", {"filter": "order_id = 'nobody'"}, "no_data"),
+    ],
+)
+def test_a_view_is_told_nothing_of_rows_it_does_not_hold(built, view, customs, status) -> None:
+    if customs:
+        _seen(built, **customs)
+    lost = row("B1", day="2026-02-01", status="lost") + row("B1", day="2026-02-05")
+    land(built, HEADER + lost, "2026-02")
+    manifest = run.build(built.project)
+    assert (_line(manifest, "orders").status, _line(manifest, view).status) == ("warn", status)
+
+
+@pytest.mark.parametrize("setting", ["servable_if", "may_skip"])
+def test_a_test_that_a_setting_names_stays(built, setting) -> None:
+    name = "odcs__int_seen__warnings"
+    asked = [name] if setting == "servable_if" else {name: "a reason that is long enough"}
+    built.edit("covenant.yaml", lambda d: d.update(tests_per="table"))
+    built.edit("covenant.yaml", lambda d: d["build"].update({setting: asked}))
+    _seen(built)
+    land(built, HEADER + row("B1"), "2026-02")
+    if setting == "may_skip":
+        with pytest.raises(BuildFailed, match=f"{name}, which is a contract's rule"):
+            run.build(built.project)
+        return
+    assert run.build(built.project).servable == {name: "pass"}
 
 
 @pytest.mark.parametrize("tests_per", ["rule", "table"])
@@ -617,12 +669,12 @@ def test_one_dbt_test_for_a_table_still_names_each_broken_rule(built) -> None:
     assert found["orders", "enum_status"] == ("warn", 1)
     assert {status for status, _ in found.values()} == {"pass", "warn"}
     # The same promises as the generic tests. dbt ran one test for the lot, and one for what only
-    # warns. Of the status that int_orders takes over, orders was asked.
+    # warns, such as the list of a status that int_orders takes over.
     assert found["orders", "unique_key"] == found["orders", "not_null_amount"] == ("pass", 0)
     ran = json.loads(
         (run.latest_build(built.project.lake())[1].parent / "dbt/run_results.json").read_text()
     )
-    assert sum(r["unique_id"].startswith("test.") for r in ran["results"]) == 4
+    assert sum(r["unique_id"].startswith("test.") for r in ran["results"]) == 5
 
     bad = row("B1", amount="-5.00") * 2 + row("") + row("B2", day="03/02/2026")
     land(built, HEADER + bad, "2026-03")

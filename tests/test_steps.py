@@ -36,7 +36,7 @@ def _read(said: BuildFailed) -> str:
     [
         (
             {"max_temp_directory_size": "1MB"},
-            r"the disk is full: \d+\.\d GB were free when dbt began",
+            r"DuckDB's max_temp_directory_size was reached: \d+\.\d GB were free when dbt began",
         ),
         ({"temp_directory": ""}, "the memory is full: build.memory_limit is 60MB"),
     ],
@@ -747,7 +747,7 @@ def test_an_error_names_the_model_the_column_and_its_kind_and_no_value(landed, w
         ("IO Error: Cannot open file /home/ann/x", "IO Error"),
         (
             "Out of Memory Error: failed to offload data block of size 160.0 KiB",
-            "Out of Memory Error: the disk is full",
+            "Out of Memory Error: DuckDB's max_temp_directory_size was reached",
         ),
         (
             "Out of Memory Error: could not allocate block of size 256.0 KiB",
