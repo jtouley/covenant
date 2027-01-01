@@ -37,6 +37,7 @@ import json
 import os
 import re
 import sys
+from collections import defaultdict
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import cache, partial
@@ -53,6 +54,7 @@ from covenant.build import prepared
 from covenant.build.prepared import NeedsDbt
 from covenant.project import Project
 from covenant.sqltext import APART
+from covenant.sqltree import ctes
 
 VERSIONS = ("dbt-core", "dbt-duckdb", "duckdb", "odcs-covenant")
 ANY = "*"  # a variable whose name is worked out
@@ -312,8 +314,8 @@ class Unchanged:
         }
         nodes, macros = read["manifest"]["nodes"], read["manifest"]["macros"]
         ended = {one["unique_id"]: one["status"] for one in read["run_results"]["results"]}
-        looking = _Looking(self._project, macros, self._now["files"].keys())
         nodes = {uid: node for uid, node in nodes.items() if node["resource_type"] in _NODES}
+        looking = _Looking(self._project, macros, self._now["files"].keys(), nodes)
         self._nothing_missed(nodes, ended)
         steps = target if self._reuse else None
         known = {
@@ -377,8 +379,20 @@ class Unchanged:
 class _Looking:
     """What dbt's record of a run says that its nodes read."""
 
-    def __init__(self, project: Path, macros: Mapping[str, Any], files: Iterable[str]) -> None:
+    def __init__(
+        self,
+        project: Path,
+        macros: Mapping[str, Any],
+        files: Iterable[str],
+        nodes: Mapping[str, Any] | None = None,
+    ) -> None:
         self._project, self._macros, self._files = project, macros, frozenset(files)
+        self._made = defaultdict[str, list[tuple[str, str, str]]](list)  # by name
+        for uid, node in (nodes or {}).items():
+            if node["resource_type"] != "test":
+                database, schema = (str(node.get(k) or "").lower() for k in ("database", "schema"))
+                name = str(node.get("alias") or node["name"]).lower()
+                self._made[name].append((uid, database, schema))
         # A project's macro in the place of one of dbt's own, which no node names.
         own = {uid for uid, macro in macros.items() if macro["package_name"] in _OF_DBT}
         names = {tail for uid in own for tail in _tails(macros[uid]["name"])}
@@ -453,6 +467,54 @@ class _Looking:
             reads.always = f"its SQL has {min(bare)}"
         if not sql:
             reads.always = "dbt kept no SQL of it"
+        self._by_name(node, reads)
+
+    def _by_name(self, node: Mapping[str, Any], reads: _Reads) -> None:
+        """Each table that its SQL names, which dbt knows of only where a `ref` wrote it. One that
+        nothing here makes may hold other rows by the next run."""
+        if reads.always:
+            return
+        tables = _tables(str(node["compiled_code"]))
+        if tables is None:
+            reads.always = "DuckDB can't tell which tables its SQL reads"
+            return
+        for database, schema, name in tables:
+            made = [
+                uid
+                for uid, its_database, its_schema in self._made[name]
+                if database in ("", its_database) and schema in ("", its_schema)
+            ]
+            if not made:
+                reads.always = f"it reads {name}, which no model makes"
+            reads.after.update(uid for uid in made if uid != node["unique_id"])
+
+
+def _tables(sql: str) -> set[tuple[str, str, str]] | None:
+    """The database, the schema and the name of each table that a query reads, as far as it says
+    them. None where DuckDB can't take the query apart."""
+    row = duckdb.execute("SELECT json_serialize_sql(?::VARCHAR)", [sql]).fetchone()
+    told = json.loads(row[0]) if row else {"error": True}
+    if told["error"]:
+        return None
+    return set(_tables_below(told["statements"], frozenset()))
+
+
+def _tables_below(part: Any, known: frozenset[str]) -> Iterator[tuple[str, str, str]]:
+    """Those of one part of a query, where `known` are the CTEs that it can read."""
+    if isinstance(part, list):
+        for one in part:
+            yield from _tables_below(one, known)
+    elif isinstance(part, dict):
+        if part.get("type") == "BASE_TABLE":
+            at = part["catalog_name"].lower(), part["schema_name"].lower()
+            if any(at) or part["table_name"].lower() not in known:
+                yield *at, part["table_name"].lower()
+        for name, body in ctes(part):  # each reads those before it, and not itself
+            yield from _tables_below(body, known)
+            known |= {name}
+        if part.get("type") == "RECURSIVE_CTE_NODE":
+            known |= {part["cte_name"].lower()}
+        yield from _tables_below([v for key, v in part.items() if key != "cte_map"], known)
 
 
 def _whatever_it_says(
