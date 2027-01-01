@@ -242,6 +242,15 @@ def test_warehouses_count_unmatched_copies_and_include_views(tmp_path):
     assert (base["only_old"], base["only_new"]) == (1, 0)
 
 
+def test_empty_warehouses_are_refused(shop, tmp_path, capsys):
+    a, b = tmp_path / "a.db", tmp_path / "b.db"
+    duckdb.connect(str(a)).close()
+    duckdb.connect(str(b)).close()
+    capsys.readouterr()
+    assert main(["--root", str(shop.root), "diff", "--warehouses", str(a), str(b)]) == 1
+    assert "no table or view to compare" in capsys.readouterr().err
+
+
 def test_diff_warehouses_prints_counts_without_serving(shop, tmp_path, capsys):
     a, b = tmp_path / "a.db", tmp_path / "b.db"
     for path in (a, b):
@@ -282,6 +291,26 @@ def test_against_replays_only_the_pin_in_two_drafts(built, tmp_path, capsys):
         file.write_bytes(b"changed")
     assert main([*args, original]) == 1
     assert "pinned hash" in capsys.readouterr().err
+
+
+def test_against_checks_pinned_folders_named_in_the_pin(built, tmp_path, capsys):
+    rates = built.root / "rates"
+    rates.mkdir()
+    (rates / "r.csv").write_text("k,v\na,1\n")
+    built.edit("covenant.yaml", lambda d: d.setdefault("build", {}).update(pinned=["rates"]))
+    build(built.project)
+    other = tmp_path / "other"
+    shutil.copytree(built.root, other, ignore=shutil.ignore_patterns("lake", ".venv"))
+    (other / ".venv").symlink_to(Path(sys.prefix), target_is_directory=True)
+    (other / "rates" / "r.csv").write_text("k,v\na,CHANGED\n")
+    args = ["--root", str(built.root), "diff", "--against", str(other)]
+    capsys.readouterr()
+    assert main(args) == 1
+    assert "seed or project input differs from the pin" in capsys.readouterr().err
+    built.edit("covenant.yaml", lambda d: d["build"].pop("pinned", None))
+    capsys.readouterr()
+    assert main(args) == 1
+    assert "seed or project input differs from the pin" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("kind", ["FLOAT", "DOUBLE"])

@@ -85,15 +85,24 @@ def _draft(
     return warehouse, made
 
 
-def _verified(
-    project: Project, expected: dict[str, Any], made: run.BuildManifest
-) -> compare.Report:
+def _folders(pin: dict[str, Any]) -> list[str]:
+    folders = pin.get("folders")
+    if (
+        not isinstance(folders, list)
+        or not folders
+        or not all(isinstance(folder, str) and folder for folder in folders)
+    ):
+        raise ValueError("the pin does not name its input folders")
+    return folders
+
+
+def _verified(expected: dict[str, Any], made: run.BuildManifest) -> compare.Report:
     pin = _pin(made)
     if any(
         pin.get(key) != expected.get(key) for key in ("inputs", "environment", "staged", "served")
     ):
         raise ValueError("the draft read different inputs or environment settings")
-    folders = [project.config.seeds.files, *project.config.build.pinned]
+    folders = _folders(expected)
 
     def under(record: dict[str, Any], folder: str) -> dict[str, str]:
         return {n: h for n, h in record["files"].items() if Path(n).is_relative_to(folder)}
@@ -120,6 +129,7 @@ def against(
         raise ValueError("comparison requires covenant.yaml at the project root")
     build = run.read_manifest(source, anchor)
     expected = _pin(build)
+    _folders(expected)
     if ("staged" in expected) != (staged_from is not None):
         raise ValueError("give --staged-from for a staged build only")
     if staged_from is None:
@@ -146,7 +156,7 @@ def against(
                 if staged_from is not None:
                     data = replay_inputs.staged(staged_from, lake, build, expected["staged"])
                 warehouse, made = _draft(root, executable, lake, data)
-                drafts[side] = _verified(project, expected, made)
+                drafts[side] = _verified(expected, made)
                 pair.append(warehouse)
             except ValueError as exc:
                 raise ValueError(f"{side} checkout: {exc}") from None
