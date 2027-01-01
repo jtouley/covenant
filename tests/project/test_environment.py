@@ -75,8 +75,10 @@ def test_every_text_that_names_a_release_names_this_one() -> None:
 
 
 def _git(root: Path, *args: str) -> str:
+    """As someone made up: a runner has no name or address of its own."""
+    who = ("-c", "user.name=t", "-c", "user.email=t@invalid", "-c", "commit.gpgsign=false")
     return subprocess.run(
-        ["git", "-C", str(root), *args], capture_output=True, text=True, check=True
+        ["git", "-C", str(root), *who, *args], capture_output=True, text=True, check=True
     ).stdout
 
 
@@ -208,8 +210,7 @@ def _write(root: Path, files: Files) -> None:
 def _commit(root: Path, files: Files) -> None:
     _write(root, files)
     _git(root, "add", "-A")
-    who = ("-c", "user.name=t", "-c", "user.email=t@invalid", "-c", "commit.gpgsign=false")
-    _git(root, *who, "commit", "-qm", "c", "--allow-empty", "--no-verify")
+    _git(root, "commit", "-qm", "c", "--allow-empty", "--no-verify")
 
 
 def _repository(root: Path) -> None:
