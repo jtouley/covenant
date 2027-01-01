@@ -4,6 +4,7 @@ From wine-registry's tests of the scripts these gates came from.
 """
 
 import json
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -248,6 +249,25 @@ def test_the_tests_root_is_the_one_the_settings_name(scratch):
     scratch("pyproject.toml", PLACED + 'tests = "checks"\n')
     scratch("checks/test_b.py", "X = 1\n")
     assert sprawl._root_tests(sprawl.Tree(scratch.root)) == {"checks/test_b.py"}
+
+
+@pytest.mark.parametrize(
+    "named", ['"test"', '"tests/"', '"tests/test_a.py"', '["tests"]', '"."', '".."', '""']
+)
+def test_a_tests_root_that_is_no_folder_of_the_repository_is_refused(scratch, named):
+    scratch("pyproject.toml", PLACED + f"tests = {named}\n")
+    with pytest.raises(ValueError, match=r"\[tool.check_sprawl\] tests = .*root-tests needs one"):
+        sprawl.run(scratch.root)
+    scratch("pyproject.toml", FAST_ONLY + f"tests = {named}\n")  # not asked for: as before
+    sprawl.update(scratch.root, accept_new=True)
+    assert sprawl.run(scratch.root) == 0
+
+
+def test_root_tests_without_a_tests_folder_is_refused(scratch):
+    scratch("pyproject.toml", PLACED)
+    shutil.rmtree(scratch.root / "tests")
+    with pytest.raises(ValueError, match="tests = 'tests': root-tests needs one folder"):
+        sprawl.run(scratch.root)
 
 
 @pytest.mark.parametrize("settings", ["", FAST_ONLY], ids=["no settings", "other checks"])

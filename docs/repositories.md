@@ -104,6 +104,7 @@ checks = ["test-imports", "fixture-dupes", "dead-code", "dead-fixtures", "root-t
 ```
 
 A `test_*.py` or `*_test.py` file directly in the tests root is then refused. `conftest.py` and helper modules may stay.
+It looks in one root, `tests`, for those two file names: not a custom `python_files`, nor a further test root.
 
 ```
 root-tests: 1 new (move it into a folder of its feature under the tests root)

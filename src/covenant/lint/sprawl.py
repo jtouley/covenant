@@ -10,8 +10,9 @@ dead-code       vulture, configured in [tool.vulture]. Repeated findings in one 
 dead-fixtures   pytest --dead-fixtures: fixtures nothing requests. It collects the whole suite, so
                 CI's test job runs it and the commit hook does not.
 root-tests      a test module lies directly in the tests root instead of in a folder of its feature.
-                Both names pytest collects count: test_*.py and *_test.py. conftest.py and helper
-                modules may stay. Off until `checks` names it.
+                It looks in one root, `tests`, for the two file names pytest collects by default,
+                test_*.py and *_test.py: not a custom python_files, nor a further test root.
+                conftest.py and helper modules may stay. Off until `checks` names it.
 
 The baseline only shrinks. A key in it that no longer occurs fails, so a fix drops it in the same
 change. It also holds a digest of the settings that decide what counts, so a loosened one is never
@@ -233,6 +234,14 @@ def _dead_fixtures(tree: Tree) -> set[str]:
 
 def _root_tests(tree: Tree) -> set[str]:
     """By file name alone, so a module that does not parse counts too."""
+    named = tree.settings.get("tests", "tests")
+    # "test/", a list or a typo would find no file, and pass.
+    if named in ("", "..") or named != Path(str(named)).name or not tree.tests.is_dir():
+        raise ValueError(
+            f"[tool.check_sprawl] tests = {named!r}: root-tests needs one folder at the top of the "
+            'repository, and this is none. Name it, as in tests = "tests", or leave root-tests '
+            "out of checks"
+        )
     return {
         tree.name(path)
         for pattern in ("test_*.py", "*_test.py")
