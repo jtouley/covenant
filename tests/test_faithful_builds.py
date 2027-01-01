@@ -1,6 +1,9 @@
 """The faults of test_faithful.py that only a whole build shows: what dbt and the gate make of a
 rule, and what a table, a history and a copy hold in the end."""
 
+import json
+from decimal import Decimal
+
 import pytest
 from builds import HEADER, land, row, served
 from conftest import columns, custom
@@ -234,7 +237,8 @@ def _measured_cases():
 def _amount_promises(shop, amounts):
     import judge
 
-    options = {"minimum": 0, "maximum": 12.3, "multipleOf": 0.01}
+    # DECIMAL(18, 2) turns 0.015 into 0.02, so only a coarser multiple can be broken.
+    options = {"minimum": 0, "maximum": 12.3, "multipleOf": 0.1}
     listed = [0, 0.1, 12.3]
 
     def change(d):
@@ -263,10 +267,11 @@ def _amount_promises(shop, amounts):
 def test_measured_rules_agree_from_load_to_dbt_to_report(shop, tests_per):
     """Exercise the actual generated tests in one build for the whole set of examples."""
     from covenant import quality
-    from covenant.lake import sources, typed
 
     cases = list(_measured_cases())
     orders = {order: amount for order, amount, _, _ in cases}
+    orders["Abelow"] = Decimal("-0.01")
+    orders["Aabove"] = Decimal("12.31")
     expected = {doc["name"]: status for _, _, doc, status in cases}
     promises, outside = _amount_promises(shop, orders.values())
     expected.update(promises)
@@ -276,21 +281,40 @@ def test_measured_rules_agree_from_load_to_dbt_to_report(shop, tests_per):
     data = b"".join(row(order, amount=str(amount)) for order, amount in orders.items())
     entry = land(shop, HEADER + data)
     project, tables = shop.project, shop.tables
+    table = tables["orders"]
+    assert _loaded(project, tables, entry, expected) == expected
+
+    build_id, reported, failed = _built_or_failed(project)
+    path = project.lake() / "builds" / build_id / "dbt" / "run_results.json"
+    actual = quality.read_run_results(path)
+    assert failed == any(status == "fail" for status in expected.values())
+    _dbt_agrees(table, tables, actual, expected, tests_per, failed)
+    _report_agrees(reported, expected, outside, failed)
+
+
+def _loaded(project, tables, entry, expected):
+    from covenant import quality
+    from covenant.lake import sources, typed
+
     source = sources.load_catalog(project)["shop-orders"]
     ctx = sources.context(project, source, tables)
     table = tables["orders"]
     with typed.typed(ctx, entry) as con:
         here = {quality.TABLE: quality.relation(table)}
-        loaded = {
+        return {
             c.name: typed._outcome(con, c, here)
             for c in quality.checks(table, tables, promises=True)
             if c.name in expected
         }
-    assert loaded == expected
 
-    made = build(project, draft="check measured rules")
-    path = project.lake() / "builds" / made.build_id / "dbt" / "run_results.json"
-    actual = quality.read_run_results(path)
+
+def _want(held):
+    return "fail" if "fail" in held else "warn" if "warn" in held else "pass"
+
+
+def _dbt_agrees(table, tables, actual, expected, tests_per, failed):
+    from covenant import quality
+
     if tests_per == "rule":
         # dbt owns the generic bounds test in this mode. It has no separate report row.
         bounds = [
@@ -302,11 +326,35 @@ def test_measured_rules_agree_from_load_to_dbt_to_report(shop, tests_per):
     seen = set()
     for test, checks in quality.dbt_tests(table, tables).items():
         names = {c.name for c in checks} & expected.keys()
-        if names:
-            seen.update(names)
-            assert actual[test] == ("warn" if any(expected[n] == "warn" for n in names) else "pass")
+        if not names:
+            continue
+        seen.update(names)
+        # A failed error stops the tests after it. Those are skipped, not agreed.
+        if actual[test] == "skipped":
+            assert failed
+        else:
+            assert actual[test] == _want([expected[n] for n in names])
     assert seen == expected.keys()
-    assert {r.rule: r.status for r in made.quality if r.rule in expected} == expected
-    assert [
-        r.value for r in made.quality if r.rule == "enum_amount" and r.contract == "orders"
-    ] == [outside]
+
+
+def _report_agrees(reported, expected, outside, failed):
+    said = {r["rule"]: r["status"] for r in reported if r["rule"] in expected}
+    for name, status in expected.items():
+        if said.get(name) == "skipped":
+            assert failed
+        else:
+            assert said.get(name) == status, name
+    if said.get("enum_amount") != "skipped":
+        assert [
+            r["value"] for r in reported if r["rule"] == "enum_amount" and r["contract"] == "orders"
+        ] == [outside]
+
+
+def _built_or_failed(project):
+    """A broken bound fails the build. The report is still in that build's folder."""
+    try:
+        made = build(project, draft="check measured rules")
+    except BuildFailed:
+        record = json.loads(next((project.lake() / "builds").glob("*/failure.json")).read_text())
+        return record["build_id"], record["quality"], True
+    return made.build_id, [r.model_dump(mode="json") for r in made.quality], False
