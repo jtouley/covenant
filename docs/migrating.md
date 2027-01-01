@@ -9,7 +9,7 @@ covenant generates with what each has committed:
 | Repository | Commit | Result |
 | --- | --- | --- |
 | coffee-data-tracker | `7958800` | 18 tables; 18 base models the same; its views become contracts when it moves; 62 `text` and `custom` rules not run |
-| health-data-registry | `5969ff8` | 279 contracts load and their SQL passes the guard; **models not generated**; 160 dbt-expectations rules not run |
+| health-data-registry | `5969ff8` | **not read**: its `transform/profiles.yml` leaves the time zone to the machine that builds |
 
 "The same" compares parsed SQL, less two things: a model's `config()`, and the columns covenant adds to an order so that
 rows that tie come out alike in every build. It is not a build on the real lake. Do that on a copy before the pull
@@ -55,12 +55,15 @@ once they do, add `marts` and `public` to `contracted_layers`.
 **health-data-registry** last. `covenant versions` reads its contracts with `compat/health-data-registry.yaml` as
 its `covenant.yaml`, and can run beside that repository's own version check, which stays the gate
 ([health-data-registry#1364](https://github.com/jtouley/health-data-registry/pull/1364) sets it up that way, as advice
-only). The two are not equivalent:
+only). Where that repository has a `covenant.yaml` of its own, as #1364 gives it, its run reads the word list there and
+not the one in `compat/`. The two checks are not equivalent:
 
 - covenant accepts any bump at least as large as the change needs; that check refuses one the change's class does not
   allow, such as a minor bump for a changed description.
 - covenant refuses every deletion and rename of a contract; that check refuses only some.
-- Only that check covers its earlier contract texts, owner decisions and hub-served rules.
+- covenant refuses a custom property that `custom_properties` does not list; that check has no such list.
+- Only that check covers its earlier contract texts, owner decisions and hub-served rules, and requires a change to the
+  change-class config to come alone.
 
 It does not use covenant's skills. The contract checks can follow once `covenant generate` has written its macros. Its
 generator (about 4,800 lines) does much that covenant does not: crosswalks, footnotes and flags,
