@@ -111,9 +111,10 @@ def hash_of(doc: Any) -> str:
 
 
 def hash_of_read(held: Any) -> str:
-    """The hash of what a file of the project's holds, which may be what JSON can't write, as a date
-    or keys of several types. One hash means one thing held. Where what is held has no order, as a
-    set has none, it may differ from run to run, and what reads it counts as changed."""
+    """The hash of what a file of the project's holds, or a program gives, which may be what JSON
+    can't write, as a date or keys of several types. One hash means one thing held. Where what is
+    held has no order, as a set has none, it may differ from run to run, and what reads it counts
+    as changed."""
     try:
         found = hash_of(held)
     except (TypeError, ValueError):

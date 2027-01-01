@@ -445,6 +445,60 @@ def test_a_model_that_reads_a_table_by_name_runs_when_that_table_changes(tmp_pat
     assert small.asked("select * from b order by all") == [(8,), (9,)]
 
 
+def _run_twice(tmp_path: Path, files: dict[str, str], there: str) -> Kept:
+    """A warehouse that already holds `there`, built, and built again once `a` has changed."""
+    one = Kept(tmp_path / "one", files)
+    one.reuse = True
+    with duckdb.connect(str(one.warehouse)) as con:
+        con.execute(there)
+    assert {*one.rebuild().values()} == {"success"}, one.said
+    one.load("a", "x,7")
+    assert {*one.rebuild().values()} == {"success"}, one.said
+    return one
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "select v from main.k where current_date > date '2000-01-01'",
+        "select v + (random() * 0)::bigint as v from main.k",
+        "select v from main.k using sample 100 percent (system)",
+        "select v from main.k, (select count(*) from {{ source('out', 'there') }}) as s",
+    ],
+    ids=["the day", "chance", "a sample", "a source"],
+)
+def test_a_model_that_always_runs_still_runs_after_what_it_names(tmp_path: Path, sql: str):
+    source = "{version: 2, sources: [{name: out, schema: main, tables: [{name: there}]}]}"
+    files = {
+        "profiles.yml": PROFILE.replace("threads: 4", "threads: 1"),
+        "models/sources.yml": source,
+        "models/k.sql": "select v from read_csv('data/a.csv')",
+        "models/w_reads.sql": sql,  # after b_top's ref of it, it stands before k by name
+        "models/b_top.sql": "select v from {{ ref('w_reads') }}",
+    }
+    one = _run_twice(tmp_path, files, "create table there as select 1 as n")
+    assert one.went[1] == ""
+    held = one.asked("select v from k", "select v from w_reads", "select v from b_top")
+    assert held == [(7,)] * 3
+
+
+@pytest.mark.parametrize("reads", ["", " where current_date > date '2000-01-01'"])
+def test_models_that_read_in_a_circle_by_name_are_for_dbt(tmp_path: Path, reads: str):
+    files = {
+        "profiles.yml": PROFILE.replace("threads: 4", "threads: 1"),
+        "models/k.sql": "select v from {{ ref('w_reads') }}",
+        "models/w_reads.sql": "select v from read_csv('data/a.csv') union select v from main.k"
+        + reads,
+    }
+    one = _run_twice(tmp_path, files, "create table k as select 1::bigint as v")
+    assert "read each other" in one.went[1]
+
+
+@pytest.mark.parametrize("key, text", [(1, "1"), (True, "true"), (None, "null")])
+def test_a_variable_that_is_given_counts_with_the_type_of_its_keys(key, text):
+    assert unchanged._hash({key: "a"}) != unchanged._hash({text: "a"})
+
+
 @pytest.mark.parametrize(
     "line",
     [

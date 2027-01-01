@@ -43,7 +43,7 @@ from collections import Counter, defaultdict
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import cache, partial
-from graphlib import TopologicalSorter
+from graphlib import CycleError, TopologicalSorter
 from importlib import metadata
 from pathlib import Path
 from typing import Any
@@ -52,6 +52,7 @@ import duckdb
 
 import covenant
 from covenant.build import prepared
+from covenant.build.manifest import hash_of_read as _hash
 from covenant.build.prepared import NeedsDbt
 from covenant.project import Project, read_as_dbt
 from covenant.sqlread import cursor, query_of
@@ -328,8 +329,7 @@ class Unchanged:
         """What has to run, each after all that it reads. `moved` are the variables that changed,
         of which the SQL that was kept knows nothing."""
         known, steps = self._known, []
-        order = TopologicalSorter({uid: reads.after & known.keys() for uid, reads in known.items()})
-        for uid in order.static_order():
+        for uid in _in_order(known):
             if uid in self.left_out or uid in self.standing:
                 continue
             reads, name = known[uid], uid.split(".")[2]
@@ -491,10 +491,10 @@ class _Looking:
             unsaid = self._unsaid(node)
             code = self._code(node)
             reads.step = {"dbt": unsaid} if unsaid else prepared.step(node, target, code)
-        if why := _whatever_it_says(node, after, written, settings[1:]):
-            reads.always = why
-        elif kind != "seed":
+        # Also of one that runs in each build: what it names has to run before it.
+        if kind != "seed":
             self._in_sql(node, reads)
+        reads.always = _whatever_it_says(node, after, written, settings[1:]) or reads.always
         if node.get("unique_id") in self._shared:  # neither is left out, nor run without dbt
             reads.always = "another has its name"
             reads.step = {"dbt": reads.always} if target else {}
@@ -596,17 +596,16 @@ class _Looking:
 
     def _by_name(self, node: Mapping[str, Any], reads: _Reads) -> None:
         """Each table that its SQL names, which dbt knows of only where a `ref` wrote it. One that
-        nothing here makes may hold other rows by the next run."""
-        if reads.always:
-            return
-        taken = _taken_apart(str(node["compiled_code"]))
+        nothing here makes may hold other rows by the next run. They are all noted, whatever else
+        makes it run: the run without dbt takes its order from them."""
+        taken = _taken_apart(str(node.get("compiled_code") or ""))
         if taken is None:
-            reads.always = "DuckDB can't tell which tables its SQL reads"
+            reads.always = reads.always or "DuckDB can't tell which tables its SQL reads"
             return
         tables, calls = taken
         if others := calls - self._sure:  # a macro may read any table
-            reads.always = f"it calls {min(others)}, which may be a macro and not DuckDB's own"
-            return
+            why = f"it calls {min(others)}, which may be a macro and not DuckDB's own"
+            reads.always = reads.always or why
         for database, schema, name in tables:
             made = [
                 uid
@@ -614,7 +613,7 @@ class _Looking:
                 if database in ("", its_database) and schema in ("", its_schema)
             ]
             if not made:
-                reads.always = f"it reads {name}, which no model makes"
+                reads.always = reads.always or f"it reads {name}, which no model makes"
             reads.after.update(uid for uid in made if uid != node["unique_id"])
 
 
@@ -668,6 +667,16 @@ def _inside(part: Node, known: frozenset[str]) -> Iterator[tuple[Any, frozenset[
     for key, value in part.items():
         if key not in done:
             yield value, known
+
+
+def _in_order(known: Mapping[str, "_Reads"]) -> list[str]:
+    """Each node after all that it reads. A name without its schema stands for each table of that
+    name, so two may seem to read each other, and then only dbt can say which runs first."""
+    order = TopologicalSorter({uid: reads.after & known.keys() for uid, reads in known.items()})
+    try:
+        return [*order.static_order()]
+    except CycleError:
+        raise NeedsDbt("some of its models read each other by name, so dbt orders them") from None
 
 
 def _whatever_it_says(
@@ -885,11 +894,6 @@ def _under(at: Path) -> Iterator[tuple[str, Path]]:
 @cache
 def _version(name: str) -> str:
     return metadata.version(name)
-
-
-def _hash(value: Any) -> str:
-    said = json.dumps(value, sort_keys=True, default=str)
-    return hashlib.sha256(said.encode()).hexdigest()
 
 
 def _file(path: Path) -> str:
