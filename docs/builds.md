@@ -302,8 +302,9 @@ run.remember(target)
 - **dbt runs too, and the log says why,** where a definition or a version changed, and where a variable or an environment variable
   changed that any file of the project names (such as the day), since it may switch a model or a test on. It runs for whatever dbt does
   more than run one statement: hooks, incremental models, snapshots, seeds, Python, indexes, keys as constraints, grants, comments in
-  the database, stored failures, a macro in the place of one of dbt's, two tests of one name, and code that asks the warehouse or the
-  environment while it compiles, in an ephemeral model too. So it does for extensions, plugins, secrets or `attach` in `profiles.yml`.
+  the database, stored failures, a warning given while it compiles, a macro in the place of one of dbt's, two tests of one name, and
+  code that asks the warehouse or the environment while it compiles, in an ephemeral model too. So it does for extensions, plugins,
+  secrets or `attach` in `profiles.yml`.
 - **dbt's `profiles_dir` is the project folder**, given as a whole path, with `profiles.yml` in it; else dbt runs each time. The
   settings in it are read anew for each run, and the record holds none of them.
 - `cwd` is the folder that dbt would run in. It runs as a process of its own with the `environment` you gave `Unchanged`. A lock that dbt

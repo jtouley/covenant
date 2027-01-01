@@ -36,9 +36,11 @@ _ASIDE = "__dbt_tmp"
 # it asks the warehouse, the run or the machine as it compiles.
 _ASKS = re.compile(
     r"\badapter\s*\.(?!\s*(?:dispatch|quote)\b)|\bmodules\b(?!\.re\.)|"
+    # A refusal to compile adds nothing to the SQL, and what it judges is watched as any input is.
+    r"\bexceptions\b(?!\s*\.\s*raise_compiler_error\b)|"
     r"\b(?:run_query|statement|load_result|load_relation|load_cached_relation|env_var|flags|"
     r"run_started_at|invocation_id|invocation_args_dict|dbt_metadata_envs|selected_resources|"
-    r"thread_id|exceptions|is_incremental|should_full_refresh|get_columns_in_\w+|"
+    r"thread_id|is_incremental|should_full_refresh|get_columns_in_\w+|"
     r"get_column_schema_from_query)\b"
 )
 _JINJA = re.compile(r"\{\{.*?\}\}|\{%.*?%\}", re.DOTALL)

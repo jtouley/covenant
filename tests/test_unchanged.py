@@ -634,6 +634,8 @@ MODEL = {
         ({}, {}, "{{ run_started_at }}", "asks for run_started_at"),
         ({}, {}, "{% do exceptions.warn('x') %}", "asks for exceptions"),
         ({}, {"materialized": "ephemeral"}, "{{ run_query('select 1') }}", "asks for run_query"),
+        ({}, {}, "{{ exceptions.raise_compiler_error('no') }}", None),
+        ({}, {}, "{% set e = exceptions %}", "asks for exceptions"),
     ],
 )
 def test_what_only_dbt_can_run(tmp_path: Path, said: Any, config: Any, code: str, why: str | None):
@@ -842,6 +844,24 @@ def test_a_profile_that_dbt_read_elsewhere_is_for_dbt_alone(tmp_path: Path, kept
         one.load("a", rows)
         assert one.rebuild() == {"a": "success"}, one.said
     assert "profiles_dir is not the project folder" in one.went[1]
+
+
+def test_a_setting_of_covenant_is_judged_anew_only_where_it_changed(tmp_path: Path):
+    macros = Path(unchanged.covenant.__file__).parent / "macros"
+    files = {
+        "macros/setting.sql": (macros / "setting.sql").read_text(),
+        "models/a.sql": "select k, {{ covenant_setting(var('most', 3), 'most', 'INTEGER') }} as v "
+        "from read_csv('data/a.csv')",
+    }
+    one = Kept(tmp_path / "one", files)
+    one.reuse = True
+    assert one.rebuild() == {"a": "success"}, one.said
+    one.load("a", "z,1")
+    assert one.rebuild() == {"a": "success"} and one.went[1] == ""
+    assert one.asked("select * from a") == [("z", 3)]
+    one.variables["most"] = "2.5"  # which the type would round
+    assert one.rebuild() == {"a": "error"} and "a asks for most" in one.went[2]
+    assert one.asked("select * from a") == [("z", 3)]
 
 
 def test_the_record_holds_no_setting_of_the_profile(tmp_path: Path):
