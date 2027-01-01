@@ -202,6 +202,17 @@ class Reference(Strict):
     columns: dict[str, str] = Field(min_length=1)
 
 
+def _shipped(key: str) -> Any:
+    """A default that stands in limits.yaml, asked for when it is needed."""
+
+    def read() -> float | None:
+        from covenant.limits import default
+
+        return default(key)
+
+    return Field(default_factory=read, gt=0)
+
+
 class Crawl(Strict):
     """How a load saves its place and goes on."""
 
@@ -227,7 +238,7 @@ class Required(Strict):
 class Ingest(Strict):
     crawl: Crawl = Crawl()
     # The least share of the accepted copy's rows a new load of its period may hold.
-    row_drop_refuse_fraction: Share = 0.5
+    row_drop_refuse_fraction: Share = _shipped("ingest.row_drop_refuse_fraction")
     # Whether `covenant ingest --file` may take in a file the publisher did not send itself.
     by_hand: Literal["allow", "refuse"] = "allow"
     user_agent: str = "covenant"
@@ -235,16 +246,16 @@ class Ingest(Strict):
 
 class Build(Strict):
     # A served table that loses more than this share of its rows waits for the owner.
-    shrink_limit: Share = 0.01
+    shrink_limit: Share = _shipped("build.shrink_limit")
     # An optional column of a served table warns when the share of rows that it is filled in fell by
     # this much of itself: a quarter, as when one of four sources stops giving it.
-    fill_limit: Share = 0.25
+    fill_limit: Share = _shipped("build.fill_limit")
     # The layers whose tables are served, so guarded against shrinking. Unset, the last one of
     # `layers:` that dbt builds.
     served_layers: list[str] = []
     memory_limit: str = Field(default="6GB", pattern=r"^[0-9]+(MB|GB)$")
     # How long dbt may take before it is stopped; unset, as long as it needs.
-    time_limit_s: float | None = Field(default=None, gt=0)
+    time_limit_s: float | None = _shipped("build.time_limit_s")
     # `with` runs a test right after its model and skips what depends on one that failed; `after`
     # builds every model first and then runs every test (build/steps.py).
     tests: Literal["with", "after"] = "with"
@@ -633,8 +644,8 @@ class Config(Strict):
     # the rest: `package.module:Class`. Without one, such fields go under a source's `meta`.
     source_model: str | None = Field(default=None, pattern=r"^[\w.]+:\w+$")
     workarounds: dict[str, Workaround] = {}
-    ingest: Ingest = Ingest()
-    build: Build = Build()
+    ingest: Ingest = Field(default_factory=Ingest)
+    build: Build = Field(default_factory=Build)
     remote: Remote | None = None
     # What the `sql` gate of `covenant lint` lets through, and why.
     sql: SqlRules = SqlRules()
