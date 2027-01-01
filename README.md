@@ -1,6 +1,6 @@
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/mark-dark.svg">
-  <img src="assets/mark-light.svg" height="64" alt="A sheet cut in two along a jagged line; the halves fit.">
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/jtouley/covenant/main/assets/mark-dark.svg">
+  <img src="https://raw.githubusercontent.com/jtouley/covenant/main/assets/mark-light.svg" height="64" alt="A sheet cut in two along a jagged line; the halves fit.">
 </picture>
 
 # covenant
@@ -11,11 +11,16 @@
 **Data contracts in, a tested DuckDB warehouse out.**
 
 You write down what each table holds, once, in a data contract: its columns, types and rules, as
-[ODCS](https://github.com/bitol-io/open-data-contract-standard) YAML, an open standard. covenant fetches the files, writes
+[ODCS](https://github.com/bitol-io/open-data-contract-standard) YAML. covenant fetches the files, writes
 the [dbt](https://docs.getdbt.com/) project that turns them into tables, runs every rule, and decides whether the new
 warehouse replaces the old one.
 
-**Pre-alpha.** Until 1.0 a minor version may ask you to change something; the [changelog](CHANGELOG.md) says what.
+**Pre-alpha.** Until 1.0 a minor version may ask you to change something; the [changelog](https://github.com/jtouley/covenant/blob/main/CHANGELOG.md) says what.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/jtouley/covenant/main/assets/pipeline-dark.svg">
+  <img src="https://raw.githubusercontent.com/jtouley/covenant/main/assets/pipeline-light.svg" alt="covenant pipeline: build, check, then serve or refuse">
+</picture>
 
 ## A bad file
 
@@ -37,7 +42,9 @@ Refused: build-c648d2b3… is still served.
   New: shop-orders 2026-01. If it is a bad file: covenant ingest shop-orders --reject 2026… --reason WHY
 ```
 
-covenant wrote that test from `minimum: 0`. Whoever reads the warehouse still has the last good build.
+covenant wrote that test from `minimum: 0`.
+
+![covenant refusing a bad file](https://raw.githubusercontent.com/jtouley/covenant/main/assets/demo.gif)
 
 ## Start
 
@@ -51,7 +58,7 @@ uv run covenant ingest shop-orders 2026-01 --file sample/2026-01.csv
 uv run covenant build
 ```
 
-That took a made-up shop's orders from its file to sales by day:
+The shop's sales by day:
 
 | ordered_on | orders | sales |
 | --- | --- | --- |
@@ -59,7 +66,7 @@ That took a made-up shop's orders from its file to sales by day:
 | 2026-01-04 | 1 | 78.15 |
 | 2026-01-05 | 1 | 180.83 |
 
-[Builds](docs/builds.md) shows how to query it. To see the refusal above, spoil the file:
+[Builds](https://github.com/jtouley/covenant/blob/main/docs/builds.md) shows how to query it. To see that refusal, spoil the file:
 
 ```sh
 sed '4s/171/-171/' sample/2026-01.csv > bad.csv
@@ -67,36 +74,39 @@ uv run covenant ingest shop-orders 2026-01 --file bad.csv
 uv run covenant build
 ```
 
-Then replace the shop's files with [your own](docs/contracts.md).
+Then use [your own](https://github.com/jtouley/covenant/blob/main/docs/contracts.md) files.
 
 ## What it does
 
-- **Keeps what publishers send.** Files and JSON API pages are stored byte for byte before anything checks them.
-- **Writes the dbt project.** Models, types, tests and docs come from the contracts. Write a model's SQL yourself where
-  you need to; its contract still applies.
-- **Refuses a bad build.** A broken rule, or more than 1% of a served table's rows gone, leaves the last good build in
-  place. Every switch of build is logged and can be undone. A rule can be set to warn instead.
+- **Keeps what publishers send,** byte for byte, before anything checks it.
+- **Takes your SQL** for a model where you need it; its contract still applies.
+- **Refuses a bad build:** a broken rule, or more than 1% of a served table's rows gone. Every switch of build is logged
+  and can be undone. A rule can be set to warn instead.
 - **Repeats.** A build is named by the hash of all it was made from: files, contracts, code and versions.
 - **Copies the lake somewhere private,** on Hugging Face or a store of your own.
 
 ## What it is not for
 
-Streams, warehouses other than DuckDB, or builds spread over several machines. To check tables something else builds,
-[datacontract-cli](https://github.com/datacontract/datacontract-cli) reads about 20 kinds of database.
+Streams, warehouses other than DuckDB, or multi-machine builds.
+
+- **vs. [datacontract-cli](https://github.com/datacontract/datacontract-cli):** checks tables built elsewhere, across ~20
+  databases; covenant builds its own.
+- **vs. plain [dbt](https://docs.getdbt.com/):** you write models and tests by hand and bring ingestion and serving;
+  covenant writes the dbt project from contracts, and serves a new build only when no rule refuses it.
 
 ## Documentation
 
 | | |
 | --- | --- |
-| [Contracts](docs/contracts.md) | the four files you write, layers, what is checked |
-| [Models](docs/models.md) | saying what a table is without SQL |
-| [Sources](docs/sources.md) | fetching, formats, publishers' terms, bad files |
-| [Builds](docs/builds.md) | what a build promises, reading it, going back |
-| [Copies](docs/copies.md) | private copies, other machines, servers |
-| [Commands](docs/commands.md) | all of them |
-| [SQL](docs/sql.md) | the forms, and what `covenant lint sql` finds |
-| [Several repositories](docs/repositories.md) | versions, code checks, what belongs here |
-| [Moving a repository](docs/migrating.md) | the steps |
+| [Contracts](https://github.com/jtouley/covenant/blob/main/docs/contracts.md) | the four files you write, layers, what is checked |
+| [Models](https://github.com/jtouley/covenant/blob/main/docs/models.md) | saying what a table is without SQL |
+| [Sources](https://github.com/jtouley/covenant/blob/main/docs/sources.md) | fetching, formats, publishers' terms, bad files |
+| [Builds](https://github.com/jtouley/covenant/blob/main/docs/builds.md) | what a build promises, reading it, going back |
+| [Copies](https://github.com/jtouley/covenant/blob/main/docs/copies.md) | private copies, other machines, servers |
+| [Commands](https://github.com/jtouley/covenant/blob/main/docs/commands.md) | all of them |
+| [SQL](https://github.com/jtouley/covenant/blob/main/docs/sql.md) | the forms, and what `covenant lint sql` finds |
+| [Several repositories](https://github.com/jtouley/covenant/blob/main/docs/repositories.md) | versions, code checks, what belongs here |
+| [Moving a repository](https://github.com/jtouley/covenant/blob/main/docs/migrating.md) | the steps |
 
-[Questions and requests](https://github.com/jtouley/covenant/issues) · [Contributing](CONTRIBUTING.md) ·
-[Security](SECURITY.md) · Apache-2.0, with [credits](NOTICE)
+[Questions and requests](https://github.com/jtouley/covenant/issues) · [Contributing](https://github.com/jtouley/covenant/blob/main/CONTRIBUTING.md) ·
+[Security](https://github.com/jtouley/covenant/blob/main/SECURITY.md) · Apache-2.0, with [credits](https://github.com/jtouley/covenant/blob/main/NOTICE)

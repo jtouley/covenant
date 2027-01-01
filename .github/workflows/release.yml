@@ -4,7 +4,9 @@
 #   wanted   the version has no tag yet
 #   build    its part of CHANGELOG.md, the sdist and the wheel
 #   publish  signed SLSA provenance, then the tag and the GitHub release, which appear together or not at all
-#   failed   opens an issue, or adds to the open one. The next run on main tries again, a day later at most
+#   pypi     starts pypi.yml on main with the tag, which uploads the released files to PyPI
+#   failed   opens an issue, or adds to the open one. The next run on main tries a release again, a day later
+#            at most; an upload that did not start is started by hand
 name: Release
 on:
   workflow_call:
@@ -97,9 +99,27 @@ jobs:
           gh release create "$TAG" release/dist/*.whl release/dist/*.tar.gz release/dist/*.sigstore.json \
             --target "$GITHUB_SHA" --title "$TAG" --notes-file release/notes.md
 
+  # PyPI takes no reusable workflow, so the upload is started rather than called: GITHUB_TOKEN may start a
+  # workflow_dispatch run. Apart from the job that signs.
+  pypi:
+    needs: [wanted, publish]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write # starts pypi.yml
+    steps:
+      - env:
+          TAG: ${{ needs.wanted.outputs.tag }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh workflow run pypi.yml --ref main -f tag="$TAG"
+
   failed:
-    needs: [wanted, build, publish]
-    if: failure()
+    needs: [wanted, build, publish, pypi]
+    # Also after a time-out or a cancel. A run with nothing to release skips the other jobs and opens nothing.
+    if: >-
+      ${{ always() && (needs.wanted.result != 'success' ||
+      (needs.wanted.outputs.tag != '' && needs.pypi.result != 'success')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -108,9 +128,14 @@ jobs:
       - env:
           RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           GH_TOKEN: ${{ github.token }}
+          PUBLISHED: ${{ needs.publish.result }}
+          TAG: ${{ needs.wanted.outputs.tag }}
         run: |
           title="Release failed"
           body="$GITHUB_SHA was not released: $RUN. The next run on main tries again. Close this once the release is out."
+          if [ "$PUBLISHED" = success ]; then
+            body="$TAG is released, but its upload to PyPI did not start: $RUN. Run PyPI on main with that tag, then close this."
+          fi
           open="$(gh api "repos/$GITHUB_REPOSITORY/issues?state=open&creator=github-actions%5Bbot%5D&per_page=100" --jq "map(select(.title == \"$title\")) | .[0].number // empty")"
           if [ -n "$open" ]; then gh api "repos/$GITHUB_REPOSITORY/issues/$open/comments" -f body="$body" --silent
           else gh api "repos/$GITHUB_REPOSITORY/issues" -f title="$title" -f body="$body" --silent; fi

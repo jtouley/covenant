@@ -140,4 +140,5 @@ jobs:
       id-token: write # signs it
       attestations: write # keeps its provenance
       issues: write # says when it failed
+      actions: write # starts the PyPI upload
     uses: ./.github/workflows/release.yml

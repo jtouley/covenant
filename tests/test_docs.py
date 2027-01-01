@@ -14,6 +14,11 @@ ROOT = Path(__file__).parents[1]
 PAGES = [ROOT / "README.md", ROOT / "CHANGELOG.md", ROOT / "SECURITY.md", ROOT / "CONTRIBUTING.md"]
 PAGES += sorted((ROOT / "docs").rglob("*.md"))
 DOCS = "\n".join(p.read_text() for p in PAGES if p.name != "CHANGELOG.md")
+# README.md is also the page on PyPI, where only a full address works. These name files here.
+HERE = (
+    "https://github.com/jtouley/covenant/blob/main/",
+    "https://raw.githubusercontent.com/jtouley/covenant/main/",
+)
 
 
 def settings(model: type[BaseModel], seen: set[type] | None = None) -> set[str]:
@@ -55,14 +60,30 @@ def anchors(page: Path) -> set[str]:
     return {re.sub(r"[^\w\- ]", "", head.lower()).replace(" ", "-") for head in heads}
 
 
+def links(page: Path) -> list[str]:
+    """Where a page points, in Markdown and in the HTML of its pictures."""
+    found = re.findall(r'\]\(([^)\s]+)\)|\b(?:src|srcset|href)="([^"]+)"', page.read_text())
+    return [markdown or html for markdown, html in found]
+
+
 @pytest.mark.parametrize("page", PAGES, ids=lambda p: str(p.relative_to(ROOT)))
 def test_every_link_of_a_page_leads_somewhere(page) -> None:
     dead = []
-    for link in re.findall(r"\]\(([^)\s]+)\)", page.read_text()):
+    for link in links(page):
         name, _, anchor = link.partition("#")
-        there = (page.parent / name).resolve() if name else page
-        if "://" in link or link.startswith("mailto:"):
+        here = next((start for start in HERE if name.startswith(start)), None)
+        if here:
+            there = ROOT / name.removeprefix(here)
+        elif "://" in link or link.startswith("mailto:"):
             continue
+        else:
+            there = (page.parent / name).resolve() if name else page
         if not there.exists() or (anchor and anchor not in anchors(there)):
             dead.append(link)
     assert dead == []
+
+
+def test_every_link_of_the_readme_works_on_pypi() -> None:
+    assert [
+        link for link in links(ROOT / "README.md") if not link.startswith(("https://", "#"))
+    ] == []
