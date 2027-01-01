@@ -319,3 +319,24 @@ def test_what_is_kept_for_others_leaves_out_what_was_read(built_twice) -> None:
     run.keep_served(shop.project, shop.project.lake())
     names = kept.names(shop.project.lake() / "builds" / served(shop))
     assert not [name for name in names if "covenant_served" in name]
+
+
+def test_replay_uses_the_original_previous_warehouse(built_twice, tmp_path):
+    from covenant.build import replay, replay_inputs
+
+    shop, first = built_twice
+    source = shop.project.lake()
+    anchor = served(shop)
+    pin = replay._pin(run.read_manifest(source, anchor))
+    lake = tmp_path / "isolated"
+    replay_inputs.previous(source, lake, pin)
+    assert release.latest_id(lake / "builds") == first
+    assert release.latest_id(source / "builds") == anchor
+    assert run.read_manifest(lake, first) == run.read_manifest(source, first)
+    assert earlier.pin(shop.tables, lake, {k: v for k, v in pin.items() if k != "served"}) == {
+        "served": pin["served"]
+    }
+    warehouse = lake / "builds" / first / "warehouse.duckdb"
+    warehouse.write_bytes(b"changed")
+    with pytest.raises(ValueError, match="previous warehouse"):
+        replay_inputs.previous(lake, tmp_path / "retry", pin)

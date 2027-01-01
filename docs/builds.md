@@ -220,9 +220,23 @@ named in the pin, then compares their warehouses as below. The report includes t
 both draft ids and engine versions. Neither draft is served. Allow space for both copies and
 builds. A pin that does not name those folders is refused.
 
-Use this with ordinary catalog loads. A build that needs staged inputs, a previous warehouse,
-or a project's own build command cannot be replayed this way. Use the two-file comparison for
-those. Run a failing checkout's build separately to diagnose it. The comparison hides child logs.
+If the build read previously served tables, each temporary lake starts with a verified copy
+of the full warehouse the pin names, even when a later build is served today. Keep that
+warehouse locally. A partial copy from a pull is insufficient.
+
+For typed files, give the original inputs explicitly.
+
+```sh
+covenant diff --against ../baseline --staged-from ./inputs
+```
+
+Put raw files under `inputs/files/<table>/<original relative name>` and file or directory
+variables under `inputs/paths/<variable>`. Each side copies only the named files, checks
+their hashes and reuses the pinned variables, attached documents and omitted models.
+The inputs and the two checkouts must be trusted. Both drafts must agree with the original
+pin on staged inputs and prior tables. The command never runs a project's custom build
+command. For projects requiring that command use the two-file comparison below. Run a
+failing checkout's build separately to diagnose it. The comparison hides child logs.
 
 ## Comparing two warehouse files
 

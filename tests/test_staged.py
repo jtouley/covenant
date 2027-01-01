@@ -731,3 +731,31 @@ def test_only_what_an_incremental_table_can_reach_counts(typed) -> None:
     # dbt calls this one, whoever names it.
     typed.write(f"{macros}/own.sql", "{% macro shop__get_show_grant_sql(relation) %}{% endmacro %}")
     assert why("3") == f"the macro shop__get_show_grant_sql in {macros}/own.sql is new"
+
+
+def test_replay_staged_pin(typed, tmp_path, capsys):
+    import shutil
+    import sys
+
+    folder = tmp_path / "inputs"
+    paths = folder / "paths"
+    paths.mkdir(parents=True)
+    note = paths / "note"
+    note.write_text("pinned")
+    staged = Staged(files(typed), vars={"rate": 2}, paths={"note": note}, attached={"version": 1})
+    made = build(typed.project, staged=staged)
+    shutil.copytree(typed.root / "own-lake", folder / "files/orders")
+    other = tmp_path / "other"
+    shutil.copytree(typed.root, other, ignore=shutil.ignore_patterns("lake", "own-lake", ".venv"))
+    (other / ".venv").symlink_to(Path(sys.prefix), target_is_directory=True)
+    args = ["--root", str(typed.root), "diff", "--against", str(other)]
+    assert main(args) == 1
+    capsys.readouterr()
+    args.extend(["--staged-from", str(folder)])
+    assert main(args) == 0, capsys.readouterr()
+    report = json.loads(capsys.readouterr().out)
+    assert report["same"] and report["pin"] == made.build_id
+    note.write_text("changed")
+    assert main(args) == 1
+    assert "pinned hash" in capsys.readouterr().err
+    assert release.latest_id(typed.project.lake() / "builds") == made.build_id
