@@ -121,9 +121,12 @@ def test_a_seed_has_no_layer_and_no_column_that_is_worked_out(lexicon) -> None:
         lexicon.generate()
 
 
-def test_a_column_that_is_worked_out_is_refused(lexicon) -> None:
-    lexicon.edit(CONTRACT, lambda d: custom(columns(d)["code"], "expression", "upper(word)"))
-    with pytest.raises(ContractError, match="code.expression: a seed is"):
+@pytest.mark.parametrize(
+    ("name", "value"), [("expression", "upper(word)"), ("thousandsSeparator", ",")]
+)
+def test_a_column_that_is_worked_out_is_refused(lexicon, name, value) -> None:
+    lexicon.edit(CONTRACT, lambda d: custom(columns(d)["code"], name, value))
+    with pytest.raises(ContractError, match=f"code.{name}: a seed is|code: {name} is"):
         lexicon.generate()
 
 

@@ -37,7 +37,35 @@ def coded(d, metric, arguments):
     columns(d)["status"]["quality"] = d["schema"][0].pop("quality")
 
 
+def separated(name, type_, logical, mark=","):
+    """The column of that name as one of the type, with thousandsSeparator."""
+
+    def change(d):
+        column = columns(d)[name]
+        column.update(physicalType=type_, logicalType=logical)
+        column.pop("logicalTypeOptions", None)
+        custom(column, "thousandsSeparator", mark)
+
+    return change
+
+
+NO_SEPARATOR = [
+    (separated(name, type_, logical, mark), f'{name}: thousandsSeparator is ",", on a number')
+    for name, type_, logical, mark in (
+        ("status", "VARCHAR", "string", ","),
+        ("ordered_on", "DATE", "date", ","),
+        ("amount", "BOOLEAN", "boolean", ","),
+        ("amount", "JSON", "object", ","),
+        ("amount", "BIGINT[]", "array", ","),
+        ("amount", "BIGINT", "integer", "."),
+        ("amount", "BIGINT", "integer", " "),
+        ("amount", "BIGINT", "integer", True),
+    )
+]
+
+
 BROKEN_RAW = [
+    *NO_SEPARATOR,
     (lambda d: columns(d)["amount"].update(physicalType="MONEY"), "'MONEY' is not a DuckDB type"),
     (lambda d: columns(d)["status"].update(logicalType="date"), "does not match physicalType"),
     (lambda d: columns(d)["amount"].pop("description"), "no description: amount"),
@@ -305,6 +333,10 @@ BROKEN_MODEL = [
     (lambda d: custom(columns(d)["ordered_on"], "from", "int_orders"), "from names model.column"),
     (lambda d: custom(columns(d)["ordered_on"], "via", "ordered_on"), "via goes with from"),
     (lambda d: custom(columns(d)["ordered_on"], "missingCodes", ["-"]), "missingCodes"),
+    (
+        separated("sales", "DECIMAL(38, 2)", "number"),
+        "sales: thousandsSeparator reads raw text, not a model",
+    ),
     (lambda d: custom(d, "derivedOutput", {"reason": "x"}), "derivedOutput gives a reason"),
     (
         lambda d: custom(
@@ -328,6 +360,13 @@ BROKEN_MODEL = [
 def test_a_mistake_in_a_model_contract_is_refused(shop, change, said) -> None:
     shop.edit("contracts/models/fct_daily_sales.odcs.yaml", change)
     with pytest.raises(ContractError, match=re.escape(said)):
+        _ = shop.tables
+
+
+def test_a_raw_table_that_is_not_built_reads_no_text(shop) -> None:
+    shop.edit("covenant.yaml", lambda d: d.update(raw={"dir": None}))
+    shop.edit("contracts/orders.odcs.yaml", separated("amount", "DECIMAL(18, 2)", "number"))
+    with pytest.raises(ContractError, match="amount: thousandsSeparator reads a publisher's text"):
         _ = shop.tables
 
 

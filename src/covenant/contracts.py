@@ -83,6 +83,8 @@ Columns:
     sourceField             the publisher's field, or the source model's column (default: the
                             column's own name)
     dateFormat, booleanValues, missingCodes, mayBeAbsent, tolerateUnreadable   how text is read
+    thousandsSeparator      ",", on a number column whose publisher writes 1,005: whole groups of
+                            three are read without the commas, and any other use of one is refused
     reasonFor               the column, or the list of them, whose missing values this one explains
                             (reasons.py)
     from                    model.column, reached by a declared foreign key or the asofJoin, or
@@ -135,6 +137,7 @@ from covenant.column_types import (
     duckdb_type,
     holds_json,
     is_nested,
+    is_number,
 )
 from covenant.project import (
     EARLIER,
@@ -224,7 +227,10 @@ TABLE_PROPERTIES = frozenset(
     ("layer", "dbtModel", "promises", "exportOf", "reportOnly", "seed", "noKey")
     + (*RAW_ONLY, *MODEL_ONLY)
 )
-READING = ("dateFormat", "booleanValues", "missingCodes", "mayBeAbsent", "tolerateUnreadable")
+READING = (
+    *("dateFormat", "booleanValues", "missingCodes", "thousandsSeparator"),
+    *("mayBeAbsent", "tolerateUnreadable"),
+)
 COLUMN_PROPERTIES = frozenset(
     ("sourceField", "via", *AFTER, *WAYS, "expectedToChange", "keyMayBeEmpty", "mayEmpty")
     + ("promises", "notInModel", "reasonFor", *READING)
@@ -761,6 +767,7 @@ class Column:
         self._check_date_format()
         self._check_boolean_values()
         self._check_missing_codes()
+        self._check_separator()
         self._check_leniency()
         self._check_ways()
         self._check_rounded()
@@ -900,6 +907,14 @@ class Column:
             raise ContractError(
                 f"{self.name}: missingCodes is a list of codes as the publisher writes them, "
                 'such as ["NA", "-999"], in quotes where it is no plain whole number'
+            )
+
+    def _check_separator(self) -> None:
+        mark = self.custom("thousandsSeparator")
+        if mark is not None and (mark != "," or not is_number(self.kind)):
+            raise ContractError(
+                f'{self.name}: thousandsSeparator is ",", on a number column whose publisher '
+                "writes 1,005 for a thousand and five"
             )
 
     def _check_leniency(self) -> None:
@@ -1459,8 +1474,19 @@ class Table:
         self._check_latest_by()
         if self.project.config.raw.read == "typed":
             self._check_typed()
+        elif not self.reads_text:
+            self._check_separates_text()
         if self.reads_text and not (self.custom("catalogSource") and self.custom("member")):
             raise ContractError("a raw contract names its catalogSource and member")
+
+    def _check_separates_text(self) -> None:
+        """Of a table that covenant types nothing of, nothing would take the commas out."""
+        for column in self.columns:
+            if column.custom("thousandsSeparator") is not None:
+                raise ContractError(
+                    f"{column.name}: thousandsSeparator reads a publisher's text, and with "
+                    "raw.dir: null covenant reads none. Take it out"
+                )
 
     def _check_seed(self) -> None:
         """A list in Git has no layer and no publisher, and nothing is worked out in it."""

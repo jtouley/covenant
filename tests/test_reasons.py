@@ -47,12 +47,18 @@ def orders(shop, change=with_reasons):
         ("-9.0", Decimal("-9.00"), None),
         ("s", None, "s"),  # the code as the publisher spells it, and no other
         ("n/a", None, "n/a"),
+        (" 1,005 ", Decimal("1005.00"), None),  # a grouped number is a value, and gives no reason
+        ("1,00", None, "1,00"),  # which its digit makes a problem too: the next test but one
         ("  ", None, None),
         (None, None, None),
     ],
 )
 def test_a_cell_holds_a_value_or_why_there_is_none(shop, sent, value, why) -> None:
-    found = orders(shop)
+    def grouped(contract) -> None:
+        with_reasons(contract)
+        custom(columns(contract)["amount"], "thousandsSeparator", ",")
+
+    found = orders(shop, grouped)
     amount, reason = found.column("amount"), found.column("why")
     assert reason.source_field == amount.source_field
     con = duckdb.connect()
@@ -60,7 +66,21 @@ def test_a_cell_holds_a_value_or_why_there_is_none(shop, sent, value, why) -> No
     assert con.execute(asked, [sent]).fetchall() == [(value, why)]
 
 
-def test_a_text_without_a_digit_is_a_reason_and_no_value_in_another_form(shop) -> None:
+@pytest.mark.parametrize(
+    ("customs", "forms"),
+    [
+        ({}, ("1,005", "<5", "\uff11\uff10", "1,00")),
+        ({"thousandsSeparator": ","}, ("<5", "\uff11\uff10", "1,00")),
+    ],
+)
+def test_a_text_without_a_digit_is_a_reason_and_no_value_in_another_form(
+    shop, customs, forms
+) -> None:
+    def said(contract) -> None:
+        with_reasons(contract)
+        for key, value in customs.items():
+            custom(columns(contract)["amount"], key, value)
+
     con = duckdb.connect()
     con.execute("create schema raw")
     con.execute(
@@ -68,12 +88,10 @@ def test_a_text_without_a_digit_is_a_reason_and_no_value_in_another_form(shop) -
         "'placed' as status, sent as amount, sent as why, '2026-01-02 10:00:00' as updated_at, "
         "'h' as _raw_sha256, '2026-01' as _period "
         "from (values (1, 'S'), (2, 'NR \u2020'), (3, '4.00'), (4, ''), (5, '1,005'), (6, '<5'), "
-        "(7, '\uff11\uff10')) as given(i, sent)"
+        "(7, '\uff11\uff10'), (8, '1,00')) as given(i, sent)"
     )
-    refused = con.execute(problem_select(orders(shop), tolerated=False)).fetchall()
-    assert [(one[0], one[2]) for one in refused] == [
-        ("amount", sent) for sent in ("1,005", "<5", "\uff11\uff10")
-    ]
+    refused = con.execute(problem_select(orders(shop, said), tolerated=False)).fetchall()
+    assert [(one[0], one[2]) for one in refused] == [("amount", sent) for sent in forms]
     # The new one is told of by the check of the list, which is the contract's own.
     (listed,) = [c for c in checks(shop.tables["orders"], shop.tables) if c.name == "enum_why"]
     assert listed.severity == "warning"

@@ -487,6 +487,7 @@ def test_the_latest_typed_row_is_decided_by_its_value_and_not_its_text(shop) -> 
     [
         ("sourceField", "x"),
         ("missingCodes", ["-"]),
+        ("thousandsSeparator", ","),
         ("mayBeAbsent", True),
         ("tolerateUnreadable", "Why."),
     ],
