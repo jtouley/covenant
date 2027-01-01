@@ -128,6 +128,19 @@ def _raised(root: Path, log: str, tag: str) -> list[str]:
     return found
 
 
+def _before(root: Path, base: str | None, latest: str) -> str | None:
+    """The commit to hold this change to, if it is one that owes a bullet of its own. A push to main
+    is its own base, so it is held to the commit before it, once nothing waits to be committed. The
+    change that raised the version owes none: its words are the release's."""
+    if base is None:
+        return None
+    at = _git(root, "rev-parse", base, "HEAD").split()
+    if at[0] == at[1] and not _git(root, "status", "--porcelain", "--untracked-files=no"):
+        base = "HEAD^"
+    then = tomllib.loads(_git(root, "show", f"{base}:pyproject.toml"))["project"]["version"]
+    return base if f"v{then}" == latest else None
+
+
 def _waiting(root: Path, log: str, latest: str, base: str | None) -> list[str]:
     """Between releases: whatever ships is said under ## Unreleased."""
     found = []
@@ -136,6 +149,7 @@ def _waiting(root: Path, log: str, latest: str, base: str | None) -> list[str]:
             f"say under ## Unreleased in CHANGELOG.md what ships since {latest}: "
             + ", ".join(changed)
         )
+    base = _before(root, base, latest)
     changed = _shipped(root, base) if base else []
     if changed and not _entries(log) - _entries(_git(root, "show", f"{base}:CHANGELOG.md")):
         found.append(
@@ -200,6 +214,15 @@ CODE = {"src/a.py": "a = 2\n"}
 _1_2 = {"pyproject.toml": _PROJECT.replace("1.1.0", "1.2.0")}
 
 
+def _repository(root: Path) -> None:
+    """One that released v1.0.0 and v1.1.0, at its first commit."""
+    _git(root, "init", "-q")
+    first = {"pyproject.toml": _PROJECT, "CHANGELOG.md": _log(), "README.md": ""}
+    _commit(root, first | {"src/a.py": "a = 1\n", ".github/actions/a.yml": "1\n"})
+    _git(root, "tag", "v1.0.0")
+    _git(root, "tag", "v1.1.0")
+
+
 @pytest.mark.parametrize(
     ("merged", "change", "says"),
     [
@@ -254,13 +277,32 @@ _1_2 = {"pyproject.toml": _PROJECT.replace("1.1.0", "1.2.0")}
     ],
 )
 def test_what_a_change_may_do_to_a_release(tmp_path, merged, change, says) -> None:
-    _git(tmp_path, "init", "-q")
-    first = {"pyproject.toml": _PROJECT, "CHANGELOG.md": _log(), "README.md": ""}
-    _commit(tmp_path, first | {"src/a.py": "a = 1\n", ".github/actions/a.yml": "1\n"})
-    _git(tmp_path, "tag", "v1.0.0")
-    _git(tmp_path, "tag", "v1.1.0")
+    _repository(tmp_path)
     _commit(tmp_path, merged)
     _write(tmp_path, change)
+    found = release_problems(tmp_path, "HEAD")
+    assert says in "\n".join(found) if says else not found
+
+
+@pytest.mark.parametrize(
+    ("pushed", "released", "says"),
+    [
+        ({"src/a.py": "a = 3\n"}, False, "says nothing new"),
+        ({"src/a.py": "a = 3\n", "CHANGELOG.md": _log("c", "d")}, False, ""),
+        (
+            _1_2 | {"src/a.py": "a = 3\n", "CHANGELOG.md": _log(above="## v1.2.0\n\n- c\n\n")},
+            True,
+            "",
+        ),
+    ],
+    ids=["unsaid", "said", "the release itself, once tagged"],
+)
+def test_a_push_to_main_is_held_to_its_own_commit(tmp_path, pushed, released, says) -> None:
+    _repository(tmp_path)
+    _commit(tmp_path, CODE | {"CHANGELOG.md": _log("c")})
+    _commit(tmp_path, pushed)
+    if released:
+        _git(tmp_path, "tag", "v1.2.0")
     found = release_problems(tmp_path, "HEAD")
     assert says in "\n".join(found) if says else not found
 
