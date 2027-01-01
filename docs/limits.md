@@ -30,6 +30,9 @@ limits:
 `covenant build --limits FILE` takes it whole or not at all. A value is no part of the build id: a held build is judged again under
 the next revision without another dbt run.
 
+A published value is checked for its unit and range only. Nothing yet tests it against cases that must pass or be held, so don't
+take it as checked.
+
 ## What a build uses
 
 | The project | The value |
