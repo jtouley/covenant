@@ -10,7 +10,7 @@ from covenant import cli, contracts
 from covenant.lake.sources import Source
 from covenant.project import Config
 
-ROOT = Path(__file__).parents[1]
+ROOT = Path(__file__).parents[2]
 PAGES = [ROOT / "README.md", ROOT / "CHANGELOG.md", ROOT / "SECURITY.md", ROOT / "CONTRIBUTING.md"]
 PAGES += sorted((ROOT / "docs").rglob("*.md"))
 DOCS = "\n".join(p.read_text() for p in PAGES if p.name != "CHANGELOG.md")

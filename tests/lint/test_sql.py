@@ -731,7 +731,7 @@ def test_each_form_is_checked_and_the_page_shows_the_table() -> None:
     for form in sqlforms.FORMS:
         assert form.rules or form.name in sqlforms.CHECKS
         assert set(form.rules) <= set(listed)
-    page = (Path(__file__).parents[1] / "docs/sql.md").read_text()
+    page = (Path(__file__).parents[2] / "docs/sql.md").read_text()
     assert sqlforms.table() in page, "docs/sql.md: put in what covenant.sqlforms.table() writes"
 
 

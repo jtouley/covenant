@@ -80,8 +80,7 @@ Settings stay in each repository's `pyproject.toml` and `.jscpd.json`. Old findi
 `.jscpd-baseline.json`, which only shrink: `covenant lint --fix` drops what is fixed, and adding to them takes
 `--accept-new`. Both options act on the gates named, as in `covenant lint --fix sprawl copies`, and on all without a name, but
 for `covenant lint --fix contracts`: that puts [words where SQL says the same](models.md#sql-that-a-word-says), and has to be named.
-covenant's own baselines hold nothing but the test files that have yet to move out of the
-[root of `tests/`](#tests-in-folders).
+covenant's own baselines are empty.
 
 `complexity` and `versions` compare with the commit a change started from: the pull request's base, else `origin/HEAD`,
 `origin/main`, `origin/master`, or a local `main` or `master`. Where none of these is there, they fail, and `COVENANT_BASE`
@@ -116,6 +115,7 @@ files already in the root to `.sprawl-baseline.json`, and whatever else `sprawl`
 list only shrinks: a file that has moved fails until `covenant lint --fix sprawl` drops it. A new project has none.
 
 A folder with no `__init__.py` is imported by pytest under the file's bare name, so keep test file names unique.
+Give no test folder the name `build` or `dist`: pytest does not look in either, so its tests would not run.
 
 ### Version bumps
 

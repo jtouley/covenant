@@ -332,7 +332,7 @@ def test_a_mistake_in_a_model_contract_is_refused(shop, change, said) -> None:
 
 
 def test_the_whole_contract_in_the_docs_is_one(shop) -> None:
-    text = (Path(__file__).parents[1] / "docs/contracts.md").read_text()
+    text = (Path(__file__).parents[2] / "docs/contracts.md").read_text()
     (example,) = [b for b in re.findall(r"```yaml\n(.*?)```", text, re.DOTALL) if "id: visits" in b]
     shop.write("contracts/visits.odcs.yaml", example)
     assert shop.tables["visits"].column("seen_on").custom("dateFormat") == "%d/%m/%Y"

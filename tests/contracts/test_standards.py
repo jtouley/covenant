@@ -15,7 +15,7 @@ from jsonschema_rs import Draft201909Validator
 from covenant import standards
 from covenant.standards import is_sound, problems
 
-ROOT = Path(__file__).parents[1]
+ROOT = Path(__file__).parents[2]
 WORDS: tuple[standards.Kind, ...] = ("odcs", "odps", "odps v1.1.0")
 SOUND = {"apiVersion": "v3.2.0", "kind": "DataContract", "id": "x", "version": "1.0.0"}
 SOUND |= {"status": "active"}
