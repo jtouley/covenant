@@ -337,15 +337,17 @@ def every(tables: Tables, *, over_builds: bool) -> list[Banded]:
 
 def check(tables: Tables) -> None:
     """Refuse what a project may not write down: the builds' log holds the numbers."""
-    from covenant.quality import hides_values  # which writes the checks of a band over a column
+    from covenant.quality import hiding  # which writes the checks of a band over a column
 
-    for one in every(tables, over_builds=True):
+    asked = every(tables, over_builds=True)
+    hides = hiding(tables) if asked else None
+    for one in asked:
         if one.table.is_ephemeral:
             raise ContractError(f"{one.name}: a model that is never stored has nothing to measure")
         shown = one.band.of == ROWS and not one.band.per and one.band.as_of is None
-        if not shown and hides_values(tables):
+        if not shown and hides and hides(one.table.model_name):
             raise ContractError(
-                f"{one.name}: this project hides every value of a row, and its log would hold "
+                f"{one.name}: no value of a row of {one.table.id} is shown, and its log would hold "
                 "those of a band over builds. Only `of: rows` without per and asOf may stand there"
             )
 

@@ -326,7 +326,8 @@ rule in SQL can ask that. With severity `error` such a build is not served until
 [lost rows](builds.md#what-covenant-build-promises), and the past of that band begins anew with it, also where `covenant rollback` serves the held build. Every other band keeps its own,
 also where a build was accepted for lost rows alone. After a rollback a band has the past back that the build in use had, without the
 builds that were left. Too few builds before it, and a number that is no longer
-there, are told. A project that hides the values of its rows can only count `rows` so.
+there, are told. Of a table whose values are
+not shown ([what a private source hides](builds.md#what-a-private-source-hides)) only `rows` can be counted so.
 
 A value on the edge of its band is in it. Whole numbers and decimals are compared exactly, also over builds. Where a number is too long for a
 `DECIMAL(38)` once it is multiplied by the factor, the check fails and says so. A `DOUBLE` can't hold 0.3, so where one is among the numbers
@@ -376,7 +377,8 @@ quality:
 
 `covenant check` runs the query on empty tables, and refuses it if a row comes back, as from a `count(*)`. The keys are only in
 `broken_rows.json`, in the folder of the build on the machine that built it: never in a log or the manifest, and never pushed. A project
-that is private, reads a private source or has a table with `keepNoCopy` lists none, and neither does a table with `derivedOutput`.
+that is private or has a table with `keepNoCopy` lists none. Neither does a table with `derivedOutput`, nor one that a
+[private source reaches](builds.md#what-a-private-source-hides), nor a rule that reads such a table.
 
 Two gaps. With `read: typed` the files carry their types, so ties in `latestBy` are decided alike in every build but not
 reported. And `unique`, a foreign key or a rule on a field inside an object is refused, since nothing would check it.

@@ -763,16 +763,24 @@ def _band_checks(table: Table) -> list[Check]:
     ]
 
 
-def late(warehouse: Path, tables: Tables) -> list[tuple[Severity, str]]:
+def late(
+    warehouse: Path, tables: Tables, record: Iterable["QualityResult"] = ()
+) -> list[tuple[Severity, str]]:
     """What is older by now than a contract allows, in tables that were built before, and how much
-    each counts."""
+    each counts. `record` is what the build of that warehouse wrote of its rules: an age that it
+    did not show stays so, whatever the contracts say now."""
     asked = [(table, check) for table in built(tables) for check in _latency_checks(table)]
-    values, hidden = _measured(warehouse, tables, asked), hides_values(tables)
+    values, hides = _measured(warehouse, tables, asked), hiding(tables)
+    once = {(r.contract, r.rule) for r in record if r.value_hidden}
     return [
         (
             table.weighed(check.severity),
             f"{table.id}: {check.description} It is "
-            + ("older." if hidden else f"{shown(value)} by now."),
+            + (
+                "older."
+                if (table.id, check.name) in once or hides(table.model_name)
+                else f"{shown(value)} by now."
+            ),
         )
         for table, check in asked
         if (value := values.get(check.test_name)) is not None and check.judged(value) != "pass"
@@ -1162,7 +1170,8 @@ def _outcome(alone: bool, check: Check, said: Status, value: float | Decimal | N
 
 
 def _recorded(check: Check, value: float | Decimal | None, private: bool) -> dict[str, Any]:
-    """The value as a record may hold it, where the project's values are private."""
+    """The value as a record may hold it, `private` where it may be a value of a row that is not
+    shown."""
     hidden = private and check.measures and value is not None
     shown = None if hidden or value is None else recorded(value)
     return {"value": shown, "value_hidden": hidden}
@@ -1195,7 +1204,7 @@ def results(
 ) -> list[QualityResult]:
     """Every rule's outcome. `without` names the sources the build had no file of, and `empty` the
     tables that hold no row and the tests of the bands without a past."""
-    out, private = [], hides_values(tables)
+    out, hides = [], hiding(tables)
     for table in built(tables):
         # Files that the repository stages itself go by their table's name.
         given = table.custom("catalogSource") if table.reads_text else table.is_raw and table.id
@@ -1217,7 +1226,7 @@ def results(
                         condition=check.condition,
                         status="no_data" if idle else status,
                         reported=table.reports_only,
-                        **_recorded(check, value, private),
+                        **_recorded(check, value, hides(table.model_name, *check.reads.values())),
                     )
                 )
     return [*out, *_from_below(tables, out)]
@@ -1231,19 +1240,26 @@ def _is_private(table: Table) -> bool:
     return source is not None and source.access == "private"
 
 
-def hides_values(tables: Tables) -> bool:
-    """Whether no value of a row may be printed or written into a record: the project is `private`,
-    a table is never copied, a model is never stored, or a source is private. What a model says of
-    its rows it may say of those of the tables that it reads, so this holds for all of them."""
+def hides_values(tables: Tables, *models: str) -> bool:
+    """Whether no value of a row of these models may be printed or written into a record. Without a
+    name it is asked of the whole project: so for what cannot be said of one table, such as what
+    dbt says."""
+    return hiding(tables)(*models)
+
+
+def hiding(tables: Tables) -> Callable[..., bool]:
+    """`hides_values` for who asks of many models. The project being `private`, a table that is
+    never copied and a model that is never stored hide every table: what a model says of its rows
+    it may say of those of the tables that it reads. A private source hides the tables that it
+    reaches (reach.py)."""
+    from covenant import reach  # which reads this module
+
     project = next(iter(tables.values())).project
-    return (
-        project.config.build.private
-        or any(t.custom("keepNoCopy") is not None or t.is_ephemeral for t in tables.values())
-        or (
-            project.config.catalog is not None
-            and any(_is_private(table) for table in tables.values() if table.is_raw)
-        )
-    )
+    if project.config.build.private or any(
+        t.custom("keepNoCopy") is not None or t.is_ephemeral for t in tables.values()
+    ):
+        return lambda *models: True
+    return reach.hiding(tables)
 
 
 def unreadable(
@@ -1315,7 +1331,9 @@ def _broken(check: Check, value: float | Decimal) -> str:
     return f"{check.description} Measured {said}; needs {check.condition}."
 
 
-def _why(r: QualityResult, check: Check, tables: Tables, warehouse: Path, hidden: bool) -> str:
+def _why(
+    r: QualityResult, check: Check, tables: Tables, warehouse: Path, hides: Callable[..., bool]
+) -> str:
     """Why one rule held a build."""
     if r.status == "error":
         return "could not run or returned no number, so nothing was judged"
@@ -1327,6 +1345,7 @@ def _why(r: QualityResult, check: Check, tables: Tables, warehouse: Path, hidden
     if check.listing is not None:
         sent = tables[r.contract]
         sent = sent if sent.is_raw else model_named(tables, sent.source)
+        hidden = hides(tables[r.contract].model_name, sent.model_name)
         return "; ".join(unreadable(warehouse, sent, check.listing, hidden))
     if r.value_hidden:
         return f"{check.description} Measured {r.shown}; needs {check.condition}."
@@ -1341,12 +1360,12 @@ def failures(
 ) -> list[str]:
     """The rules that held a build, one line each. release.judge names every node. No line repeats
     a value where those are not to be shown (hides_values)."""
-    hidden = hides_values(tables)
+    hides = hiding(tables)
     lines = [f"{table.id}.{c.name}: {_broken(c, value)}" for table, c, value in promises]
     asked = {(table.id, c.name): c for table in built(tables) for c in checks(table, tables)}
     for r in quality:
         if r.reported or r.status not in HELD:
             continue
-        why = _why(r, asked[r.contract, r.rule], tables, warehouse, hidden)
+        why = _why(r, asked[r.contract, r.rule], tables, warehouse, hides)
         lines.append(f"{r.contract}.{r.rule}: {why}")
     return lines

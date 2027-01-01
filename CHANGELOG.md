@@ -39,6 +39,11 @@ that works today stays as it is.
 - The look for keys before a push reads text of two bytes to a letter whatever stands beside a key. A file whose name looks like
   a key has a mark of its own in the message, `<hidden 3f2a>`, and an excuse under `remote: not_secret:` names that. One that says
   `<hidden>` has to be written again, unless the name looked like a password.
+- A private source hides the values of the tables that it reaches, and no longer those of every table
+  ([#113](https://github.com/jtouley/covenant/issues/113)). A rule on a table that reads public sources only shows its number again, on
+  the screen, in `quality.json` and in `failure.json`, lists the keys of the rows that break it and may hold a band over builds.
+  Where covenant can't tell what a table is made from, it hides: [what a private source hides](docs/builds.md#what-a-private-source-hides). `private: true`,
+  `keepNoCopy` and a model that is never stored hide every table, as before.
 - `covenant check` now parses requirement pins with `packaging.requirements` instead of a regex, so pinned tools with extras (such as `sqlfluff[rs]`) are enforced and non-matching environment markers are respected.
 - The `dbt-duckdb` plugin now verifies `DuckDBConnectionManager.env()` and `env.load_source`'s attribute and arity before wrapping it, failing loudly with the installed `dbt-duckdb` version if an upstream release changes the internal hook.
 - Clarified the DuckDB exact-hold comment and pinned `sqlglot` in covenant's own dev group.

@@ -10,8 +10,8 @@ that selects keys and says so:
     - {property: listsBroken, value: true}
 
 The keys are of rows, so they stay in that file: in no log, no record of the build and nothing that
-is pushed. A project that hides its values has no such file (quality.hides_values), and a table of
-derived output is not in it.
+is pushed. A table whose values are not shown is not in it (quality.hides_values), nor is a rule
+that reads one, nor a table of derived output.
 """
 
 import json
@@ -22,7 +22,7 @@ import duckdb
 
 from covenant.contracts import Table, Tables
 from covenant.lake.store import atomic_write
-from covenant.quality import TABLE, Check, hides_values, relation, relations
+from covenant.quality import TABLE, Check, hiding, relation, relations
 from covenant.sqltext import IN_UTC, quote
 
 FILE = "broken_rows.json"
@@ -32,13 +32,16 @@ MOST = 20
 def write(
     directory: Path, tables: Tables, broken: Iterable[tuple[Table, Check]], warehouse: Path
 ) -> Path | None:
-    """The file, if a rule that lists its rows is broken."""
+    """The file, if a rule that lists its rows is broken, of tables whose values may be shown."""
+    hides = hiding(tables)
     asked = [
         (table, check)
         for table, check in broken
-        if check.rows is not None and table.custom("derivedOutput") is None
+        if check.rows is not None
+        and table.custom("derivedOutput") is None
+        and not hides(table.model_name, *check.reads.values())
     ]
-    if not asked or hides_values(tables):
+    if not asked:
         return None
     known = relations(tables)
     found = {}

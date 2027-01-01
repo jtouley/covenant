@@ -418,7 +418,8 @@ build:
 - **`private`** shows no value of a row, on the screen or in a record. dbt's own words may repeat one, so they go to `logs/` in
   the build's folder, and a refusal names the model, the column and the kind of error. The number that a rule's own SQL measures
   can be a row's value, so the rule says whether it held, and `value_hidden` stands for the number. Counts are shown. The same holds without the setting where
-  a contract says `keepNoCopy` or a source of the catalog has `access: private`.
+  a contract says `keepNoCopy` or a model is never stored. A source with `access: private` hides
+  [the tables that it reaches](#what-a-private-source-hides).
 
 - **`only_into`** names [the only databases](#a-database-of-its-own) that dbt may write.
 
@@ -475,6 +476,37 @@ that one build can bring. [Why it is so](decisions/0003-rows-that-had-to-go.md).
 ### A served view
 
 A served view is run again each time it is compared, so serve a costly one as a table.
+
+## What a private source hides
+
+A source of the catalog with `access: private` hides the values of each table that it reaches, and of no other: its raw tables,
+and all that is made from them, however far down. A rule that reads two tables, such as a foreign key, hides its number where
+either of them does. A table that is hidden has no rows in `broken_rows.json`.
+
+A table shows its values only where covenant can tell that no private source reaches it. It can't, and so hides them, where
+
+- the table reads [what was served before](models.md#a-table-as-people-read-it-now), as those rows are of another build;
+- a raw table names no source of the catalog, or a macro of yours reads its files (`raw.macro`);
+- its SQL is written by hand and holds jinja beside `ref('name')`, `source('raw', 'name')` and a `config()` of `materialized`,
+  `tags` or `schema`, names a table that neither wrote, calls a function that is none of DuckDB's own, such as a
+  macro, or reads through a function that gives rows, such as `read_csv`.
+  `range`, `generate_series` and `unnest` are fine;
+- a `ref` can't be traced to a model of this project for certain, such as one to a model of another package.
+
+Some things can write into a table that they are not the model of. With one of them every table hides: a hook other than
+covenant's own and `create schema if not exists`, `run_query` or `statement` in a file of yours, a macro of your own for
+`ref`, `source`, `config`, a materialization or a `default__` or `duckdb__` name, `external_location`, `attach` or a plugin
+in `profiles.yml` beside covenant's, a `packages.yml` or `dependencies.yml`, a model in Python that is written by hand, a
+model that is given an `alias`, `database` or `versions`, or the schema of the raw tables, a `generate_..._name` macro other than covenant's, and a file among these that can't be read.
+
+A source of the catalog that no contract names hides nothing where every table can be told. Where one can't, such as one
+whose SQL reads a file, it may read that source's files, and hides.
+
+The rows of an incremental table that a private source reached are worked out anew in the first build in which none does.
+
+What a function of [`transform`](models.md#rows-that-a-function-of-yours-gives) reads is taken to be what its contract names.
+
+What is said of no one table stays hidden while any table is: what dbt and DuckDB say, on the screen and in `logs/`.
 
 ## A database of its own
 
