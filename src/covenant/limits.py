@@ -40,8 +40,6 @@ OPENABLE = (
     "build.fewest_missing",
     "build.time_limit_s",
     "ingest.row_drop_refuse_fraction",
-    "ingest.crawl.time_limit_s",
-    "ingest.crawl.resume_within_s",
 )
 
 

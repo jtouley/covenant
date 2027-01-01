@@ -140,8 +140,6 @@ WRONG = {
     "build.fill_limit": (0.9, 0.05),
     "build.fewest_missing": (100, 2),
     "ingest.row_drop_refuse_fraction": (0.1, 0.9),
-    "ingest.crawl.time_limit_s": (172800, 3600),
-    "ingest.crawl.resume_within_s": (86400, 60),
 }
 
 

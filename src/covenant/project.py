@@ -203,7 +203,7 @@ class Reference(Strict):
     columns: dict[str, str] = Field(min_length=1)
 
 
-def _shipped(key: str, le: float | None = None) -> Any:
+def _shipped(key: str) -> Any:
     """A default that stands in limits.yaml, asked for when it is needed."""
 
     def read() -> float | None:
@@ -211,7 +211,7 @@ def _shipped(key: str, le: float | None = None) -> Any:
 
         return default(key)
 
-    return Field(default_factory=read, gt=0, le=le)
+    return Field(default_factory=read, gt=0)
 
 
 class Opened(Strict):
@@ -232,12 +232,12 @@ class Opened(Strict):
 class Crawl(Strict):
     """How a load saves its place and goes on."""
 
-    time_limit_s: float = _shipped("ingest.crawl.time_limit_s")
+    time_limit_s: float = Field(default=18000, gt=0)
     # Bounded: how often a publisher is asked again, and how soon.
     retry_waits_s: list[Annotated[float, Field(ge=60, le=3600)]] = Field(
         default=[300, 900], max_length=3
     )
-    resume_within_s: float = _shipped("ingest.crawl.resume_within_s", le=86400)
+    resume_within_s: float = Field(default=3600, gt=0, le=86400)
 
 
 class Required(Strict):
@@ -252,7 +252,7 @@ class Required(Strict):
 
 
 class Ingest(Strict):
-    crawl: Crawl = Field(default_factory=Crawl)
+    crawl: Crawl = Crawl()
     # The least share of the accepted copy's rows a new load of its period may hold.
     row_drop_refuse_fraction: Share = _shipped("ingest.row_drop_refuse_fraction")
     # Whether `covenant ingest --file` may take in a file the publisher did not send itself.

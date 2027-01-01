@@ -288,21 +288,3 @@ def test_a_load_is_refused_or_taken_by_the_published_row_drop(
     assert "row_drop_refuse_fraction 0.3 (revision 2 by owner)" in capsys.readouterr().err
     # Without the file, the published value stays: 2 of 4 rows is over 0.3.
     assert land(shop, HEADER + b"".join(rows[:2])).limits["values"][DROP] == 0.3
-
-
-def test_the_limits_of_a_crawl_can_be_published(shop: Shop, tmp_path: Path) -> None:
-    key = "ingest.crawl.time_limit_s"
-    opening = {"unit": "s", "from": 600, "to": 36000, "evidence": "why these"}
-    shop.edit("covenant.yaml", lambda d: d.update(limits={key: opening}))
-    (shop.root / "limits_cases.yaml").write_text(
-        f"schema: 1\ncases:\n  - {{limit: {key}, name: a-day, expect: held, seconds: 86400, "
-        f"from: test}}\n  - {{limit: {key}, name: ten-minutes, expect: passes, seconds: 600, "
-        "from: test}\n"
-    )
-    assert Ingest().crawl.time_limit_s == 18000
-    entry = {"key": key, "value": 900, "unit": "s", "evidence": "a test"}
-    path = revision(tmp_path, 1, limits=[entry])
-    loaded = limits.for_loads(shop.project, shop.project.lake(), "shop-orders", path)
-    assert loaded.config.ingest.crawl.time_limit_s == 900
-    assert loaded.config.ingest.crawl.resume_within_s == 3600
-    assert shop.project.config.ingest.crawl.time_limit_s == 18000

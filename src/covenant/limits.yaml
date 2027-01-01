@@ -10,6 +10,3 @@ limits:
   - {key: build.time_limit_s, value: null, unit: s, from: 1, to: 604800, evidence: "not measured"}
   - {key: ingest.row_drop_refuse_fraction, value: 0.5, unit: share, from: 0, to: 1,
      evidence: "ADR 0007 appendix: built tables only, which support no value"}
-  - {key: ingest.crawl.time_limit_s, value: 18000, unit: s, from: 1, to: 604800, evidence: "not measured"}
-  - {key: ingest.crawl.resume_within_s, value: 3600, unit: s, from: 1, to: 86400,
-     evidence: "not measured"}

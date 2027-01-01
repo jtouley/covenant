@@ -14,14 +14,6 @@ cases:
      rows_after: 300, from: constructed}
   - {limit: ingest.row_drop_refuse_fraction, name: revised, expect: passes, rows: 1000,
      rows_after: 700, from: constructed}
-  - {limit: ingest.crawl.time_limit_s, name: still-going-next-day, expect: held,
-     seconds: 86400, from: constructed}
-  - {limit: ingest.crawl.time_limit_s, name: four-hours, expect: passes, seconds: 14400,
-     from: constructed}
-  - {limit: ingest.crawl.resume_within_s, name: yesterdays-pages, expect: held, seconds: 86400,
-     from: constructed}
-  - {limit: ingest.crawl.resume_within_s, name: a-retry, expect: passes, seconds: 900,
-     from: constructed}
   - {limit: build.fewest_missing, name: a-fifth-blank, expect: held, rows: 100, rows_after: 100,
      filled: 100, filled_after: 80, from: constructed}
   - {limit: build.fewest_missing, name: three-blanks, expect: passes, rows: 100, rows_after: 100,
