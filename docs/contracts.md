@@ -286,7 +286,7 @@ The rest, each with what it is when you don't name it:
 | the same, or an `enum`, on a field inside a list or an object | each of its values, at any depth |
 | `latestBy` | no two rows are equally late and differ |
 | `latest` | the same, by the primary key, where the source has no key. Where it has one, an order that can tie is refused |
-| `history` | no load ends more of the rows held than `mayEnd` allows, and over files, `loads_are_read`: each value of the older ones was read |
+| `history` | no load ends more of the rows held than `mayEnd` allows, and over files, `loads_are_read`: each value of the older ones was read, and the rules of the source's contract hold of each one |
 
 Each of these holds the build. A value outside a column's `enum` only warns, because publishers add codes; `enum_severity: error`
 makes it hold too. A view doesn't ask again what a table below it asks, as that would work the view out once more. That is a view

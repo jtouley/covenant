@@ -979,6 +979,25 @@ def checks(table: Table, tables: Tables, promises: bool | None = None) -> list[C
     return found
 
 
+def of_each_load(table: Table, tables: Tables) -> list[Check]:
+    """The rules that hold a build and can be asked of one load that a history takes in
+    (build/past_loads.py): those of the rows, not of the newest file, its age or the builds before.
+    Whether its values can be read, the history asks itself (loads_are_read)."""
+    apart = [*_load_checks(table), *_latency_checks(table), *_band_checks(table)]
+    return [
+        check
+        for check in checks(table, tables, promises=True)
+        if check.severity == "error" and check.name not in {c.name for c in apart}
+    ]
+
+
+def told_of_a_load(check: Check, value: float | Decimal | None, hidden: bool) -> str:
+    """What one load breaks, without the number where that may be a value of a row."""
+    if value is None or (hidden and check.measures):
+        return check.description
+    return _broken(check, value)
+
+
 def _refuse_filled(table: Table, check: Check, filled: Iterable[str]) -> None:
     """dbt fills in a placeholder wherever it stands, so in quotes it would change a value. One test
     may ask all checks of a table, and fill in what any of them reads."""

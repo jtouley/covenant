@@ -359,6 +359,52 @@ def test_a_value_that_an_older_load_holds_unread_is_no_change(shop) -> None:
     assert ask(shop, "select change from intermediate.int_order_history") == [("first_load",)]
 
 
+@pytest.mark.parametrize("carried", [False, True], ids=["every load", "incremental"])
+def test_a_load_that_was_refused_is_judged_before_a_history_takes_it_in(shop, carried) -> None:
+    """Staging reads the newest file, so a good one would take the bad one past the rules."""
+    history(shop, {"from": "snapshots"}, LOADED)
+    if carried:
+        shop.edit(HISTORY, lambda d: custom(d, "incremental", True))
+    shop.sync()
+
+    def sent(amount: str):
+        return land(shop, HEADER + order("A1", amount=amount))
+
+    def build() -> str:
+        """A build whose one changed price the owner accepts, once its rules hold."""
+        try:
+            return run.build(shop.project).build_id
+        except run.BuildHeld as held:
+            yes = {"accept_id": held.build_id, "accept_shrink": "the shop's own"}
+            return run.build(shop.project, **yes).build_id
+
+    sent("50.00")
+    first = build()
+    bad = sent("-1.00")
+    with pytest.raises(run.BuildFailed, match="at least 0"):
+        build()
+    sent("52.00")
+    with pytest.raises(run.BuildFailed) as failed:
+        build()
+    said = str(failed.value)
+    assert f"the load {bad.dataset_version} of 2026-01" in said and "at least 0" in said
+    assert f"covenant ingest shop-orders --reject {bad.dataset_version} --reason WHY" in said
+    assert served(shop) == first and said.count("--reject") == 1
+    store.decide(shop.project.lake(), "shop-orders", bad.dataset_version, "reject", "by hand")
+    build()
+    amounts = "select amount from intermediate.int_order_history order by valid_from"
+    assert ask(shop, amounts) == [(50,), (52,)]
+
+    # What a served build judged is not asked again, of a rule that came later neither.
+    def dearer(d) -> None:
+        columns(d)["amount"]["logicalTypeOptions"] = {"minimum": 51}
+
+    shop.edit(ORDERS, dearer).sync()
+    sent("53.00")
+    build()
+    assert ask(shop, amounts) == [(50,), (52,), (53,)]
+
+
 def test_a_part_of_one_period_is_refused_however_many_the_others_have(shop) -> None:
     history(shop, {"from": "snapshots"}, LOADED)
     shop.sync()
