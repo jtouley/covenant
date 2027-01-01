@@ -22,7 +22,8 @@ has it still, and it shows the new rows. What is made from it runs, and so do it
 
 So is a test, which passed on the same rows. One that ended with a warning runs again, to say so
 again. What depends on the moment, on chance or on anything that `files` does not name is never
-left out, and neither is what is made from it.
+left out, nor is what names a table that no model makes or calls a function that is none of
+DuckDB's own, which may be a macro that reads one. Neither is what is made from it.
 
 What each of them reads is taken from dbt's own record of the run, as it was compiled. The record is
 gone from the start of a run until `remember`, so after one that failed, everything runs.
@@ -53,9 +54,9 @@ import covenant
 from covenant.build import prepared
 from covenant.build.prepared import NeedsDbt
 from covenant.project import Project
-from covenant.sqlread import cursor
+from covenant.sqlread import cursor, query_of
 from covenant.sqltext import APART
-from covenant.sqltree import ctes
+from covenant.sqltree import Node, ctes, function
 
 VERSIONS = ("dbt-core", "dbt-duckdb", "duckdb", "odcs-covenant")
 ANY = "*"  # a variable whose name is worked out
@@ -556,9 +557,13 @@ class _Looking:
         nothing here makes may hold other rows by the next run."""
         if reads.always:
             return
-        tables = _tables(str(node["compiled_code"]))
-        if tables is None:
+        taken = _taken_apart(str(node["compiled_code"]))
+        if taken is None:
             reads.always = "DuckDB can't tell which tables its SQL reads"
+            return
+        tables, calls = taken
+        if others := calls - _own_functions():  # a macro may read any table
+            reads.always = f"it calls {min(others)}, which is none of DuckDB's own functions"
             return
         for database, schema, name in tables:
             made = [
@@ -571,34 +576,56 @@ class _Looking:
             reads.after.update(uid for uid in made if uid != node["unique_id"])
 
 
-def _tables(sql: str) -> set[tuple[str, str, str]] | None:
+def _taken_apart(sql: str) -> tuple[set[tuple[str, str, str]], set[str]] | None:
     """The database, the schema and the name of each table that a query reads, as far as it says
-    them. None where DuckDB can't take the query apart."""
+    them, and the names of the functions it calls. None where DuckDB can't take the query apart."""
     # Not DuckDB's shared connection: a result left unfinished there stops whoever uses it next.
     with cursor() as connection:
         ((text,),) = connection.execute("SELECT json_serialize_sql(?::VARCHAR)", [sql]).fetchall()
-    told = json.loads(text)
+    try:
+        told = json.loads(text)
+    except RecursionError:
+        return None
     if told["error"]:
         return None
-    return set(_tables_below(told["statements"], frozenset()))
-
-
-def _tables_below(part: Any, known: frozenset[str]) -> Iterator[tuple[str, str, str]]:
-    """Those of one part of a query, where `known` are the CTEs that it can read."""
-    if isinstance(part, list):
-        for one in part:
-            yield from _tables_below(one, known)
-    elif isinstance(part, dict):
+    tables, calls = set[tuple[str, str, str]](), set[str]()
+    for part, known in _parts(told["statements"]):
+        if called := function(part):
+            calls.add(called)
         if part.get("type") == "BASE_TABLE":
             at = part["catalog_name"].lower(), part["schema_name"].lower()
             if any(at) or part["table_name"].lower() not in known:
-                yield *at, part["table_name"].lower()
-        for name, body in ctes(part):  # each reads those before it, and not itself
-            yield from _tables_below(body, known)
-            known |= {name}
-        if part.get("type") == "RECURSIVE_CTE_NODE":
-            known |= {part["cte_name"].lower()}
-        yield from _tables_below([v for key, v in part.items() if key != "cte_map"], known)
+                tables.add((*at, part["table_name"].lower()))
+    return tables, calls
+
+
+def _parts(tree: Any) -> Iterator[tuple[Node, frozenset[str]]]:
+    """Each part of a query, with the CTEs that it can read. By a list, since SQL may nest deeper
+    than Python calls itself."""
+    left: list[tuple[Any, frozenset[str]]] = [(tree, frozenset())]
+    while left:
+        part, known = left.pop()
+        if isinstance(part, list):
+            left += [(one, known) for one in part]
+        elif isinstance(part, dict):
+            yield part, known
+            left += _inside(part, known)
+
+
+def _inside(part: Node, known: frozenset[str]) -> Iterator[tuple[Any, frozenset[str]]]:
+    """What a part holds, each with the CTEs that it can read, where `known` are those that the part
+    itself can."""
+    for name, body in ctes(part):  # each reads those before it, and not itself
+        yield body, known
+        known |= {name}
+    done = {"cte_map"}
+    if part.get("type") == "RECURSIVE_CTE_NODE":  # only what follows `union` reads itself
+        yield part["left"], known
+        known |= {part["cte_name"].lower()}
+        done.add("left")
+    for key, value in part.items():
+        if key not in done:
+            yield value, known
 
 
 def _whatever_it_says(
@@ -655,6 +682,13 @@ def _functions() -> tuple[frozenset[str], frozenset[str]]:
         moment |= more
     tables = {name for name, kind, _, _ in rows if kind in ("table", "table_macro")}
     return frozenset(moment), frozenset(tables - _OF_ARGUMENTS)
+
+
+@cache
+def _own_functions() -> frozenset[str]:
+    """The names of the functions that DuckDB has by itself."""
+    rows = query_of("SELECT lower(function_name) FROM duckdb_functions()")
+    return frozenset(name for (name,) in rows) | {"!"}  # `5!` is not listed by that name
 
 
 def _variables(texts: Iterable[str]) -> set[str]:
