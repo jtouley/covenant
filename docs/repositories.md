@@ -25,7 +25,7 @@ exclude-dependencies = ["dbt-core-experimental-parser"]
 build-constraint-dependencies = [...]  # copy the list from covenant's pyproject.toml
 
 [tool.uv.sources]
-odcs-covenant = { git = "https://github.com/jtouley/covenant", tag = "v0.5.0" }
+odcs-covenant = { git = "https://github.com/jtouley/covenant", tag = "v0.6.0" }
 ```
 
 The last list holds what builds covenant and actionlint-py, which come without a wheel. `uv.lock` doesn't hold it, and uv
@@ -52,7 +52,7 @@ check has passed on `main`. The release then starts its upload to PyPI
 ([pypi.yml](../.github/workflows/pypi.yml)).
 
 Dependabot raises the tag in `pyproject.toml` and `uv.lock`, and the commit of covenant's actions in `.github/workflows/`
-where the tag stands beside it: `@<commit> # v0.5.0`. The [template](../src/covenant/template/dependabot.yml) has it look every
+where the tag stands beside it: `@<commit> # v0.6.0`. The [template](../src/covenant/template/dependabot.yml) has it look every
 week, and lets covenant's releases skip the week that others wait.
 
 Each release has the built package and signed provenance, which says what run built it from which commit:
@@ -136,3 +136,36 @@ workarounds:
 An entry without an issue number is refused, and so is one that no longer excuses anything. The gate reads Python and SQL and
 doesn't run it, so it catches drift, not someone set on getting round it; a Makefile, shell script or workflow that runs dbt
 passes. Tests are left alone. It blocks a merge only where the repository's CI check is a required one.
+
+## Tests that run dbt again and again
+
+Application repositories work best with one consolidated `dbt build` job for project-level model and quality verification,
+paired with pure Python and in-memory DuckDB pytest shards rather than per-test dbt subprocesses. Where a test suite still
+runs dbt repeatedly, it may opt into `covenant.testing`. `covenant build` is unchanged: it starts dbt in a process of its
+own, so DuckDB closes and checkpoints the warehouse before the file is hashed.
+
+```python
+from covenant.testing import Runner, check_results
+
+dbt = Runner(project_dir)
+done = dbt.invoke(
+    "build", "--select", "+stg_orders", env=env, warehouse=path, cwd=root, target_path=target
+)
+assert done.returncode == 0, done.stdout
+check_results(target, ["stg_orders", "not_null_stg_orders_order_id", "unique_stg_orders_order_id"])
+```
+
+`Runner` keeps a parsed project while its files, its `--vars`, its `--target` or `-t`, the environment and the warehouse file's
+name stay the same. That name is DuckDB's catalog. Each invoke defaults to `--threads 1` so parallel pytest workers do not
+contend on threads or DuckDB handles, and returns the console's words once. Close every handle on the warehouse before the next
+invoke that writes it: a read-only handle left open makes DuckDB refuse the rebuild.
+
+- **Verify which gates ran.** A scoped build with `--select` or `--indirect-selection empty` can return 0 while running zero
+  tests. Call `check_results(target, expected)` on `run_results.json`; missing, skipped, failed or duplicate results fail the
+  test.
+- **Batch clean checks.** Put independent checks on identical clean data into one build or a shared multi-model synthetic
+  project, and give each deliberately bad row or failure check an isolated run.
+- **Keep separate processes where isolation matters.** Use a process of its own for full release builds that exercise DuckDB
+  checkpointing and locking, where a run must be stopped by a time limit, where a crash must not take the test process with
+  it, or where `covenant build` itself is what the test is for. Each repository keeps its own pytest groups, model selections
+  and CI workflow.

@@ -2,6 +2,24 @@
 
 What each release asks of a repository on covenant. [Releases](docs/repositories.md#releases) says what the numbers promise.
 
+## v0.6.0
+
+Tests that run dbt again and again may use `covenant.testing` ([#129](https://github.com/jtouley/covenant/issues/129)).
+`covenant build` still starts dbt in a process of its own.
+
+To take it, raise the tag, then `uv lock` and `uv sync`. Nothing that `covenant generate` writes changes.
+
+- `covenant.testing.Runner` runs dbt in the test process with `--threads 1` by default, keeps a parsed project while that
+  project, its `--vars`, its `--target` or `-t`, the environment and the warehouse file's name stay the same, and gives back
+  the console's words once.
+- `covenant.testing.check_results` checks `run_results.json` so a scoped build that ran zero tests cannot pass; missing,
+  skipped, failed or duplicate results fail the test.
+- Close every handle on the warehouse before the next run that writes it. A read-only handle left open makes DuckDB refuse
+  the rebuild.
+- Application repositories work best with one consolidated `dbt build` job plus pure Python and in-memory DuckDB tests,
+  batching clean checks and keeping release locking and bad-row checks isolated. Each repository keeps its own pytest groups,
+  model selections and CI workflow.
+
 ## v0.5.0
 
 What coffee-data-tracker needed to give up its own copies of builds, releases and contract checks
