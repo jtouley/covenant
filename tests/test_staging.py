@@ -10,6 +10,17 @@ from conftest import columns, custom
 
 from covenant.staging import problem_select, typed
 
+GROUPED = {"thousandsSeparator": ","}
+_BOTH = [("1,005", 1005), ("1,000,000", 1000000), ("-1,005", -1005), ("+1,005", 1005),
+         ("1005", 1005), ("5", 5), ("  1,005 ", 1005)]  # fmt: skip
+WHOLE_GROUPED = [*_BOTH, ("1,614.0", 1614), ("1,005.5", None)]
+NUMBERS_GROUPED = [*_BOTH, ("1,614.0", 1614.0), ("1,005.5", 1005.5)]
+NOT_GROUPED = [
+    *("1,00", "12,34", ",005", "1005,000", "0,005", "01,005", "-0,005", "1,0000", "1,000,00"),
+    *("1,005.", "1,005e3", "1,005%", "(1,005)", "<1,000", "1 005", "1.005,5", "1,,005"),
+    *("1, 005", "1,005,", "$1,005", "\uff11,005"),
+]
+
 READS = [
     ("INTEGER", "integer", {}, " 12 ", 12),
     ("INTEGER", "integer", {}, "12.0", 12),
@@ -133,6 +144,35 @@ READS = [
     # BST is British to one reader and Bangladesh to DuckDB, and no place is 99 hours off.
     ("TIMESTAMP WITH TIME ZONE", "timestamp", {}, "2026-01-01 10:00:00 BST", None),
     ("TIMESTAMP WITH TIME ZONE", "timestamp", {}, "2026-01-01 10:00:00+99", None),
+    # thousandsSeparator: whole groups of three, and a number is never read as another one.
+    *(("BIGINT", "integer", GROUPED, sent, value) for sent, value in WHOLE_GROUPED),
+    *(("DOUBLE", "number", GROUPED, sent, value) for sent, value in NUMBERS_GROUPED),
+    *(
+        (kind, logical, GROUPED, sent, None)
+        for kind, logical in (("BIGINT", "integer"), ("DOUBLE", "number"))
+        for sent in NOT_GROUPED
+    ),
+    ("DECIMAL(18, 2)", "number", GROUPED, "1,005.567", Decimal("1005.57")),
+    ("DECIMAL(38, 6)", "number", GROUPED, "1,005.5", Decimal("1005.5")),
+    ("FLOAT", "number", GROUPED, "1,005.5", 1005.5),
+    ("UINTEGER", "integer", GROUPED, "+1,005", 1005),
+    # More digits than a DOUBLE holds stay as they are.
+    ("BIGINT", "integer", GROUPED, "9,223,372,036,854,775,807", 2**63 - 1),
+    ("BIGINT", "integer", GROUPED, "12,345,678,901,234,567.0", 12345678901234567),
+    ("BIGINT", "integer", GROUPED, "9,223,372,036,854,775,808", None),
+    ("HUGEINT", "integer", GROUPED, "12,345,678,901,234,567,890,123", 12345678901234567890123),
+    (
+        "DECIMAL(38, 6)",
+        "number",
+        GROUPED,
+        "123,456,789,012,345,678,901.5",
+        Decimal("123456789012345678901.5"),
+    ),
+    # A code is compared first, with the text as the publisher sends it.
+    ("BIGINT", "integer", GROUPED | {"missingCodes": ["9,999"]}, " 9,999 ", None),
+    ("BIGINT", "integer", GROUPED | {"missingCodes": ["9,999"]}, "9999", 9999),
+    # Without the word, a comma is read in no number.
+    ("BIGINT", "integer", {}, "1,005", None),
 ]
 
 

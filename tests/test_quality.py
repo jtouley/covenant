@@ -7,8 +7,11 @@ from random import Random
 import duckdb
 import pytest
 import yaml
+from builds import HEADER, ask, land, row
 from conftest import Shop, columns, custom
 
+from covenant.build import run
+from covenant.build.run import BuildFailed
 from covenant.contracts import ContractError
 from covenant.lake.typed import _outcome
 from covenant.promises import in_test
@@ -24,6 +27,7 @@ from covenant.quality import (
     unreadable,
 )
 from covenant.sqltext import exact, recorded
+from covenant.staging import problem_select
 
 
 @pytest.fixture
@@ -258,6 +262,49 @@ def test_a_tolerated_value_is_only_warned_of(shop) -> None:
         "inside_sent_back__city": "error",
         "inside_sent_back__kg": "error",
     }
+
+
+@pytest.mark.usefixtures("no_pause")
+@pytest.mark.parametrize("tolerated", [False, True])
+def test_a_grouped_number_is_one_number_to_every_check(shop, tolerated) -> None:
+    def grouped(contract) -> None:
+        amount = columns(contract)["amount"]
+        del amount["required"]
+        amount["logicalTypeOptions"] = {"minimum": 0, "maximum": 2000}
+        custom(amount, "thousandsSeparator", ",")
+        if tolerated:
+            custom(amount, "tolerateUnreadable", "the shop slips at times")
+
+    shop.edit("contracts/orders.odcs.yaml", grouped)
+    for name, column in (("int_orders", "amount"), ("fct_daily_sales", "sales")):
+        path = f"contracts/models/{name}.odcs.yaml"
+        shop.edit(path, lambda d, column=column: columns(d)[column].pop("required", None))
+    shop.sync()
+
+    def sent(*amounts) -> bytes:
+        rows = [row(f"A{at}", amount=f'"{amount}"') for at, amount in enumerate(amounts, 1)]
+        return b"".join([HEADER, *rows])
+
+    land(shop, sent("1,005.567", "5", "1,00"))
+    tables = shop.tables
+    if tolerated:
+        run.build(shop.project)
+        assert ask(shop, "select amount from intermediate.int_orders order by order_id") == [
+            (Decimal("1005.57"),), (Decimal("5.00"),), (None,)
+        ]  # fmt: skip
+        _, warehouse = run.latest_build(shop.project.lake())
+        listing = problem_select(tables["orders"], tolerated=True)
+        (told,) = unreadable(warehouse, tables["orders"], listing)
+        assert "amount: 1 value(s), such as '1,00'" in told
+    else:
+        with pytest.raises(BuildFailed, match="such as '1,00'") as refused:
+            run.build(shop.project)
+        assert "1,005" not in str(refused.value) and "amount: 1 value(s)" in str(refused.value)
+    # A limit judges the number.
+    land(shop, sent("2,000.00", "2,001"), "2026-02")
+    land(shop, sent("5", "6", "7"))
+    with pytest.raises(BuildFailed, match="at most 2000. 1 breaks this"):
+        run.build(shop.project)
 
 
 @pytest.mark.parametrize(

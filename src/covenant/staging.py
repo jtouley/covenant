@@ -32,6 +32,10 @@ _PLAIN = {
 # DECIMAL(18, 6), to the same values. So plain amounts that fit the narrow type go through it.
 _WIDE, _NARROW = "DECIMAL(38,6)", "DECIMAL(18, 6)"
 _FITS_NARROW = "[0-9]{1,12}([.][0-9]{1,6})?"
+# A number with thousandsSeparator: a sign or none, one to three digits of which the first is not
+# 0, then groups of a comma and three digits, then decimals or none. Anything else keeps its commas,
+# and so is no number: 1,00 is never 100.
+_GROUPED = "[-+]?[1-9][0-9]{0,2}(,[0-9]{3})+([.][0-9]+)?"
 _EXPECTED = {
     "integer": "a whole number",
     "number": "a number",
@@ -43,12 +47,16 @@ _EXPECTED = {
 
 
 def _text(column: Column) -> str:
-    """The publisher's text, trimmed; empty text and the declared missing codes are NULL."""
+    """The publisher's text, trimmed; empty text and the declared missing codes are NULL. Then a
+    number that is grouped by the column's thousandsSeparator goes without it."""
     own = quote(column.name)
     raw = f"NULLIF({own if column.kind == 'BLOB' else f'trim({own})'}, '')"  # a blank is a byte
     for code in column.missing_codes:
         raw = f"NULLIF({raw}, {literal(code)})"
-    return raw
+    if column.custom("thousandsSeparator") is None:
+        return raw
+    grouped = f"regexp_full_match({raw}, {literal(_GROUPED)})"
+    return f"CASE WHEN {grouped} THEN replace({raw}, ',', '') ELSE {raw} END"
 
 
 def typed(column: Column) -> str:

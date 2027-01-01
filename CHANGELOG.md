@@ -12,6 +12,8 @@ Contracts stay as they are.
 - `reasonFor`, on a text column that says why another has no value, such as "suppressed". `missingCodes` forgets which code it was. A later
   table takes the reason with the value or says that it doesn't, and a sum says that it is of the known values
   ([docs](docs/models.md#a-value-that-may-be-withheld), [why](docs/decisions/0004-reasons-for-missing-values.md)).
+- `thousandsSeparator: ","`, on a number column whose publisher writes `1,005`. Only whole groups of three are read, so `1,00` still
+  stops a load ([docs](docs/contracts.md), [why](docs/decisions/0006-a-number-written-with-separators.md)).
 
 ## v0.5.0
 

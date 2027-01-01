@@ -63,6 +63,24 @@ also be a fact about the file: `file:last_modified` or `file:retrieved_at`. A nu
 has is rounded to them, so give a `DECIMAL` as many as you need. In the text of a JSON, a list or an object DuckDB reads a number with a
 fraction as a `DOUBLE`. One of more than 15 digits can't be read there, unless it stands in quotes or the type is a `DOUBLE`.
 
+A comma in a number is refused, unless the column says that the publisher groups thousands with it:
+
+```yaml
+- name: reported_count
+  physicalType: BIGINT
+  logicalType: integer
+  description: Cases reported.
+  customProperties:
+  - {property: sourceField, value: count}
+  - {property: thousandsSeparator, value: ","}
+```
+
+`1,005`, `-1,005` and `1,614.0` are then read as 1005, -1005 and 1614, and `1005` as before. Only whole groups of three count,
+behind one to three digits of which the first isn't 0: `1,00`, `12,34`, `0,005`, `01,005` and `1.005,5` are refused, as `1,005%`
+and `<1,000` are. `1,5` is refused too, but `1,500` is read as fifteen hundred, so say it only where the comma is no decimal point.
+`missingCodes` are compared first, with the text as sent. `","` is its only value, on a number column that reads the publisher's
+text ([why](decisions/0006-a-number-written-with-separators.md)).
+
 Where the publisher says why it gives no value, a text column beside it keeps that, with `reasonFor`:
 
 ```yaml
@@ -80,7 +98,7 @@ Where the publisher says why it gives no value, a text column beside it keeps th
 
 Both read the cell of `cases`. An `S` in it leaves `cases` empty and stands in `cases_why`, so `missingCodes` isn't said as well. An
 empty cell leaves both empty. A text without a digit that the `enum` doesn't list, such as a code the publisher starts to use, stands in
-`cases_why` too, and the check of the `enum` tells of it, by `enum_severity`. Any other, such as `1,005` or `<5`, may be a figure
+`cases_why` too, and the check of the `enum` tells of it, by `enum_severity`. Any other, such as `1,00` or `<5`, may be a figure
 written in another way: it stops the load, unless `cases` has `tolerateUnreadable`. A code in a field of the publisher's own is a column as any other: say
 `reasonFor` in the first table after it, where a `mapped` turns a code for "published" into `null`. What a later table does with the two is
 under [a value that may be withheld](models.md#a-value-that-may-be-withheld).

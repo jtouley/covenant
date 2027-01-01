@@ -168,6 +168,7 @@ rules:
       - "schema[*].properties[*].customProperties[dateFormat].**"
       - "schema[*].properties[*].customProperties[booleanValues].**"
       - "schema[*].properties[*].customProperties[missingCodes].**"
+      - "schema[*].properties[*].customProperties[thousandsSeparator].**"
       - "schema[*].properties[*].customProperties[reasonFor].**"
       - "schema[*].properties[*].customProperties[mayBeAbsent].**"
       - "schema[*].properties[*].customProperties[tolerateUnreadable].**"
