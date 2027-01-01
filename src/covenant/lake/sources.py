@@ -74,6 +74,8 @@ class Context:
     tables: tuple[Table, ...] = ()
     ingest: Ingest = field(default_factory=Ingest)
     env: Mapping[str, str] = field(default_factory=lambda: os.environ)
+    # The limits a load is judged by, where the project publishes one of a load (limits.py).
+    judged_by: Mapping[str, Any] | None = None
 
     @property
     def config(self) -> Any:
@@ -264,4 +266,10 @@ def context(project: Project, source: Source, tables: Tables, lake: Path | None 
     reads = tuple(
         t for t in tables.values() if t.reads_text and t.custom("catalogSource") == source.id
     )
-    return Context(lake or project.lake(), source, reads, project.config.ingest)
+    lake = lake or project.lake()
+    if "ingest.row_drop_refuse_fraction" in project.config.limits:
+        from covenant.limits import for_loads  # which needs the lake's store
+
+        project = project if project.used_limits else for_loads(project, lake, source.id)
+    used = project.used_limits.record() if project.used_limits else None
+    return Context(lake, source, reads, project.config.ingest, judged_by=used)

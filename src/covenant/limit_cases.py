@@ -14,6 +14,7 @@ from typing import Any, Literal
 from pydantic import Field, ValidationError, model_validator
 
 from covenant.build import release
+from covenant.lake.accept import lost_too_much
 from covenant.project import Project, Strict, _said, read_yaml
 
 FILE = "limits_cases.yaml"
@@ -22,6 +23,7 @@ NUMBERS = {
     "build.shrink_limit": ("rows", "gone", "changed"),
     "build.fill_limit": ("rows", "rows_after", "filled", "filled_after"),
     "build.time_limit_s": ("seconds",),
+    "ingest.row_drop_refuse_fraction": ("rows", "rows_after"),
 }
 
 
@@ -115,6 +117,8 @@ def holds(case: Case, value: float, side: str) -> bool:
         return _shrinks(case, value)
     if case.limit == "build.fill_limit":
         return _empties(case, value)
+    if case.limit == "ingest.row_drop_refuse_fraction":
+        return lost_too_much(case.rows_after or 0, case.rows or 0, value)
     if case.limit == "build.time_limit_s":
         return (case.seconds or 0) > value
     amount = case.amount or 0

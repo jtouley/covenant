@@ -12,6 +12,7 @@ from models import made_and_left, table
 from covenant import limits
 from covenant.build import decided, release, run
 from covenant.build.run import BuildFailed, BuildHeld, build
+from covenant.cli import main
 from covenant.files import read_records
 from covenant.project import Build, Ingest
 
@@ -251,3 +252,39 @@ def test_an_incremental_table_counts_a_published_setting() -> None:
         deciding.pinned = {"environment": {}, "published": {"vars": {"n": n}}}
         found.append(deciding._variables(asks))
     assert found[0] != found[1] and [len(one) for one in found] == [1, 1]
+
+
+DROP = "ingest.row_drop_refuse_fraction"
+DROP_CASES = """schema: 1
+cases:
+  - {limit: ingest.row_drop_refuse_fraction, name: cut-off, expect: held, rows: 100,
+     rows_after: 20, from: test}
+  - {limit: ingest.row_drop_refuse_fraction, name: revised, expect: passes, rows: 100,
+     rows_after: 90, from: test}
+"""
+
+
+def dropped(folder: Path, n: int, value: float) -> Path:
+    entry = {"key": DROP, "value": value, "unit": "share", "evidence": "a test"}
+    return revision(folder, n, limits=[entry])
+
+
+def test_a_load_is_refused_or_taken_by_the_published_row_drop(
+    shop: Shop, tmp_path: Path, capsys
+) -> None:
+    opening = {"unit": "share", "from": 0.1, "to": 0.9, "evidence": "why these"}
+    shop.edit("covenant.yaml", lambda d: d.update(limits={DROP: opening}))
+    (shop.root / "limits_cases.yaml").write_text(DROP_CASES)
+    rows = [row(f"A-{n}") for n in range(10)]
+    land(shop, HEADER + b"".join(rows))
+    with pytest.raises(ValueError, match="rows may be missing"):
+        land(shop, HEADER + b"".join(rows[:4]))
+    (tmp_path / "smaller.csv").write_bytes(HEADER + b"".join(rows[:4]))
+    ingest = ["--root", str(shop.root), "ingest", "shop-orders", "2026-01"]
+    ingest += ["--file", str(tmp_path / "smaller.csv")]
+    assert main([*ingest, "--limits", str(dropped(tmp_path, 1, 0.15))]) == 1
+    assert "lets through cut-off" in capsys.readouterr().err  # nothing published: nothing stays
+    assert main([*ingest, "--limits", str(dropped(tmp_path, 2, 0.3))]) == 0
+    assert "row_drop_refuse_fraction 0.3 (revision 2 by owner)" in capsys.readouterr().err
+    # Without the file, the published value stays: 2 of 4 rows is over 0.3.
+    assert land(shop, HEADER + b"".join(rows[:2])).limits["values"][DROP] == 0.3

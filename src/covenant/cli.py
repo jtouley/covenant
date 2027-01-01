@@ -174,6 +174,10 @@ def _ingest(args: argparse.Namespace) -> int:
     if args.source not in catalog:
         raise ValueError(f"unknown source; the catalog has {', '.join(catalog)}")
     _refuse_unused(args)
+    if args.limits:
+        from covenant.limits import for_loads
+
+        project = for_loads(project, project.lake(), args.source, args.limits)
     given = context(project, catalog[args.source], load_tables(project))
     if args.reject is not None or args.restore is not None:
         _decide(given, args)
@@ -535,6 +539,9 @@ def parser() -> argparse.ArgumentParser:
     way.add_argument("--reject", metavar="VERSION", help="set an accepted file aside")
     way.add_argument("--restore", metavar="VERSION", help="take back a --reject")
     c.add_argument("--accept-drop", metavar="WHY", help="with --reparse: take a smaller load")
+    c.add_argument(
+        "--limits", type=Path, metavar="FILE", help="the values published for the opened limits"
+    )
     c.add_argument("--reason", help="with --reject or --restore: why, for the record")
 
     c = add("build", _build, "Build, test and serve the warehouse")

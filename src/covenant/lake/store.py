@@ -67,6 +67,8 @@ class Load(Accepted):
     records: int | None = Field(default=None, ge=0)
     rows: dict[str, int] = Field(default={}, exclude_if=lambda rows: not rows)
     members: dict[str, int] = Field(default={}, exclude_if=lambda members: not members)
+    # The limits it was taken by, and whose they are, where the project publishes one (limits.py).
+    limits: dict[str, Any] | None = Field(default=None, exclude_if=lambda limits: limits is None)
 
     @property
     def payloads(self) -> tuple[RawPayload, ...]:

@@ -10,8 +10,13 @@ limits:
   build.shrink_limit: {unit: share, from: 0.005, to: 0.05, evidence: "what the owner would take without looking"}
 ```
 
-`from` and `to` are the values that may be published, both ends included. `build.shrink_limit`, `build.fill_limit` and
-`build.time_limit_s` can be opened. A project's own limit has a name without a dot and may give a `default:`.
+`from` and `to` are the values that may be published, both ends included. `build.shrink_limit`, `build.fill_limit`,
+`build.time_limit_s` and `ingest.row_drop_refuse_fraction` can be opened. A project's own limit has a name without a dot and may
+give a `default:`.
+
+The row drop of a load is the least share of the accepted copy's rows that a new load of its period may hold. `covenant ingest
+--limits FILE` takes its value, and each load's manifest keeps what took it, which is where the next load reads the last published
+one. Its cases give `rows`, those of the accepted copy, and `rows_after`.
 
 ### A setting that a contract reads
 

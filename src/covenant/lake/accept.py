@@ -98,6 +98,11 @@ def _refuse_too_large(context: Context, archives: list[dict[str, int]]) -> None:
                 )
 
 
+def lost_too_much(here: int, there: int, least: float) -> bool:
+    """Whether a load holds less than the share `least` of the rows of the copy accepted before."""
+    return here < there * least
+
+
 def check_drop(
     context: Context,
     period: str,
@@ -117,7 +122,7 @@ def check_drop(
     compared = [("rows", records, copy.records or 0)]
     compared += [(f"{unit} of {name}", now[name], before.get(name, 0)) for name in now]
     for what, here, there in compared:
-        if here < there * context.ingest.row_drop_refuse_fraction:
+        if lost_too_much(here, there, context.ingest.row_drop_refuse_fraction):
             raise ValueError(
                 f"{period} holds {here:,} {what} and the accepted copy {there:,}; rows may be "
                 "missing. If the drop is right, take it with --reparse and --accept-drop WHY"
@@ -180,6 +185,7 @@ def save_load(
         records=records,
         rows=rows or {},
         members=members or {},
+        limits=dict(context.judged_by) if context.judged_by else None,
     )
     if context.source.judged:
         from covenant.lake.typed import judge  # it reads contracts as this module does

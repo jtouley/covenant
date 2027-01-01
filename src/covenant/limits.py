@@ -11,6 +11,7 @@ default never replaces them.
 import copy
 import datetime as dt
 import hashlib
+import sys
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -22,7 +23,6 @@ from covenant import limit_cases
 from covenant.column_types import holds_every
 from covenant.files import read_records
 from covenant.project import (
-    Build,
     Config,
     Opened,
     Project,
@@ -33,8 +33,9 @@ from covenant.project import (
 )
 
 SHIPPED = Path(__file__).with_name("limits.yaml")
-# covenant's limits that a project can open. Each is a key of `build:`.
-OPENABLE = ("build.shrink_limit", "build.fill_limit", "build.time_limit_s")
+# covenant's limits that a project can open, each by where it stands in covenant.yaml.
+ROW_DROP = "ingest.row_drop_refuse_fraction"
+OPENABLE = ("build.shrink_limit", "build.fill_limit", "build.time_limit_s", ROW_DROP)
 
 
 def _no_key_twice(given: Iterable[str]) -> None:
@@ -88,7 +89,7 @@ def check_opened(config: Config) -> None:
         if one.from_ > one.to:
             raise ValueError(f"limits: {key}: from {one.from_:g} is over to {one.to:g}")
         if "." in key:
-            _check_covenants(key, one, config.build)
+            _check_covenants(key, one, config)
         elif one.default is not None and not one.from_ <= one.default <= one.to:
             raise ValueError(f"limits: {key}: the default {one.default:g} is outside its range")
         elif key in config.settings:
@@ -133,7 +134,14 @@ def given_to_dbt(project: Project, already: Mapping[str, Any]) -> dict[str, int 
     return found
 
 
-def _check_covenants(key: str, one: Opened, build: Build) -> None:
+def _set(config: Config, key: str) -> tuple[float | None, bool]:
+    """covenant's limit as covenant.yaml has it, and whether the file says it."""
+    section, _, name = key.partition(".")
+    held = getattr(config, section)
+    return getattr(held, name), name in held.model_fields_set
+
+
+def _check_covenants(key: str, one: Opened, config: Config) -> None:
     if key not in OPENABLE:
         raise ValueError(f"limits: {key} can't be opened; {', '.join(OPENABLE)} can")
     widest = read_defaults(SHIPPED)[key]
@@ -146,7 +154,7 @@ def _check_covenants(key: str, one: Opened, build: Build) -> None:
         )
     if one.default is not None:
         raise ValueError(f"limits: {key} has its default in {key.replace('.', ': ')} above")
-    value = getattr(build, key.partition(".")[2])
+    value, _ = _set(config, key)
     if value is not None and not one.from_ <= value <= one.to:
         raise ValueError(f"limits: {key} is {value:g}, outside {one.from_:g} to {one.to:g}")
 
@@ -215,23 +223,22 @@ def declared(project: Project) -> Used:
     values: dict[str, float | None] = {}
     origin = {}
     for key in OPENABLE:
-        name = key.partition(".")[2]
-        values[key] = getattr(project.config.build, name)
-        origin[key] = (
-            "covenant.yaml" if name in project.config.build.model_fields_set else "default"
-        )
+        values[key], said = _set(project.config, key)
+        origin[key] = "covenant.yaml" if said else "default"
     for key, one in project.config.limits.items():
         if "." not in key:
             values[key], origin[key] = one.default, "default"
     return Used(values, origin)
 
 
-def published(builds: Path) -> dict[str, Any] | None:
-    """The record of the newest revision that any build of this lake was judged by."""
+def published(builds: Path, loads: Iterable[Mapping[str, Any]] = ()) -> Mapping[str, Any] | None:
+    """The record of the newest revision that any build of this lake was judged by, or that took
+    one of `loads`."""
     from covenant.build import release
 
     lines = [*read_records(builds / release.RUNS), *release.serving_log(builds)]
-    found = [line["limits"] for line in lines if "revision" in line.get("limits", ())]
+    records = [*(line.get("limits", {}) for line in lines), *loads]
+    found = [record for record in records if "revision" in record]
     return max(found, key=lambda one: one["revision"]["number"], default=None)
 
 
@@ -337,9 +344,14 @@ def _fits_setting(file: str, one: Entry, config: Config) -> None:
         raise ValueError(f"{file}: {one.key} takes a whole number, not {one.value:g}")
 
 
-def resolve(project: Project, builds: Path, file: Path | None = None) -> tuple[Used, str]:
-    """What a build is to use, and why not what `file` says, if it was refused."""
-    last = published(builds)
+def resolve(
+    project: Project,
+    builds: Path,
+    file: Path | None = None,
+    loads: Iterable[Mapping[str, Any]] = (),
+) -> tuple[Used, str]:
+    """What a build or a load is to use, and why not what `file` says, if it was refused."""
+    last = published(builds, loads)
     why = ""
     if file is not None:
         try:
@@ -354,11 +366,31 @@ def resolve(project: Project, builds: Path, file: Path | None = None) -> tuple[U
 
 
 def applied(project: Project, used: Used) -> Project:
-    """The project with these values where its build reads them."""
-    build = {key.partition(".")[2]: used.values[key] for key in OPENABLE}
+    """The project with these values where its build and its loads read them."""
+    sections: dict[str, dict[str, Any]] = {}
+    for key in OPENABLE:
+        section, _, name = key.partition(".")
+        sections.setdefault(section, {})[name] = used.values[key]
     found = copy.copy(project)
     found.config = project.config.model_copy(
-        update={"build": project.config.build.model_copy(update=build)}
+        update={
+            section: getattr(project.config, section).model_copy(update=values)
+            for section, values in sections.items()
+        }
     )
     found.used_limits = used
     return found
+
+
+def for_loads(project: Project, lake: Path, source: str, file: Path | None = None) -> Project:
+    """The project with the values that a load of `source` is to be judged by, which are told. The
+    loads that were taken remember them, as builds do."""
+    from covenant.lake import store
+
+    taken = [load.limits for load in store.manifests(lake, source) if load.limits]
+    used, refused = resolve(project, lake / "builds", file, taken)
+    if refused:
+        print(f"WARN {refused}. The last published values stay", file=sys.stderr)
+    if file is not None and not refused:
+        print(used.told(), file=sys.stderr)
+    return applied(project, used)
