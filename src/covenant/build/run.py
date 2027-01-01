@@ -69,7 +69,7 @@ from covenant.build.staged import (
     document_hash,
     prepare,
 )
-from covenant.contracts import Table, Tables, load_tables, named_sources
+from covenant.contracts import Column, Table, Tables, load_tables, named_sources
 from covenant.files import append_record, read_records, run_url, who
 from covenant.generate import generate, sync
 from covenant.history import loads_read
@@ -222,11 +222,17 @@ def _allowed(tables: Tables) -> release.Allowed:
     return {name: table.moves for name, table in served_tables(tables).items()}
 
 
+def _may_empty(column: Column) -> str | None:
+    """Why a column may come to hold nothing. That of a reason empties once no value is missing."""
+    of = "no value is missing any more" if column.custom("reasonFor") is not None else None
+    return column.custom("mayEmpty") or of
+
+
 def _emptied(changes: Mapping[str, Any], tables: Tables, limit: float) -> None:
     """Judge each column that may be empty in a row by what it held before. Where a rule of the
     contract says how full it has to be, a fall within that is none to warn of."""
     for name, table in served_tables(tables).items():
-        optional = {c.name: c.custom("mayEmpty") for c in table.columns if not c.never_empty}
+        optional = {c.name: _may_empty(c) for c in table.columns if not c.never_empty}
         ruled = {
             column.name
             for column, rule in table.rules()

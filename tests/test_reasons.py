@@ -60,17 +60,23 @@ def test_a_cell_holds_a_value_or_why_there_is_none(shop, sent, value, why) -> No
     assert con.execute(asked, [sent]).fetchall() == [(value, why)]
 
 
-def test_only_a_listed_code_is_read_as_missing(shop) -> None:
+def test_a_text_without_a_digit_is_a_reason_and_no_value_in_another_form(shop) -> None:
     con = duckdb.connect()
     con.execute("create schema raw")
     con.execute(
         "create table raw.orders as select 'A' || i as order_id, '2026-01-02' as ordered_on, "
         "'placed' as status, sent as amount, sent as why, '2026-01-02 10:00:00' as updated_at, "
         "'h' as _raw_sha256, '2026-01' as _period "
-        "from (values (1, 'S'), (2, 'n/a'), (3, '4.00'), (4, '')) as given(i, sent)"
+        "from (values (1, 'S'), (2, 'NR \u2020'), (3, '4.00'), (4, ''), (5, '1,005'), (6, '<5'), "
+        "(7, '\uff11\uff10')) as given(i, sent)"
     )
     refused = con.execute(problem_select(orders(shop), tolerated=False)).fetchall()
-    assert [(one[0], one[2]) for one in refused] == [("amount", "n/a")]
+    assert [(one[0], one[2]) for one in refused] == [
+        ("amount", sent) for sent in ("1,005", "<5", "\uff11\uff10")
+    ]
+    # The new one is told of by the check of the list, which is the contract's own.
+    (listed,) = [c for c in checks(shop.tables["orders"], shop.tables) if c.name == "enum_why"]
+    assert listed.severity == "warning"
 
 
 def test_that_no_value_is_missing_is_no_fault(shop) -> None:
@@ -79,7 +85,7 @@ def test_that_no_value_is_missing_is_no_fault(shop) -> None:
 
     asked = {one.name: one.query for one in checks(orders(shop), shop.tables)}
     assert '"why"' not in asked["columns_have_values"]
-    assert "reason_amount" not in asked  # one cell holds one of them
+    assert not any(name.startswith("either_") for name in asked)  # one cell holds one of them
     assert not may_be_absent()
     absent = ("mayBeAbsent", True)
     shop.edit("contracts/orders.odcs.yaml", lambda c: custom(columns(c)["amount"], *absent))
@@ -114,12 +120,31 @@ def test_what_says_no_reason_is_refused(shop, change, said) -> None:
         orders(shop, edit)
 
 
-def test_a_value_has_one_reason(shop) -> None:
-    fields = COUNTS | {"more": ("VARCHAR", {"reasonFor": "cases"})}
-    table(shop, "int_counts", fields, source=None)
-    shop.edit("covenant.yaml", lambda d: d.update(handwritten="allow"))
-    with pytest.raises(ContractError, match="cases is said by more too"):
-        _ = shop.tables
+@pytest.mark.parametrize("of", [["amount"], ["amount", "status"]])
+def test_a_cell_has_one_reason_for_one_value(shop, of) -> None:
+    def twice(contract) -> None:
+        with_reasons(contract)
+        listed = contract["schema"][0]["properties"]
+        columns(contract)["status"].pop("required")
+        more = {**listed[-1], "name": "more"}
+        more["customProperties"] = [{"property": "reasonFor", "value": of}]
+        listed.append(more)
+
+    with pytest.raises(ContractError, match="is of one value here"):
+        orders(shop, twice)
+
+
+def test_a_code_is_no_word_for_true_or_false(shop) -> None:
+    def flag(contract) -> None:
+        with_reasons(contract)
+        amount = columns(contract)["amount"]
+        for word in ("logicalTypeOptions", "quality"):
+            amount.pop(word, None)
+        amount.update(physicalType="BOOLEAN", logicalType="boolean")
+        custom(amount, "booleanValues", {"true": ["Y"], "false": ["s"]})
+
+    with pytest.raises(ContractError, match="has S in its enum, which is a value of amount"):
+        orders(shop, flag)
 
 
 # ------------------------------------------------------- what a later table takes
@@ -147,9 +172,22 @@ PART = {"place": "VARCHAR*"}
         (ID | {"n": ("BIGINT", {"sourceField": "cases"}),
                "why": ("VARCHAR", {"sourceField": "cases_why"})}, {}),
         (ID | {"cases": "BIGINT"}, {"leavesOut": ["day", "people", "cases_why"]}),
-        (ID | {"rate": ("DOUBLE", {"expression": "cases / people"}), "cases_why": "VARCHAR"}, {}),
+        (ID | {"rate": ("DOUBLE", {"expression": "cases / people"}),
+               "cases_why": ("VARCHAR", {"reasonFor": "rate"})}, {}),
+        (ID | {"cases": "BIGINT", "rate": ("DOUBLE", {"expression": "cases / people"}),
+               "twice": ("DOUBLE", {"expression": "rate * 2"}),
+               "cases_why": ("VARCHAR", {"reasonFor": ["cases", "rate", "twice"]})}, {}),
+        # Worked out of two values, it can be missing for either.
+        (ID | {"full": ("DOUBLE", {"expression": "cases / of_place.beds"}),
+               "cases_why": ("VARCHAR", {"reasonFor": "full"}),
+               "beds_why": ("VARCHAR", {"from": "of_place.beds_why", "reasonFor": "full"})},
+         {"joins": BED}),
+        # Whether there is a value is told of each.
+        (ID | {"sent": ("BOOLEAN", {"expression": "src.cases is not null"})}, {}),
         (ID | {"day": "DATE"}, {}),
-        # Two values that one reason is for: of each, the contract says which.
+        # Taken twice, and one reason beside both.
+        (ID | {"cases": "BIGINT", "cases_why": "VARCHAR",
+               "again": ("BIGINT", {"sourceField": "cases"})}, {}),
         (ID | {"cases": "BIGINT", "cases_why": ("VARCHAR", {"reasonFor": "cases"}),
                "again": ("BIGINT", {"sourceField": "cases"}),
                "again_why": ("VARCHAR", {"sourceField": "cases_why", "reasonFor": "again"})}, {}),
@@ -164,8 +202,8 @@ PART = {"place": "VARCHAR*"}
         (ID | {"n": "BIGINT", "why": ("VARCHAR", {"enum": ["S", "U"]})},
          {"source": [{"model": "int_counts", "columns": {"n": "cases", "why": "cases_why"}},
                      {"model": "int_places", "columns": {"n": "beds", "why": "beds_why"}}]}),
-        (ID | {"beds": "BIGINT", "beds_why": "VARCHAR"},
-         {"source": [{"model": "int_places", "values": {"beds": {"expression": "beds * 2"}}},
+        (ID | {"beds": "BIGINT", "beds_why": ("VARCHAR", {"reasonFor": "beds"})},
+         {"source": [{"model": "int_places", "values": {"beds": {"expression": "beds + 2"}}},
                      {"model": "int_counts", "columns": {"beds": "people"},
                       "values": {"beds_why": None}}]}),
     ],
@@ -177,7 +215,7 @@ def test_a_table_takes_a_value_with_its_reason(shop, fields, customs) -> None:
 @pytest.mark.parametrize(
     ("fields", "customs", "said"),
     [
-        (ID | {"cases": "BIGINT"}, {}, "Take cases_why too, with reasonFor: cases"),
+        (ID | {"cases": "BIGINT"}, {}, "Take cases_why too, with cases under its reasonFor"),
         (ID | {"rate": ("DOUBLE", {"expression": "src.Cases / people"})}, {}, "rate is made from"),
         (ID | {"few": ("BOOLEAN", {"mapped": {"map": {1: True}, "otherwise": False},
                                    "sourceField": "cases"})}, {}, "few is made from"),
@@ -185,9 +223,38 @@ def test_a_table_takes_a_value_with_its_reason(shop, fields, customs) -> None:
                "is_few": ("BOOLEAN", {"expression": "few is true"})}, {}, "few is made from"),
         (ID | {"before": ("BIGINT", {"previous": {"column": "cases", "by": ["day", "place"]}})}, {},
          "before is made from"),
-        # Both are taken, and the second says nothing of its own.
-        (ID | {"cases": "BIGINT", "cases_why": "VARCHAR",
-               "again": ("BIGINT", {"sourceField": "cases"})}, {}, "cases_why too, with reasonFor"),
+        # However the SQL names it.
+        *((ID | {"n": ("BIGINT", {"expression": sql})}, {}, "n is made from int_counts.cases")
+          for sql in ("SRC.cases * 2", "columns('^cases$') * 2", "struct_extract(src, 'cases') + 1",
+                      "case when cases is null then 0 else cases end")),
+        # Worked out, and the reason stands beside it without a word of that.
+        (ID | {"n": ("BIGINT", {"expression": "cases * 2"}), "cases_why": "VARCHAR"}, {},
+         "with n under its reasonFor"),
+        # By way of another column, and hidden behind it.
+        (ID | {"n": ("BIGINT", {"expression": "cases * 2"}),
+               "m": ("BIGINT", {"expression": "n + 1"}),
+               "cases_why": ("VARCHAR", {"reasonFor": "n"})}, {}, "m is made from"),
+        (ID | {"n": ("BIGINT", {"expression": "cases * 2"}),
+               "m": ("BIGINT", {"expression": "n + 1"}),
+               "cases_why": ("VARCHAR", {"reasonFor": "m"})}, {}, "n is made from"),
+        (ID | {"n": ("BIGINT", {"expression": "of_place.beds * 2"}),
+               "m": ("BIGINT", {"expression": "n + 1"}),
+               "why": ("VARCHAR", {"from": "of_place.beds_why", "reasonFor": "n"})},
+         {"joins": BED}, "m is made from int_places.beds"),
+        # A withheld key of a match reads as no match, also where the answer is read again.
+        *((ID | {"k": ("BOOLEAN", {"matching": {"model": "int_places", "on": {"beds": "cases"}}}),
+                 **more}, {}, "k is made from")
+          for more in ({}, {"not_k": ("BOOLEAN", {"expression": "not k"})})),
+        *((ID | {"n": ("BIGINT", {**words, "default": default}),
+                 "cases_why": ("VARCHAR", {"reasonFor": "n"})}, {},
+           "default would put another in its place")
+          for words, default in (
+              ({"expression": "cases * 2"}, 0),
+              ({"sourceField": "people"}, [{"column": "cases"}, 0]),
+              ({"sourceField": "cases", "mapped": {"map": {1: 2}}}, 0),
+              ({"previous": {"column": "cases", "by": ["day", "place"]}}, 0))),
+        (PART | {"n": ("BIGINT", {"measure": {"max": "cases", "where": ["has cases"]},
+                                  "default": 0})}, {"grain": ["place"]}, "default would put"),
         (ID | {"cases": ("BIGINT", {"default": 0}), "cases_why": "VARCHAR"}, {},
          "default would put another in its place"),
         (ID | {"cases": "BIGINT", "why": ("VARCHAR", {"expression": "null", "reasonFor": "cases"})},
@@ -233,6 +300,50 @@ def test_the_word_goes_along_under_the_new_name(shop) -> None:
     assert [one.value for one in found["int_last"].column("why").enum] == ["S", "U"]
 
 
+def test_two_joins_of_one_model_keep_their_reasons_apart(shop) -> None:
+    one = {"model": "int_places", "on": {"place": {"value": "x"}}}
+    joins = {"p": BED["of_place"], "q": one}
+    fields = ID | {
+        "a": ("BIGINT", {"from": "p.beds"}),
+        "b_why": ("VARCHAR", {"from": "q.beds_why"}),
+    }
+    with pytest.raises(ContractError, match="a is made from int_places.beds"):
+        made(shop, fields, joins=joins)
+    left = ["day", "cases", "people", "cases_why", "p.beds_why"]
+    made(shop, fields, joins=joins, leavesOut=left)
+    assert shop.tables["int_made"].column("b_why").custom(reasons.WORD) is None
+
+
+def test_a_field_of_an_object_is_read_as_the_object(shop) -> None:
+    info = {"logicalType": "object", "physicalType": "STRUCT(total BIGINT)"}
+    given = {"place": "VARCHAR!", "info": "VARCHAR",
+             "why": ("VARCHAR", {"enum": ["S"], "reasonFor": "info"})}  # fmt: skip
+    made(shop, ID)
+    table(shop, "int_places", given, source=None)
+    shop.edit("contracts/models/int_places.odcs.yaml", lambda c: columns(c)["info"].update(info))
+    for sql in ("info.total * 2", "src.info.total"):
+        fields = ID | {"n": ("BIGINT", {"expression": sql})}
+        table(shop, "int_made", fields, source="int_places")
+        with pytest.raises(ContractError, match="n is made from int_places.info"):
+            shop.generate()
+
+
+def test_the_rows_served_now_keep_their_reasons(shop) -> None:
+    shop.edit("covenant.yaml", lambda d: d["build"].update(served_layers=["intermediate"]))
+    fields = ID | {"was": ("BIGINT", {"sourceField": "cases"})}
+    with pytest.raises(ContractError, match="was is made from"):
+        made(shop, fields, source={"served": "int_counts"})
+    made(shop, fields | {"cases_why": "VARCHAR"}, source={"served": "int_counts"})
+    assert shop.tables["int_made"].column("cases_why").custom(reasons.WORD) == "was"
+
+
+def test_a_column_with_a_dot_in_its_name_can_be_left_out(shop) -> None:
+    made(shop, ID)
+    table(shop, "int_places", ID | {"a.b": "BIGINT"}, source=None)
+    table(shop, "int_made", ID, source="int_places", leavesOut=["a.b"])
+    assert shop.generate()
+
+
 # ------------------------------------------------------------------ a whole build
 
 
@@ -261,6 +372,9 @@ def test_a_build_keeps_the_reason_and_holds_a_row_with_both(shop) -> None:
     assert ask(shop, "select order_id, amount, why from intermediate.int_orders order by 1") == [
         ("A1", None, "S"), ("A2", Decimal("5.00"), None), ("A3", None, None)
     ]  # fmt: skip
+    # That nothing is withheld any more is good news, and empties the column with the reasons.
+    assert run._may_empty(shop.tables["orders"].column("why"))
+    assert run._may_empty(shop.tables["orders"].column("amount")) is None
     # A model by hand that puts both in one row is held.
     shop.edit("covenant.yaml", lambda d: d.update(handwritten="allow"))
     fields = {

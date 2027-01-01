@@ -13,7 +13,8 @@ health-data-registry keeps the reason from the raw file to the published table. 
 
 ## Decision
 
-One new word, `reasonFor`, on a text column. It names the column whose missing values it explains.
+One new word, `reasonFor`, on a text column. It names the column whose missing values it explains, or a list
+of them.
 
 ```yaml
 - name: cases
@@ -31,9 +32,13 @@ One new word, `reasonFor`, on a text column. It names the column whose missing v
 | --- | --- |
 | **The publisher's file** | Both columns read the cell of `cases`. A code of the `enum` leaves `cases` missing and stands in `cases_why`. So `missingCodes` is not said as well. |
 | **An empty cell** | Both stay empty. Nobody gave a reason, and covenant makes none up. |
-| **A text that is no number and not in the list** | Refused, as today. With `tolerateUnreadable` and its reason the row is kept, `cases_why` holds the text, and the build warns. |
+| **A text without a digit that is not in the list,** such as a new code | `cases` is missing, `cases_why` holds the text as it was sent, and the check of the `enum` tells of it: a warning, or a held build where `enum_severity` is `error`. |
+| **Any other text that is no number,** such as `1,005` or `<5` | Refused, as today, since it may be a figure. With `tolerateUnreadable` and its reason it is kept in `cases_why` too. |
 | **A later table that is made from `cases`,** taken as it is, mapped or in an `expression` | It takes `cases_why` too, or names it under `leavesOut`. Else the contract is refused. The same goes for a column that a join brings. |
-| **`default` on `cases`** | Refused, since a withheld figure would become a number |
+| **What is worked out of `cases`,** such as a rate | It is missing where `cases` is, so the reason names it as well: `reasonFor: [cases, rate]`. Else the next table could take the rate alone. |
+| **A fixed `default`** on `cases`, or on what is made from it | Refused, since a withheld figure would become a number |
+| **`matching` by `cases`** | Refused unless the reason is left out: no match and not known look the same |
+| **The rows that are served now,** as a source | They keep their reasons too |
 | **A `measure` of `cases`,** such as its sum, average or largest | Refused, unless its `where` says `has cases`. Whoever adds up only what is known says so. |
 | **A text column**, such as a place whose name is withheld | The same. Any text that is not in the list is a value. |
 | **Every table with both** | A row that holds a value and a reason fails the build |
@@ -51,6 +56,13 @@ A figure that somebody may take for a total then looks like this, with words tha
 
 A publisher may have a column of its own for it, and that may also say that a figure *was* published (`Not Suppressed`). Then the word goes
 on the column of the first table after it, whose `mapped` turns such a code into nothing.
+
+
+**Why a new code doesn't stop the load.** CDC's [vaccination coverage for flu](https://data.cdc.gov/d/vh55-3he6) was built both ways on
+1 January 2027. Of its 252,501 rows, 108 hold `NR â€`, a code whose mark was garbled by the publisher and which no list has. When any unlisted
+text stopped the load, those 108 kept the other 252,393 from being served. Now the build is served with a warning, and every value and
+reason is equal to what health-data-registry's own SQL gives. A figure in another form still stops it: taken for a reason, it would be
+a number that is there and that nobody sees.
 
 ## Does it meet the freeze
 
@@ -73,8 +85,10 @@ and doesn't keep them.
 ## What it doesn't protect from
 
 - **What an `expression` does with the gap.** A table whose SQL reads `cases` has to take the reason as well, and `coalesce(cases, 0)` still
-  makes a number of a withheld one. Nor is a `filter` judged, or a `where` that asks for one value: both pass over what is missing.
-- **A model whose SQL is written by hand.** It has the check that no row holds both, and nothing else.
+  makes a number of a withheld one. Where that column is one the reason names, the check that no row holds both fails the build. Nor is a `filter` judged, or a `where` that asks for one value: both pass over what is missing.
+- **A model whose SQL is written by hand, or whose rows a function gives** (`transform`). It has the check that no row holds both, and
+  nothing else.
+- **The other side of a match.** Where the key in the other table is the one that is withheld, its row matches nothing.
 - **A reason that is wrong at the publisher.** covenant keeps what was sent.
 - **Working a withheld figure out** from a total and its other parts. What may be added up, and next to what, is a decision of its own.
 - **A note on a figure that was published,** such as "fewer than 10 samples". That is no reason for a missing value. It stays a column

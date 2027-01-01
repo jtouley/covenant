@@ -206,16 +206,20 @@ properties:
 A column with [`reasonFor`](contracts.md#2-a-contract) says why a value of another is missing. A table that is made from such a
 value keeps the reason, or says that it doesn't:
 
-- **Take both.** Each needs only its name, and the reason stays with its value where both are renamed. Say `reasonFor` again where the
-  table works one of them out, or takes a value twice.
+- **Take both.** Each needs only its name, and the reason stays with its value where both are renamed.
+- **What is worked out of such a value is missing with it,** by an `expression`, `mapped`, `previous` or a default from another column. So
+  name that column too: `reasonFor: [cases, rate]` is one reason for both. A rate of two such values takes the reason of each. Only
+  whether a value is there, `cases is null`, can be asked without it.
 - **Or name the reason under `leavesOut`.** One of a join is named with it: `of_place.beds_why`.
 - **A figure says that it is of the known values:** `{sum: cases, where: [has cases]}`. Without it the contract is refused, since a sum over
   ten places of which three are withheld looks like a total. `{count: cases}` counts the known ones by its name, and
   `{count: rows, where: [has cases_why]}` those with a reason.
-- **`default` is refused** on such a value, since a withheld one would become a number.
+- **A fixed `default` is refused** on such a value and on what is made from it, since a withheld one would become a number. So is
+  `matching` by a value that may be withheld, unless its reason is left out: no match and not known look the same there.
 
 A `filter`, and a `where` that asks for one value, pass over a missing one without a word, and so does the SQL of an `expression`, which
-only has to have the reason beside it. Each build checks that no row has both a value and a reason.
+only has to have the reason beside it. Each build checks that no row has both a value and a reason. That check is all that a model
+by hand and a [`transform`](#rows-that-a-function-of-yours-gives) have: covenant doesn't know what they are made from.
 
 ## Rows that tie for the latest
 

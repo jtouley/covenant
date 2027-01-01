@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING, Any
 from covenant.sqltext import quote
 
 if TYPE_CHECKING:
-    from covenant.contracts import Table, Tables
+    from covenant.contracts import Column, Table, Tables
 
 STATE = "covenant_served"
 # What the document that is made here says, and no contract may.
@@ -79,12 +79,20 @@ def state_document() -> dict[str, Any]:
     return _document("1.0.0", {"name": STATE, "description": said, "properties": columns}, STATE)
 
 
+def _reason(column: "Column") -> dict[str, Any]:
+    """Whose missing values it explains, which is no promise: it says what the column holds."""
+    if (of := column.custom("reasonFor")) is None:
+        return {}
+    return {"customProperties": [{"property": "reasonFor", "value": of}]}
+
+
 def _copy(table: "Table") -> dict[str, Any]:
     """The contract of a table's served rows: its columns and its key, and none of its promises,
     which were not made for rows of an earlier build."""
     columns = [
         {word: column.doc[word] for word in _TAKEN if word in column.doc}
         | {"name": column.name}
+        | _reason(column)
         | ({word: column.doc[word] for word in _KEY if word in column.doc} if column.is_key else {})
         for column in table.columns
     ]

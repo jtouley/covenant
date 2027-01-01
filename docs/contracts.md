@@ -79,8 +79,9 @@ Where the publisher says why it gives no value, a text column beside it keeps th
 ```
 
 Both read the cell of `cases`. An `S` in it leaves `cases` empty and stands in `cases_why`, so `missingCodes` isn't said as well. An
-empty cell leaves both empty. Any other text that is no number stops the load. With `tolerateUnreadable` on `cases` it stands in
-`cases_why` and is told, as a code that the `enum` doesn't list. A code in a field of the publisher's own is a column as any other: say
+empty cell leaves both empty. A text without a digit that the `enum` doesn't list, such as a code the publisher starts to use, stands in
+`cases_why` too, and the check of the `enum` tells of it, by `enum_severity`. Any other, such as `1,005` or `<5`, may be a figure
+written in another way: it stops the load, unless `cases` has `tolerateUnreadable`. A code in a field of the publisher's own is a column as any other: say
 `reasonFor` in the first table after it, where a `mapped` turns a code for "published" into `null`. What a later table does with the two is
 under [a value that may be withheld](models.md#a-value-that-may-be-withheld).
 

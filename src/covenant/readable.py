@@ -14,7 +14,7 @@ anything is written (`check`).
 
 import re
 from collections.abc import Iterable, Iterator, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import cache
 from typing import Any
 
@@ -36,12 +36,14 @@ _PLACE = re.compile(r"^LINE \d+:.*", re.DOTALL | re.MULTILINE)
 @dataclass(frozen=True)
 class Query:
     """A model in its parts: the SQL of each column, and what stands behind them. With `distinct`,
-    rows that are the same are one. `beside` is what a column has worked out next to the row."""
+    rows that are the same are one. `beside` is what a column has worked out next to the row, and
+    `made` the SQL of each such column, by this table's name for it."""
 
     selects: Mapping[str, str]
     behind: list[str]
     distinct: bool = False
     beside: tuple[str, ...] = ()
+    made: Mapping[str, str] = field(default_factory=dict)
 
     def sql(self, columns: Iterable[str]) -> str:
         made = selected({name: self.selects[name] for name in columns})
@@ -155,10 +157,11 @@ class Beside:
     def __init__(self, read: set[str]) -> None:
         self.read = read
         self.made: dict[str, str] = {}
+        self.of: dict[str, str] = {}  # the same, by the name of the column
 
     def take(self, column: Column, sql: str) -> str:
         name = quote(f"__made_{column.name}")
-        self.made[name] = sql
+        self.made[name] = self.of[column.name] = sql
         return f"made.{name}"
 
     def sql(self) -> list[str]:
@@ -168,11 +171,32 @@ class Beside:
         return [f"cross join (\n  select\n{listed}\n) AS made"]
 
 
-def columns_read(table: Table, sql: str) -> set[str]:
-    """The columns of its source that a model's SQL reads, in small letters."""
+_ASKS_IF_THERE = ("OPERATOR_IS_NULL", "OPERATOR_IS_NOT_NULL")
+
+
+def columns_read(table: Table, source: Table, sql: str, *, values: bool = False) -> set[str]:
+    """The columns of `source` that a model's SQL reads, in small letters. What takes the whole row,
+    as `src` by itself and a star do, reads each. With `values`, less those of which it only asks
+    whether they have one."""
     text = table.project.rules.rendered(asked_of_dbt(sql, table.project.config.settings))
-    named = [part.get("column_names") or [""] for part in walk(parsed(f"select {text}"))]
-    return {str(one[-1]).lower() for one in named if len(one) == 1 or one[0] == "src"}
+    theirs, tree = {column.name.lower() for column in source.columns}, parsed(f"select {text}")
+    found, idle = set[str](), set[int]()
+    for part in walk(tree):
+        if values and part.get("type") in _ASKS_IF_THERE:
+            idle |= {id(one) for one in part.get("children") or ()}
+        if part.get("class") == "STAR":
+            return theirs
+        named = [str(one).lower() for one in part.get("column_names") or ()]
+        if named == ["src"] and "src" not in theirs:
+            return theirs
+        if named and id(part) not in idle:
+            found.add(_column_named(named))
+    return found & theirs
+
+
+def _column_named(named: list[str]) -> str:
+    """The column of a name in parts: its table stands before it, a field of an object behind."""
+    return named[1] if named[0] == "src" and len(named) > 1 else named[0]
 
 
 def check_left_out(table: Table, source: Table, query: Query) -> None:
@@ -182,9 +206,10 @@ def check_left_out(table: Table, source: Table, query: Query) -> None:
     if given is None:
         return
     taken = set[str]().union(
-        *(columns_read(table, sql) for sql in (*query.selects.values(), *query.beside))
+        *(columns_read(table, source, sql) for sql in (*query.selects.values(), *query.beside))
     )
-    given = [name for name in given if "." not in name]  # of a join, for reasons.py
+    held = {column.name for column in source.columns}
+    given = [name for name in given if name in held or "." not in name]  # of a join: reasons.py
     theirs = {column.name: column.name.lower() in taken for column in source.columns}
     if strange := [name for name in given if name not in theirs]:
         raise ContractError(f"leavesOut: {source.id} has no column {', '.join(strange)}")

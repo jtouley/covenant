@@ -579,14 +579,18 @@ _LISTED = "one the contract lists; another is new, to review."
 def _reason_checks(table: Table, column: Column) -> list[Check]:
     """That no row has a value and a reason for its missing (reasons.py). Where both are read from
     one cell nothing is asked: it holds one of them."""
-    of = column.custom("reasonFor")
-    if of is None or column.explains is not None:
+    if column.explains is not None or table.is_earlier:
         return []
-    both = f"{quote(str(of))} IS NOT NULL AND {quote(column.name)} IS NOT NULL"
+    return [_no_row_has_both(table, column, of) for of in column.reason_for]
+
+
+def _no_row_has_both(table: Table, column: Column, of: str) -> Check:
+    both = f"{quote(of)} IS NOT NULL AND {quote(column.name)} IS NOT NULL"
     query = f"select count(*) FILTER (WHERE {both}) from {TABLE}"
     said = f"No row has a {of} and, in {column.name}, a reason why it has none."
-    asked = _none(table, f"reason_{of}", query, "consistency", said, column=column.name)
-    return [replace(asked, rows=_keys(table, both), of_each_row=True)]
+    name = f"either_{of}_or_{column.name}"
+    asked = _none(table, name, query, "consistency", said, column=column.name)
+    return replace(asked, rows=_keys(table, both), of_each_row=True)
 
 
 def _asked_inside(table: Table, column: Column) -> Iterator[tuple[str, str, str, Severity]]:

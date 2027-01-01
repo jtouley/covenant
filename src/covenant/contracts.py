@@ -80,7 +80,8 @@ Columns:
     sourceField             the publisher's field, or the source model's column (default: the
                             column's own name)
     dateFormat, booleanValues, missingCodes, mayBeAbsent, tolerateUnreadable   how text is read
-    reasonFor               the column whose missing values this one explains (reasons.py)
+    reasonFor               the column, or the list of them, whose missing values this one explains
+                            (reasons.py)
     from                    model.column, reached by a declared foreign key or the asofJoin, or
                             name.column of a join under `joins`
     via                     with from: the foreign key column to take, where several reach the model
@@ -710,6 +711,13 @@ class Column:
 
     def custom(self, key: str) -> Any:
         return self.customs.get(key)
+
+    @property
+    def reason_for(self) -> tuple[str, ...]:
+        """The columns whose missing values this one explains (reasons.py)."""
+        given = self.custom("reasonFor")
+        listed = given if isinstance(given, list) else [] if given is None else [given]
+        return tuple(map(str, listed))
 
     @property
     def source_field(self) -> str:

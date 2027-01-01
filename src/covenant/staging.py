@@ -15,6 +15,7 @@ from collections.abc import Collection, Mapping, Sequence
 import duckdb
 from duckdb.sqltypes import DuckDBPyType
 
+from covenant.column_types import is_number
 from covenant.contracts import Column, Table
 from covenant.sqltext import literal, quote
 from covenant.written import FINEST, UTC, clock, pattern
@@ -302,6 +303,10 @@ def _problem(column: Column, expected: bool) -> tuple[str, str] | None:
     sent = f"{raw} <> ''"
     if column.missing_codes:
         sent = f"{_text(column)} IS NOT NULL"
+    if column.reasons and (is_number(column.kind) or column.kind.startswith(("DATE", "TIME"))):
+        # Without a digit it is no value in another form, but a reason that the contract doesn't
+        # list yet. It is kept as one, and the check of that list tells of it.
+        sent += f" AND regexp_matches({raw}, '\\p{{N}}')"
     return said, f"{sent} AND {empty}"
 
 
