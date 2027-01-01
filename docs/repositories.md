@@ -149,10 +149,10 @@ done = dbt.invoke("build", "--select", "+stg_orders", env=env, warehouse=path, c
 assert done.returncode == 0, done.stdout
 ```
 
-`Runner` keeps a parsed project while its files, its `--vars` and the warehouse file's name stay the same. That name is
-DuckDB's catalog. Close every handle on the warehouse before the next invoke that writes it: a read-only handle left open
-makes DuckDB refuse the rebuild. The words of a run are the console's, once. Each repository keeps its own pytest groups,
-model selections and CI workflow.
+`Runner` keeps a parsed project while its files, its `--vars`, its `--target`, the environment and the warehouse file's
+name stay the same. That name is DuckDB's catalog. Close every handle on the warehouse before the next invoke that writes
+it: a read-only handle left open makes DuckDB refuse the rebuild. The words of a run are the console's, once. Each
+repository keeps its own pytest groups, model selections and CI workflow.
 
 Use a process of its own where a run must be stopped by a time limit, where a crash must not take the test process with it,
 or where `covenant build` itself is what the test is for.

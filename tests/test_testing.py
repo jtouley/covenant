@@ -1,5 +1,6 @@
 """The in-process dbt runner that tests may opt into."""
 
+import os
 import subprocess
 from pathlib import Path
 
@@ -7,6 +8,7 @@ import duckdb
 import pytest
 from builds import land
 from conftest import Shop
+from plain_dbt import Plain
 
 from covenant.build import steps
 from covenant.testing import Runner, invoke
@@ -160,3 +162,128 @@ def test_a_scoped_build_runs_the_named_model(landed: Shop, tmp_path: Path, reuse
     )
     assert done.returncode == 0, done.stdout + done.stderr
     assert _rows(warehouse, "select count(*) from staging.stg_orders")[0][0] == 73
+
+
+_TWO_TARGETS = """\
+small:
+  target: here
+  outputs:
+    here: {type: duckdb, path: "{{ env_var('SMALL_DB') }}", schema: main, threads: 1}
+    other: {type: duckdb, path: "{{ env_var('SMALL_DB') }}", schema: other, threads: 1}
+"""
+
+
+def _plain(root: Path, files: dict[str, str], profiles: str | None = None) -> Plain:
+    project = Plain(root, files)
+    if profiles is not None:
+        project.write("profiles.yml", profiles)
+    return project
+
+
+def _tables(warehouse: Path) -> list[str]:
+    return [
+        f"{schema}.{name}"
+        for schema, name in _rows(
+            warehouse,
+            "select table_schema, table_name from information_schema.tables "
+            "where table_schema not in ('information_schema', 'pg_catalog') order by 1, 2",
+        )
+    ]
+
+
+def _invoke(project: Plain, runner: Runner, *args: str, **env: str):
+    return runner.invoke(
+        "build",
+        *args,
+        env={"SMALL_DB": str(project.warehouse), **env},
+        cwd=project.root,
+        warehouse=project.warehouse,
+        target_path=project.target,
+        log_path=project.root / "logs",
+    )
+
+
+def test_vars_enable_a_model_on_a_reused_parse(tmp_path: Path) -> None:
+    project = _plain(
+        tmp_path,
+        {
+            "models/n.sql": "select 1 as n\n",
+            "models/m.sql": "{{ config(enabled=var('on', false)) }}\nselect 1 as m\n",
+        },
+    )
+    done = _invoke(project, Runner(project.dbt), "--vars", '{"on": true}')
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert _tables(project.warehouse) == ["main.m", "main.n"]
+
+
+def test_another_target_is_parsed_again(tmp_path: Path) -> None:
+    project = _plain(tmp_path, {"models/n.sql": "select 1 as n\n"}, profiles=_TWO_TARGETS)
+    runner = Runner(project.dbt)
+    first = _invoke(project, runner)
+    assert first.returncode == 0, first.stdout + first.stderr
+    second = _invoke(project, runner, "--target", "other")
+    assert second.returncode == 0, second.stdout + second.stderr
+    assert _tables(project.warehouse) == ["main.n", "other.n"]
+
+
+def test_an_environment_change_is_parsed_again(tmp_path: Path) -> None:
+    project = _plain(
+        tmp_path,
+        {
+            "models/n.sql": "select 1 as n\n",
+            "models/m.sql": (
+                "{{ config(enabled=(env_var('ON', 'false') == 'true')) }}\nselect 1 as m\n"
+            ),
+        },
+    )
+    runner = Runner(project.dbt)
+    first = _invoke(project, runner, ON="true")
+    assert first.returncode == 0, first.stdout + first.stderr
+    assert _tables(project.warehouse) == ["main.m", "main.n"]
+    other = tmp_path / "again"
+    other.mkdir()
+    project.warehouse = other / "small.duckdb"
+    second = _invoke(project, runner, ON="false")
+    assert second.returncode == 0, second.stdout + second.stderr
+    assert _tables(project.warehouse) == ["main.n"]
+
+
+def test_a_macro_outside_the_project_is_parsed_again(tmp_path: Path) -> None:
+    macros = tmp_path / "macros"
+    macros.mkdir()
+    (macros / "n.sql").write_text("{% macro val() %}1{% endmacro %}\n")
+    project = _plain(tmp_path, {"models/n.sql": "select {{ val() }} as n\n"})
+    said = (project.dbt / "dbt_project.yml").read_text()
+    project.write(
+        "dbt_project.yml", said.replace("macro-paths: [macros]", "macro-paths: [../macros]")
+    )
+    runner = Runner(project.dbt)
+    first = _invoke(project, runner)
+    assert first.returncode == 0, first.stdout + first.stderr
+    assert project.asked("select n from main.n") == [(1,)]
+    (macros / "n.sql").write_text("{% macro val() %}10{% endmacro %}\n")
+    second = _invoke(project, runner)
+    assert second.returncode == 0, second.stdout + second.stderr
+    assert project.asked("select n from main.n") == [(10,)]
+
+
+def test_a_broken_project_returns_a_failed_run(tmp_path: Path) -> None:
+    project = _plain(
+        tmp_path,
+        {"models/n.sql": "select 1 as n\n", "models/schema.yml": "models: [\n"},
+    )
+    done = _invoke(project, Runner(project.dbt))
+    assert done.returncode == 1
+    assert "schema.yml" in (done.stdout + done.stderr)
+
+
+def test_a_missing_cwd_restores_the_environment(tmp_path: Path) -> None:
+    before = os.environ.get("SMALL_DB")
+    with pytest.raises(FileNotFoundError):
+        invoke(
+            "build",
+            project_dir=tmp_path,
+            cwd=tmp_path / "missing",
+            env={"SMALL_DB": "mutated"},
+        )
+    assert os.environ.get("SMALL_DB") == before
