@@ -1,5 +1,7 @@
 # covenant working agreement
 
+@AGENTS.md
+
 One library for contract-driven ELT, used by several repositories. A change here reaches all of them.
 
 ## Rules
@@ -36,23 +38,15 @@ The README is the front door: under 600 words, one idea, one real refusal, a sta
 
 ## Before a push
 
-    uv run pre-commit run --all-files                     # every gate but dead-fixtures, which CI runs
-    uv run pytest -n auto tests/test_guard.py             # the test files that the change touches
-
-Those are the tests of each module you changed and of what calls it: `grep -l` for its names in `tests/`. For a macro, or SQL that
-covenant writes, `tests/test_build.py` and `tests/test_generate.py` are among them. CI runs every test on each push, in minutes. So
-push to a draft, watch it, and mend what turns red before anything else goes on top. Nothing merges, and no repository goes live on
-a commit, until "CI result" is green on that very commit.
+Run `uv run pre-commit run --all-files`. For code changes without automated test selection, run `uv run pytest -n auto`.
+The required release check is "CI result".
 
 A change to generation also needs `covenant generate --check` in QuantFlux and wine-registry, and for the two that have not
 moved `uv run python compat/check.py --checkouts DIR`. A difference is a change to every one of them: explain it or undo it.
 
-## Before a pull request leaves draft
+## Review criteria
 
-A reader who did not write the change reviews it once with
-[covenant-review](src/covenant/skills/covenant-review/SKILL.md): a fresh agent that gets the skill and the number of the
-pull request, and nothing else. Its findings go on the pull request, and one round of fixes follows. Another repository sends
-no code here: it opens an issue.
+Use [covenant-review](src/covenant/skills/covenant-review/SKILL.md) for the independent review before leaving draft.
 
 ## A release
 
@@ -64,7 +58,3 @@ docs/repositories.md, which another test compares.
 Once "CI result" passes on `main`, the same run builds, signs, tags and releases that version. CI also runs every day, so a run
 that GitHub had no machine for is made up for. A tag is never moved: mend a
 release with the next one.
-
-## How a change lands
-
-Every change is a pull request that passes "CI result", which the owner merges. Never a force-push, before or after.

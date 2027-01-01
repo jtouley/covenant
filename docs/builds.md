@@ -27,7 +27,8 @@ How a build gets to other machines, and what a server does with it, is in [copie
   that its rules judged nothing: `no_data` in `quality.json`, not `pass`.
 - **No silent loss.** A build is held when over 1% of a served table's earlier rows are gone, or hold other values that no
   contract explains. Rows are matched by the primary key; without one that says which row is which, by all they hold. The message ends in the command
-  that serves that one build: `covenant build --accept-shrink BUILD --reason WHY`.
+  that serves that one build: `covenant build --accept-shrink BUILD --reason WHY`. Rows that [had to go](#rows-that-had-to-go), such as
+  those of a shop that asked to be left out, are told and don't count.
 - **No column goes empty unseen.** The rows may all be there while a publisher's renamed field leaves one column empty. A build is
   [held](#a-column-that-empties) when a column lost all it had, and warns when it lost a quarter.
 - **Every move is logged.** `covenant rollback BUILD --reason` serves an earlier build. [What it took
@@ -273,11 +274,46 @@ run.remember(target)  # dbt's target folder
   failed or was stopped, where a file changed while dbt ran, and when the warehouse is not the file that the last run left. So a new
   contract or macro is always seen.
 - **What can't be known always runs**, with all that is made from it: SQL that asks for the time, for chance or for a file that you
-  did not name, a query while dbt compiles, a source, a snapshot, a Python model, and a test that warned. DuckDB says which of
-  its functions those are, so one that a later version brings counts too.
+  did not name, a table that no model makes, a function that is none of DuckDB's own or has the name of a macro that was made (such a macro may read any table),
+  a query while dbt compiles, a source, a snapshot, a Python model, and a test that warned. DuckDB says which functions are its own
+  and which depend on the moment, so one that a later version brings counts too.
 - A plugin, `module_paths` or `attach` in `profiles.yml` reads what lies outside the project. Give those files as `code`, or it refuses.
 
 `covenant build` has no use for this: each of its builds is a new file, so that the same inputs can be shown to give the same tables.
+
+### Without dbt, where only data changed
+
+dbt takes seconds to start, and then writes the same SQL as the last time. With `build: {reuse_sql: true}` in `covenant.yaml` the SQL
+that dbt made is kept, and runs again by itself:
+
+```python
+run = Unchanged(..., project=Project.load())
+if not run.without_dbt(cwd=folder, timeout=600):
+    subprocess.run(["dbt", "build", ..., *run.flags()], env=env)  # and stop here if it failed
+run.remember(target)
+```
+
+- **It's the same SQL and the same list.** Both come from dbt's record of the last run that ended well. No model or test is left out
+  that dbt would have run, but dbt's unit tests, which judge the SQL and not the data. Before a table is replaced, the names and types
+  of its new columns are compared with the old ones, as dbt does under a contract.
+- **It only ever says yes.** All of it is one transaction. A test that fails or an error undoes everything, and dbt runs. So a
+  broken rule is told by dbt, in the words you know, and takes longer than without the setting. A test that warned is printed as `WARN`
+  and its name.
+- **It has a time limit of its own**: `timeout` seconds, else `build.time_limit_s`. A run that is stopped then hands the work to dbt,
+  which starts its own time.
+- **dbt runs too, and the log says why,** where a definition or a version changed, and where a variable or an environment variable
+  changed that any file of the project names (such as the day), since it may switch a model or a test on. It runs for whatever dbt does
+  more than run one statement: hooks, incremental models, snapshots, seeds, Python, indexes, keys as constraints, grants, comments in
+  the database, stored failures, a warning given while it compiles, a macro in the place of one of dbt's, two tests of one name, models that
+  read each other by name, a call that may be a macro or a function that is told what to read, and code that asks the warehouse or
+  the environment while it compiles, in an ephemeral model too. So it does for extensions, plugins, secrets or `attach` in
+  `profiles.yml`.
+- **dbt's `profiles_dir` is the project folder**, given as a whole path, with `profiles.yml` in it; else dbt runs each time. The
+  settings in it are read anew for each run, and the record holds none of them.
+- `cwd` is the folder that dbt would run in. It runs as a process of its own with the `environment` you gave `Unchanged`. A lock that dbt
+  inherits goes in `pass_fds`.
+
+`covenant build` refuses the setting.
 
 ## A build that takes longer than usual
 
@@ -347,7 +383,9 @@ build:
   pinned: [semantic]            # other folders that decide what a build is
   command: shop-build           # what builds here, if not covenant build
   memory_limit: 6GB
+  threads: 2                    # models and tests at once; without it, what profiles.yml says
   time_limit_s: 3600            # dbt is stopped after this; without it, never
+  reuse_sql: true               # for a program that runs dbt itself, not for covenant build
   tests: after                  # all models first, then the tests; with, the default, stops at the first bad table
   report_only: reporting        # models with this tag run last, and no failure of theirs holds a build
   unit_tests: false             # dbt's unit tests are left to your CI; without it, a build runs them
@@ -367,8 +405,15 @@ build:
   or where a contract without `reportOnly` promises something about a table that reads one. A `band` over builds and a
   `latency` of such a table are told, and decide neither whether the build is served nor how a command ends, also with severity
   `error`. How its rules ended is in `report` and, marked `reported`, in `quality.json` and the manifest; `covenant status` names those that are broken.
+- **`threads`** is how many models and tests run at once. They share `memory_limit` and the disk, so a few heavy ones at the same
+  moment can fill either, though each fits alone. Two that need no temporary disk when each runs alone can still fill it together
+  (seen with DuckDB 2.0.1, [#153](https://github.com/jtouley/covenant/issues/153)), so a build that passes with more than one at
+  once doesn't show that the next one fits. `1` rules this out. Unset, it is the number in `profiles.yml`. A build that fails for
+  lack of room says what ran out (the disk, the memory or DuckDB's `max_temp_directory_size`), how much there was, and which models
+  or tests needed more.
 - **`unit_tests: false`** is for a project whose CI runs dbt's unit tests, which judge the SQL over rows written by hand and say
   nothing of a build's data. No step runs them then, and the manifest names each under `unit_tests_left_out`.
+- **`reuse_sql`** runs the SQL of the last run again [without dbt](#without-dbt-where-only-data-changed) where only data changed.
 - **`servable_if`** names tests that may warn. The build passes, and `LATEST` stays. To serve one all the same:
   `covenant rollback BUILD --without verdicts --reason WHY`. Such a build stays on this machine: a push refuses it.
 - **`may_skip`** names tests of your own that may pass [without having looked](#a-test-that-passed-without-looking). A
@@ -377,7 +422,8 @@ build:
 - **`private`** shows no value of a row, on the screen or in a record. dbt's own words may repeat one, so they go to `logs/` in
   the build's folder, and a refusal names the model, the column and the kind of error. The number that a rule's own SQL measures
   can be a row's value, so the rule says whether it held, and `value_hidden` stands for the number. Counts are shown. The same holds without the setting where
-  a contract says `keepNoCopy` or a source of the catalog has `access: private`.
+  a contract says `keepNoCopy` or a model is never stored. A source with `access: private` hides
+  [the tables that it reaches](#what-a-private-source-hides).
 
 - **`only_into`** names [the only databases](#a-database-of-its-own) that dbt may write.
 
@@ -399,7 +445,72 @@ Name a `command` when your own code checks something first and then calls `coven
 refuses and names it, and so does the message of a held build, so give it `--accept-shrink BUILD --reason WHY` too, and pass
 them on as `accept_id` and `accept_shrink`.
 
+### Rows that had to go
+
+A shop asks to be left out, and all its rows go in one build. To the limit that is a loss, and the shop stays public until somebody
+serves the build by hand. `takenOut` names the list of who was taken out:
+
+```yaml
+customProperties:
+  - property: takenOut
+    value:
+      list: int_opted_out              # a model; each row names one who was taken out
+      on: {roaster_id: roaster_id}     # the list's column: this table's column
+      names: $opt_outs_a_build         # more names than this in one build excuse nothing
+      reason: a roaster may ask to be left out
+```
+
+- **A row that is gone and whose name is in the list does not count as lost.** Every other lost row does, and the limit stays what it
+  was. It is a share of the rows that are left without those: 8 lost of 700 hold a build, also where 300 more were taken out. Rows with
+  other values are counted against those 700 as well.
+- **A name that still has a row in the table was not taken out**, so all its rows that went are lost. So they are where a name is
+  nowhere in the list, where more than `names` names went, where the table is empty now, and where the list isn't in the build.
+- **`names` is a number, or a setting,** as here: [`settings`](models.md#settings) has its type and the build gives its value, so it can
+  change without a new contract. Work it out from the requests you have on record. It is read as dbt's `var()` reads it: what the build
+  was given (`Staged(vars=...)`) goes before `vars:` under the project's name, and that before `vars:` for all. The build writes the
+  value down, and it is judged by that one also later, as a draft that is served or in `covenant diff`. Where there is none, or it is no
+  whole number of 0 or more that the setting's type holds, nothing is excused. A text such as `"5"` is no number here.
+- **The build tells it**: the rows, how many names and the reason, in its log, on the screen and as `past: taken` in `diff.json`. It
+  never tells which names.
+- The table needs a primary key. The list and the table are read as the new build holds them.
+
+covenant can't see whether somebody really asked. Make the list straight from your record of requests, and set `names` near the most
+that one build can bring. [Why it is so](decisions/0003-rows-that-had-to-go.md).
+
+### A served view
+
 A served view is run again each time it is compared, so serve a costly one as a table.
+
+## What a private source hides
+
+A source of the catalog with `access: private` hides the values of each table that it reaches, and of no other: its raw tables,
+and all that is made from them, however far down. A rule that reads two tables, such as a foreign key, hides its number where
+either of them does. A table that is hidden has no rows in `broken_rows.json`.
+
+A table shows its values only where covenant can tell that no private source reaches it. It can't, and so hides them, where
+
+- the table reads [what was served before](models.md#a-table-as-people-read-it-now), as those rows are of another build;
+- a raw table names no source of the catalog, or a macro of yours reads its files (`raw.macro`);
+- its SQL is written by hand and holds jinja beside `ref('name')`, `source('raw', 'name')` and a `config()` of `materialized`,
+  `tags` or `schema`, names a table that neither wrote, calls a function that is none of DuckDB's own, such as a
+  macro, or reads through a function that gives rows, such as `read_csv`.
+  `range`, `generate_series` and `unnest` are fine;
+- a `ref` can't be traced to a model of this project for certain, such as one to a model of another package.
+
+Some things can write into a table that they are not the model of. With one of them every table hides: a hook other than
+covenant's own and `create schema if not exists`, `run_query` or `statement` in a file of yours, a macro of your own for
+`ref`, `source`, `config`, a materialization or a `default__` or `duckdb__` name, `external_location`, `attach` or a plugin
+in `profiles.yml` beside covenant's, a `packages.yml` or `dependencies.yml`, a model in Python that is written by hand, a
+model that is given an `alias`, `database` or `versions`, or the schema of the raw tables, a `generate_..._name` macro other than covenant's, and a file among these that can't be read.
+
+A source of the catalog that no contract names hides nothing where every table can be told. Where one can't, such as one
+whose SQL reads a file, it may read that source's files, and hides.
+
+The rows of an incremental table that a private source reached are worked out anew in the first build in which none does.
+
+What a function of [`transform`](models.md#rows-that-a-function-of-yours-gives) reads is taken to be what its contract names.
+
+What is said of no one table stays hidden while any table is: what dbt and DuckDB say, on the screen and in `logs/`.
 
 ## A database of its own
 

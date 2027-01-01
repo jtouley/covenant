@@ -52,6 +52,7 @@ from typing import Any
 
 from covenant.contracts import read_contract
 from covenant.project import Project, read_yaml
+from covenant.promises import there
 from covenant.sqltext import IN_UTC, literal, quote
 
 MANIFEST_VERSION = 3
@@ -107,6 +108,28 @@ def canonical(doc: Any) -> bytes:
 
 def hash_of(doc: Any) -> str:
     return hashlib.sha256(canonical(doc)).hexdigest()
+
+
+def hash_of_read(held: Any) -> str:
+    """The hash of what a file of the project's holds, or a program gives, which may be what JSON
+    can't write, as a date or keys of several types. One hash means one thing held. Where what is
+    held has no order, as a set has none, it may differ from run to run, and what reads it counts
+    as changed."""
+    try:
+        found = hash_of(held)
+    except (TypeError, ValueError):
+        found = ""
+    if found and keyed_by_text(held):
+        return found
+    return hashlib.sha256(repr(held).encode()).hexdigest()
+
+
+def keyed_by_text(held: Any) -> bool:
+    """Whether each key in it is text. JSON writes the keys `1` and `"1"` alike, as `true` and
+    `"true"`, and Jinja tells them apart. Not for what holds itself, which JSON refuses first."""
+    if isinstance(held, dict):
+        return all(isinstance(key, str) for key in held) and keyed_by_text([*held.values()])
+    return not isinstance(held, list | tuple) or all(map(keyed_by_text, held))
 
 
 def build_id_of(pinned: Mapping[str, Any]) -> str:
@@ -473,8 +496,7 @@ def _halves(hashes: str) -> str:
 
 def _filled(name: str, kind: str) -> str:
     """The value of a column in the row `r`. The null that a JSON holds is none."""
-    value = f"struct_extract(r, {literal(name)})"
-    return f"nullif({value}, 'null')" if kind == "JSON" else value
+    return there(f"struct_extract(r, {literal(name)})", kind)
 
 
 def _rows_hash(

@@ -59,6 +59,9 @@ model tables (`layer` names a layer of covenant.yaml)
                             beside: {name: {model, columns}} has it read whole tables too
     mayLose, mayChange      {limit, reason}: how many rows a new build may lose, or hold with other
                             values: 5%, a number of rows, or the words not judged
+    takenOut                {list: model, on: {its column: this table's}, names, reason}: a row that
+                            is gone because its name is in that list does not count as lost.
+                            `names` is a number or a $setting (taken_out.py)
     keepNoCopy              why this served or incremental table never leaves the machine that
                             built it
     noKey                   why nothing says which row is which, of a table without a primary key
@@ -80,6 +83,10 @@ Columns:
     sourceField             the publisher's field, or the source model's column (default: the
                             column's own name)
     dateFormat, booleanValues, missingCodes, mayBeAbsent, tolerateUnreadable   how text is read
+    thousandsSeparator      ",", on a number column whose publisher writes 1,005: whole groups of
+                            three are read without the commas, and any other use of one is refused
+    reasonFor               the column, or the list of them, whose missing values this one explains
+                            (reasons.py)
     from                    model.column, reached by a declared foreign key or the asofJoin, or
                             name.column of a join under `joins`
     via                     with from: the foreign key column to take, where several reach the model
@@ -121,7 +128,7 @@ from functools import cached_property
 from pathlib import Path
 from typing import Any, Literal
 
-from covenant import handed_on, promises, served
+from covenant import handed_on, promises, served, taken_out
 from covenant.changes import flatten
 from covenant.column_types import (
     compared_exactly,
@@ -130,6 +137,7 @@ from covenant.column_types import (
     duckdb_type,
     holds_json,
     is_nested,
+    is_number,
 )
 from covenant.project import (
     EARLIER,
@@ -210,6 +218,7 @@ MODEL_ONLY = (
     "derivedOutput",
     "incremental",
     *MOVES,
+    "takenOut",
     "keepNoCopy",
     "leavesOut",
     "transform",
@@ -218,10 +227,13 @@ TABLE_PROPERTIES = frozenset(
     ("layer", "dbtModel", "promises", "exportOf", "reportOnly", "seed", "noKey")
     + (*RAW_ONLY, *MODEL_ONLY)
 )
-READING = ("dateFormat", "booleanValues", "missingCodes", "mayBeAbsent", "tolerateUnreadable")
+READING = (
+    *("dateFormat", "booleanValues", "missingCodes", "thousandsSeparator"),
+    *("mayBeAbsent", "tolerateUnreadable"),
+)
 COLUMN_PROPERTIES = frozenset(
     ("sourceField", "via", *AFTER, *WAYS, "expectedToChange", "keyMayBeEmpty", "mayEmpty")
-    + ("promises", "notInModel", *READING)
+    + ("promises", "notInModel", "reasonFor", *READING)
 )
 # What a column of a seed can't say: how it is worked out, or how its publisher's file differs.
 _NOT_IN_A_SEED = COLUMN_PROPERTIES - {"promises", "dateFormat", "booleanValues", "missingCodes"}
@@ -584,6 +596,10 @@ def is_build_id(expression: object) -> bool:
 class Column:
     doc: Mapping[str, Any]
     built_in_a_part: bool = False  # a part of a `source` of several fills it with $build_id
+    # Of a publisher's text (reasons.py): the codes that are no value of it, and the column whose
+    # cell this one reads for what is no value there.
+    reasons: tuple[str, ...] = ()
+    explains: "Column | None" = None
 
     @property
     def name(self) -> str:
@@ -707,8 +723,27 @@ class Column:
         return self.customs.get(key)
 
     @property
+    def reason_for(self) -> tuple[str, ...]:
+        """The columns whose missing values this one explains (reasons.py)."""
+        given = self.custom("reasonFor")
+        listed = given if isinstance(given, list) else [] if given is None else [given]
+        return tuple(map(str, listed))
+
+    @property
     def source_field(self) -> str:
+        if self.explains is not None:
+            return self.explains.source_field
         return str(self.custom("sourceField") or self.name)
+
+    @property
+    def missing_codes(self) -> tuple[str, ...]:
+        """What the publisher writes where it gives no value."""
+        return (*map(str, self.custom("missingCodes") or ()), *self.reasons)
+
+    @property
+    def may_be_absent(self) -> bool:
+        """Whether a file may come without it."""
+        return bool((self.explains or self).custom("mayBeAbsent"))
 
     @cached_property
     def flags(self) -> dict[str, list[Any]]:
@@ -732,6 +767,7 @@ class Column:
         self._check_date_format()
         self._check_boolean_values()
         self._check_missing_codes()
+        self._check_separator()
         self._check_leniency()
         self._check_ways()
         self._check_rounded()
@@ -873,6 +909,14 @@ class Column:
                 'such as ["NA", "-999"], in quotes where it is no plain whole number'
             )
 
+    def _check_separator(self) -> None:
+        mark = self.custom("thousandsSeparator")
+        if mark is not None and (mark != "," or not is_number(self.kind)):
+            raise ContractError(
+                f'{self.name}: thousandsSeparator is ",", on a number column whose publisher '
+                "writes 1,005 for a thousand and five"
+            )
+
     def _check_leniency(self) -> None:
         """A column that may be missing or unreadable says so, and is not required."""
         absent = self.custom("mayBeAbsent")
@@ -924,7 +968,12 @@ class Table:
             for name, value in (values.items() if isinstance(values, dict) else ())
             if isinstance(value, dict) and is_build_id(value.get("expression"))
         }
-        return tuple(Column(p, p["name"] in built) for p in self.doc.get("properties") or [])
+        listed = [Column(p, p["name"] in built) for p in self.doc.get("properties") or []]
+        if self.reads_text and any(c.custom("reasonFor") is not None for c in listed):
+            from covenant import reasons  # which reads this module
+
+            listed = reasons.in_one_cell(listed)
+        return tuple(listed)
 
     @property
     def asks_whole_key(self) -> bool:
@@ -1206,6 +1255,10 @@ class Table:
         self._check_customs(set(config.custom_properties))
         for column in self.columns:
             column.check()
+        if any(c.custom("reasonFor") is not None for c in self.columns):
+            from covenant import reasons  # which reads this module
+
+            reasons.check_said(self)
         self._check_key()
         made = {"primaryKey": self.key, "relationships": self.foreign_keys}
         _check_promises("", self.customs, made)
@@ -1421,8 +1474,19 @@ class Table:
         self._check_latest_by()
         if self.project.config.raw.read == "typed":
             self._check_typed()
+        elif not self.reads_text:
+            self._check_separates_text()
         if self.reads_text and not (self.custom("catalogSource") and self.custom("member")):
             raise ContractError("a raw contract names its catalogSource and member")
+
+    def _check_separates_text(self) -> None:
+        """Of a table that covenant types nothing of, nothing would take the commas out."""
+        for column in self.columns:
+            if column.custom("thousandsSeparator") is not None:
+                raise ContractError(
+                    f"{column.name}: thousandsSeparator reads a publisher's text, and with "
+                    "raw.dir: null covenant reads none. Take it out"
+                )
 
     def _check_seed(self) -> None:
         """A list in Git has no layer and no publisher, and nothing is worked out in it."""
@@ -1799,7 +1863,9 @@ def _read_tables(project: Project) -> Tables:
         held[table.id] = table
     faults += _not_copies(copies, found) if not faults else []
     if not faults:
-        earlier, faults = served.made(found)
+        faults = taken_out.faults(found)
+        earlier, more = served.made(found)
+        faults += more
         found |= earlier
     if faults:
         raise ContractError("\n".join(faults))

@@ -1,0 +1,86 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 640" width="1280" height="640">
+  <title>covenant — Data contracts in, a tested DuckDB warehouse out.</title>
+  <style>
+    .canvas { fill: #0d1117; }
+    .card { fill: #161b22; stroke: #30363d; stroke-width: 1.5; }
+    .card-bar { fill: #1c2128; }
+    .divider { stroke: #30363d; stroke-width: 1; }
+    .wordmark { font-family: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; font-size: 56px; font-weight: 700; fill: #e6edf3; letter-spacing: -1.5px; }
+    .tagline { font-family: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; font-size: 25px; font-weight: 400; fill: #9198a1; }
+    .mono { font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace; font-size: 19px; }
+    .mono-sm { font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace; font-size: 16px; }
+    .bar-text { font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace; font-size: 14px; fill: #8b949e; }
+    .fg { fill: #e6edf3; }
+    .muted { fill: #8b949e; }
+    .red { fill: #ff7b72; font-weight: 700; }
+    .blue { fill: #79c0ff; }
+    .green { fill: #7ee787; }
+    .pill { fill: #161b22; stroke: #30363d; stroke-width: 1; }
+    .pill-text { font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace; font-size: 14px; fill: #9198a1; }
+  </style>
+
+  <!-- Canvas -->
+  <rect class="canvas" width="1280" height="640"/>
+
+  <!-- Subtle top accent line -->
+  <rect x="0" y="0" width="1280" height="4" fill="#30363d"/>
+
+  <!-- Brand header: covenant cut-sheet mark + wordmark -->
+  <g transform="translate(80, 68)">
+    <!-- Exact paths from assets/mark-dark.svg (viewBox 14 0 68 96), scaled to height 72 -->
+    <g transform="translate(-10.5, 0) scale(0.75)" fill="#e6edf3">
+      <path d="M14 2L82 2L82 46L73 58L66 40L55 55L47 42L36 60L27 43L14 52Z"/>
+      <path d="M82 94L14 94L14 61L27 52L36 69L47 51L55 64L66 49L73 67L82 55Z"/>
+    </g>
+    <text class="wordmark" x="78" y="54">covenant</text>
+  </g>
+
+  <!-- Tagline -->
+  <text class="tagline" x="80" y="182">Data contracts in, a tested DuckDB warehouse out.</text>
+
+  <!-- Terminal refusal card -->
+  <rect class="card" x="80" y="222" width="1120" height="312" rx="12"/>
+  <path class="card-bar" d="M 92 222 L 1188 222 Q 1200 222 1200 234 L 1200 264 L 80 264 L 80 234 Q 80 222 92 222 Z"/>
+  <line class="divider" x1="80" y1="264" x2="1200" y2="264"/>
+
+  <!-- Minimal window dots (monochrome) -->
+  <circle cx="106" cy="243" r="5" fill="#30363d"/>
+  <circle cx="124" cy="243" r="5" fill="#30363d"/>
+  <circle cx="142" cy="243" r="5" fill="#30363d"/>
+  <text class="bar-text" x="640" y="248" text-anchor="middle">my_project — covenant build</text>
+
+  <!-- Terminal lines -->
+  <text class="mono" x="112" y="312">
+    <tspan class="muted">$ </tspan><tspan class="fg">uv run covenant build</tspan>
+  </text>
+
+  <text class="mono" x="112" y="356">
+    <tspan class="red">Refused:</tspan><tspan class="fg"> build-c648d2b3… is still served.</tspan>
+  </text>
+
+  <text class="mono" x="136" y="396">
+    <tspan class="blue">orders.between_amount:</tspan><tspan class="fg"> Every amount is at least 0. 1 breaks this.</tspan>
+  </text>
+
+  <text class="mono" x="136" y="444">
+    <tspan class="muted">New: shop-orders 2026-01. If it is a bad file:</tspan>
+  </text>
+
+  <text class="mono" x="160" y="482">
+    <tspan class="green">covenant ingest shop-orders --reject 2026… --reason WHY</tspan>
+  </text>
+
+  <!-- Footer metadata -->
+  <g transform="translate(80, 566)">
+    <rect class="pill" x="0" y="0" width="118" height="30" rx="6"/>
+    <text class="pill-text" x="59" y="20" text-anchor="middle">ODCS YAML</text>
+
+    <rect class="pill" x="130" y="0" width="66" height="30" rx="6"/>
+    <text class="pill-text" x="163" y="20" text-anchor="middle">dbt</text>
+
+    <rect class="pill" x="208" y="0" width="96" height="30" rx="6"/>
+    <text class="pill-text" x="256" y="20" text-anchor="middle">DuckDB</text>
+  </g>
+
+  <text class="mono-sm muted" x="1200" y="586" text-anchor="end">github.com/jtouley/covenant</text>
+</svg>

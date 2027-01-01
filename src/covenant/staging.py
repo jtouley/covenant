@@ -15,6 +15,7 @@ from collections.abc import Collection, Mapping, Sequence
 import duckdb
 from duckdb.sqltypes import DuckDBPyType
 
+from covenant.column_types import is_number
 from covenant.contracts import Column, Table
 from covenant.sqltext import literal, quote
 from covenant.written import FINEST, UTC, clock, pattern
@@ -31,6 +32,10 @@ _PLAIN = {
 # DECIMAL(18, 6), to the same values. So plain amounts that fit the narrow type go through it.
 _WIDE, _NARROW = "DECIMAL(38,6)", "DECIMAL(18, 6)"
 _FITS_NARROW = "[0-9]{1,12}([.][0-9]{1,6})?"
+# A number with thousandsSeparator: a sign or none, one to three digits of which the first is not
+# 0, then groups of a comma and three digits, then decimals or none. Anything else keeps its commas,
+# and so is no number: 1,00 is never 100.
+_GROUPED = "[-+]?[1-9][0-9]{0,2}(,[0-9]{3})+([.][0-9]+)?"
 _EXPECTED = {
     "integer": "a whole number",
     "number": "a number",
@@ -42,16 +47,24 @@ _EXPECTED = {
 
 
 def _text(column: Column) -> str:
-    """The publisher's text, trimmed; empty text and the declared missing codes are NULL."""
+    """The publisher's text, trimmed; empty text and the declared missing codes are NULL. Then a
+    number that is grouped by the column's thousandsSeparator goes without it."""
     own = quote(column.name)
     raw = f"NULLIF({own if column.kind == 'BLOB' else f'trim({own})'}, '')"  # a blank is a byte
-    for code in column.custom("missingCodes") or []:
-        raw = f"NULLIF({raw}, {literal(str(code))})"
-    return raw
+    for code in column.missing_codes:
+        raw = f"NULLIF({raw}, {literal(code)})"
+    if column.custom("thousandsSeparator") is None:
+        return raw
+    grouped = f"regexp_full_match({raw}, {literal(_GROUPED)})"
+    return f"CASE WHEN {grouped} THEN replace({raw}, ',', '') ELSE {raw} END"
 
 
 def typed(column: Column) -> str:
     """The typed read of one publisher field, empty where the text does not fit."""
+    return _read(column) if column.explains is None else _reason(column.explains)
+
+
+def _read(column: Column) -> str:
     raw, kind = _text(column), column.kind
     if kind == "BOOLEAN":
         return _flag(raw, column.flags)
@@ -83,6 +96,11 @@ def typed(column: Column) -> str:
         f"CASE WHEN regexp_full_match({raw}, {literal(_FITS_NARROW)}) "
         f"THEN CAST(TRY_CAST({raw} AS {_NARROW}) AS {column.type}) ELSE {read} END"
     )
+
+
+def _reason(of: Column) -> str:
+    """What stands in the cell of a value and is none: a code, or what can't be read."""
+    return f"CASE WHEN ({_read(of)}) IS NULL THEN NULLIF(trim({quote(of.name)}), '') END"
 
 
 def _flag(raw: str, flags: Mapping[str, Sequence[object]]) -> str:
@@ -281,7 +299,7 @@ def _problem(column: Column, expected: bool) -> tuple[str, str] | None:
     """The one way a column's value can be unreadable: (reason, condition). Where one is
     `expected`, an empty value is one too."""
     raw, empty = f"trim({quote(column.name)})", f"({typed(column)}) IS NULL"
-    if column.kind in _PLAIN and not column.custom("missingCodes"):
+    if column.kind in _PLAIN and not column.missing_codes:
         plain = literal(_PLAIN[column.kind])
         empty = f"CASE WHEN regexp_full_match({raw}, {plain}) THEN false ELSE {empty} END"
     if expected:
@@ -291,8 +309,12 @@ def _problem(column: Column, expected: bool) -> tuple[str, str] | None:
         return None
     said = f"the publisher sent something here that isn't {_expected(column)}"
     sent = f"{raw} <> ''"
-    if column.custom("missingCodes"):
+    if column.missing_codes:
         sent = f"{_text(column)} IS NOT NULL"
+    if column.reasons and (is_number(column.kind) or column.kind.startswith(("DATE", "TIME"))):
+        # Without a digit it is no value in another form, but a reason that the contract doesn't
+        # list yet. It is kept as one, and the check of that list tells of it.
+        sent += f" AND regexp_matches({raw}, '\\p{{N}}')"
     return said, f"{sent} AND {empty}"
 
 

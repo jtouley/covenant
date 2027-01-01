@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "odcs-covenant"
-version = "0.5.0"
+version = "0.6.0"
 description = "Contract-driven ELT: ODCS data contracts in, a tested dbt project and a gated build out."
 readme = "README.md"
 license = "Apache-2.0"
@@ -16,15 +16,16 @@ classifiers = [
     "Programming Language :: Python :: 3.13",
 ]
 # The one place the engines are chosen. Every repository that depends on covenant gets exactly these,
-# and `covenant check` fails in one that runs others. DuckDB is never older than 2.0.1.
+# and `covenant check` fails in one that runs others. DuckDB is held at 2.0.1 (never below 2.0.1).
 dependencies = [
     "dbt-core==1.12.8",
     "dbt-duckdb==1.12.0",
     "duckdb==2.0.1",
     "httpx>=0.28,<1",
     "jsonschema>=4.23,<5",
-    # Pinned: tests/test_standards.py holds it to accept nothing that jsonschema refuses.
+    # Pinned: tests/contracts/test_standards.py holds it to accept nothing that jsonschema refuses.
     "jsonschema-rs==0.68.0",
+    "packaging>=24,<27",
     "pyarrow==27.0.0",
     "pydantic>=2.12,<3",
     "pyyaml>=6,<7",
@@ -57,7 +58,7 @@ Repository = "https://github.com/jtouley/covenant"
 covenant = "covenant.cli:entry"
 
 [dependency-groups]
-dev = ["odcs-covenant[dev,huggingface]", "sqlglot>=26"]
+dev = ["odcs-covenant[dev,huggingface]", "sqlglot==30.41.0"]
 mutation = ["mutmut==3.10.0"] # .github/workflows/mutation.yml alone
 
 [tool.uv]
@@ -111,16 +112,16 @@ only_mutate = [
     "src/covenant/sqltext.py",
 ]
 pytest_add_cli_args_test_selection = [
-    "tests/test_precision.py",
-    "tests/test_promises.py",
-    "tests/test_quality.py",
-    "tests/test_taken.py",
-    "tests/test_bands.py",
+    "tests/contracts/test_precision.py",
+    "tests/quality/test_promises.py",
+    "tests/quality/test_quality.py",
+    "tests/contracts/test_taken.py",
+    "tests/quality/test_bands.py",
 ]
 # These two build a shop several times, and look at the same past from further away.
 pytest_add_cli_args = [
-    "--deselect=tests/test_bands.py::test_a_build_unlike_those_before_it_is_held_until_somebody_accepts_it",
-    "--deselect=tests/test_bands.py::test_rows_that_were_accepted_as_lost_leave_a_band_its_past",
+    "--deselect=tests/quality/test_bands.py::test_a_build_unlike_those_before_it_is_held_until_somebody_accepts_it",
+    "--deselect=tests/quality/test_bands.py::test_rows_that_were_accepted_as_lost_leave_a_band_its_past",
 ]
 do_not_mutate_patterns = ['^\s+f?"SELECT '] # which is the same query in small letters
 
@@ -156,6 +157,7 @@ paths = ["."]
 exclude = [".venv/**", "src/covenant/skills/**"]
 
 [tool.check_sprawl]
+checks = ["test-imports", "fixture-dupes", "dead-code", "dead-fixtures", "root-tests"]
 dead_code_kinds = ["function", "method", "class", "property", "import", "unreachable"]
 
 [tool.vulture]

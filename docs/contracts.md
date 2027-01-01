@@ -63,6 +63,47 @@ also be a fact about the file: `file:last_modified` or `file:retrieved_at`. A nu
 has is rounded to them, so give a `DECIMAL` as many as you need. In the text of a JSON, a list or an object DuckDB reads a number with a
 fraction as a `DOUBLE`. One of more than 15 digits can't be read there, unless it stands in quotes or the type is a `DOUBLE`.
 
+A comma in a number is refused, unless the column says that the publisher groups thousands with it:
+
+```yaml
+- name: reported_count
+  physicalType: BIGINT
+  logicalType: integer
+  description: Cases reported.
+  customProperties:
+  - {property: sourceField, value: count}
+  - {property: thousandsSeparator, value: ","}
+```
+
+`1,005`, `-1,005` and `1,614.0` are then read as 1005, -1005 and 1614, and `1005` as before. Only whole groups of three count,
+behind one to three digits of which the first isn't 0: `1,00`, `12,34`, `0,005`, `01,005` and `1.005,5` are refused, as `1,005%`
+and `<1,000` are. `1,5` is refused too, but `1,500` is read as fifteen hundred, so say it only where the comma is no decimal point.
+`missingCodes` are compared first, with the text as sent. `","` is its only value, on a number column that reads the publisher's
+text ([why](decisions/0006-a-number-written-with-separators.md)).
+
+Where the publisher says why it gives no value, a text column beside it keeps that, with `reasonFor`:
+
+```yaml
+- {name: cases, physicalType: BIGINT, logicalType: integer, description: Cases in the week.}
+- name: cases_why
+  physicalType: VARCHAR
+  logicalType: string
+  description: Why no number of cases is given.
+  enum:
+  - {value: S, label: suppressed}
+  - {value: U, label: unavailable}
+  customProperties:
+  - {property: reasonFor, value: cases}
+```
+
+Both read the cell of `cases`. An `S` in it leaves `cases` empty and stands in `cases_why`, so `missingCodes` isn't said as well. An
+empty cell leaves both empty. Where `cases` is a number, a date or a time, a text without a digit that the `enum` doesn't list, such as a
+code the publisher starts to use, stands in `cases_why` too, and the check of the `enum` tells of it, by `enum_severity`. Any other, such
+as `1,00` or `<5`, may be a figure written in another way: it stops the load, unless `cases` has `tolerateUnreadable`. So does any
+unlisted text for another type, such as a BOOLEAN, a list, an object or JSON. A code in a field of the publisher's own is a column as any other: say
+`reasonFor` in the first table after it, where a `mapped` turns a code for "published" into `null`. What a later table does with the two is
+under [a value that may be withheld](models.md#a-value-that-may-be-withheld).
+
 A contract for a later table names its `layer` and the `source` it is built from, and says what a row is and what each column
 holds, in [the words of a model](models.md). From those covenant writes the dbt model, its enforced types, its tests and its documentation. Leave
 out `source` and you write the SQL yourself, with the contract still enforced on it.
@@ -122,7 +163,8 @@ Six things, each with its reason in writing:
   names is not there. That is a file, pytest's `file::test` or `file::Class::test`, or a dbt test in a YAML file as
   `{file, model, columns, test}`, of which `columns` and `test` may be left out.
 
-How much of a served table a new build may lose or restate (`mayLose`, `mayChange`), and that one is never copied to a dataset
+How much of a served table a new build may lose or restate (`mayLose`, `mayChange`), which rows went because whoever they are of was to
+be left out (`takenOut`), and that one is never copied to a dataset
 (`keepNoCopy`), stands in its contract too, and so does that a table only reports and never holds a build back (`reportOnly`): see
 [builds](builds.md).
 
@@ -247,9 +289,14 @@ The rest, each with what it is when you don't name it:
 | `history` | no load ends more of the rows held than `mayEnd` allows, and over files, `loads_are_read`: each value of the older ones was read |
 
 Each of these holds the build. A value outside a column's `enum` only warns, because publishers add codes; `enum_severity: error`
-makes it hold too. Rules of your own go under `quality:`. Those of type `text` and `custom` are counted by `covenant generate` and
-never run. A rule that measures nothing (no row, NULL or NaN) was
-[not evaluated](builds.md#a-test-that-passed-without-looking), which is never a pass.
+makes it hold too. A view doesn't ask again what a table below it asks, as that would work the view out once more. That is a view
+that `covenant.yaml` makes one (`materialized: view` on its layer), which holds each row of that table once and takes the column
+as it is, with the same list. Its line in `quality.json` is then how the check ended there, and its `condition` names that table.
+A view that may leave a row out or give one twice (`filter`, `latest`, `matching`, `keep`, `grain` and the like) asks for itself,
+as does one whose test `servable_if` or `may_skip` names.
+Rules of your own go under `quality:`. Those of type `text` and `custom` are counted by `covenant generate` and never run. A
+rule that measures nothing (no row, NULL or NaN) was [not evaluated](builds.md#a-test-that-passed-without-looking), which is
+never a pass.
 
 ### A table without a key
 
@@ -320,7 +367,8 @@ rule in SQL can ask that. With severity `error` such a build is not served until
 [lost rows](builds.md#what-covenant-build-promises), and the past of that band begins anew with it, also where `covenant rollback` serves the held build. Every other band keeps its own,
 also where a build was accepted for lost rows alone. After a rollback a band has the past back that the build in use had, without the
 builds that were left. Too few builds before it, and a number that is no longer
-there, are told. A project that hides the values of its rows can only count `rows` so.
+there, are told. Of a table whose values are
+not shown ([what a private source hides](builds.md#what-a-private-source-hides)) only `rows` can be counted so.
 
 A value on the edge of its band is in it. Whole numbers and decimals are compared exactly, also over builds. Where a number is too long for a
 `DECIMAL(38)` once it is multiplied by the factor, the check fails and says so. A `DOUBLE` can't hold 0.3, so where one is among the numbers
@@ -370,7 +418,8 @@ quality:
 
 `covenant check` runs the query on empty tables, and refuses it if a row comes back, as from a `count(*)`. The keys are only in
 `broken_rows.json`, in the folder of the build on the machine that built it: never in a log or the manifest, and never pushed. A project
-that is private, reads a private source or has a table with `keepNoCopy` lists none, and neither does a table with `derivedOutput`.
+that is private or has a table with `keepNoCopy` lists none. Neither does a table with `derivedOutput`, nor one that a
+[private source reaches](builds.md#what-a-private-source-hides), nor a rule that reads such a table.
 
 Two gaps. With `read: typed` the files carry their types, so ties in `latestBy` are decided alike in every build but not
 reported. And `unique`, a foreign key or a rule on a field inside an object is refused, since nothing would check it.

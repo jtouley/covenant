@@ -212,6 +212,11 @@ class Joins:
             self.made[model, via] = self._join(model, target, via)
         return self.made[model, via].take(column)
 
+    def keys(self) -> dict[tuple[str, str | None], list[str]]:
+        """For each join that was asked for, and its `via`, what a row finds the other one by."""
+        made = self.made.items()
+        return {(of.lower(), via): [left for left, _ in one.pairs] for (of, via), one in made}
+
     def read_for(self, column: Column) -> Callable[[str], str]:
         """What stands in the SQL of a column for each `join.column` that it names."""
         given = column.custom("measure")

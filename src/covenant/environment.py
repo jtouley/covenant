@@ -6,29 +6,52 @@ runs is something else: another Python, an engine overridden in the repository, 
 """
 
 import json
-import re
 import sys
 from importlib import metadata
 from pathlib import Path
 
+from packaging.requirements import Requirement
+from packaging.specifiers import SpecifierSet
+from packaging.utils import canonicalize_name
+
 DISTRIBUTION = "odcs-covenant"
-PIN = re.compile(r"^([A-Za-z0-9._-]+)==([^\s;,]+)")
 PYTHON_FILE = ".python-version"
 
 
 def python() -> str:
     """The one Python minor version, from the package's own requirement (`>=3.13,<3.14`)."""
     needs = metadata.metadata(DISTRIBUTION)["Requires-Python"] or ""
-    lowest = re.search(r">=\s*(\d+\.\d+)", needs)
-    if lowest is None:
-        raise ValueError(f"{DISTRIBUTION} names no Python version")
-    return lowest[1]
+    for spec in SpecifierSet(needs):
+        if spec.operator == ">=":
+            return ".".join(spec.version.split(".")[:2])
+    raise ValueError(f"{DISTRIBUTION} names no Python version")
+
+
+def _applies(req: Requirement, extras: tuple[str, ...]) -> bool:
+    if req.marker is None:
+        return True
+    return any(req.marker.evaluate({"extra": extra}) for extra in extras)
+
+
+def _exact_pin(req: Requirement) -> str | None:
+    specs = list(req.specifier)
+    if len(specs) != 1:
+        return None
+    spec = specs[0]
+    if spec.operator not in ("==", "===") or "*" in spec.version:
+        return None
+    return spec.version
 
 
 def pins() -> dict[str, str]:
     """Every engine and tool held at one version."""
-    found = (PIN.match(line) for line in metadata.requires(DISTRIBUTION) or [])
-    return {pin[1]: pin[2] for pin in found if pin}
+    extras = ("", *(metadata.metadata(DISTRIBUTION).get_all("Provides-Extra") or ()))
+    found: dict[str, str] = {}
+    for line in metadata.requires(DISTRIBUTION) or []:
+        req = Requirement(line)
+        if _applies(req, extras) and (version := _exact_pin(req)) is not None:
+            found[canonicalize_name(req.name)] = version
+    return found
 
 
 def installed(name: str) -> str | None:

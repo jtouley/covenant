@@ -78,6 +78,11 @@ def _without_unit_tests(project: Project) -> list[str]:
     return [] if project.config.build.unit_tests else UNIT_TESTS
 
 
+def _at_once(project: Project) -> list[str]:
+    asked = project.config.build.threads
+    return [] if asked is None else ["--threads", str(asked)]
+
+
 def targets(project: Project, directory: Path) -> list[Path]:
     """The target folders of the runs that are judged, the one with the tests last."""
     apart = project.config.build.tests == "after"
@@ -140,6 +145,7 @@ def run(
                     *folders,
                     *_reading(first, directory / target / DBT_PARSED),
                     *("--no-use-colors", *given),
+                    *_at_once(project),
                     *_without_unit_tests(project),
                 ],
                 env=dict(env),

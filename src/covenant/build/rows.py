@@ -23,6 +23,7 @@ from covenant.column_types import hashed
 from covenant.contracts import Table
 from covenant.history import ENDS, TO
 from covenant.sqltext import IN_UTC, literal, quote
+from covenant.taken_out import TakenOut
 
 # Two sums of the same numbers in another order may differ in the last digits.
 TOLERANCE = 1e-9
@@ -182,6 +183,68 @@ def _by_row(sides: tuple[str, str], exact: list[str], loose: list[str], passes: 
     )
 
 
+def taken(
+    connection: duckdb.DuckDBPyConnection,
+    table: str,
+    key: list[str],
+    rows: Mapping[str, int],
+    given: TakenOut,
+) -> dict[str, Any]:
+    """How many of the rows that are gone were of a name in the list, and of how many names. Or
+    `unknown`, why that can't be told. A name that the new table still holds was not taken out."""
+    found: dict[str, Any] = {"list": given.model, "most": given.names or 0, "reason": given.reason}
+    if given.names is None:
+        return found | {"rows": 0, "names": 0, "unknown": given.unsaid}
+    if why := _untold(connection, table, key, rows, given):
+        return found | {"rows": 0, "names": 0, "unknown": why}
+    place, listed = (".".join(map(quote, name.split(".", 1))) for name in (table, given.relation))
+    passes, keys = 1 + rows["old"] // PASS_ROWS, ", ".join(map(quote, key))
+    own, theirs = quote(given.own), quote(given.theirs)
+    matched = " AND ".join(f"a.{quote(c)} IS NOT DISTINCT FROM b.{quote(c)}" for c in key)
+    a, b = (
+        f"(SELECT * FROM {side}.{place} WHERE hash({keys}) % {passes} = $1)"
+        for side in ("a_db", "b_db")
+    )
+    kind = columns_of(connection, "a_db", table)[given.own]
+    connection.execute(f"CREATE OR REPLACE TEMP TABLE _gone (name {kind}, n BIGINT)")
+    for n in range(passes):
+        connection.execute(
+            f"INSERT INTO _gone SELECT a.{own}, count(*) FROM {a} a WHERE a.{own} IS NOT NULL "
+            f"AND NOT EXISTS (SELECT 1 FROM {b} b WHERE {matched}) GROUP BY ALL",
+            [n],
+        )
+    counts = connection.execute(
+        "SELECT coalesce(sum(n), 0)::BIGINT, count(DISTINCT name) FROM _gone g "
+        f"WHERE EXISTS (SELECT 1 FROM b_db.{listed} l WHERE l.{theirs} = g.name) "
+        f"AND NOT EXISTS (SELECT 1 FROM b_db.{place} b WHERE b.{own} = g.name)"
+    ).fetchall()[0]
+    return found | dict(zip(("rows", "names"), counts, strict=True))
+
+
+def _untold(
+    connection: duckdb.DuckDBPyConnection,
+    table: str,
+    key: list[str],
+    rows: Mapping[str, int],
+    given: TakenOut,
+) -> str | None:
+    """Why nothing tells which rows were taken out, if so."""
+    old, new = (columns_of(connection, side, table) for side in ("a_db", "b_db"))
+    listed = columns_of(connection, "b_db", given.relation)
+    if not listed:
+        return f"{given.model} is not in the new build"
+    kinds = {old.get(given.own), new.get(given.own), listed.get(given.theirs)}
+    if None in kinds or len(kinds) > 1:
+        return f"{given.own} or the {given.theirs} of {given.model} is missing or of another type"
+    if any(old.get(c) != new.get(c) for c in key):
+        return "its key has other columns than before"
+    place = ".".join(map(quote, table.split(".", 1)))
+    sides = (f"a_db.{place}", f"b_db.{place}")
+    if _twice(connection, sides, key, 1 + rows["old"] // PASS_ROWS):
+        return "a key stands twice"
+    return None
+
+
 @contextmanager
 def side_by_side(
     old: Path, new: Path, folder: Path, memory_limit: str
@@ -202,9 +265,11 @@ def add(
     new: Path,
     served: Mapping[str, Table],
     memory_limit: str = "6GB",
+    left_out: Mapping[str, TakenOut] | None = None,
 ) -> None:
     """Give each served table that differs between the two warehouses its `past` counts.
-    `served` maps a table's name in the warehouse to its contract."""
+    `served` maps a table's name in the warehouse to its contract, and `left_out` to what that says
+    of rows that were taken out."""
     differing = [
         name
         for name, change in changes["tables"].items()
@@ -225,3 +290,5 @@ def add(
             past = _past(con, name, key, change["rows"], apart, ends)
             # A pooled row is meant to move as new events join it.
             change["past"] = past | {"pooled": bool(table.custom("derivedOutput"))}
+            if past["gone"] and (given := (left_out or {}).get(name)):
+                change["past"]["taken"] = taken(con, name, key, change["rows"], given)

@@ -282,3 +282,44 @@ def elsewhere(built, tmp_path, monkeypatch):
     remote.pull(there, lake, KEPT, SERVED)
     monkeypatch.setenv("COVENANT_LAKE", str(lake))
     return there
+
+
+MACRO = """
+{% macro lake(table) %}
+read_parquet('{{ env_var("COVENANT_STAGED") }}/' || '{{ table }}' || '/**/*.parquet')
+{% endmacro %}
+"""
+
+
+@pytest.fixture
+def typed(shop: Shop) -> Shop:
+    """The shop, whose own job writes typed Parquet, one file a day."""
+
+    def config(d):
+        d["raw"] = {"dir": "base", "schema": "base", "prefix": "base_", "read": "typed",
+                    "macro": "lake", "materialized": "table"}  # fmt: skip
+        d["handwritten"] = "allow"
+        del d["catalog"], d["products"]
+
+    def orders(d):
+        d["customProperties"] = []
+        custom(d, "latestBy", "updated_at")
+        for column in columns(d).values():
+            column.pop("customProperties", None)
+
+    def profile(d):
+        ((_, given),) = d.items()
+        del given["outputs"]["local"]["plugins"]
+
+    shop.edit("covenant.yaml", config).edit("contracts/orders.odcs.yaml", orders)
+    shop.edit("transform/dbt_project.yml", lambda d: d.pop("on-run-start"))
+    shop.edit("transform/profiles.yml", profile)
+    shop.edit(
+        "contracts/models/int_orders.odcs.yaml",
+        lambda d: d["customProperties"][1].update(value="base_orders"),
+    )
+    shop.write("transform/macros/lake.sql", MACRO)
+    for old in (shop.root / "transform/models").rglob("*.*"):
+        old.unlink()
+    shop.sync()
+    return shop
