@@ -674,6 +674,7 @@ def serve(
     tables: Mapping[str, Mapping[str, Sequence[str]]] | None = None,
     without: Mapping[str, str] | None = None,
     bands: Sequence[str] = (),
+    limits: Mapping[str, Any] | None = None,
 ) -> None:
     """Point builds/LATEST at a build. The one place LATEST moves; the move is
     logged first, so no move is ever unrecorded. The caller has checked that the
@@ -683,7 +684,7 @@ def serve(
     if not (builds / build_id / "manifest.json").is_file():
         raise ValueError(f"no build {build_id} that passed its tests")
     entry = _entry(builds, build_id, action, reason, build_id)
-    given = (("tables", tables), ("without", without), ("bands", [*bands]))
+    given = (("tables", tables), ("without", without), ("bands", [*bands]), ("limits", limits))
     more = {k: v for k, v in given if v}
     append_record(builds / SERVING_LOG, entry | more)
     atomic_write(builds / LATEST, build_id + "\n")
@@ -696,21 +697,23 @@ def hold(
     *,
     differs: Collection[str] = (),
     bands: Sequence[str] = (),
+    limits: Mapping[str, Any] | None = None,
 ) -> None:
     """Record that a build passed its tests but LATEST stayed where it was. `differs` names what
     came out otherwise when it was built again from the same inputs, and `bands` the bands over
     builds that it is out of: whoever serves it all the same accepts it there."""
     entry = _entry(builds, build_id, "hold", reason, latest_id(builds))
-    given = (("differs", sorted(differs)), ("bands", [*bands]))
+    given = (("differs", sorted(differs)), ("bands", [*bands]), ("limits", limits))
     more = {k: v for k, v in given if v}
     append_record(builds / SERVING_LOG, entry | more)
 
 
-def draft(builds: Path, build_id: str, reason: str) -> None:
+def draft(
+    builds: Path, build_id: str, reason: str, limits: Mapping[str, Any] | None = None
+) -> None:
     """Record a build that was made to be looked at first, next to the build in use then."""
-    append_record(
-        builds / SERVING_LOG, _entry(builds, build_id, "draft", reason, latest_id(builds))
-    )
+    entry = _entry(builds, build_id, "draft", reason, latest_id(builds))
+    append_record(builds / SERVING_LOG, entry | ({"limits": limits} if limits else {}))
 
 
 def adopt(builds: Path, build_id: str, reason: str) -> None:

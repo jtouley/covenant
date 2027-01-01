@@ -30,6 +30,7 @@ from pydantic import (
 
 CONFIG_FILE = "covenant.yaml"
 if TYPE_CHECKING:
+    from covenant.limits import Used
     from covenant.rules import Rules
 
 NAME = r"^[a-z][a-z0-9_]*$"
@@ -211,6 +212,19 @@ def _shipped(key: str) -> Any:
         return default(key)
 
     return Field(default_factory=read, gt=0)
+
+
+class Opened(Strict):
+    """A limit whose value may be published without a change to the code (limits.py)."""
+
+    unit: str = Field(min_length=1)
+    # The values that may be published, both ends included.
+    from_: float = Field(alias="from")
+    to: float
+    # Of a limit of the project's own alone: the value while none is published.
+    default: float | None = None
+    # Why the range is this one.
+    evidence: str = Field(min_length=3)
 
 
 class Crawl(Strict):
@@ -646,6 +660,9 @@ class Config(Strict):
     workarounds: dict[str, Workaround] = {}
     ingest: Ingest = Field(default_factory=Ingest)
     build: Build = Field(default_factory=Build)
+    # The limits whose values are published (limits.py): covenant's by their name there, and the
+    # project's own under a name without a dot.
+    limits: dict[Annotated[str, Field(pattern=r"^[a-z][a-z0-9_.]*$")], Opened] = {}
     remote: Remote | None = None
     # What the `sql` gate of `covenant lint` lets through, and why.
     sql: SqlRules = SqlRules()
@@ -671,6 +688,13 @@ class Config(Strict):
         if "build_id" in given:
             raise ValueError("$build_id is covenant's own, the id of the build; rename yours")
         return given
+
+    @model_validator(mode="after")
+    def limits_hold(self) -> "Config":
+        from covenant.limits import check_opened
+
+        check_opened(self.limits, self.build)
+        return self
 
     @model_validator(mode="after")
     def layers_named(self) -> "Config":
@@ -705,6 +729,8 @@ class Project:
     def __init__(self, root: Path, config: Config) -> None:
         self.root = root.resolve()
         self.config = config
+        # What a build is judged by, once it was looked up (limits.py).
+        self.used_limits: Used | None = None
 
     @cached_property
     def rules(self) -> "Rules":

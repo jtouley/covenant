@@ -43,7 +43,17 @@ import duckdb
 import yaml
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError
 
-from covenant import bands, broken_rows, ephemeral, incremental, only_into, pairs, seeds, taken_out
+from covenant import (
+    bands,
+    broken_rows,
+    ephemeral,
+    incremental,
+    limits,
+    only_into,
+    pairs,
+    seeds,
+    taken_out,
+)
 from covenant.build import (
     carry,
     earlier,
@@ -597,7 +607,7 @@ def _run(directory: Path, given: _Inputs) -> BuildManifest:
         given = replace(given, carried=found)
         status = _run_dbt(given, directory, build_id)
     except steps.TimedOut as exc:
-        late = [f"{exc}, the build.time_limit_s of covenant.yaml"]
+        late = [f"{exc}, the build.time_limit_s"]
         raise _failed(directory, given, release.Verdict(incomplete=late), late) from None
     verdict = _judged(directory, given, build_id, status)
     warehouse = directory / "warehouse.duckdb"
@@ -697,6 +707,23 @@ def _unsaid(directory: Path, verdict: release.Verdict, tables: Tables) -> list[s
     return [*lines, f"dbt's own words, {less} may repeat a value, are in {directory / 'logs'}"]
 
 
+def _judged_by(project: Project) -> dict[str, Any]:
+    """The limits a build is judged by, as its records keep them."""
+    return {"limits": project.used_limits.record()} if project.used_limits else {}
+
+
+def _with_limits(project: Project, builds: Path, file: Path | None) -> Project:
+    """The project with the values that this build is to use, which are told."""
+    try:
+        used, refused = limits.resolve(project, builds, file)
+    except ValueError as exc:
+        raise BuildFailed(str(exc)) from None
+    if refused:
+        print(f"WARN {refused}. The last published values stay", file=sys.stderr)
+    print(used.told(), file=sys.stderr)
+    return limits.applied(project, used)
+
+
 def _log_run(directory: Path, given: _Inputs, verdict: release.Verdict) -> None:
     """One line for each run of dbt, passed or not; a failed build's folder is replaced when the
     same inputs run again. Names and numbers only: no value of any row. `rebuild` marks a run
@@ -717,6 +744,7 @@ def _log_run(directory: Path, given: _Inputs, verdict: release.Verdict) -> None:
         **({"unit_tests_left_out": len(units)} if (units := verdict.unit_tests_left_out) else {}),
         **({"bands": bands.measured(given.tables, directory / kept.WAREHOUSE)} if banded else {}),
         **({"draft": True} if given.draft else {}),
+        **_judged_by(given.project),
         **({"rebuild": True} if directory.suffix == REBUILD else {}),
         **({"notes": dict(given.notes)} if given.notes else {}),
         timing.TOOK: _took(directory, given),
@@ -1036,10 +1064,12 @@ def _promote(
         )
     if held is not None:
         if not stays:
-            release.hold(builds, build_id, held[0], bands=accepted)
+            release.hold(builds, build_id, held[0], bands=accepted, **_judged_by(project))
         raise BuildHeld(build_id, held[1])
     action, reason = _how_served(changes, limit, served, (lost, accept_shrink, draft))
-    release.serve(builds, build_id, action=action, reason=reason, bands=accepted)
+    release.serve(
+        builds, build_id, action=action, reason=reason, bands=accepted, **_judged_by(project)
+    )
 
 
 def _lost(
@@ -1190,6 +1220,7 @@ def build(
     staged: Staged | None = None,
     draft: str | None = None,
     notes: Mapping[str, Any] | None = None,
+    limits_file: Path | None = None,
 ) -> BuildManifest:
     """Build (or reuse) the warehouse for the lake's current inputs and serve it.
 
@@ -1202,6 +1233,7 @@ def build(
     `draft` says what a build is for that is to be looked at first: it is logged and not served,
     and `serve` serves it.
     `notes` are kept with the run and the build, and are no part of its id.
+    `limits_file` is a revision of the values of the limits that the project opened (limits.py).
     """
     _check_asked(accept_shrink, accept_id, draft)
     noted = _noted(notes or {})
@@ -1212,6 +1244,7 @@ def build(
             raise BuildFailed(elsewhere)
         if lost := release.lost(builds, alone=draft is not None or not _keeps_builds(project)):
             raise BuildFailed(lost)
+        project = _with_limits(project, builds, limits_file)
         try:
             given = _pinned(project, tables, lake, now, lock, staged)
             given = replace(given, notes=noted, draft=draft is not None)
@@ -1231,7 +1264,7 @@ def build(
             _promote(project, tables, lake, manifest, accept_shrink)
         elif release.latest_id(builds) != build_id:
             _since(project, tables, lake, release.latest_id(builds), build_id)
-            release.draft(builds, build_id, draft)
+            release.draft(builds, build_id, draft, **_judged_by(project))
     return manifest
 
 
@@ -1267,6 +1300,9 @@ def serve(
                 "use now, so what it would change was never looked at. Build the draft again"
             )
         _whole_warehouse(lake, manifest)
+        # A draft is judged by what its own entry says, not by what was published since.
+        if then := entry.get("limits"):
+            project = limits.applied(project, limits.recorded(project, then))
         accepted = reason if accept_shrink else None
         _promote(project, tables, lake, manifest, accepted, draft=reason)
     return manifest
@@ -1520,6 +1556,8 @@ def build_diff(
     """What changed between two builds that passed: by default the build LATEST names against
     the one it replaced; given one id, that build against LATEST."""
     builds = lake / "builds"
+    if project.used_limits is None:
+        project = limits.applied(project, limits.resolve(project, builds)[0])
     old, new = _pair(builds, old, new)
     sides = (_side(tables, lake, old), _side(tables, lake, new))
     files = (kept.tables_file(builds / old), kept.tables_file(builds / new))
