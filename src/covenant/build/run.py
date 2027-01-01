@@ -1541,7 +1541,7 @@ def build_diff(
         *files,
         {name: table for name, table in served_tables(tables).items() if name in there},
         project.config.build.memory_limit,
-        taken_out.of(tables),
+        taken_out.of(tables, _variables(project, lake, new)),
     )
     _emptied(changes, tables, project.config.build.fill_limit)
     models = {t.model_name: t for t in built(tables)}
@@ -1602,6 +1602,13 @@ def _settings(project: Project) -> str:
     text = (project.dbt_dir / "dbt_project.yml").read_text(encoding="utf-8")
     said = {part: (yaml.safe_load(text) or {}).get(part) for part in ("vars", "models", "seeds")}
     return hashlib.sha256(json.dumps(said, sort_keys=True, default=str).encode()).hexdigest()
+
+
+def _variables(project: Project, lake: Path, build_id: str) -> dict[str, Any]:
+    """The dbt variables of a build: dbt_project.yml's, and over them those it was given."""
+    text = (project.dbt_dir / "dbt_project.yml").read_text(encoding="utf-8")
+    given = (read_manifest(lake, build_id).pinned or {}).get("vars")
+    return {**((yaml.safe_load(text) or {}).get("vars") or {}), **(given or {})}
 
 
 def _files(lake: Path, build_id: str) -> dict[str, str]:

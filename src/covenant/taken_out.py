@@ -4,7 +4,8 @@
 
 `list` is a model that names who was taken out; `on` its column, and this table's. A row that is
 gone, and whose name is there, does not count towards what the table may lose. All else does. More
-than `names` of them in one build excuse nothing, since a fault can put everybody on a list.
+than `names` of them in one build excuse nothing, since a fault can put everybody on a list. It is
+a number, or a setting such as `$opt_outs_a_week`, whose value each build is given (settings.py).
 
 The build side is build/rows.py, which counts, and build/release.py, which judges. Why it is as it
 is: docs/decisions/0003-rows-that-had-to-go.md.
@@ -24,18 +25,23 @@ _PARTS = {"list", "on", "names", "reason"}
 @dataclass(frozen=True)
 class TakenOut:
     """What a served table says of it. `model` is the list's, and `relation` where it stands in
-    the warehouse; `theirs` is its column, and `own` that of the table."""
+    the warehouse; `theirs` is its column, and `own` that of the table. `names` is None where it is
+    a setting that holds no whole number in this build, and `setting` is its name."""
 
     model: str
     relation: str
     theirs: str
     own: str
-    names: int
+    names: int | None
     reason: str
+    setting: str | None = None
 
 
-def of(tables: "Tables") -> dict[str, TakenOut]:
-    """What each table says that has the word, by its place in the warehouse."""
+def of(tables: "Tables", variables: Mapping[str, Any] | None = None) -> dict[str, TakenOut]:
+    """What each table says that has the word, by its place in the warehouse. `variables` are the
+    dbt variables of the build that is judged."""
+    from covenant import settings  # which needs contracts.py, and that this one
+
     models = {table.model_name: table for table in tables.values()}
     found = {}
     for table in tables.values():
@@ -43,13 +49,16 @@ def of(tables: "Tables") -> dict[str, TakenOut]:
             continue
         ((theirs, own),) = given["on"].items()
         there = models[given["list"]]
+        setting = settings.named(given["names"])
+        most = settings.value(setting, table.project.config.settings, variables or {})
         found[f"{table.schema}.{table.model_name}"] = TakenOut(
             there.model_name,
             f"{there.schema}.{there.model_name}",
             theirs,
             own,
-            given["names"],
+            (most if type(most) is int else None) if setting else given["names"],
             given["reason"].strip(),
+            setting,
         )
     return found
 
@@ -65,6 +74,8 @@ def faults(tables: "Tables") -> list[str]:
 
 
 def _is_sound(given: Any) -> bool:
+    from covenant import settings  # which needs contracts.py, and that this one
+
     if not isinstance(given, Mapping) or {*given} != _PARTS:
         return False
     on, names, reason = given["on"], given["names"], given["reason"]
@@ -73,8 +84,7 @@ def _is_sound(given: Any) -> bool:
         and isinstance(on, Mapping)
         and len(on) == 1
         and all(isinstance(name, str) for name in (*on, *on.values()))
-        and type(names) is int
-        and names > 0
+        and (settings.named(names) is not None or (type(names) is int and names > 0))
         and isinstance(reason, str)
         and bool(reason.strip())
     )
@@ -82,11 +92,18 @@ def _is_sound(given: Any) -> bool:
 
 def _refused(table: "Table", given: Any, models: Mapping[str, "Table"]) -> str | None:
     """Why this table can't have the word as it is written."""
+    from covenant import settings  # which needs contracts.py, and that this one
+
     if not _is_sound(given):
         return (
             "give {list: a model, on: {its column: this table's}, names: the most that one build "
-            "may take out, 1 or more, reason: ...}"
+            "may take out, 1 or more, or a $setting, reason: ...}"
         )
+    if setting := settings.named(given["names"]):
+        try:
+            settings.as_type(setting, "BIGINT", table.project.config.settings)
+        except ValueError as fault:
+            return f"names: {fault}"
     if not table.is_served:
         return "it is for a served table, since only those are compared with the build before"
     if not table.key:

@@ -76,6 +76,16 @@ def _put(sql: str, settings: Settings, what: Callable[[str, Setting], str]) -> s
     return _EITHER.sub(put, sql)
 
 
+def value(name: str | None, settings: Settings, variables: Mapping[str, Any]) -> Any:
+    """What a setting holds among these dbt variables, or None."""
+    if name is None or name not in settings:
+        return None
+    held: Any = variables
+    for part in (settings[name].var or name).split("."):
+        held = held.get(part) if isinstance(held, Mapping) else None
+    return held
+
+
 def typed(sql: str, settings: Settings) -> str:
     """The SQL with an empty value for each setting, to see that it holds together."""
     return _put(sql, settings, lambda _, setting: f"CAST(NULL AS {setting.type})")

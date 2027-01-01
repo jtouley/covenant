@@ -411,7 +411,7 @@ customProperties:
     value:
       list: int_opted_out              # a model; each row names one who was taken out
       on: {roaster_id: roaster_id}     # the list's column: this table's column
-      names: 25                        # more names than this in one build excuse nothing
+      names: $opt_outs_a_build         # more names than this in one build excuse nothing
       reason: a roaster may ask to be left out
 ```
 
@@ -420,6 +420,8 @@ customProperties:
   other values are counted against those 700 as well.
 - **A name that still has a row in the table was not taken out**, so all its rows that went are lost. So they are where a name is
   nowhere in the list, where more than `names` names went, where the table is empty now, and where the list isn't in the build.
+- **`names` is a number, or a setting,** as here: [`settings`](models.md#settings) has its type and the build gives its value, so it can
+  change without a new contract. Work it out from the requests you have on record. Where it is no whole number, nothing is excused.
 - **The build tells it**: the rows, how many names and the reason, in its log, on the screen and as `past: taken` in `diff.json`. It
   never tells which names.
 - The table needs a primary key. The list and the table are read as the new build holds them.

@@ -3,6 +3,7 @@ what it still counts, and what a contract may say of it."""
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import duckdb
 import pytest
@@ -46,7 +47,7 @@ when i < 320 then 'small' else 'r' || (i // 10) end as roaster from range(1000) 
 LEFT = "select unnest([{}])::varchar as maker"
 
 
-def judged(shop, tmp_path, new: str, listed: str | None, old: str = OLD):
+def judged(shop, tmp_path, new: str, listed: str | None, old: str = OLD, **variables):
     """What holds the build, what was let through and what the record holds."""
     first = warehouse(tmp_path / "old.db", old)
     second = warehouse(tmp_path / "new.db", new.format(old=f"({old})"), listed)
@@ -58,7 +59,13 @@ def judged(shop, tmp_path, new: str, listed: str | None, old: str = OLD):
     changes = {"old": "a", "new": "b", "inputs": {}, "tables": {BEANS: change}}
     changes["contracts"] = {"added": {}, "removed": {}, "changed": {}}
     tables = shop.tables
-    rows.add(changes, first, second, {BEANS: tables["fct_beans"]}, left_out=taken_out.of(tables))
+    rows.add(
+        changes,
+        first,
+        second,
+        {BEANS: tables["fct_beans"]},
+        left_out=taken_out.of(tables, variables),
+    )
     allowed = run._allowed(tables)
     return (
         release.shrunk(changes, 0.01, allowed),
@@ -213,6 +220,33 @@ def test_what_a_contract_lets_it_lose_is_counted_without_those_taken_out(roasted
     ]
 
 
+@pytest.mark.parametrize(
+    ("held_by", "said"),
+    [(1, None), (0, "where its contract excuses 0 names at most"), (2.0, "no whole number"),
+     (True, "no whole number"), ("many", "no whole number"), (None, "no whole number")],
+)  # fmt: skip
+def test_each_build_can_be_given_how_many_may_go(roasted, tmp_path, held_by, said) -> None:
+    roasted.edit("covenant.yaml", lambda d: d.update(
+        settings={"may_leave": {"type": "INTEGER", "var": "asked.names"}}))  # fmt: skip
+    path = roasted.root / MODEL
+    path.write_text(path.read_text().replace("names: 2", "names: $may_leave"))
+    asked = {} if held_by is None else {"asked": {"names": held_by}}
+    new = "from {old} where roaster <> 'big'"
+    held, through, _ = judged(roasted, tmp_path, new, LEFT.format("'big'"), **asked)
+    assert (len(held), len(through)) == ((0, 1) if said is None else (1, 0))
+    assert said is None or said in held[0]
+
+
+def test_a_value_that_a_build_was_given_goes_before_the_projects_own(shop, monkeypatch) -> None:
+    def given(pinned) -> dict:
+        monkeypatch.setattr(run, "read_manifest", lambda *_: SimpleNamespace(pinned=pinned))
+        return run._variables(shop.project, shop.project.lake(), "one")
+
+    shop.edit("transform/dbt_project.yml", lambda d: d.update(vars={"may_leave": 1, "day": "x"}))
+    assert given(None) == given({}) == {"may_leave": 1, "day": "x"}
+    assert given({"vars": {"may_leave": 3}}) == {"may_leave": 3, "day": "x"}
+
+
 def without_key(d) -> None:
     for column in d["schema"][0]["properties"]:
         column.pop("primaryKey", None), column.pop("primaryKeyPosition", None)
@@ -227,6 +261,8 @@ def without_key(d) -> None:
         ({"names": 0}, "give {list"),
         ({"names": True}, "give {list"),
         ({"names": None}, "give {list"),
+        ({"names": "2"}, "give {list"),
+        ({"names": "$nowhere"}, "names: $nowhere is no setting of this project"),
         ({"reason": " "}, "give {list"),
         ({"on": {}}, "give {list"),
         ({"on": {"maker": "roaster", "day": "bean"}}, "give {list"),
@@ -280,11 +316,15 @@ def test_a_build_takes_a_shop_out_and_still_holds_what_was_lost(shop) -> None:
     table(shop, "int_left", {"maker": "VARCHAR!"}, source="int_made", grain=["maker"],
           filter="order_id like '%-left'")  # fmt: skip
     table(shop, "fct_made", {"order_id": "VARCHAR!", "maker": "VARCHAR*"}, source="int_made",
-          layer="marts", takenOut=GIVEN | {"on": {"maker": "maker"}},
+          layer="marts", takenOut=GIVEN | {"on": {"maker": "maker"}, "names": "$may_leave"},
           matching=[{"model": "int_left", "on": {"maker": "maker"}, "rows": "drop"}])  # fmt: skip
     # A second table that says it too, as they are counted one after the other.
     table(shop, "fct_orders", {"order_id": "VARCHAR!", "maker": "VARCHAR*"}, source="fct_made",
           layer="marts", takenOut=GIVEN | {"on": {"maker": "maker"}})  # fmt: skip
+    shop.edit("covenant.yaml", lambda d: d.update(settings={"may_leave": {"type": "INTEGER"}}))
+    may_leave = lambda n: shop.edit(  # noqa: E731
+        "transform/dbt_project.yml", lambda d: d.update(vars={"may_leave": n}))  # fmt: skip
+    may_leave(1)
     day = "contracts/models/fct_daily_sales.odcs.yaml"
     shop.edit(day, lambda d: custom(d, "mayChange", {"limit": "not judged", "reason": "one day"}))
     for name in ("fct_made", "fct_orders"):
@@ -303,6 +343,10 @@ def test_a_build_takes_a_shop_out_and_still_holds_what_was_lost(shop) -> None:
     assert served(shop) == first
 
     land(shop, HEADER + b"".join([*orders, row("big-left")]))
+    may_leave(0)
+    with pytest.raises(BuildHeld, match="1 name in int_left, where its contract excuses 0 names"):
+        build(shop.project)
+    may_leave(1)
     made = build(shop.project).build_id
     assert served(shop) == made
     assert ask(shop, "select count(*), count(distinct maker) from marts.fct_made") == [(140, 1)]

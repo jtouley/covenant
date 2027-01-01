@@ -60,8 +60,8 @@ model tables (`layer` names a layer of covenant.yaml)
     mayLose, mayChange      {limit, reason}: how many rows a new build may lose, or hold with other
                             values: 5%, a number of rows, or the words not judged
     takenOut                {list: model, on: {its column: this table's}, names, reason}: a row that
-                            is gone because its name is in that list does not count as lost
-                            (taken_out.py)
+                            is gone because its name is in that list does not count as lost.
+                            `names` is a number or a $setting (taken_out.py)
     keepNoCopy              why this served or incremental table never leaves the machine that
                             built it
     noKey                   why nothing says which row is which, of a table without a primary key

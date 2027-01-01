@@ -27,7 +27,7 @@ customProperties:
     value:
       list: int_opted_out               # the model that names who was taken out, one or more rows each
       on: {roaster_id: roaster_id}      # the list's column: this table's column
-      names: 25                         # more names than this in one build excuse nothing
+      names: $opt_outs_a_build          # a number or a setting; more names than this in one build excuse nothing
       reason: a roaster may ask to be left out, and then none of its rows is published
 ```
 
@@ -38,6 +38,10 @@ customProperties:
 3. The new table holds no row of that name. If some are left, nobody was taken out, so the rows that went are a loss.
 4. No more names than `names` took rows out of this table in this build. Above that, none is excused.
 5. The new table isn't empty.
+
+**How many may go is a number or a [setting](../models.md#settings).** A setting gets its value from the program that makes the build, so
+the owner can change it, or have it worked out from the requests on record, without a new contract. Where it holds no whole number,
+nothing is excused.
 
 **The limit stays as it is, for the rows that are left to judge.** With 1,000 rows, 300 of them taken out and 8 others lost, the build
 is judged as if the table had held 700: 8 of 700 is 1.1%, so it is held. Measured against 1,000 it would be 0.8%, and a large
