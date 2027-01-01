@@ -39,10 +39,10 @@ The README is the front door: under 600 words, one idea, one real refusal, a sta
 ## Before a push
 
     uv run pre-commit run --all-files                     # every gate but dead-fixtures, which CI runs
-    uv run pytest -n auto tests/test_guard.py             # the test files that the change touches
+    uv run pytest -n auto tests/contracts/test_guard.py   # the test files that the change touches
 
 Those are the tests of each module you changed and of what calls it: `grep -l` for its names in `tests/`. For a macro, or SQL that
-covenant writes, `tests/test_build.py` and `tests/test_generate.py` are among them. CI runs every test on each push, in minutes. So
+covenant writes, `tests/building/test_build.py` and `tests/tables/test_generate.py` are among them. CI runs every test on each push, in minutes. So
 push to a draft, watch it, and mend what turns red before anything else goes on top. Nothing merges, and no repository goes live on
 a commit, until "CI result" is green on that very commit.
 
@@ -69,4 +69,7 @@ release with the next one.
 
 ## How a change lands
 
-Every change is a pull request that passes "CI result", which the owner merges. Never a force-push, before or after.
+Every change is a pull request. The orchestrator merges it: the main session in charge of this repository, never one that another
+session started. It takes "CI result" green on that very commit and a final review by someone who didn't write the change. The
+orchestrator asks the owner first only for what the owner alone can do, such as a GitHub setting or a secret. Never a force-push,
+before or after.
