@@ -32,7 +32,7 @@ One new word, `reasonFor`, on a text column. It names the column whose missing v
 | **The publisher's file** | Both columns read the cell of `cases`. A code of the `enum` leaves `cases` missing and stands in `cases_why`. So `missingCodes` is not said as well. |
 | **An empty cell** | Both stay empty. Nobody gave a reason, and covenant makes none up. |
 | **A text that is no number and not in the list** | Refused, as today. With `tolerateUnreadable` and its reason the row is kept, `cases_why` holds the text, and the build warns. |
-| **A later table that takes `cases`** | It takes `cases_why` too, or names it under `leavesOut`. Else the contract is refused. |
+| **A later table that is made from `cases`,** taken as it is, mapped or in an `expression` | It takes `cases_why` too, or names it under `leavesOut`. Else the contract is refused. The same goes for a column that a join brings. |
 | **`default` on `cases`** | Refused, since a withheld figure would become a number |
 | **A `measure` of `cases`,** such as its sum, average or largest | Refused, unless its `where` says `has cases`. Whoever adds up only what is known says so. |
 | **A text column**, such as a place whose name is withheld | The same. Any text that is not in the list is a value. |
@@ -72,8 +72,9 @@ and doesn't keep them.
 
 ## What it doesn't protect from
 
-- **SQL in an `expression`.** `coalesce(cases, 0)` in a column of another name is not seen. In a table that has both columns it is, when
-  the result goes back into `cases`.
+- **What an `expression` does with the gap.** A table whose SQL reads `cases` has to take the reason as well, and `coalesce(cases, 0)` still
+  makes a number of a withheld one. Nor is a `filter` judged, or a `where` that asks for one value: both pass over what is missing.
+- **A model whose SQL is written by hand.** It has the check that no row holds both, and nothing else.
 - **A reason that is wrong at the publisher.** covenant keeps what was sent.
 - **Working a withheld figure out** from a total and its other parts. What may be added up, and next to what, is a decision of its own.
 - **A note on a figure that was published,** such as "fewer than 10 samples". That is no reason for a missing value. It stays a column

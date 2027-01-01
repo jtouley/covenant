@@ -989,7 +989,7 @@ wheels = [
 
 [[package]]
 name = "odcs-covenant"
-version = "0.5.0"
+version = "0.6.0"
 source = { editable = "." }
 dependencies = [
     { name = "dbt-core" },

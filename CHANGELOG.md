@@ -2,6 +2,17 @@
 
 What each release asks of a repository on covenant. [Releases](docs/repositories.md#releases) says what the numbers promise.
 
+## v0.6.0
+
+**To take it:** raise the tag, `uv lock`, `uv sync`, `covenant skills --write` if the repository has covenant's skills, and `covenant generate`.
+Contracts stay as they are.
+
+**New**
+
+- `reasonFor`, on a text column that says why another has no value, such as "suppressed". `missingCodes` forgets which code it was. A later
+  table takes the reason with the value or says that it doesn't, and a sum says that it is of the known values
+  ([docs](docs/models.md#a-value-that-may-be-withheld), [why](docs/decisions/0004-reasons-for-missing-values.md)).
+
 ## v0.5.0
 
 What coffee-data-tracker needed to give up its own copies of builds, releases and contract checks

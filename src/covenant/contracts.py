@@ -80,6 +80,7 @@ Columns:
     sourceField             the publisher's field, or the source model's column (default: the
                             column's own name)
     dateFormat, booleanValues, missingCodes, mayBeAbsent, tolerateUnreadable   how text is read
+    reasonFor               the column whose missing values this one explains (reasons.py)
     from                    model.column, reached by a declared foreign key or the asofJoin, or
                             name.column of a join under `joins`
     via                     with from: the foreign key column to take, where several reach the model
@@ -221,7 +222,7 @@ TABLE_PROPERTIES = frozenset(
 READING = ("dateFormat", "booleanValues", "missingCodes", "mayBeAbsent", "tolerateUnreadable")
 COLUMN_PROPERTIES = frozenset(
     ("sourceField", "via", *AFTER, *WAYS, "expectedToChange", "keyMayBeEmpty", "mayEmpty")
-    + ("promises", "notInModel", *READING)
+    + ("promises", "notInModel", "reasonFor", *READING)
 )
 # What a column of a seed can't say: how it is worked out, or how its publisher's file differs.
 _NOT_IN_A_SEED = COLUMN_PROPERTIES - {"promises", "dateFormat", "booleanValues", "missingCodes"}
@@ -584,6 +585,10 @@ def is_build_id(expression: object) -> bool:
 class Column:
     doc: Mapping[str, Any]
     built_in_a_part: bool = False  # a part of a `source` of several fills it with $build_id
+    # Of a publisher's text (reasons.py): the codes that are no value of it, and the column whose
+    # cell this one reads for what is no value there.
+    reasons: tuple[str, ...] = ()
+    explains: "Column | None" = None
 
     @property
     def name(self) -> str:
@@ -708,7 +713,19 @@ class Column:
 
     @property
     def source_field(self) -> str:
+        if self.explains is not None:
+            return self.explains.source_field
         return str(self.custom("sourceField") or self.name)
+
+    @property
+    def missing_codes(self) -> tuple[str, ...]:
+        """What the publisher writes where it gives no value."""
+        return (*map(str, self.custom("missingCodes") or ()), *self.reasons)
+
+    @property
+    def may_be_absent(self) -> bool:
+        """Whether a file may come without it."""
+        return bool((self.explains or self).custom("mayBeAbsent"))
 
     @cached_property
     def flags(self) -> dict[str, list[Any]]:
@@ -924,7 +941,12 @@ class Table:
             for name, value in (values.items() if isinstance(values, dict) else ())
             if isinstance(value, dict) and is_build_id(value.get("expression"))
         }
-        return tuple(Column(p, p["name"] in built) for p in self.doc.get("properties") or [])
+        listed = [Column(p, p["name"] in built) for p in self.doc.get("properties") or []]
+        if self.reads_text and any(c.custom("reasonFor") is not None for c in listed):
+            from covenant import reasons  # which reads this module
+
+            listed = reasons.in_one_cell(listed)
+        return tuple(listed)
 
     @property
     def asks_whole_key(self) -> bool:
@@ -1206,6 +1228,10 @@ class Table:
         self._check_customs(set(config.custom_properties))
         for column in self.columns:
             column.check()
+        if any(c.custom("reasonFor") is not None for c in self.columns):
+            from covenant import reasons  # which reads this module
+
+            reasons.check_said(self)
         self._check_key()
         made = {"primaryKey": self.key, "relationships": self.foreign_keys}
         _check_promises("", self.customs, made)

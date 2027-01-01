@@ -36,6 +36,7 @@ class Part:
     columns: dict[str, str]  # the SQL of each column of the table
     conditions: list[str]
     said: dict[str, str]  # the SQL that the contract gives, by what it is for
+    whole: dict[str, str]  # a column, and the one of the model that it holds as it is
 
 
 def _listed(table: Table) -> Iterator[tuple[str, dict[str, Any]]]:
@@ -78,6 +79,11 @@ def _part(table: Table, where: str, one: Mapping[str, Any], model: Model) -> Par
         {c.name: _of(c, source, columns, values, where) for c in table.columns},
         asked,
         _said(one),
+        {
+            c.name: str(columns.get(c.name, c.name)).lower()
+            for c in table.columns
+            if c.name not in values
+        },
     )
 
 

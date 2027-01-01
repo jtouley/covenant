@@ -455,7 +455,8 @@ def _empty_columns(table: Table) -> Check | None:
     optional = [
         f"count({quote(c.name)})"
         for c in table.columns
-        if not c.required and not c.custom("mayBeAbsent")
+        # That no value is missing is no fault.
+        if not (c.required or c.may_be_absent or c.explains)
     ]
     if not optional:
         return None
@@ -573,6 +574,19 @@ def _column_checks(table: Table, column: Column) -> list[Check]:
 
 
 _LISTED = "one the contract lists; another is new, to review."
+
+
+def _reason_checks(table: Table, column: Column) -> list[Check]:
+    """That no row has a value and a reason for its missing (reasons.py). Where both are read from
+    one cell nothing is asked: it holds one of them."""
+    of = column.custom("reasonFor")
+    if of is None or column.explains is not None:
+        return []
+    both = f"{quote(str(of))} IS NOT NULL AND {quote(column.name)} IS NOT NULL"
+    query = f"select count(*) FILTER (WHERE {both}) from {TABLE}"
+    said = f"No row has a {of} and, in {column.name}, a reason why it has none."
+    asked = _none(table, f"reason_{of}", query, "consistency", said, column=column.name)
+    return [replace(asked, rows=_keys(table, both), of_each_row=True)]
 
 
 def _asked_inside(table: Table, column: Column) -> Iterator[tuple[str, str, str, Severity]]:
@@ -853,7 +867,7 @@ def checks(table: Table, tables: Tables, promises: bool | None = None) -> list[C
     found += [c for c in _promises(table, tables) if every or c.severity == "warning"]
     found += own_checks(table, tables)
     for column in table.columns:
-        found += _column_checks(table, column)
+        found += _column_checks(table, column) + _reason_checks(table, column)
     for pairs in table.foreign_keys:
         found += _reference(table, pairs, tables, table.severity("relationships"))
     filled = {TABLE, *(one for check in found for one in check.reads)}

@@ -11,6 +11,9 @@ takes as it is, by its name, `sourceField` or a plain `from`. One that is worked
 rounded or given a default says its own, and what is said here is never written over. Of a `source`
 of several models, all parts have to agree.
 
+A column with the reason for a missing value (`reasonFor`, reasons.py) keeps saying whose reason it
+is, where the table takes that value too, under the name that it has here.
+
 `required` is not taken over, since a join can leave a column empty. Neither are keys,
 relationships, quality rules and limits such as a minimum: each is a check of the table it is on. A
 column with a limit says its type too, by which ODCS reads the limit.
@@ -104,6 +107,7 @@ class _Reader:
             state = served.state_document()
             self.by_name[served.STATE] = _Table("", state, state["schema"][0])
         self.made: dict[tuple[int, str], dict[str, Any]] = {}
+        self.reasons: dict[tuple[int, str], str | None] = {}
         self.open: list[tuple[int, str]] = []  # the columns whose own source is being read
         self.faults: dict[str, list[str]] = {}
 
@@ -148,6 +152,27 @@ class _Reader:
             else:
                 found |= held[0]
         return found
+
+    def reason_for(self, table: _Table, name: str) -> str | None:
+        """The column of the table whose missing values this one explains, by its own word or, of
+        one that is taken as it is, by that of the table below."""
+        if (at := (id(table), name)) in self.reasons:
+            return self.reasons[at]
+        own = table.columns[name]
+        if (of := _customs(own).get("reasonFor")) is not None:
+            return str(of)
+        self.reasons[at] = None  # where the tables go round in a circle
+        below = set()
+        for model, column in _targets(table, name, own):
+            held = self.by_name.get(model)
+            of = self.reason_for(held, column) if held and column in held.columns else None
+            below.add((model, of))
+        if below and all(of for _, of in below):
+            taken = [
+                one for one, doc in table.columns.items() if below <= {*_targets(table, one, doc)}
+            ]
+            self.reasons[at] = taken[0] if len(taken) == 1 else None
+        return self.reasons[at]
 
     def below(self, table: _Table, name: str, own: Doc) -> tuple[list[dict[str, Any]], list[str]]:
         """The columns that it is taken from as it is: one, or one of each part of the source. And
@@ -225,7 +250,14 @@ def _filled(reader: _Reader, table: _Table) -> Doc:
     listed = table.doc.get("properties")
     if not isinstance(listed, list) or len(table.columns) != len(listed):
         return table.doc  # two of one name, or no mappings
-    return {**table.doc, "properties": [reader.column(table, name) for name in table.columns]}
+    made = [reader.column(table, name) for name in table.columns]
+    for column in made:
+        if (of := reader.reason_for(table, str(column["name"]))) and "reasonFor" not in _customs(
+            column
+        ):
+            said = {"property": "reasonFor", "value": of}
+            column["customProperties"] = [*_mappings(column.get("customProperties")), said]
+    return {**table.doc, "properties": made}
 
 
 Place = tuple[str, str, str]  # the path of a contract, a table and a column

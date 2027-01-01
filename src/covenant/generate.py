@@ -37,6 +37,7 @@ from covenant import (
     quality,
     queries,
     readable,
+    reasons,
     roads,
     rules,
     seeds,
@@ -203,7 +204,7 @@ def raw_sources_yaml(tables: list[Table], every: set[str], steps: list[Increment
                 "catalog_source": table.custom("catalogSource"),
                 "member": table.custom("member"),
                 "columns": {c.name: c.source_field for c in table.columns},
-                "may_be_absent": [c.name for c in table.columns if c.custom("mayBeAbsent")],
+                "may_be_absent": [c.name for c in table.columns if c.may_be_absent],
                 "contract_version": table.version,
             },
         }
@@ -298,6 +299,9 @@ def _check_readable(table: Table, resolver: Resolver) -> None:
         unkept = _query(table, resolver, kept=False) if table.custom("keep") else query
         readable.check(table, resolver.tables, query, unkept)
         readable.check_left_out(table, resolver.model(str(table.source)), query)
+        reasons.check(table, resolver, query)
+    else:
+        reasons.check(table, resolver, None)
 
 
 def _from(source: Table) -> str:

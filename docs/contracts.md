@@ -63,6 +63,27 @@ also be a fact about the file: `file:last_modified` or `file:retrieved_at`. A nu
 has is rounded to them, so give a `DECIMAL` as many as you need. In the text of a JSON, a list or an object DuckDB reads a number with a
 fraction as a `DOUBLE`. One of more than 15 digits can't be read there, unless it stands in quotes or the type is a `DOUBLE`.
 
+Where the publisher says why it gives no value, a text column beside it keeps that, with `reasonFor`:
+
+```yaml
+- {name: cases, physicalType: BIGINT, logicalType: integer, description: Cases in the week.}
+- name: cases_why
+  physicalType: VARCHAR
+  logicalType: string
+  description: Why no number of cases is given.
+  enum:
+  - {value: S, label: suppressed}
+  - {value: U, label: unavailable}
+  customProperties:
+  - {property: reasonFor, value: cases}
+```
+
+Both read the cell of `cases`. An `S` in it leaves `cases` empty and stands in `cases_why`, so `missingCodes` isn't said as well. An
+empty cell leaves both empty. Any other text that is no number stops the load. With `tolerateUnreadable` on `cases` it stands in
+`cases_why` and is told, as a code that the `enum` doesn't list. A code in a field of the publisher's own is a column as any other: say
+`reasonFor` in the first table after it, where a `mapped` turns a code for "published" into `null`. What a later table does with the two is
+under [a value that may be withheld](models.md#a-value-that-may-be-withheld).
+
 A contract for a later table names its `layer` and the `source` it is built from, and says what a row is and what each column
 holds, in [the words of a model](models.md). From those covenant writes the dbt model, its enforced types, its tests and its documentation. Leave
 out `source` and you write the SQL yourself, with the contract still enforced on it.

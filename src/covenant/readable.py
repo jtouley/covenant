@@ -168,18 +168,23 @@ class Beside:
         return [f"cross join (\n  select\n{listed}\n) AS made"]
 
 
+def columns_read(table: Table, sql: str) -> set[str]:
+    """The columns of its source that a model's SQL reads, in small letters."""
+    text = table.project.rules.rendered(asked_of_dbt(sql, table.project.config.settings))
+    named = [part.get("column_names") or [""] for part in walk(parsed(f"select {text}"))]
+    return {str(one[-1]).lower() for one in named if len(one) == 1 or one[0] == "src"}
+
+
 def check_left_out(table: Table, source: Table, query: Query) -> None:
     """With `leavesOut`, each column of the source is one that a column here is made from, or one
     that the contract names: so a column that comes in later is a decision and no surprise."""
     given = table.custom("leavesOut")
     if given is None:
         return
-    settings, rules = table.project.config.settings, table.project.rules
-    taken: set[str] = set()
-    for sql in (*query.selects.values(), *query.beside):
-        text = rules.rendered(asked_of_dbt(sql, settings))
-        named = [part.get("column_names") or [""] for part in walk(parsed(f"select {text}"))]
-        taken |= {str(one[-1]).lower() for one in named if len(one) == 1 or one[0] == "src"}
+    taken = set[str]().union(
+        *(columns_read(table, sql) for sql in (*query.selects.values(), *query.beside))
+    )
+    given = [name for name in given if "." not in name]  # of a join, for reasons.py
     theirs = {column.name: column.name.lower() in taken for column in source.columns}
     if strange := [name for name in given if name not in theirs]:
         raise ContractError(f"leavesOut: {source.id} has no column {', '.join(strange)}")
