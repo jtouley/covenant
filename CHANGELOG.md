@@ -2,19 +2,10 @@
 
 What each release asks of a repository on covenant. [Releases](docs/repositories.md#releases) says what the numbers promise.
 
-## v0.6.0
-
-Raise the tag, then `uv lock`, `uv sync` and `covenant generate`, which writes the raw models anew that have a list or a struct.
-
-- `build: {reuse_sql: true}` is for a program that runs dbt itself while somebody waits. Where only data changed, the SQL that dbt made the
-  last time runs again without dbt, in one transaction, with every test. After any failure nothing of it is left, and dbt runs
-  ([docs](docs/builds.md#without-dbt-where-only-data-changed)). It is off unless you ask for it.
-- A list or a struct in a file that has the type of its contract already is no longer compared value by value. For 170,000 lists of 256
-  numbers that took 4.6 seconds each time a model read them, and now takes 0.3.
-
 ## v0.5.1
 
-Faults of v0.5.0. Raise the tag, then `uv lock`, `uv sync` and `covenant generate`.
+Faults of v0.5.0, and one setting more. Raise the tag, then `uv lock`, `uv sync` and `covenant generate`, which also writes anew the
+raw models that have a list or a struct.
 
 - A build leaves out what did not change also where a contract uses a `$setting`. v0.5.0 made each such table anew every time, with all
   that is made from it. The rows were right, only late.
@@ -29,6 +20,11 @@ Faults of v0.5.0. Raise the tag, then `uv lock`, `uv sync` and `covenant generat
 - The look for keys before a push reads text of two bytes to a letter whatever stands beside a key. A file whose name looks like
   a key has a mark of its own in the message, `<hidden 3f2a>`, and an excuse under `remote: not_secret:` names that. One that says
   `<hidden>` has to be written again, unless the name looked like a password.
+- `build: {reuse_sql: true}` is for a program that runs dbt itself while somebody waits. Where only data changed, the SQL that dbt made the
+  last time runs again without dbt, in one transaction, with every test. After any failure nothing of it is left, and dbt runs
+  ([docs](docs/builds.md#without-dbt-where-only-data-changed)). It is off unless you ask for it.
+- A list or a struct in a file that has the type of its contract already is no longer compared value by value. For 170,000 lists of 256
+  numbers that took 4.6 seconds each time a model read them, and now takes 0.3.
 
 ## v0.5.0
 
