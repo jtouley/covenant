@@ -65,9 +65,6 @@ stays as it is.
   ([docs](docs/models.md#a-value-that-may-be-withheld), [why](docs/decisions/0004-reasons-for-missing-values.md)).
 - `thousandsSeparator: ","`, on a number column whose publisher writes `1,005`. Only whole groups of three are read, so `1,00` still
   stops a load ([docs](docs/contracts.md), [why](docs/decisions/0006-a-number-written-with-separators.md)).
-
-**New**
-
 - `root-tests`, a check of `sprawl` that a repository turns on in `[tool.check_sprawl]`: no test file stands directly in the tests
   root. What is there already is listed, and the list only shrinks ([how](docs/repositories.md#tests-in-folders),
   [#132](https://github.com/jtouley/covenant/issues/132)).
