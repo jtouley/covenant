@@ -157,6 +157,7 @@ paths = ["."]
 exclude = [".venv/**", "src/covenant/skills/**"]
 
 [tool.check_sprawl]
+checks = ["test-imports", "fixture-dupes", "dead-code", "dead-fixtures", "root-tests"]
 dead_code_kinds = ["function", "method", "class", "property", "import", "unreachable"]
 
 [tool.vulture]

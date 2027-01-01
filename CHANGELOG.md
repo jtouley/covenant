@@ -20,6 +20,12 @@ Faults of v0.5.0. Raise the tag, then `uv lock`, `uv sync` and `covenant generat
   a key has a mark of its own in the message, `<hidden 3f2a>`, and an excuse under `remote: not_secret:` names that. One that says
   `<hidden>` has to be written again, unless the name looked like a password.
 
+**New**
+
+- `root-tests`, a check of `sprawl` that a repository turns on in `[tool.check_sprawl]`: no test file stands directly in the tests
+  root. What is there already is listed, and the list only shrinks ([how](docs/repositories.md#tests-in-folders),
+  [#132](https://github.com/jtouley/covenant/issues/132)).
+
 ## v0.5.0
 
 What coffee-data-tracker needed to give up its own copies of builds, releases and contract checks

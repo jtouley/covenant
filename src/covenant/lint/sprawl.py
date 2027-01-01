@@ -9,6 +9,9 @@ dead-code       vulture, configured in [tool.vulture]. Repeated findings in one 
                 so a second cannot hide behind a baselined first.
 dead-fixtures   pytest --dead-fixtures: fixtures nothing requests. It collects the whole suite, so
                 CI's test job runs it and the commit hook does not.
+root-tests      a test module lies directly in the tests root instead of in a folder of its feature.
+                Both names pytest collects count: test_*.py and *_test.py. conftest.py and helper
+                modules may stay. Off until `checks` names it.
 
 The baseline only shrinks. A key in it that no longer occurs fails, so a fix drops it in the same
 change. It also holds a digest of the settings that decide what counts, so a loosened one is never
@@ -18,7 +21,7 @@ Settings, all optional, in [tool.check_sprawl]:
 
     tests = "tests"                       the tests root
     baseline = ".sprawl-baseline.json"
-    checks = [...]                        those to run (default: all four)
+    checks = [...]                        those to run (default: all but root-tests)
     pytest_args = []                      more arguments for pytest --dead-fixtures
     dead_code_report = []                 only findings under these path prefixes count
     dead_code_kinds = []                  only these vulture kinds count (KINDS), "function" for one
@@ -77,10 +80,10 @@ class Tree:
         self.root = root
         self.tools = _tools(root)
         self.settings: dict[str, Any] = self.tools.get("check_sprawl", {})
-        tests = root / str(self.settings.get("tests", "tests"))
+        self.tests = root / str(self.settings.get("tests", "tests"))
         self.parsed = {
             path: tree
-            for path in sorted(tests.rglob("*.py"))
+            for path in sorted(self.tests.rglob("*.py"))
             if ".venv" not in path.parts and (tree := _parse(path)) is not None
         }
         self.baseline = root / str(self.settings.get("baseline", ".sprawl-baseline.json"))
@@ -92,7 +95,8 @@ class Tree:
         return list(path.relative_to(self.root).with_suffix("").parts)
 
     def checks(self) -> list[str]:
-        names = _strings(self.settings.get("checks", list(CHECKS)))
+        default = [name for name in CHECKS if name not in OPT_IN]
+        names = _strings(self.settings.get("checks", default))
         if unknown := set(names) - set(CHECKS):
             raise ValueError(f"[tool.check_sprawl] checks: no check is named {sorted(unknown)}")
         return names
@@ -227,12 +231,25 @@ def _dead_fixtures(tree: Tree) -> set[str]:
     return {f"{match['file']}::{match['name']}" for match in found}
 
 
+def _root_tests(tree: Tree) -> set[str]:
+    """By file name alone, so a module that does not parse counts too."""
+    return {
+        tree.name(path)
+        for pattern in ("test_*.py", "*_test.py")
+        for path in tree.tests.glob(pattern)
+        if path.is_file()
+    }
+
+
 CHECKS: dict[str, Callable[[Tree], set[str]]] = {
     "test-imports": _test_imports,
     "fixture-dupes": _fixture_dupes,
     "dead-code": _dead_code,
     "dead-fixtures": _dead_fixtures,
+    "root-tests": _root_tests,
 }
+# A rule about where files stand, which a project takes on by naming it.
+OPT_IN = ("root-tests",)
 # dead-fixtures collects the whole suite, so it is a gate of its own, on the same baseline.
 SLOW = ("dead-fixtures",)
 FAST = tuple(name for name in CHECKS if name not in SLOW)
@@ -241,6 +258,7 @@ HINTS = {
     "fixture-dupes": "reuse or extend the existing fixture instead of a copy",
     "dead-code": "delete it; if something calls it by name, add it to [tool.vulture] ignore_names",
     "dead-fixtures": "delete the fixture, and any doc that tells people to use it",
+    "root-tests": "move it into a folder of its feature under the tests root",
 }
 
 

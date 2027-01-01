@@ -13,7 +13,7 @@ from covenant import lint, roads, skills_sync
 from covenant.cli import main
 from covenant.lint import base, copies, sprawl
 
-REPOSITORY = Path(__file__).parents[1]
+REPOSITORY = Path(__file__).parents[2]
 
 
 def _nested(depth: int) -> str:

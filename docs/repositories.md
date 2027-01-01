@@ -67,7 +67,7 @@ command, so they cannot disagree. The hook adds `--fix`, which lets ruff and sql
 | `lock` | a `uv.lock` that does not match `pyproject.toml` |
 | `ruff`, `format`, `types` | what ruff and mypy find |
 | `complexity` | a new or worsened function over 15 in cognitive complexity |
-| `sprawl` | new dead code, a test importing another test, a fixture defined twice |
+| `sprawl` | new dead code, a test importing another test, a fixture defined twice, and [where asked for](#tests-in-folders) a new test file directly in `tests/` |
 | `copies` | a new copied block (jscpd; needs Node) |
 | `workflows` | what actionlint, shellcheck and zizmor find: errors, an action not pinned to a commit, too many permissions |
 | `openssf` | a missing or empty security policy or `dependabot.yml`, and no workflow that runs CodeQL or OpenSSF Scorecard |
@@ -80,7 +80,8 @@ Settings stay in each repository's `pyproject.toml` and `.jscpd.json`. Old findi
 `.jscpd-baseline.json`, which only shrink: `covenant lint --fix` drops what is fixed, and adding to them takes
 `--accept-new`. Both options act on the gates named, as in `covenant lint --fix sprawl copies`, and on all without a name, but
 for `covenant lint --fix contracts`: that puts [words where SQL says the same](models.md#sql-that-a-word-says), and has to be named.
-covenant's own baselines are empty.
+covenant's own baselines hold nothing but the test files that have yet to move out of the
+[root of `tests/`](#tests-in-folders).
 
 `complexity` and `versions` compare with the commit a change started from: the pull request's base, else `origin/HEAD`,
 `origin/main`, `origin/master`, or a local `main` or `master`. Where none of these is there, they fail, and `COVENANT_BASE`
@@ -92,6 +93,29 @@ would do, or neither, the gate refuses and names the two.
 
 A gate with nothing to judge says `skipped` and why. One that passes over something says so under its `ok`: a function an
 ignore comment hides, or a finding this change adds to a baseline.
+
+### Tests in folders
+
+A repository can ask that every test file stand in a folder of its feature, as `tests/<feature>/test_*.py`. Name `root-tests`
+among the checks, which then have to name all that run:
+
+```toml
+[tool.check_sprawl]
+checks = ["test-imports", "fixture-dupes", "dead-code", "dead-fixtures", "root-tests"]
+```
+
+A `test_*.py` or `*_test.py` file directly in the tests root is then refused. `conftest.py` and helper modules may stay.
+
+```
+root-tests: 1 new (move it into a folder of its feature under the tests root)
+  + tests/test_new.py
+```
+
+Naming the check changes the settings, so record them once with `covenant lint --accept-new sprawl`. That also writes the
+files already in the root to `.sprawl-baseline.json`, and whatever else `sprawl` finds new, printing each. From then on the
+list only shrinks: a file that has moved fails until `covenant lint --fix sprawl` drops it. A new project has none.
+
+A folder with no `__init__.py` is imported by pytest under the file's bare name, so keep test file names unique.
 
 ### Version bumps
 

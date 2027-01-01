@@ -195,6 +195,71 @@ def test_a_check_that_does_not_exist_is_an_error(scratch):
         sprawl.run(scratch.root)
 
 
+# --- root tests -------------------------------------------------------------------------------
+
+PLACED = '[tool.check_sprawl]\nchecks = ["test-imports", "root-tests"]\n'
+
+
+def test_a_new_test_module_in_the_root_fails_in_either_name_and_a_nested_one_passes(
+    scratch, capsys
+):
+    root = scratch.root
+    (root / "tests/test_a.py").unlink()
+    scratch("pyproject.toml", PLACED)
+    sprawl.write_empty_baseline(root)
+    assert baseline(root)["root-tests"] == []
+    for name in ("conftest.py", "helpers.py", "help_test_data.py", "feature/test_nested.py"):
+        scratch(f"tests/{name}", "X = 1\n")
+    scratch("tests/feature/deeper/nested_test.py", "from helpers import X\n")
+    assert sprawl.run(root) == 0
+    scratch("tests/test_new.py", "from helpers import X\n")  # a helper, not a test module
+    scratch("tests/new_test.py", "def (:\n")  # where it stands counts, whether it parses or not
+    assert sprawl.run(root) == 1
+    out = capsys.readouterr().out
+    assert "root-tests: 2 new (move it into a folder of its feature under the tests root)" in out
+    assert "  + tests/new_test.py\n  + tests/test_new.py\n" in out
+    assert "test-imports:" not in out
+    sprawl.update(root, accept_new=False)
+    assert baseline(root)["root-tests"] == []  # --fix adds nothing
+
+
+def test_the_root_exceptions_of_a_project_only_shrink(scratch, capsys):
+    root = scratch.root
+    scratch("tests/b_test.py", "X = 1\n")
+    sprawl.update(root, accept_new=True)  # before the check is asked for
+    assert "root-tests" not in baseline(root)
+    scratch("pyproject.toml", PLACED)
+    assert sprawl.run(root) == 1
+    sprawl.update(root, accept_new=True)  # adoption records what is there
+    assert baseline(root)["root-tests"] == ["tests/b_test.py", "tests/test_a.py"]
+    assert sprawl.run(root) == 0
+    (root / "tests/b_test.py").unlink()
+    capsys.readouterr()
+    assert sprawl.run(root) == 1
+    out = capsys.readouterr().out
+    assert "root-tests: 1 fixed and still in .sprawl-baseline.json; run --fix" in out
+    assert "  - tests/b_test.py" in out
+    sprawl.update(root, accept_new=False)
+    assert baseline(root)["root-tests"] == ["tests/test_a.py"]
+    assert sprawl.run(root) == 0
+
+
+def test_the_tests_root_is_the_one_the_settings_name(scratch):
+    scratch("pyproject.toml", PLACED + 'tests = "checks"\n')
+    scratch("checks/test_b.py", "X = 1\n")
+    assert sprawl._root_tests(sprawl.Tree(scratch.root)) == {"checks/test_b.py"}
+
+
+@pytest.mark.parametrize("settings", ["", FAST_ONLY], ids=["no settings", "other checks"])
+def test_where_root_tests_are_not_asked_for_nothing_changes(scratch, settings):
+    scratch("pyproject.toml", settings)
+    assert "root-tests" not in sprawl.Tree(scratch.root).checks()
+    sprawl.write_empty_baseline(scratch.root)
+    assert "root-tests" not in baseline(scratch.root)
+    if settings:
+        assert sprawl.run(scratch.root) == 0  # with tests/test_a.py in the root
+
+
 # --- jscpd ------------------------------------------------------------------------------------
 
 
