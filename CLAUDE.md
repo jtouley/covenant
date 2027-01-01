@@ -51,10 +51,10 @@ Use [covenant-review](src/covenant/skills/covenant-review/SKILL.md) for the inde
 ## A release
 
 CI releases; nobody tags. A change to what ships (`src/`, the `[project]` part of `pyproject.toml`, `.github/actions/`) says
-what it does in a bullet under `## Unreleased` at the top of `CHANGELOG.md`, and leaves the version alone. A test fails without it.
+what it does in bullets in a new file `changes/<slug>.md`, and leaves the version alone. A test fails without it.
 
-When a release is wanted, one pull request of its own raises the version and turns `## Unreleased` into `## vX.Y.Z`, with
-`uv lock` and the tag in the README and docs/repositories.md; tests compare them.
+When a release is wanted, one pull request of its own raises the version, moves those bullets to a part `## vX.Y.Z` at the top
+of `CHANGELOG.md` and deletes the files, with `uv lock` and the tag in the README and docs/repositories.md; tests compare them.
 [docs/repositories.md](docs/repositories.md#releases) says which number. Merge nothing else that ships until its tag is there.
 
 Once "CI result" passes on `main`, the same run builds, signs, tags and releases that version. CI also runs every day, so a run
