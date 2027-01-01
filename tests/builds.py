@@ -1,6 +1,9 @@
 """What the tests of builds share: files that land in a shop's lake, and what a build made of it."""
 
+from pathlib import Path
+
 import duckdb
+import yaml
 from conftest import Api, Shop
 
 from covenant.build import release, run
@@ -91,3 +94,32 @@ def singular(shop: Shop, name: str, sql: str) -> None:
 
 def log(shop: Shop) -> list[dict]:
     return release.serving_log(shop.project.lake() / "builds")
+
+
+OPENED = {"unit": "share", "from": 0.005, "to": 0.5, "evidence": "what the owner would take"}
+# Wide enough that every value the tests of limits publish gets them right.
+CASES = """schema: 1
+cases:
+  - {limit: build.shrink_limit, name: most, expect: held, rows: 100, gone: 60, changed: 0,
+     from: test}
+  - {limit: build.shrink_limit, name: one, expect: passes, rows: 1000, gone: 0, changed: 1,
+     from: test}
+"""
+
+
+def opened(shop: Shop, **more: dict) -> None:
+    """The shrink limit is opened, and has its cases."""
+    shop.edit(
+        "covenant.yaml",
+        lambda d: d.update(limits={"build.shrink_limit": OPENED, **more}),
+    )
+    (shop.root / "limits_cases.yaml").write_text(CASES)
+
+
+def revision(folder: Path, n: int, value: float = 0.4, **over: object) -> Path:
+    entry = {"key": "build.shrink_limit", "value": value, "unit": "share", "evidence": "a test"}
+    doc = {"schema": 1, "number": n, "by": "owner", "at": "2027-01-01T09:00:00Z"}
+    doc |= {"reason": "a test", "limits": [entry]} | over
+    path = folder / f"revision-{n}.yaml"
+    path.write_text(yaml.safe_dump(doc))
+    return path

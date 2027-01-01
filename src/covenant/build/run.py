@@ -720,6 +720,8 @@ def _with_limits(project: Project, builds: Path, file: Path | None) -> Project:
         raise BuildFailed(str(exc)) from None
     if refused:
         print(f"WARN {refused}. The last published values stay", file=sys.stderr)
+    for name in limits.gone(project, limits.published(builds)):
+        print(f"WARN the case {name} is gone, and was not withdrawn", file=sys.stderr)
     print(used.told(), file=sys.stderr)
     return limits.applied(project, used)
 
@@ -1302,7 +1304,8 @@ def serve(
         _whole_warehouse(lake, manifest)
         # A draft is judged by what its own entry says, not by what was published since.
         if then := entry.get("limits"):
-            project = limits.applied(project, limits.recorded(project, then))
+            used = limits.judged(project, limits.recorded(project, then))
+            project = limits.applied(project, used)
         accepted = reason if accept_shrink else None
         _promote(project, tables, lake, manifest, accepted, draft=reason)
     return manifest

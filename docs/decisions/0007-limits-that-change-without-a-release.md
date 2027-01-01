@@ -33,7 +33,7 @@ that no project opens works as today. A setting that a contract reads can't be o
 | --- | --- |
 | The schema of the revision, and the words of `limit:` | Which limits are open, and their ranges |
 | A loader: the declarations and a file's bytes in, values or a reason out | Where revisions are kept, and their history |
-| Example files, each with the outcome a loader must give | Who may publish one |
+| Examples of a revision and of cases | Who may publish one |
 | `covenant build --limits FILE`, and a check to run before publishing | Fetching the file before a build, and when an app reads it again |
 
 covenant reads a file it is handed and talks to no store.
@@ -46,6 +46,20 @@ about to serve it, also one that it kept: a held build is judged again under the
 A kept build writes no new `manifest.json` or line of `builds/runs.jsonl`. So each entry of the serving log that serves, holds or
 drafts a build keeps the values, whose they are, and the revision's number, hash, `by`, `at` and `reason`, as does the line of
 `runs.jsonl` of each run. `covenant serve` judges a draft by the values in the draft's entry.
+
+### Cases
+
+Each limit that a revision sets has cases in the repository, one that must pass and one that must be held at least
+([Limits](../limits.md#cases-what-a-value-has-to-get-right)). A value is tested against them before it takes effect. They are in
+Git and not beside the values: whoever publishes must not change what tests the value. A case is withdrawn by a reviewed change.
+
+A report that suggests values and cases from a repository's own history is not built. Today `manifest.json` gives rows and filled
+counts of each build and `runs.jsonl` what each run took; the rows gone and changed are in no record that leaves the machine.
+
+### Who owns what
+
+covenant: the formats, its defaults, the loader, the check and their examples. The repository: its ranges, values and cases, where
+revisions are kept, and who may publish them or merge a change of a range or a case.
 
 ### What happens when
 

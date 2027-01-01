@@ -4,8 +4,7 @@ as before."""
 from pathlib import Path
 
 import pytest
-import yaml
-from builds import land
+from builds import OPENED, land, log, opened, revision
 from conftest import Shop
 
 from covenant import limits
@@ -41,29 +40,6 @@ def test_a_file_of_defaults_that_is_not_sound_is_refused(tmp_path, lines: str, s
     path.write_text("schema: 1\nlimits:\n" + lines)
     with pytest.raises(ValueError, match=said):
         limits.read_defaults(path)
-
-
-OPENED = {"unit": "share", "from": 0.005, "to": 0.5, "evidence": "what the owner would take"}
-
-
-def opened(shop: Shop, **more: dict) -> None:
-    shop.edit(
-        "covenant.yaml",
-        lambda d: d.update(limits={"build.shrink_limit": OPENED, **more}),
-    )
-
-
-def revision(folder: Path, n: int, value: float = 0.4, **over: object) -> Path:
-    entry = {"key": "build.shrink_limit", "value": value, "unit": "share", "evidence": "a test"}
-    doc = {"schema": 1, "number": n, "by": "owner", "at": "2027-01-01T09:00:00Z"}
-    doc |= {"reason": "a test", "limits": [entry]} | over
-    path = folder / f"revision-{n}.yaml"
-    path.write_text(yaml.safe_dump(doc))
-    return path
-
-
-def log(shop: Shop) -> list[dict]:
-    return release.serving_log(shop.project.lake() / "builds")
 
 
 @pytest.mark.parametrize(

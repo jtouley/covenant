@@ -8,6 +8,7 @@ covenant ingest SOURCE         bring a source's files into the lake
 covenant build                 build, test and serve the warehouse
 covenant diff | rollback       compare two builds, serve an earlier one
 covenant serve BUILD           serve a draft, or write the exports of LATEST once more
+covenant limits check FILE     whether published limit values may be used
 covenant gate                  judge a dbt run made without `covenant build`
 covenant push | pull           keep the lake in private datasets off this machine
 covenant status                what the lake holds, what is missing, what is served
@@ -354,6 +355,21 @@ def _rollback(args: argparse.Namespace) -> int:
     return 0
 
 
+def _limits(args: argparse.Namespace) -> int:
+    from covenant import limits
+
+    project = _project(args)
+    last = limits.published(project.lake() / "builds")
+    try:
+        used = limits.read_revision(project, args.file, last)
+    except ValueError as exc:
+        _say([f"Refused: {exc}"])
+        return 1
+    print(used.told())
+    print(f"{len(used.cases)} cases agree. Nothing was published: this only checks")
+    return 0
+
+
 def _serve(args: argparse.Namespace) -> int:
     from covenant.build.run import BuildHeld, reexport, serve
 
@@ -535,6 +551,9 @@ def parser() -> argparse.ArgumentParser:
     c.add_argument(
         "--limits", type=Path, metavar="FILE", help="the values published for the opened limits"
     )
+    c = add("limits", _limits, "Check a revision of limit values before it is published")
+    c.add_argument("action", choices=["check"])
+    c.add_argument("file", type=Path, help="the revision")
     c = add("serve", _serve, "Serve a draft, unless LATEST moved since it was built")
     c.add_argument("build_id", help="a draft, or LATEST to write what is served out once more")
     c.add_argument("--reason", required=True, help="why, for the serving log")

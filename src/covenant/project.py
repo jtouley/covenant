@@ -223,6 +223,8 @@ class Opened(Strict):
     to: float
     # Of a limit of the project's own alone: the value while none is published.
     default: float | None = None
+    # Of a limit of the project's own alone: which side of the value is held.
+    holds: Literal["above", "below"] = "above"
     # Why the range is this one.
     evidence: str = Field(min_length=3)
 

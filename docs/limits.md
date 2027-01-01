@@ -30,8 +30,31 @@ limits:
 `covenant build --limits FILE` takes it whole or not at all. A value is no part of the build id: a held build is judged again under
 the next revision without another dbt run.
 
-A published value is checked for its unit and range only. Nothing yet tests it against cases that must pass or be held, so don't
-take it as checked.
+## Cases: what a value has to get right
+
+A project keeps them in `limits_cases.yaml` beside `covenant.yaml`. Copy this and put your own numbers in:
+
+```yaml
+schema: 1
+cases:
+  - {limit: build.shrink_limit, name: one-store-lost, expect: held, rows: 10000, gone: 300, changed: 0, from: "constructed"}
+  - {limit: build.shrink_limit, name: weekly-revisions, expect: passes, rows: 10000, gone: 0, changed: 40, from: "constructed"}
+  - {limit: build.fill_limit, name: a-source-stops, expect: held, rows: 1000, rows_after: 1000, filled: 800, filled_after: 400, from: "constructed"}
+  - {limit: build.fill_limit, name: a-few-blanks, expect: passes, rows: 1000, rows_after: 1000, filled: 800, filled_after: 780, from: "constructed"}
+  - {limit: build.time_limit_s, name: a-hung-run, expect: held, seconds: 14400, from: "constructed"}
+```
+
+A value is tested against them before it takes effect, by `covenant build --limits FILE` and by `covenant limits check FILE`, which
+is run before publishing. A revision that lets a loss through or holds an ordinary change is refused, the refusal names the case,
+and the old values stay. Each limit that a revision sets needs a case that must pass and one that must be held. The values that a
+build uses without a new file are tested too, and one that fails a case stops the build: publish another value.
+
+A case holds numbers only. `gone` and `changed` are rows of one served table, `filled` is how many rows fill an optional column, and
+a project's own limit gives `amount` (its opening says `holds: above` or `below`). For `build.fill_limit`, `held` means warned of.
+
+The file is in Git and not beside the values, so whoever publishes can't change what tests the value. To take a case out of use,
+mark it `withdrawn: {by: ..., at: 2027-01-01, reason: ...}` in a change that is reviewed. A build warns of a case that is gone
+without that mark.
 
 ## What a build uses
 

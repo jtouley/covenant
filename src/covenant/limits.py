@@ -12,12 +12,13 @@ import copy
 import datetime as dt
 import hashlib
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Literal
 
 from pydantic import Field, ValidationError, model_validator
 
+from covenant import limit_cases
 from covenant.files import read_records
 from covenant.project import Build, Opened, Project, Strict, _said, read_yaml
 
@@ -139,9 +140,12 @@ class Used:
     values: Mapping[str, float | None]
     origin: Mapping[str, str]
     revision: Mapping[str, Any] | None = None
+    # The cases that judged the values, by limit and name.
+    cases: tuple[str, ...] = ()
 
     def record(self) -> dict[str, Any]:
         found = {"values": dict(self.values), "from": dict(self.origin)}
+        found |= {"cases": list(self.cases)} if self.cases else {}
         return found | ({"revision": dict(self.revision)} if self.revision else {})
 
     def told(self) -> str:
@@ -220,7 +224,30 @@ def read_revision(project: Project, path: Path, last: Mapping[str, Any] | None) 
             values[one.key], origin[one.key] = one.value, "revision"
     about = {"number": held.number, "sha256": sha256, "by": held.by}
     about |= {"at": held.at.isoformat(), "reason": held.reason}
-    return Used(values, origin, about)
+    used = judged(project, Used(values, origin, about))
+    published_now = [one.key for one in held.limits if not one.default]
+    if bare := limit_cases.lacking(published_now, limit_cases.load(project)):
+        raise ValueError(
+            f"{path.name}: {', '.join(bare)} lacks a case that must pass and one that must be "
+            f"held, in {limit_cases.FILE}"
+        )
+    return used
+
+
+def judged(project: Project, used: Used) -> Used:
+    """The values, once every case of the project agrees with them."""
+    cases = limit_cases.load(project)
+    if found := limit_cases.wrong(project, used.values, cases):
+        raise ValueError("; ".join(found))
+    return replace(used, cases=tuple(sorted(f"{one.limit}/{one.name}" for one in cases)))
+
+
+def gone(project: Project, last: Mapping[str, Any] | None) -> list[str]:
+    """Cases that judged the last published values and are no longer in the file, not even as
+    withdrawn ones."""
+    path = project.root / limit_cases.FILE
+    still = limit_cases.parse(path) if path.is_file() else []
+    return sorted({*(last or {}).get("cases", ())} - {f"{one.limit}/{one.name}" for one in still})
 
 
 def _follows(
@@ -265,7 +292,7 @@ def resolve(project: Project, builds: Path, file: Path | None = None) -> tuple[U
                     f"{exc}. No value was published before, so nothing stays"
                 ) from None
             why = str(exc)
-    return (recorded(project, last) if last else declared(project)), why
+    return judged(project, recorded(project, last) if last else declared(project)), why
 
 
 def applied(project: Project, used: Used) -> Project:
