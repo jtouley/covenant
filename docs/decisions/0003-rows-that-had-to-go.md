@@ -72,5 +72,6 @@ of names and the reason, also when they are few. They never give the names.
 
 ## Who it touches
 
-Nothing changes for a table without the word. It comes as v0.5.1: what passed still passes, and no generated file
-changes. The word is no part of how a table is made, so a contract that takes it needs only a patch version.
+Nothing changes for a table without the word. It comes with the repairs of v0.5.1, though a new word is for a minor version by
+rights: what passed still passes, no generated file changes for it, and until it is there an opt-out waits for somebody to serve a
+build by hand. The word is no part of how a table is made, so a contract that takes it needs only a patch version.

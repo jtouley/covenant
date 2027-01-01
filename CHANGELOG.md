@@ -4,7 +4,8 @@ What each release asks of a repository on covenant. [Releases](docs/repositories
 
 ## v0.5.1
 
-Faults of v0.5.0. Raise the tag, then `uv lock`, `uv sync` and `covenant generate`.
+Faults of v0.5.0, and one new word for the sake of privacy. Raise the tag, then `uv lock`, `uv sync` and `covenant generate`, and
+`covenant skills --write` where the repository keeps covenant's skills.
 
 - A build leaves out what did not change also where a contract uses a `$setting`. v0.5.0 made each such table anew every time, with all
   that is made from it. The rows were right, only late.

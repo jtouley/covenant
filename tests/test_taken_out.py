@@ -171,9 +171,10 @@ ALL = "lost 300 of 1,000 rows (30.0%)"
     ],
 )  # fmt: skip
 def test_what_was_not_shown_to_be_taken_out_is_lost(roasted, tmp_path, new, listed, said) -> None:
-    held, through, _ = judged(roasted, tmp_path, new, listed)
+    held, through, changes = judged(roasted, tmp_path, new, listed)
     assert held == [f"{BEANS} {said}"]
     assert through == []
+    assert "they asked" not in "\n".join(release.describe(changes))
 
 
 def test_a_row_of_nobody_is_lost_whatever_the_list_holds(roasted, tmp_path) -> None:

@@ -1182,7 +1182,7 @@ def _beneath(change: Mapping[str, Any]) -> Iterator[str]:
         yield f"  of the rows it had: {', '.join(counts)}"
     if found := (change.get("past") or {}).get("taken"):
         known = f"{found['rows']:,} of {_names(found['names'])} in {found['list']}"
-        known += f": {found['reason']}"
+        known += f": {found['reason']}" if _taken(change) else ", which excuses none"
         yield f"  of those gone, taken out: {found.get('unknown') or known}"
     if apart := change.get("expected"):
         yield f"  not counted, as its contract expects it: {', '.join(apart)}"
