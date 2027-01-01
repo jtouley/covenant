@@ -41,7 +41,7 @@ customProperties:
 
 **The limit stays as it is, for the rows that are left to judge.** With 1,000 rows, 300 of them taken out and 8 others lost, the build
 is judged as if the table had held 700: 8 of 700 is 1.1%, so it is held. Measured against 1,000 it would be 0.8%, and a large
-request would hide a small loss.
+request would hide a small loss. Rows that hold other values are judged against those 700 too.
 
 **What can't be looked up excuses nothing.** That is so if the list isn't in the new build, if either column is missing or of another
 type, or if a key stands twice. The message then says why.
@@ -54,6 +54,8 @@ of names and the reason, also when they are few. They never give the names.
 - **A wrong name in the list.** covenant sees that a name is there, not that somebody asked. Up to `names` wrong names would pass. So
   the list should come straight from the record of requests, and `names` should be near the most that one week can bring.
 - **A change to a row that stays.** An average over all shops moves when one leaves. That counts as changed, against `mayChange`.
+- **A column that only those who left had filled.** It holds nothing now, and the build is held for that unless the column says
+  `mayEmpty`.
 - **A table without the name in a column of its own.** Nothing in it is excused.
 
 ## What else was considered
@@ -70,5 +72,5 @@ of names and the reason, also when they are few. They never give the names.
 
 ## Who it touches
 
-Nothing changes for a table without the word. It raises the version to v0.6.0, since it is new. The word is no part of how a table
-is made, so a contract that takes it needs only a patch version.
+Nothing changes for a table without the word. It comes as v0.5.1: what passed still passes, and no generated file
+changes. The word is no part of how a table is made, so a contract that takes it needs only a patch version.

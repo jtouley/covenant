@@ -60,7 +60,7 @@ def faults(tables: "Tables") -> list[str]:
     return [
         f"{table.relative_path}, {table.id}: {WORD}: {why}"
         for table in tables.values()
-        if (given := table.custom(WORD)) is not None and (why := _refused(table, given, models))
+        if WORD in table.customs and (why := _refused(table, table.custom(WORD), models))
     ]
 
 

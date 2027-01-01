@@ -1071,9 +1071,9 @@ def _moved(
             continue
         yield from _gone(table, change, most, served[table].get("mayLose"))
         own = served[table].get("mayChange")
-        yield from _judged(
-            table, ("changed", past.get("changed", 0), before), most, _why(change), own
-        )
+        # Of the rows that are left too, or many taken out would hide what changed in the others.
+        changed = ("changed", past.get("changed", 0), before - _taken(change))
+        yield from _judged(table, changed, most, _why(change), own)
         yield from _empty(table, change)
 
 
@@ -1182,6 +1182,7 @@ def _beneath(change: Mapping[str, Any]) -> Iterator[str]:
         yield f"  of the rows it had: {', '.join(counts)}"
     if found := (change.get("past") or {}).get("taken"):
         known = f"{found['rows']:,} of {_names(found['names'])} in {found['list']}"
+        known += f": {found['reason']}"
         yield f"  of those gone, taken out: {found.get('unknown') or known}"
     if apart := change.get("expected"):
         yield f"  not counted, as its contract expects it: {', '.join(apart)}"

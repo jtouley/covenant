@@ -87,7 +87,7 @@ def test_a_large_request_alone_is_served_and_its_rows_are_counted(
         "list": "int_left", "most": 2, "reason": "they asked", "rows": 320, "names": 2
     }  # fmt: skip
     said = release.describe(changes)
-    assert "  of those gone, taken out: 320 of 2 names in int_left" in said
+    assert "  of those gone, taken out: 320 of 2 names in int_left: they asked" in said
     assert "big" not in json.dumps(changes) + "".join([*held, *through, *said])
 
 
@@ -108,6 +108,17 @@ def test_other_losses_count_as_if_those_taken_out_had_never_been_there(
     held, through, _ = judged(roasted, tmp_path, new, LEFT.format("'big'"))
     assert held == ([f"{BEANS} {said}"] if said else [])
     assert len(through) == 1 and "300 of 1,000 rows were taken out" in through[0]
+
+
+@pytest.mark.parametrize("changed", [7, 8])
+def test_other_values_are_judged_among_the_rows_that_are_left(roasted, tmp_path, changed) -> None:
+    """The same 8 that hold a build as lost rows do as changed ones."""
+    new = (
+        f"select * replace (if(bean >= {1000 - changed}, 9.0, price)::double as price) "
+        "from {old} where roaster <> 'big'"
+    )
+    held, _, _ = judged(roasted, tmp_path, new, LEFT.format("'big'"))
+    assert held == ([f"{BEANS} changed 8 of 700 rows (1.1%)"] if changed == 8 else [])
 
 
 NO_BIG = "from {old} where roaster <> 'big'"
@@ -210,6 +221,8 @@ def without_key(d) -> None:
 @pytest.mark.parametrize(
     ("given", "why"),
     [
+        (lambda d: [c.update(value=None) for c in d["customProperties"]
+                    if c["property"] == "takenOut"], "give {list"),
         ({"names": 0}, "give {list"),
         ({"names": True}, "give {list"),
         ({"names": None}, "give {list"),
@@ -244,6 +257,13 @@ def test_a_word_that_could_excuse_the_wrong_rows_is_refused(roasted, given, why)
     assert f"{MODEL}, fct_beans: takenOut: " in str(refused.value) and why in str(refused.value)
 
 
+def test_a_list_that_is_never_stored_is_refused(roasted) -> None:
+    ephemeral = lambda d: d["layers"]["intermediate"].update(materialized="ephemeral")  # noqa: E731
+    roasted.edit("covenant.yaml", ephemeral)
+    with pytest.raises(ContractError, match="takenOut: int_left is never stored; name a model"):
+        roasted.tables  # noqa: B018
+
+
 def test_the_word_is_for_a_served_table(roasted) -> None:
     table(roasted, "int_beans", {"bean": "INTEGER!", "roaster": "VARCHAR"}, source="int_orders",
           takenOut=GIVEN)  # fmt: skip
@@ -261,10 +281,14 @@ def test_a_build_takes_a_shop_out_and_still_holds_what_was_lost(shop) -> None:
     table(shop, "fct_made", {"order_id": "VARCHAR!", "maker": "VARCHAR*"}, source="int_made",
           layer="marts", takenOut=GIVEN | {"on": {"maker": "maker"}},
           matching=[{"model": "int_left", "on": {"maker": "maker"}, "rows": "drop"}])  # fmt: skip
+    # A second table that says it too, as they are counted one after the other.
+    table(shop, "fct_orders", {"order_id": "VARCHAR!", "maker": "VARCHAR*"}, source="fct_made",
+          layer="marts", takenOut=GIVEN | {"on": {"maker": "maker"}})  # fmt: skip
     day = "contracts/models/fct_daily_sales.odcs.yaml"
     shop.edit(day, lambda d: custom(d, "mayChange", {"limit": "not judged", "reason": "one day"}))
-    port = {"name": "made", "version": "1.0.0", "contractId": "fct_made"}
-    shop.edit("products/sales.odps.yaml", lambda d: d["outputPorts"].append(port))
+    for name in ("fct_made", "fct_orders"):
+        port = {"name": name, "version": "1.0.0", "contractId": name}
+        shop.edit("products/sales.odps.yaml", lambda d, port=port: d["outputPorts"].append(port))
     shop.sync()
     orders = [row(f"{m}-{n}") for m, many in (("big", 60), ("b", 140)) for n in range(many)]
     land(shop, HEADER + b"".join(orders))
@@ -285,5 +309,6 @@ def test_a_build_takes_a_shop_out_and_still_holds_what_was_lost(shop) -> None:
         "60 of 200 rows were taken out: 1 name in int_left: they asked" in log(shop)[-1]["reason"]
     )
     record = json.loads((shop.project.lake() / "builds" / made / "diff.json").read_text())
-    taken = record["tables"]["marts.fct_made"]["past"]["taken"]
-    assert (taken["rows"], taken["names"]) == (60, 1)
+    for name in ("marts.fct_made", "marts.fct_orders"):
+        taken = record["tables"][name]["past"]["taken"]
+        assert (taken["rows"], taken["names"]) == (60, 1)

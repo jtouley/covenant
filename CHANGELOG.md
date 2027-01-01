@@ -2,15 +2,6 @@
 
 What each release asks of a repository on covenant. [Releases](docs/repositories.md#releases) says what the numbers promise.
 
-## v0.6.0
-
-Raise the tag, then `uv lock`, `uv sync` and `covenant generate`. Nothing changes for a contract that asks for nothing.
-
-- A served table can name the list of those who were to be left out: `takenOut`. Their rows no longer count as lost, so a build that
-  only left out a large shop is served, and its record tells how many rows of how many names went. Every other lost row counts as
-  before ([#118](https://github.com/jtouley/covenant/issues/118), [the decision](docs/decisions/0003-rows-that-had-to-go.md),
-  [how to use it](docs/builds.md#rows-that-had-to-go)).
-
 ## v0.5.1
 
 Faults of v0.5.0. Raise the tag, then `uv lock`, `uv sync` and `covenant generate`.
@@ -26,6 +17,10 @@ Faults of v0.5.0. Raise the tag, then `uv lock`, `uv sync` and `covenant generat
 - The look for keys before a push reads text of two bytes to a letter whatever stands beside a key. A file whose name looks like
   a key has a mark of its own in the message, `<hidden 3f2a>`, and an excuse under `remote: not_secret:` names that. One that says
   `<hidden>` has to be written again, unless the name looked like a password.
+- A served table can name the list of those who were to be left out: `takenOut`. Their rows no longer count as lost, so a build that
+  only left out a large shop is served, and its record tells how many rows of how many names went. Every other lost row counts as
+  before ([#118](https://github.com/jtouley/covenant/issues/118), [the decision](docs/decisions/0003-rows-that-had-to-go.md),
+  [how to use it](docs/builds.md#rows-that-had-to-go)).
 
 ## v0.5.0
 

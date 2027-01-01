@@ -416,7 +416,8 @@ customProperties:
 ```
 
 - **A row that is gone and whose name is in the list does not count as lost.** Every other lost row does, and the limit stays what it
-  was. It is a share of the rows that are left without those: 8 lost of 700 hold a build, also where 300 more were taken out.
+  was. It is a share of the rows that are left without those: 8 lost of 700 hold a build, also where 300 more were taken out. Rows with
+  other values are counted against those 700 as well.
 - **A name that still has a row in the table was not taken out**, so all its rows that went are lost. So they are where a name is
   nowhere in the list, where more than `names` names went, where the table is empty now, and where the list isn't in the build.
 - **The build tells it**: the rows, how many names and the reason, in its log, on the screen and as `past: taken` in `diff.json`. It
