@@ -586,6 +586,8 @@ def _failed(
 
 def _may_take(given: _Inputs) -> dict[str, int | str]:
     """How many names each setting of a `takenOut` says this build may lose (taken_out.py)."""
+    if not taken_out.settings_named(given.tables):  # else the project's variables are not ours
+        return {}
     staged = given.pinned.get("staged") or {}
     return taken_out.counts(given.tables, settings.variables(given.project.dbt_dir, staged))
 

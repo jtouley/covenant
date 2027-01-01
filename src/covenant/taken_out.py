@@ -38,6 +38,17 @@ class TakenOut:
     unsaid: str | None = None
 
 
+def settings_named(tables: "Tables") -> dict[str, "Table"]:
+    """The settings that a `takenOut` names, each with a table that does."""
+    from covenant import settings  # which needs contracts.py, and that this one
+
+    return {
+        name: table
+        for table in tables.values()
+        if WORD in table.customs and (name := settings.named(table.custom(WORD)["names"]))
+    }
+
+
 def counts(tables: "Tables", variables: Mapping[str, Any]) -> dict[str, int | str]:
     """What each setting that a table names says among the dbt variables of a build: how many, or
     why none. The build writes it down."""
@@ -45,8 +56,7 @@ def counts(tables: "Tables", variables: Mapping[str, Any]) -> dict[str, int | st
 
     return {
         name: settings.count(name, table.project.config.settings, variables)
-        for table in tables.values()
-        if WORD in table.customs and (name := settings.named(table.custom(WORD)["names"]))
+        for name, table in settings_named(tables).items()
     }
 
 

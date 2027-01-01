@@ -55,6 +55,8 @@ def files(shop: Shop, *without: str) -> dict[str, dict[str, Path]]:
 
 
 def test_files_a_project_staged_are_built_judged_and_served_as_any_other(typed, tmp_path) -> None:
+    # YAML counts 010 to another base, which covenant refuses; no contract here asks for it.
+    typed.write("transform/vars.yml", "vars:\n  zip: 010\n")
     given = files(typed)
     first = build(typed.project, staged=Staged(given))
     lake = typed.project.lake()
