@@ -383,6 +383,11 @@ def test_a_model_that_reads_a_table_by_name_runs_when_that_table_changes(tmp_pat
     assert small.asked("select * from b order by all") == [(8,), (9,)]
 
 
+def test_taking_a_query_apart_leaves_duckdbs_shared_connection_free():
+    unchanged._tables("select v from a")
+    assert duckdb.sql("select 1").fetchall() == [(1,)]
+
+
 def test_a_model_that_reads_another_database_runs_when_that_table_changes(tmp_path: Path):
     other = tmp_path / "other.duckdb"
     with duckdb.connect(str(other)) as con:
