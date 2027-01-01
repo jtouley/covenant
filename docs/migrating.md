@@ -52,8 +52,17 @@ layers, versions and skills first, and keep their dbt run with `covenant gate` a
 later, separate step. coffee-data-tracker's marts have no contracts yet;
 once they do, add `marts` and `public` to `contracted_layers`.
 
-**health-data-registry** last. It can use the version check and the skills today, and the contract checks once
-`covenant generate` has written its macros. Its
+**health-data-registry** last. `covenant versions` reads its contracts with `compat/health-data-registry.yaml` as
+its `covenant.yaml`, and can run beside that repository's own version check, which stays the gate
+([health-data-registry#1364](https://github.com/jtouley/health-data-registry/pull/1364) sets it up that way, as advice
+only). The two are not equivalent:
+
+- covenant accepts any bump at least as large as the change needs; that check refuses one the change's class does not
+  allow, such as a minor bump for a changed description.
+- covenant refuses every deletion and rename of a contract; that check refuses only some.
+- Only that check covers its earlier contract texts, owner decisions and hub-served rules.
+
+It does not use covenant's skills. The contract checks can follow once `covenant generate` has written its macros. Its
 generator (about 4,800 lines) does much that covenant does not: crosswalks, footnotes and flags,
 place matching, suppression. Its 123 catalog files have their own shape. Move those one feature at a time,
 each generalised here first, and after its open pull requests on those files are merged.
