@@ -122,7 +122,9 @@ def test_other_losses_count_as_if_those_taken_out_had_never_been_there(
     held, through, _ = judged(roasted, tmp_path, new, LEFT.format("'big'"))
     said = f"{BEANS} lost {lost} of 700 rows ({lost / 700:.1%}), beside 300 of 1 name in int_left"
     assert [line.split(", where its contract")[0] for line in held] == ([] if passes else [said])
-    assert "300 of 1,000 rows were taken out" in through[0]
+    taken = f"{BEANS}: 300 of 1,000 rows were taken out: 1 name in int_left: they asked"
+    allowed = [f"{said}: its contract allows 2%: sold out"] if own and passes else []
+    assert through == [taken, *allowed]
 
 
 @pytest.mark.smoke
@@ -215,6 +217,7 @@ def test_a_row_that_only_got_another_name_was_not_taken_out(roasted, tmp_path) -
     assert held == [lost, f"{BEANS} changed 300 of 1,000 rows (30.0%)"] and through == []
 
 
+@pytest.mark.smoke
 def test_two_builds_from_before_the_columns_excuse_nothing(roasted, tmp_path) -> None:
     old = f"select * exclude (roaster) from ({OLD})"
     held, _, _ = judged(roasted, tmp_path, "from {old} where bean >= 300", "select 1 as x", old)
@@ -237,6 +240,7 @@ def test_what_a_contract_lets_it_lose_is_counted_without_those_taken_out(roasted
     ]
 
 
+@pytest.mark.smoke
 @pytest.mark.parametrize(
     ("held_by", "said"),
     [(1, None), (0, "where its contract excuses 0 names at most"), (2.0, "no whole number"),
@@ -259,6 +263,7 @@ def test_only_a_whole_number_of_its_type_says_how_many_may_go(
     assert said is None or said in held[0]
 
 
+@pytest.mark.smoke
 def test_a_build_that_wrote_down_no_value_excuses_nothing(roasted) -> None:
     roasted.edit("covenant.yaml", lambda d: d.update(settings={"may_leave": {"type": "INTEGER"}}))
     path = roasted.root / MODEL
