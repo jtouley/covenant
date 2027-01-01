@@ -1,18 +1,22 @@
 """Every repository runs one environment, and covenant's pyproject.toml is where it is chosen."""
 
 import json
+import os
 import re
 import shutil
 import subprocess
+import sys
 import tomllib
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import yaml
 
 import covenant
 from covenant import environment
 from covenant.cli import main
+from covenant.lint.base import merge_base_or_none
 from covenant.project import Project
 from covenant.scaffold import _template
 
@@ -64,28 +68,250 @@ def test_every_text_that_names_a_release_names_this_one() -> None:
     named = {
         "README.md": r"jtouley/covenant@(v[0-9.]+)",
         "docs/repositories.md": r'tag = "(v[^"]+)"',
-        "CHANGELOG.md": r"(?s)\A# Changelog\n.*?\n## (\S+)\n",
+        "CHANGELOG.md": r"(?s)\A# Changelog\n.*?\n## (v\S+)\n",
     }
     for file, pattern in named.items():
         assert re.findall(pattern, (ROOT / file).read_text()) == [tag], file
 
 
-def _git(*args: str) -> str:
+def _git(root: Path, *args: str) -> str:
     return subprocess.run(
-        ["git", "-C", str(ROOT), *args], capture_output=True, text=True, check=True
+        ["git", "-C", str(root), *args], capture_output=True, text=True, check=True
     ).stdout
 
 
-def test_what_ships_changes_only_with_its_version() -> None:
-    """Else CI releases nothing (.github/workflows/release.yml), and no repository gets it."""
-    tag = f"v{covenant.__version__}"
-    if not (ROOT / ".git").exists() or not _git("tag", "--list", tag):
-        pytest.skip("this version is not released yet, or its tag was not fetched")
-    changed = _git("diff", "--name-only", tag, "--", "src", ".github/actions").split()
-    now, then = (ROOT / "pyproject.toml").read_text(), _git("show", f"{tag}:pyproject.toml")
-    if tomllib.loads(now)["project"] != tomllib.loads(then)["project"]:
-        changed.append("[project] in pyproject.toml")
-    assert not changed, f"raise the version, as {tag} is released without: {', '.join(changed)}"
+def _number(tag: str) -> tuple[int, ...]:
+    return tuple(map(int, tag.removeprefix("v").split(".")))
+
+
+def _parts(changelog: str) -> list[tuple[str, str]]:
+    """Each `## ` heading and what stands under it, as release.yml reads them."""
+    cut = re.split(r"(?m)^## +(\S+).*$", changelog)
+    return list(zip(cut[1::2], cut[2::2], strict=True))
+
+
+def _entries(changelog: str) -> set[str]:
+    """The lines of the bullets under `## Unreleased`."""
+    said = dict(_parts(changelog)).get("Unreleased", "")
+    return {line.strip() for line in said.splitlines() if line.startswith(("- ", "  "))} - {""}
+
+
+def _released(changelog: str, latest: str) -> str:
+    """The latest release's part and all below it."""
+    found = re.search(rf"(?ms)^## {re.escape(latest)}$.*", changelog)
+    return found.group().rstrip() if found else ""
+
+
+def _shipped(root: Path, since: str) -> list[str]:
+    """What a repository gets that differs from `since`, apart from the version's own number."""
+    changed = _git(root, "diff", "--name-only", since, "--", "src", ".github/actions").split()
+    now, then = (
+        tomllib.loads(text)["project"] | {"version": None}
+        for text in (
+            (root / "pyproject.toml").read_text(),
+            _git(root, "show", f"{since}:pyproject.toml"),
+        )
+    )
+    return changed + ["[project] in pyproject.toml"] * (now != then)
+
+
+def _raised(root: Path, log: str, tag: str) -> list[str]:
+    """A release on its way: the version is raised, and its tag is not there yet."""
+    found = []
+    if not dict(_parts(log)).get(tag, "").strip():
+        found.append(f"CHANGELOG.md says nothing under ## {tag}: turn ## Unreleased into it")
+    if _entries(log):
+        found.append(
+            f"{tag} has no tag yet, so nothing may stand under ## Unreleased: wait for the release "
+            f"and `git fetch --tags`; if this change makes the release, move it all under ## {tag}"
+        )
+    return found
+
+
+def _waiting(root: Path, log: str, latest: str, base: str | None) -> list[str]:
+    """Between releases: whatever ships is said under ## Unreleased."""
+    found = []
+    if (changed := _shipped(root, latest)) and not _entries(log):
+        found.append(
+            f"say under ## Unreleased in CHANGELOG.md what ships since {latest}: "
+            + ", ".join(changed)
+        )
+    changed = _shipped(root, base) if base else []
+    if changed and not _entries(log) - _entries(_git(root, "show", f"{base}:CHANGELOG.md")):
+        found.append(
+            "this change says nothing new under ## Unreleased in CHANGELOG.md, and ships: "
+            + ", ".join(changed)
+        )
+    return found
+
+
+def release_problems(root: Path, base: str | None) -> list[str]:
+    """What is wrong with how this checkout stands to its releases, as the tags name them.
+    `base` is the commit that the change at hand started from."""
+    tag = "v" + tomllib.loads((root / "pyproject.toml").read_text())["project"]["version"]
+    tags = _git(root, "tag", "--list").split()
+    latest = max((t for t in tags if re.fullmatch(r"v\d+\.\d+\.\d+", t)), key=_number)
+    log = (root / "CHANGELOG.md").read_text()
+    found = []
+    if "Unreleased" in [name for name, _ in _parts(log)][1:]:
+        found.append("## Unreleased stands first in CHANGELOG.md, and once")
+    if _released(log, latest) != _released(_git(root, "show", f"{latest}:CHANGELOG.md"), latest):
+        found.append(
+            f"CHANGELOG.md from ## {latest} down is not as {latest} was released: a released "
+            "part stays as it is, and what is new goes under ## Unreleased"
+        )
+    if _number(tag) < _number(latest):
+        return [*found, f"{tag} is older than {latest}: raise the version past it, or merge main"]
+    if tag == latest:
+        return found + _waiting(root, log, latest, base)
+    return found + _raised(root, log, tag)
+
+
+def test_nothing_ships_unsaid_and_no_release_is_written_over() -> None:
+    """The rules of a release (docs/repositories.md#releases), on this checkout."""
+    if not (ROOT / ".git").exists() or not _git(ROOT, "tag", "--list", "v*"):
+        pytest.skip("no release's tag was fetched")
+    assert not release_problems(ROOT, merge_base_or_none(ROOT))
+
+
+_OLD = "## v1.1.0\n\n- b\n\n## v1.0.0\n\n- a\n"
+_PROJECT = '[project]\nname = "x"\nversion = "1.1.0"\ndependencies = []\n'
+
+
+def _log(*unreleased: str, above: str = "", old: str = _OLD) -> str:
+    said = "".join(f"- {line}\n" for line in unreleased)
+    return "# Changelog\n\n" + (f"## Unreleased\n\n{said}\n" if said else "") + above + old
+
+
+def _write(root: Path, files: dict[str, str]) -> None:
+    for name, content in files.items():
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_text(content)
+
+
+def _commit(root: Path, files: dict[str, str]) -> None:
+    _write(root, files)
+    _git(root, "add", "-A")
+    who = ("-c", "user.name=t", "-c", "user.email=t@invalid", "-c", "commit.gpgsign=false")
+    _git(root, *who, "commit", "-qm", "c", "--allow-empty", "--no-verify")
+
+
+CODE = {"src/a.py": "a = 2\n"}
+_1_2 = {"pyproject.toml": _PROJECT.replace("1.1.0", "1.2.0")}
+
+
+@pytest.mark.parametrize(
+    ("merged", "change", "says"),
+    [
+        ({}, {}, ""),
+        ({}, {"README.md": "x"}, ""),
+        ({}, CODE | {"CHANGELOG.md": _log("c")}, ""),
+        ({}, CODE, "what ships since v1.1.0: src/a.py"),
+        ({}, {".github/actions/a.yml": "2\n"}, "what ships since v1.1.0"),
+        ({}, {"pyproject.toml": _PROJECT.replace("[]", '["y"]')}, "[project] in pyproject.toml"),
+        (CODE | {"CHANGELOG.md": _log("c")}, {"src/a.py": "a = 3\n"}, "says nothing new"),
+        (
+            CODE | {"CHANGELOG.md": _log("c")},
+            {"src/a.py": "a = 3\n", "CHANGELOG.md": _log("c", "d")},
+            "",
+        ),
+        ({}, _1_2 | {"CHANGELOG.md": _log(above="## v1.2.0\n\n- c\n\n")}, ""),
+        ({}, _1_2, "says nothing under ## v1.2.0"),
+        ({}, _1_2 | {"CHANGELOG.md": _log(above="## v1.2.0\n\n")}, "says nothing under ## v1.2.0"),
+        (
+            {},
+            _1_2 | {"CHANGELOG.md": _log("d", above="## v1.2.0\n\n- c\n\n")},
+            "nothing may stand under ## Unreleased",
+        ),
+        (
+            {},
+            {"CHANGELOG.md": _log(old=_OLD.replace("- b", "- b, and c"))},
+            "as v1.1.0 was released",
+        ),
+        ({}, {"CHANGELOG.md": _log(old=_OLD.replace("- a", "- z"))}, "as v1.1.0 was released"),
+        ({}, {"pyproject.toml": _PROJECT.replace("1.1.0", "1.0.0")}, "older than v1.1.0"),
+        ({}, {"pyproject.toml": _PROJECT.replace("1.1.0", "1.0.1")}, "older than v1.1.0"),
+        ({}, {"CHANGELOG.md": _log(above="## v1.2.0\n\n- c\n\n## Unreleased\n\n")}, "first"),
+    ],
+    ids=[
+        "as released",
+        "docs alone",
+        "code, said",
+        "code, unsaid",
+        "an action, unsaid",
+        "a dependency, unsaid",
+        "more code under an entry that is there",
+        "more code, said",
+        "a release",
+        "a version without a part",
+        "a version with an empty part",
+        "a release that leaves an entry behind",
+        "a released part, added to",
+        "an older part, changed",
+        "a released version again",
+        "a version between releases",
+        "Unreleased below a release",
+    ],
+)
+def test_what_a_change_may_do_to_a_release(tmp_path, merged, change, says) -> None:
+    _git(tmp_path, "init", "-q")
+    first = {"pyproject.toml": _PROJECT, "CHANGELOG.md": _log(), "README.md": ""}
+    _commit(tmp_path, first | {"src/a.py": "a = 1\n", ".github/actions/a.yml": "1\n"})
+    _git(tmp_path, "tag", "v1.0.0")
+    _git(tmp_path, "tag", "v1.1.0")
+    _commit(tmp_path, merged)
+    _write(tmp_path, change)
+    found = release_problems(tmp_path, "HEAD")
+    assert says in "\n".join(found) if says else not found
+
+
+def _workflow(name: str) -> dict:
+    return yaml.safe_load((ROOT / ".github/workflows" / name).read_text())
+
+
+def test_a_release_waits_for_a_green_main() -> None:
+    jobs = _workflow("ci.yml")["jobs"]
+    release = jobs["release"]
+    assert release["uses"] == "./.github/workflows/release.yml" and release["needs"] == "result"
+    assert "refs/heads/main" in release["if"]
+    assert not re.search("always|failure|cancelled", release["if"])
+    assert set(jobs["result"]["needs"]) == set(jobs) - {"result", "release"}
+    assert list(_workflow("release.yml")[True]) == ["workflow_call"]  # YAML reads `on` as true
+
+
+@pytest.mark.parametrize(
+    ("version", "notes"),
+    [("1.1.0", None), ("1.2.0", "\n- c\n\n"), ("1.3.0", "")],
+    ids=["released already", "a release", "a version without a part"],
+)
+def test_release_yml_releases_a_version_once_and_only_one_that_is_said(
+    tmp_path, version, notes
+) -> None:
+    (tmp_path / "remote").mkdir()
+    _git(tmp_path / "remote", "init", "-q")
+    _commit(tmp_path / "remote", {})
+    _git(tmp_path / "remote", "tag", "v1.1.0")
+    log = _log("d", above="## v1.2.0\n\n- c\n\n")
+    _write(tmp_path, {"pyproject.toml": _PROJECT.replace("1.1.0", version), "CHANGELOG.md": log})
+    jobs = _workflow("release.yml")["jobs"]
+
+    def step(job: str, before: str = "", **given: str) -> subprocess.CompletedProcess[str]:
+        (script,) = (s["run"] for s in jobs[job]["steps"] if "run" in s)
+        path = f"{Path(sys.executable).parent}{os.pathsep}{os.environ['PATH']}"
+        command = ["bash", "-eo", "pipefail", "-c", before + script]
+        env = os.environ | {"PATH": path} | given
+        return subprocess.run(command, cwd=tmp_path, env=env, capture_output=True, text=True)
+
+    output = tmp_path / "output"
+    remote = {"GITHUB_SERVER_URL": str(tmp_path), "GITHUB_REPOSITORY": "remote"}
+    assert step("wanted", GITHUB_OUTPUT=str(output), **remote).returncode == 0
+    said = output.read_text() if output.exists() else ""
+    assert said == ("" if notes is None else f"tag=v{version}\n")
+    if notes is None:
+        return
+    built = step("build", "uv() { :; }\n", TAG=f"v{version}")
+    assert built.returncode == (0 if notes else 1)
+    assert (tmp_path / "release/notes.md").read_text() == notes
 
 
 SHA = "0123456789abcdef0123456789abcdef01234567"

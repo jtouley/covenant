@@ -1,5 +1,6 @@
 # Releases the version in pyproject.toml, unless its tag is there already. ci.yml runs this at the end of every run on
-# main, once all of it has passed, so nobody tags or starts anything: a change that raises the version is released.
+# main, once all of it has passed, so nobody tags or starts anything: a change that raises the version is released. Other
+# changes wait under `## Unreleased` in CHANGELOG.md until one does.
 #
 #   wanted   the version has no tag yet
 #   build    its part of CHANGELOG.md, the sdist and the wheel

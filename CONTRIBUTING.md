@@ -12,7 +12,8 @@ uv run pre-commit install
 uv run pytest -n auto tests/contracts/test_guard.py   # the test files that your change touches; CI runs them all
 ```
 
-A change to what a repository gets raises the version and says so in `CHANGELOG.md`; CI releases it once it is on `main`.
+A change to what a repository gets says so under `## Unreleased` in `CHANGELOG.md` and leaves the version alone; a
+[release](docs/repositories.md#releases) is a pull request of its own.
 Tests use made-up data only. Copy-paste checks need Node 18 or later. A pull request passes when "CI result" and "Reviews" do.
 
 **You found a vulnerability.** See [SECURITY.md](SECURITY.md); please do not open an issue.

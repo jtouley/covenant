@@ -2,6 +2,13 @@
 
 What each release asks of a repository on covenant. [Releases](docs/repositories.md#releases) says what the numbers promise.
 
+## Unreleased
+
+- A change to covenant is released when a release is wanted, no longer each by itself. Until then `main` holds it and this
+  part says it; [an install from `main`](docs/repositories.md#releases) has the last release's version.
+- The `covenant-review` skill asks for a change's words under `## Unreleased`. Run `covenant skills --write` where the
+  repository keeps covenant's skills.
+
 ## v0.6.0
 
 Faults of v0.5.0 mended, guards where covenant meets DuckDB and dbt, and new words and settings. A contract that works today
