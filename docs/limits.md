@@ -11,7 +11,7 @@ limits:
 ```
 
 `from` and `to` are the values that may be published, both ends included. `build.shrink_limit`, `build.fill_limit`,
-`build.time_limit_s`, `ingest.row_drop_refuse_fraction`, `ingest.crawl.time_limit_s` and `ingest.crawl.resume_within_s` can be
+`build.fewest_missing`, `build.time_limit_s`, `ingest.row_drop_refuse_fraction`, `ingest.crawl.time_limit_s` and `ingest.crawl.resume_within_s` can be
 opened. A crawl's two take a `covenant ingest --limits FILE` as the row drop does, and their cases give `seconds`: held where a
 run or a saved page of that age is over the value. A project's own limit has a name without a dot and may
 give a `default:`.

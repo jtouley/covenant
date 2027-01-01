@@ -6,6 +6,7 @@ limits:
      evidence: "ADR 0007 appendix: public histories pick no value over its neighbours"}
   - {key: build.fill_limit, value: 0.25, unit: share, from: 0, to: 1,
      evidence: "ADR 0007 appendix: nothing measured supports it"}
+  - {key: build.fewest_missing, value: 10, unit: values, from: 1, to: 1000000, evidence: "not measured"}
   - {key: build.time_limit_s, value: null, unit: s, from: 1, to: 604800, evidence: "not measured"}
   - {key: ingest.row_drop_refuse_fraction, value: 0.5, unit: share, from: 0, to: 1,
      evidence: "ADR 0007 appendix: built tables only, which support no value"}

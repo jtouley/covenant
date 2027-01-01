@@ -28,7 +28,7 @@ def digested(rows: int, filled: int | None, columns: tuple[str, ...] = ("id", "n
 def judged(old: dict, new: dict, limit: float = 0.25) -> str | None:
     """What becomes of the note: it `warns`, or holds the build as it is `empty`."""
     (change,) = release.compare_tables({"t": old}, {"t": new}).values()
-    release.judge_emptied(change, limit, {"note"}, {"note": None})
+    release.judge_emptied(change, limit, 10, {"note"}, {"note": None})
     said = [word for word in ("emptied", "empty") if "note" in change.get(word, ())]
     return said[0] if said else None
 

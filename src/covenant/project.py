@@ -266,6 +266,8 @@ class Build(Strict):
     # An optional column of a served table warns when the share of rows that it is filled in fell by
     # this much of itself: a quarter, as when one of four sources stops giving it.
     fill_limit: Share = _shipped("build.fill_limit")
+    # How many values a column has to lack before its fall in share means anything.
+    fewest_missing: float = _shipped("build.fewest_missing")
     # The layers whose tables are served, so guarded against shrinking. Unset, the last one of
     # `layers:` that dbt builds.
     served_layers: list[str] = []

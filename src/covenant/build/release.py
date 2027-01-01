@@ -978,23 +978,24 @@ def diff(old: Mapping[str, Any], new: Mapping[str, Any]) -> dict[str, Any]:
 def judge_emptied(
     change: dict[str, Any],
     limit: float,
+    fewest: float,
     warns: Collection[str],
     optional: Mapping[str, str | None],
 ) -> None:
     """Name in the change of a table which `optional` columns are `empty` now, each with the reason
     that its contract gives for that, and which of those in `warns` are `emptied`: they lost `limit`
     or more of the share of rows that they were filled in. A few values that are missing tell
-    nothing of a share, so FEWEST have to lack; but a column that at least half of the rows had, and
-    now none has, tells in a table of any size."""
+    nothing of a share, so `fewest` have to lack; but a column that at least half of the rows had,
+    and now none has, tells in a table of any size."""
     before, now = change["rows"]["old"], change["rows"]["new"]
     for column, filled in change.get("fell", {}).items():
         if column not in optional:
             continue
         expected = filled["old"] * now / before
         lacking, half = expected - filled["new"], 2 * filled["old"] >= before and filled["old"] > 1
-        if not filled["new"] and (half or lacking >= FEWEST):
+        if not filled["new"] and (half or lacking >= fewest):
             change.setdefault("empty", {})[column] = optional[column]
-        elif column in warns and lacking >= max(FEWEST, limit * expected):
+        elif column in warns and lacking >= max(fewest, limit * expected):
             change.setdefault("emptied", []).append(column)
 
 
@@ -1050,10 +1051,6 @@ def _beside(change: Mapping[str, Any]) -> str:
 def _names(n: int) -> str:
     return f"{n:,} name{'' if n == 1 else 's'}"
 
-
-# How many values that were to be expected a column lacks before a share of them tells anything, as
-# for the check columns_have_values.
-FEWEST = 10
 
 # What each served table's contract allows it to lose and to change (contracts.Allowance).
 Allowed = Mapping[str, Mapping[str, Allowance]]

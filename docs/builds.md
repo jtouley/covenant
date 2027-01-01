@@ -103,12 +103,12 @@ Three things judge how full a column is:
 WARN marts.fct_orders.note was filled in 80.0% of 1,000 rows, and is in 20.0% of 1,100
 ```
 
-It is a quarter of the column's own share, as when one of four sources stops giving it, and at least ten values that were to be
-expected. In a table of a dozen rows a few missing values tell nothing.
+It is a quarter of the column's own share, as when one of four sources stops giving it, and at least `build.fewest_missing` values (10)
+that were to be expected. In a table of a dozen rows a few missing values tell nothing.
 
 **All of it gone** holds the build, as lost rows do, even where a rule on how many may be missing let it pass: the served one stays, and the message ends in the command that serves this one,
 `covenant build --accept-shrink BUILD --reason WHY`. It counts in a table of any size if at least half the rows had a value, and
-two of them did. A column that fewer rows had needs ten values that were to be expected, so one that was always nearly empty holds
+two of them did. A column that fewer rows had needs that many values that were to be expected, so one that was always nearly empty holds
 nothing. An edited contract explains other values, but no empty column, since the edit may be the fault. If the column is to
 stay empty, say so there, and it neither warns nor holds:
 

@@ -87,7 +87,7 @@ from covenant.history import loads_read
 from covenant.lake import store
 from covenant.lake.store import Load
 from covenant.products import load_products
-from covenant.project import EARLIER, Project
+from covenant.project import EARLIER, Build, Project
 from covenant.quality import (
     HELD,
     QualityResult,
@@ -233,7 +233,7 @@ def _allowed(tables: Tables) -> release.Allowed:
     return {name: table.moves for name, table in served_tables(tables).items()}
 
 
-def _emptied(changes: Mapping[str, Any], tables: Tables, limit: float) -> None:
+def _emptied(changes: Mapping[str, Any], tables: Tables, build: Build) -> None:
     """Judge each column that may be empty in a row by what it held before. Where a rule of the
     contract says how full it has to be, a fall within that is none to warn of."""
     for name, table in served_tables(tables).items():
@@ -245,7 +245,9 @@ def _emptied(changes: Mapping[str, Any], tables: Tables, limit: float) -> None:
         }
         warns = {column for column, why in optional.items() if not why} - ruled
         if name in changes["tables"]:
-            release.judge_emptied(changes["tables"][name], limit, warns, optional)
+            release.judge_emptied(
+                changes["tables"][name], build.fill_limit, build.fewest_missing, warns, optional
+            )
 
 
 def _expected(tables: Tables) -> dict[str, tuple[str, ...]]:
@@ -1600,7 +1602,7 @@ def build_diff(
         project.config.build.memory_limit,
         taken_out.of(tables, _variables(project, lake, new)),
     )
-    _emptied(changes, tables, project.config.build.fill_limit)
+    _emptied(changes, tables, project.config.build)
     models = {t.model_name: t for t in built(tables)}
     # Another list in Git is as much the project's own doing as another contract.
     lists = seeds.edited(tables, *(_files(lake, build_id) for build_id in (old, new)))
