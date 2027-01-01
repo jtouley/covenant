@@ -270,6 +270,7 @@ def test_what_a_macro_reads_is_found_in_the_record_of_dbt(silver) -> None:
     assert served(silver) == before
 
 
+@pytest.mark.subprocess_dbt
 def test_a_function_of_a_plugin_counts_for_a_model_in_sql(silver, monkeypatch) -> None:
     with_package(silver, monkeypatch, "silver_words")
     code = (

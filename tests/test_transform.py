@@ -168,6 +168,7 @@ FAILS = {
 
 
 @pytest.mark.parametrize("what", FAILS)
+@pytest.mark.subprocess_dbt
 def test_a_function_that_fails_halfway_leaves_the_build_in_use(made, what, capfd) -> None:
     """After the rows before it went well, and with nothing of its row in any text."""
     before = served(made)

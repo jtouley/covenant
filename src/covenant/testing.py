@@ -47,7 +47,7 @@ import io
 import json
 import os
 from collections.abc import Collection, Mapping, Sequence
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout, suppress
 from pathlib import Path
 from subprocess import CompletedProcess
 from typing import Any
@@ -273,14 +273,24 @@ def _with_folders(
     return asked
 
 
+def _close_duckdb() -> None:
+    from dbt.adapters.duckdb.connections import DuckDBConnectionManager
+
+    env = getattr(DuckDBConnectionManager, "_ENV", None)
+    DuckDBConnectionManager.close_all_connections()  # type: ignore[no-untyped-call]
+    if env is not None:
+        with suppress(Exception):
+            env.close()
+
+
 def _run(
     args: Sequence[str],
     env: Mapping[str, str] | None,
     cwd: Path,
     manifest: Any,
 ) -> tuple[Any, str, str]:
-    from dbt.adapters.duckdb.connections import DuckDBConnectionManager
     from dbt.cli.main import dbtRunner
+    from dbt_common.events.functions import reset_metadata_vars
 
     lines: list[str] = []
 
@@ -296,6 +306,7 @@ def _run(
     try:
         if env:
             os.environ.update(env)
+        reset_metadata_vars()
         os.chdir(cwd)
         with redirect_stdout(buf_out), redirect_stderr(buf_err):
             result = dbtRunner(manifest=manifest, callbacks=[capture]).invoke(list(args))
@@ -303,7 +314,8 @@ def _run(
         os.chdir(old_cwd)
         os.environ.clear()
         os.environ.update(old_env)
-        DuckDBConnectionManager.close_all_connections()  # type: ignore[no-untyped-call]
+        reset_metadata_vars()
+        _close_duckdb()
     stdout = buf_out.getvalue() or "\n".join(lines)
     stderr = buf_err.getvalue()
     if result.exception:

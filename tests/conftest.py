@@ -270,3 +270,61 @@ def elsewhere(built, tmp_path, monkeypatch):
     remote.pull(there, lake, KEPT, SERVED)
     monkeypatch.setenv("COVENANT_LAKE", str(lake))
     return there
+
+
+def _dbt_cli_args(command: Any, kwargs: dict[str, Any]) -> list[str] | None:
+    if kwargs.get("timeout") is not None or kwargs.get("input") is not None:
+        return None
+    if not isinstance(command, (list, tuple)) or len(command) < 5:
+        return None
+    if list(command[1:3]) != ["-P", "-c"] or "from dbt.cli.main import cli" not in str(command[3]):
+        return None
+    raw = [str(part) for part in command[4:]]
+    if len(raw) >= 2 and raw[0] == "--quiet" and not raw[1].startswith("-"):
+        return [raw[1], "--quiet", *raw[2:]]
+    return raw
+
+
+def _flag_value(args: list[str], name: str) -> Path:
+    place = args.index(name)
+    return Path(args[place + 1])
+
+
+def _write_stream(stream: Any, default: Any, text: str) -> None:
+    if not text:
+        return
+    target = default if stream is None else stream
+    if hasattr(target, "write"):
+        target.write(text)
+        if hasattr(target, "flush"):
+            target.flush()
+
+
+@pytest.fixture(autouse=True)
+def _in_process_dbt(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Run dbt in-process for tests that do not need subprocess timeouts, wordless or locking."""
+    if request.node.get_closest_marker("subprocess_dbt"):
+        return
+    import sys
+
+    from covenant.build import steps
+    from covenant.testing import invoke
+
+    real = steps.subprocess.run
+
+    def run_dbt(command: Any, **kwargs: Any) -> subprocess.CompletedProcess[Any]:
+        args = _dbt_cli_args(command, kwargs)
+        if args is None:
+            return real(command, **kwargs)
+        done = invoke(
+            *args,
+            project_dir=_flag_value(args, "--project-dir"),
+            profiles_dir=_flag_value(args, "--profiles-dir"),
+            env=kwargs.get("env"),
+            cwd=kwargs.get("cwd"),
+        )
+        _write_stream(kwargs.get("stdout"), sys.stdout, done.stdout)
+        _write_stream(kwargs.get("stderr"), sys.stderr, done.stderr)
+        return done
+
+    monkeypatch.setattr(steps.subprocess, "run", run_dbt)

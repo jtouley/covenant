@@ -415,3 +415,20 @@ def test_check_results_refuses_missing_skipped_duplicate_or_empty(tmp_path: Path
     )
     with pytest.raises(AssertionError, match="duplicate unique_a"):
         check_results(dupe_name, ["unique_a"])
+
+
+def test_custom_metadata_env_is_refreshed_between_invokes(tmp_path: Path) -> None:
+    project = _plain(tmp_path, {"models/n.sql": "select 1 as n\n"})
+    runner = Runner(project.dbt)
+    for tag in ("first", "second"):
+        done = _invoke(project, runner, DBT_ENV_CUSTOM_ENV_TAG=tag)
+        assert done.returncode == 0, done.stdout + done.stderr
+        meta = json.loads((project.target / "run_results.json").read_text(encoding="utf-8"))
+        assert meta["metadata"]["env"]["TAG"] == tag
+
+
+def test_failed_model_closes_duckdb_handles(tmp_path: Path) -> None:
+    project = _plain(tmp_path, {"models/n.sql": "select * from missing_table_xyz\n"})
+    done = _invoke(project, Runner(project.dbt))
+    assert done.returncode == 1
+    assert _rows(project.warehouse, "select 1") == [(1,)]

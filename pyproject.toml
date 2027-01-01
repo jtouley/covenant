@@ -96,6 +96,7 @@ packages = ["src/covenant"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "--strict-markers"
+markers = ["subprocess_dbt: run dbt in a real subprocess for process-isolation tests"]
 
 # Once a week the functions that decide whether a number passes are changed in small ways, one at a
 # time, and these tests have to notice each change (.github/workflows/mutation.yml, which names the
