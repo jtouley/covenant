@@ -17,11 +17,11 @@ connections dbt-duckdb itself held.
 The words of a run are the ones the console would have shown, once. dbt also hands each event
 to a callback; joining the two would count one error twice.
 
-A parsed project is kept while its files, its `--vars`, its `--target`, the environment and the
-warehouse file's name stay the same. That name is DuckDB's catalog. A parse of `alpha.duckdb`
-cannot build `warehouse.duckdb`. A changed model is read again, including one under a folder
-`dbt_project.yml` names outside the project. Leave `reuse` off only for a command that must
-start from nothing.
+A parsed project is kept while its files, its `--vars`, its `--target` or `-t`, the
+environment and the warehouse file's name stay the same. That name is DuckDB's catalog.
+A parse of `alpha.duckdb` cannot build `warehouse.duckdb`. A changed model is read again,
+including one under a folder `dbt_project.yml` names outside the project. Leave `reuse`
+off only for a command that must start from nothing.
 
 From the trial of an in-process runner (covenant#129).
 """
@@ -44,7 +44,7 @@ import yaml
 _READ = {".sql", ".yml", ".yaml", ".py", ".csv", ".md"}
 _SKIP = {"target", "logs", "dbt_packages", "__pycache__"}
 _REUSE = {"build", "run", "test"}
-_PARSE = ("--vars", "--target", "--profile")
+_PARSE = ("--vars", "--target", "--profile", "-t")
 
 
 class Runner:
@@ -202,7 +202,7 @@ def _key(
     digest.update(str(cwd.resolve()).encode())
     digest.update((warehouse.name if warehouse else "").encode())
     digest.update(_flag(args, "--vars").encode())
-    digest.update(_flag(args, "--target").encode())
+    digest.update(_flag(args, "--target", "-t").encode())
     digest.update(_flag(args, "--profile").encode())
     told = {**os.environ, **(env or {})}
     for name in sorted(told):
@@ -270,15 +270,16 @@ def _skipped(path: Path, folder: Path) -> bool:
     return bool(parts & _SKIP) or path.suffix not in _READ
 
 
-def _flag(args: Sequence[str], name: str) -> str:
+def _flag(args: Sequence[str], *names: str) -> str:
     asked = list(args)
-    if name in asked:
-        place = asked.index(name)
-        return asked[place + 1] if place + 1 < len(asked) else ""
-    prefix = f"{name}="
-    for one in asked:
-        if one.startswith(prefix):
-            return one[len(prefix) :]
+    for name in names:
+        if name in asked:
+            place = asked.index(name)
+            return asked[place + 1] if place + 1 < len(asked) else ""
+        prefix = f"{name}="
+        for one in asked:
+            if one.startswith(prefix):
+                return one[len(prefix) :]
     return ""
 
 

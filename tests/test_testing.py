@@ -216,12 +216,13 @@ def test_vars_enable_a_model_on_a_reused_parse(tmp_path: Path) -> None:
     assert _tables(project.warehouse) == ["main.m", "main.n"]
 
 
-def test_another_target_is_parsed_again(tmp_path: Path) -> None:
+@pytest.mark.parametrize("flag", ["--target", "-t"])
+def test_another_target_is_parsed_again(tmp_path: Path, flag: str) -> None:
     project = _plain(tmp_path, {"models/n.sql": "select 1 as n\n"}, profiles=_TWO_TARGETS)
     runner = Runner(project.dbt)
     first = _invoke(project, runner)
     assert first.returncode == 0, first.stdout + first.stderr
-    second = _invoke(project, runner, "--target", "other")
+    second = _invoke(project, runner, flag, "other")
     assert second.returncode == 0, second.stdout + second.stderr
     assert _tables(project.warehouse) == ["main.n", "other.n"]
 
