@@ -287,6 +287,14 @@ def test_a_folder_outside_the_project_counts(small: Kept):
     assert small.look()._now != before
 
 
+def test_a_name_put_together_in_the_project_file_counts(small: Kept):
+    said = "vars: {src: \"{{ env_var('SRC_' ~ target.name, 'no') }}\"}\n"
+    small.write("dbt_project.yml", PROJECT + said)
+    before = small.look()._now
+    small.environment["SRC_here"] = "yes"
+    assert small.look()._now != before
+
+
 UNKNOWN = {
     "models/x.sql": "select now() as n",
     "models/x2.sql": "select today() - 1 as n",
@@ -811,8 +819,12 @@ def _switched(by: str) -> dict[str, str]:
     [
         ("var('strict', 'no')", "the project names the variable strict, which changed"),
         ("env_var('STRICT', 'no')", "names an environment variable STRICT, which changed"),
+        (
+            "env_var('STRICT_' ~ target.type, 'no')",
+            "an environment variable whose name is worked out, which changed",
+        ),
     ],
-    ids=["a variable", "the environment"],
+    ids=["a variable", "the environment", "a name put together"],
 )
 @pytest.mark.parametrize("reuse", [False, True], ids=["dbt", "without"])
 @pytest.mark.parametrize("new_rows", [True, False], ids=["with new rows", "with nothing else"])
@@ -825,6 +837,7 @@ def test_what_a_variable_switches_on_runs(
     if new_rows:
         one.load("a", "x,-1")  # which the test that is switched on refuses, so extra waits
     one.variables["strict"] = one.environment["STRICT"] = "yes"
+    one.environment["STRICT_duckdb"] = "yes"
     ended = one.rebuild()
     expected = ("skipped", "fail") if new_rows else ("success", "pass")
     assert (ended.get("extra"), ended.get("positive")) == expected, one.said

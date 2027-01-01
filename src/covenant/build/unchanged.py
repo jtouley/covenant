@@ -62,7 +62,7 @@ VERSIONS = ("dbt-core", "dbt-duckdb", "duckdb", "odcs-covenant")
 ANY = "*"  # a variable whose name is worked out
 _NODES = ("model", "seed", "snapshot", "test")
 _VARIABLE = re.compile(r"\bvar\b(?:\s*\(\s*(?:'(\w+)'|\"(\w+)\")\s*[,)])?")
-_ENVIRONMENT = re.compile(r"\benv_var\b(?:\s*\(\s*(?:'(\w+)'|\"(\w+)\"))?")
+_ENVIRONMENT = re.compile(r"\benv_var\b(?:\s*\(\s*(?:'(\w+)'|\"(\w+)\")\s*[,)])?")
 # Where each text is a number: a call with its first argument, or a file in place of a table.
 _CALL = re.compile(r"\b(\w+)\s*\((?:\s*'(\d+)'\s*[,)])?")
 _FILE = re.compile(r"\b(?<!distinct )(?:from|join) '", re.IGNORECASE)
