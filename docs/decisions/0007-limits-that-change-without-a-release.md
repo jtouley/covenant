@@ -82,19 +82,39 @@ covenant reads a file it is handed and talks to no store.
 
 ### What a build uses and writes down
 
-A value reaches dbt by the setting's variable, as `Staged(vars=...)` gives one today. The generated SQL already asks for it by name,
-so nothing is generated again.
+An opened limit is of one of two kinds, by who reads its name. A name that is both is refused.
 
-The values of the opened limits that a build uses are part of its id, so another value is another build. Beside them its manifest and
-its line in `builds/runs.jsonl` keep the revision's number, hash, `by`, `at` and `reason`. The screen and `diff.json` say each value
-that differs from the build in use.
+| | A setting that a contract reads | A gate limit: `shrink_limit`, `fill_limit`, `time_limit_s` |
+| --- | --- | --- |
+| Who gets the value | dbt, or `takenOut`, as a variable | covenant alone |
+| What it can change | the rows of a table, or which lost rows are excused | whether a build is served, or how long dbt may run |
+| Build id | part of it, so another value is another build | not part of it |
+| An incremental table whose SQL reads it | worked out again | unchanged |
+
+**A setting** reaches dbt as `Staged(vars=...)` gives one today. The generated SQL already asks for it by name, so nothing is
+generated again. `takenOut.names` changes no table, but it is a dbt variable today and stays part of the id.
+
+**A gate limit** rebuilds nothing. `covenant.yaml` holds `$shrink_limit` and not the number, so another number leaves the file and
+the id as they were. The guard already judges a build each time it is about to serve it, also one that it kept. So a held build is
+judged again under the next revision without running dbt. Opening the limit, or changing its range, is an edit of `covenant.yaml`
+and so another build, as any edit of that file is today.
+
+Each record holds the values, and the revision's number, hash, `by`, `at` and `reason`:
+
+- A run of dbt writes them in its `manifest.json` and its line of `builds/runs.jsonl`.
+- A build that was kept runs no dbt, so neither is written again. Each entry that serves, holds or drafts a build therefore keeps
+  them too, in `builds/serving_log.jsonl`. That is the record of what a build was judged by.
+- `covenant serve` judges a stored draft by the values in the draft's entry, not by the newest revision.
+
+The screen and `diff.json` say each value that differs from the last one used.
 
 A running build keeps what it read. The next one takes the new revision. A program that stays up calls the loader again, as often as
 it chooses, and keeps what it has counted.
 
 ### What happens when
 
-"The last values" are those that the build in use wrote down. A revision is taken whole or not at all.
+"The last values" are those of the newest entry of the serving log that served a build and holds any. A revision is taken whole
+or not at all.
 
 | Case | What happens |
 | --- | --- |
@@ -113,7 +133,7 @@ Each revision says `by`, `at` and `reason`, and the store keeps each one. covena
 true, so the proof of who wrote it is the store's.
 
 To go back, publish the old values under a new number. History is never rewritten. `covenant rollback` serves an older build and
-publishes nothing; that build's values are then the last ones.
+publishes nothing, and the last values stay as they were.
 
 ### Where revisions can live
 
@@ -127,6 +147,48 @@ No new service is needed.
 
 coffee's manual weekly workflow has the Hub key and no access to the admin's files. Unless coffee also writes the revision where it
 can read it, that run uses the last values.
+
+## What the values rest on
+
+Measured on 1 January 2027, for the three limits that decide what is served. A step is one table between two published versions
+that follow each other. The number is how many steps of ordinary publishing a limit would have held.
+
+| What was measured | Steps | 0.1% | 0.5% | 1% | 2% | 5% | 10% |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| **Rows gone or changed** (`shrink_limit`) | | | | | | | |
+| [airport-codes](https://github.com/datasets/airport-codes), 86,000 rows | 40 | 1 | 0 | 0 | 0 | 0 | 0 |
+| [S&P 500 list](https://github.com/datasets/s-and-p-500-companies), 503 rows | 40 | 34 | 11 | 7 | 7 | 4 | 4 |
+| [health-data-registry](https://huggingface.co/datasets/jtouley/health-data-registry), 9 releases | 260 | 5 | 3 | 3 | 3 | 2 | 1 |
+| **A column's filled share falls** (`fill_limit`) | | | | | | | |
+| airport-codes and S&P 500 | 80 | 0 | 0 | 0 | 0 | 0 | 0 |
+| health-data-registry | 348 | 1 | 1 | 1 | 1 | 1 | 1 |
+| **A table has fewer rows** (the nearest to `row_drop_refuse_fraction`) | | | | | | | |
+| airport-codes | 40 | 0 | 0 | 0 | 0 | 0 | 0 |
+| S&P 500 list | 40 | 4 | 0 | 0 | 0 | 0 | 0 |
+| health-data-registry | 392 | 0 | 0 | 0 | 0 | 0 | 0 |
+
+- **`shrink_limit`, 1%: how big ordinary change is depends on the table.** A large reference table stays under 0.1% in all but one
+  step. In the list of 503 rows a single row is 0.2%, and 4 of its 7 steps over 1% rewrote every value of one column into another
+  format and back, which are the steps one wants held. The 3 of health's steps over 1% are publishers revising recent figures.
+  The data does not pick 1% over 0.5% or 2%.
+- **`fill_limit`, 25%: nothing supports it.** One ordinary fall was large: a column that marks figures as provisional fell by 52% as
+  figures became final. The other falls were under 0.1%.
+- **`row_drop_refuse_fraction`, 0.5: nothing supports it.** No table here lost more than 0.2% of its rows in a step. These are
+  built tables, not the raw loads that ingest compares.
+
+What is known of real losses says more about the size of a table's parts than about a number:
+
+- In coffee-data-tracker, 4 of 1,900 roasters each have more than 1% of the rows of `public_coffee`
+  ([ADR 0003](0003-rows-that-had-to-go.md)). So `shrink_limit` 1% does not hold the loss of any one of the others.
+- Four stores there went from a full catalog to an empty one
+  ([#375](https://github.com/jtouley/coffee-data-tracker/pull/375)). The rows are not given, so which limits would have held it
+  can't be told.
+
+What this leaves out: coffee's published dataset can't be read without credentials. The health releases are few, span weeks in
+which its code changed too, 44 table steps over 100,000 rows were not compared row by row, and 88 have no key to match rows by.
+The columns that say when a run fetched
+a document are left out. Counted, they change every row on each load, and 70 or more steps are held at every limit. None of those
+contracts marks them with `expectedToChange` today, which a project would have to do.
 
 ## What this doesn't protect from
 
@@ -146,7 +208,16 @@ can read it, that run uses the last values.
   is still kept.
 - **No pull request at all.** Opening a limit, or widening its range, takes one.
 - **A measurement for each value.** Each opened limit needs one, and a test on both sides of it. Most don't exist yet.
-- **No number left in the code.** covenant keeps a default for each limit that a project did not open.
+- **No number left in the code.** See below.
+
+## What it costs
+
+- **covenant's defaults stay for limits that nobody opened.** 1% of rows, a quarter of a column and half of a load's rows are still
+  written in the library. Taking them out would break every repository, so the issue's "no hardcoded fallbacks" holds for opened
+  limits only.
+- **Two places to look.** The range is in the repository and the value is not.
+- **A setting that a contract reads** still makes another build when it changes, and works out again each incremental table whose
+  SQL reads it.
 
 ## What else was considered
 
@@ -159,7 +230,7 @@ can read it, that run uses the last values.
 | The range in the revision | Whoever may publish could widen it |
 | A second dictionary of limits beside `settings:` | Two ways to name one value |
 | Stop on every refused revision | One typo would stop the weekly release |
-| Keep the values out of the build id | A build that was kept would be served again under a limit it was not judged by |
+| Every opened value in the build id | A gate limit changes no table, and each change would run dbt again |
 
 ## Who it touches
 
