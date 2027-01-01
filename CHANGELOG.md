@@ -9,6 +9,8 @@ Faults of v0.5.0, and one new word for the sake of privacy. Raise the tag, then 
 
 - A build leaves out what did not change also where a contract uses a `$setting`. v0.5.0 made each such table anew every time, with all
   that is made from it. The rows were right, only late.
+- A program that leaves out what nothing changed for ([`covenant.build.unchanged`](docs/builds.md)) runs a model again when a table changed that
+  its SQL names without a `ref`. v0.5.0 left it out, so it kept old rows. One that names a table which no model makes runs each time.
 - A `null` that a JSON column holds with blanks beside it is a missing value, as `null` alone was
   ([#104](https://github.com/jtouley/covenant/issues/104)). Rules such as `minProperties` held a build for one. `covenant generate` writes
   other SQL for the rules of JSON columns. Where a whole column holds nothing else, the first build can be held as one in which it
