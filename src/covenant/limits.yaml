@@ -1,0 +1,8 @@
+# covenant's defaults for the limits that it reads from this file (limits.py). A repository
+# overrides one in covenant.yaml. `from` and `to`, both included, are the widest a value may be.
+schema: 1
+limits:
+  - {key: build.shrink_limit, value: 0.01, unit: share, from: 0, to: 1, evidence: "not measured"}
+  - {key: build.fill_limit, value: 0.25, unit: share, from: 0, to: 1, evidence: "not measured"}
+  - {key: build.time_limit_s, value: null, unit: s, from: 1, to: 604800, evidence: "not measured"}
+  - {key: ingest.row_drop_refuse_fraction, value: 0.5, unit: share, from: 0, to: 1, evidence: "not measured"}

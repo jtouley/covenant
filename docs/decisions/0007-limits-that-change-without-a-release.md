@@ -122,10 +122,13 @@ or not at all.
 | A value is out of range, a key is missing or unknown, a unit differs, or the file can't be read | The whole revision is refused; the last values are used, and the build says so |
 | Its number is lower than the last one used | The same |
 | No file, or the store can't be reached | The last values are used, and the build says so |
-| Any of these, and there are no last values | The build stops |
+| A file is refused, and there are no last values | The build stops |
+| No file, and no value was ever published | The default |
 | A last value is outside today's range | The build stops |
 
-No default stands in. covenant's own defaults stay for limits that nobody opened.
+covenant's defaults stand in one shipped file, `src/covenant/limits.yaml`, with each limit's unit, range and evidence. The limits
+move into it in steps, each at today's value: first the loss, fill and time limits of a build and the row drop of a load. Where a
+repository has published no value, the default is used, and the build says so. A default never replaces a published value.
 
 ### Who changed what, and going back
 
@@ -208,13 +211,11 @@ contracts marks them with `expectedToChange` today, which a project would have t
   is still kept.
 - **No pull request at all.** Opening a limit, or widening its range, takes one.
 - **A measurement for each value.** Each opened limit needs one, and a test on both sides of it. Most don't exist yet.
-- **No number left in the code.** See below.
+- **No number left in the code, at once.** The limits move into covenant's file group by group.
 
 ## What it costs
 
-- **covenant's defaults stay for limits that nobody opened.** 1% of rows, a quarter of a column and half of a load's rows are still
-  written in the library. Taking them out would break every repository, so the issue's "no hardcoded fallbacks" holds for opened
-  limits only.
+- **A default still stands in** for a limit that nobody published a value for.
 - **Two places to look.** The range is in the repository and the value is not.
 - **A setting that a contract reads** still makes another build when it changes, and works out again each incremental table whose
   SQL reads it.
