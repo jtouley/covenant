@@ -34,8 +34,14 @@ from covenant.project import (
 
 SHIPPED = Path(__file__).with_name("limits.yaml")
 # covenant's limits that a project can open, each by where it stands in covenant.yaml.
-ROW_DROP = "ingest.row_drop_refuse_fraction"
-OPENABLE = ("build.shrink_limit", "build.fill_limit", "build.time_limit_s", ROW_DROP)
+OPENABLE = (
+    "build.shrink_limit",
+    "build.fill_limit",
+    "build.time_limit_s",
+    "ingest.row_drop_refuse_fraction",
+    "ingest.crawl.time_limit_s",
+    "ingest.crawl.resume_within_s",
+)
 
 
 def _no_key_twice(given: Iterable[str]) -> None:
@@ -136,9 +142,18 @@ def given_to_dbt(project: Project, already: Mapping[str, Any]) -> dict[str, int 
 
 def _set(config: Config, key: str) -> tuple[float | None, bool]:
     """covenant's limit as covenant.yaml has it, and whether the file says it."""
-    section, _, name = key.partition(".")
-    held = getattr(config, section)
+    *path, name = key.split(".")
+    held: Any = config
+    for part in path:
+        held = getattr(held, part)
     return getattr(held, name), name in held.model_fields_set
+
+
+def _with(held: Any, path: list[str], value: float | None) -> Any:
+    """A copy of a part of the config with the value at `path` in it."""
+    head, *rest = path
+    new = _with(getattr(held, head), rest, value) if rest else value
+    return held.model_copy(update={head: new})
 
 
 def _check_covenants(key: str, one: Opened, config: Config) -> None:
@@ -367,17 +382,9 @@ def resolve(
 
 def applied(project: Project, used: Used) -> Project:
     """The project with these values where its build and its loads read them."""
-    sections: dict[str, dict[str, Any]] = {}
-    for key in OPENABLE:
-        section, _, name = key.partition(".")
-        sections.setdefault(section, {})[name] = used.values[key]
     found = copy.copy(project)
-    found.config = project.config.model_copy(
-        update={
-            section: getattr(project.config, section).model_copy(update=values)
-            for section, values in sections.items()
-        }
-    )
+    for key in OPENABLE:
+        found.config = _with(found.config, key.split("."), used.values[key])
     found.used_limits = used
     return found
 

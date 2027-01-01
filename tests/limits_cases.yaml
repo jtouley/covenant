@@ -1,0 +1,24 @@
+# Cases for covenant's own defaults (src/covenant/limits.yaml), in the form of a project's
+# limits_cases.yaml. Numbers that are made up to stand on the two sides of each value.
+schema: 1
+cases:
+  - {limit: build.shrink_limit, name: one-in-fifty-gone, expect: held, rows: 1000, gone: 20,
+     changed: 0, from: constructed}
+  - {limit: build.shrink_limit, name: a-few-revised, expect: passes, rows: 1000, gone: 0,
+     changed: 5, from: constructed}
+  - {limit: build.fill_limit, name: half-a-column, expect: held, rows: 1000, rows_after: 1000,
+     filled: 800, filled_after: 400, from: constructed}
+  - {limit: build.fill_limit, name: a-few-blanks, expect: passes, rows: 1000, rows_after: 1000,
+     filled: 800, filled_after: 700, from: constructed}
+  - {limit: ingest.row_drop_refuse_fraction, name: cut-off, expect: held, rows: 1000,
+     rows_after: 300, from: constructed}
+  - {limit: ingest.row_drop_refuse_fraction, name: revised, expect: passes, rows: 1000,
+     rows_after: 700, from: constructed}
+  - {limit: ingest.crawl.time_limit_s, name: still-going-next-day, expect: held,
+     seconds: 86400, from: constructed}
+  - {limit: ingest.crawl.time_limit_s, name: four-hours, expect: passes, seconds: 14400,
+     from: constructed}
+  - {limit: ingest.crawl.resume_within_s, name: yesterdays-pages, expect: held, seconds: 86400,
+     from: constructed}
+  - {limit: ingest.crawl.resume_within_s, name: a-retry, expect: passes, seconds: 900,
+     from: constructed}

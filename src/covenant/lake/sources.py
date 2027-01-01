@@ -267,7 +267,7 @@ def context(project: Project, source: Source, tables: Tables, lake: Path | None 
         t for t in tables.values() if t.reads_text and t.custom("catalogSource") == source.id
     )
     lake = lake or project.lake()
-    if "ingest.row_drop_refuse_fraction" in project.config.limits:
+    if any(key.startswith("ingest.") for key in project.config.limits):
         from covenant.limits import for_loads  # which needs the lake's store
 
         project = project if project.used_limits else for_loads(project, lake, source.id)

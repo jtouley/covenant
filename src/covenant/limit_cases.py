@@ -24,6 +24,8 @@ NUMBERS = {
     "build.fill_limit": ("rows", "rows_after", "filled", "filled_after"),
     "build.time_limit_s": ("seconds",),
     "ingest.row_drop_refuse_fraction": ("rows", "rows_after"),
+    "ingest.crawl.time_limit_s": ("seconds",),
+    "ingest.crawl.resume_within_s": ("seconds",),
 }
 
 
@@ -119,7 +121,7 @@ def holds(case: Case, value: float, side: str) -> bool:
         return _empties(case, value)
     if case.limit == "ingest.row_drop_refuse_fraction":
         return lost_too_much(case.rows_after or 0, case.rows or 0, value)
-    if case.limit == "build.time_limit_s":
+    if NUMBERS.get(case.limit) == ("seconds",):  # held: it takes, or is, longer than that
         return (case.seconds or 0) > value
     amount = case.amount or 0
     return amount > value if side == "above" else amount < value

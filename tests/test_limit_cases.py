@@ -131,3 +131,25 @@ def test_a_refused_value_leaves_the_old_one_in_a_whole_build(
     cases(built, LOSS, ORDINARY, LOSS | {"name": "smaller", "gone": 150})
     with pytest.raises(BuildFailed, match="lets through smaller"):
         build(built.project)
+
+
+OWN = Path(__file__).with_name("limits_cases.yaml")
+# Of each default with a value, one that is wrong on each side of it.
+WRONG = {
+    "build.shrink_limit": (0.5, 0.001),
+    "build.fill_limit": (0.9, 0.05),
+    "ingest.row_drop_refuse_fraction": (0.1, 0.9),
+    "ingest.crawl.time_limit_s": (172800, 3600),
+    "ingest.crawl.resume_within_s": (86400, 60),
+}
+
+
+def test_every_default_of_covenant_has_cases_that_a_wrong_value_fails(shop: Shop) -> None:
+    found = limit_cases.parse(OWN)
+    shipped = {key: one.value for key, one in limits.read_defaults(limits.SHIPPED).items()}
+    assert set(WRONG) == {key for key, value in shipped.items() if value is not None}
+    assert limit_cases.lacking(list(WRONG), found) == []
+    assert limit_cases.wrong(shop.project, shipped, found) == []
+    for key, values in WRONG.items():
+        for value in values:
+            assert limit_cases.wrong(shop.project, {key: value}, found), (key, value)
