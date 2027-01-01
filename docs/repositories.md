@@ -25,7 +25,7 @@ exclude-dependencies = ["dbt-core-experimental-parser"]
 build-constraint-dependencies = [...]  # copy the list from covenant's pyproject.toml
 
 [tool.uv.sources]
-odcs-covenant = { git = "https://github.com/jtouley/covenant", tag = "v0.5.1" }
+odcs-covenant = { git = "https://github.com/jtouley/covenant", tag = "v0.6.0" }
 ```
 
 The last list holds what builds covenant and actionlint-py, which come without a wheel. `uv.lock` doesn't hold it, and uv
@@ -43,7 +43,8 @@ reach every repository at once, with its scheduled jobs.
 | minor, 0.**2**.0 | add something; until 1.0 also refuse a contract that passed, or write generated files anew | read [the changelog](../CHANGELOG.md), then `covenant generate` |
 | major, **1**.0.0 | from 1.0 on, what a minor may do until then | the same |
 
-Why the words of a contract are as they are, and when one may be added, is in [decisions](decisions/0001-contract-language.md).
+Why the words of a contract are as they are, and when one may be added, is in [decisions](decisions/0001-contract-language.md). The words since then have one each: [rows that had to
+go](decisions/0003-rows-that-had-to-go.md).
 
 A fix for a hole in security comes as a patch, even where it refuses something that passed.
 
@@ -51,7 +52,7 @@ Nobody makes a release. A change here that ships raises the version, or its test
 check has passed on `main`.
 
 Dependabot raises the tag in `pyproject.toml` and `uv.lock`, and the commit of covenant's actions in `.github/workflows/`
-where the tag stands beside it: `@<commit> # v0.5.1`. The [template](../src/covenant/template/dependabot.yml) has it look every
+where the tag stands beside it: `@<commit> # v0.6.0`. The [template](../src/covenant/template/dependabot.yml) has it look every
 week, and lets covenant's releases skip the week that others wait.
 
 Each release has the built package and signed provenance, which says what run built it from which commit:

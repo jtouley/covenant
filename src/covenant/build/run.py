@@ -43,7 +43,7 @@ import duckdb
 import yaml
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError
 
-from covenant import bands, broken_rows, ephemeral, incremental, only_into, pairs, seeds
+from covenant import bands, broken_rows, ephemeral, incremental, only_into, pairs, seeds, taken_out
 from covenant.build import (
     carry,
     earlier,
@@ -1541,6 +1541,7 @@ def build_diff(
         *files,
         {name: table for name, table in served_tables(tables).items() if name in there},
         project.config.build.memory_limit,
+        taken_out.of(tables),
     )
     _emptied(changes, tables, project.config.build.fill_limit)
     models = {t.model_name: t for t in built(tables)}

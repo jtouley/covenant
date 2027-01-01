@@ -1018,6 +1018,36 @@ def _lost(change: Mapping[str, Any]) -> int:
     return int(change["rows"]["old"] - (change["rows"]["new"] or 0))
 
 
+def _taken(change: Mapping[str, Any]) -> int:
+    """How many of those its contract excuses, because whoever they are of was taken out
+    (taken_out.py). None of a table that is empty now, nor where more names went than it says."""
+    found = (change.get("past") or {}).get("taken")
+    if not found or not change["rows"]["new"] or found["names"] > found["most"]:
+        return 0
+    return int(found["rows"])
+
+
+def _beside(change: Mapping[str, Any]) -> str:
+    """What to say of rows that were taken out, or may have been, beside how many were lost."""
+    found = (change.get("past") or {}).get("taken")
+    if not found:
+        return ""
+    if why := found.get("unknown"):
+        return f", and nothing tells which of them were taken out: {why}"
+    if not found["rows"]:
+        return ""
+    of = f"{found['rows']:,} of {_names(found['names'])} in {found['list']}"
+    if _taken(change):
+        return f", beside {of}"
+    if found["names"] > found["most"]:
+        return f", {of}, where its contract excuses {_names(found['most'])} at most"
+    return f", {of}"
+
+
+def _names(n: int) -> str:
+    return f"{n:,} name{'' if n == 1 else 's'}"
+
+
 # How many values that were to be expected a column lacks before a share of them tells anything, as
 # for the check columns_have_values.
 FEWEST = 10
@@ -1039,16 +1069,11 @@ def _moved(
         before, past = change["rows"]["old"], change.get("past") or {}
         if table not in served or not before:
             continue
-        may_lose = served[table].get("mayLose") if change["rows"]["new"] else None
-        found = (
-            ("lost", _lost(change), None, may_lose),
-            ("changed", past.get("changed", 0), _why(change), served[table].get("mayChange")),
+        yield from _gone(table, change, most, served[table].get("mayLose"))
+        own = served[table].get("mayChange")
+        yield from _judged(
+            table, ("changed", past.get("changed", 0), before), most, _why(change), own
         )
-        for what, n, explained, own in found:
-            if n <= most * before and not own:
-                continue
-            said = f"{table} {what} {n:,} of {before:,} rows ({n / before:.1%})"
-            yield from _judged(said, n, before, most, explained, own)
         yield from _empty(table, change)
 
 
@@ -1069,15 +1094,40 @@ def _why(change: Mapping[str, Any]) -> str | None:
     return "its rows are pooled" if (change.get("past") or {}).get("pooled") else None
 
 
-def _judged(
-    said: str, n: int, before: int, most: Decimal, explained: str | None, own: Allowance | None
+def _gone(
+    table: str, change: Mapping[str, Any], most: Decimal, own: Allowance | None
 ) -> Iterator[tuple[str, str | None]]:
-    """One such number, by the limit for all tables or by the one that its contract gives."""
+    """The rows that were taken out, with why, and those that were lost. The second are judged as if
+    the first had never been there, or many taken out would hide a few that were lost."""
+    before, taken = change["rows"]["old"], _taken(change)
+    if taken:
+        found = change["past"]["taken"]
+        why = f"{_names(found['names'])} in {found['list']}: {found['reason']}"
+        yield f"{table}: {taken:,} of {before:,} rows were taken out", why
+    may_lose = own if change["rows"]["new"] else None
+    lost = ("lost", _lost(change) - taken, before - taken)
+    yield from _judged(table, lost, most, None, may_lose, _beside(change))
+
+
+def _judged(
+    table: str,
+    found: tuple[str, int, int],
+    most: Decimal,
+    explained: str | None,
+    own: Allowance | None,
+    beside: str = "",
+) -> Iterator[tuple[str, str | None]]:
+    """How many of how many rows `found` says were lost or changed, by the limit for all tables or
+    by the one that its contract gives."""
+    what, n, before = found
+    if n <= most * before and (own is None or own.covers(n, before)):
+        return
+    said = f"{table} {what} {n:,} of {before:,} rows ({n / before:.1%}){beside}"
     if own is None:
         yield said, explained
     elif not own.covers(n, before):
         yield f"{said}, where its contract allows {own}", explained
-    elif n > most * before:
+    else:
         yield said, f"its contract allows {own}: {own.reason}"
 
 
@@ -1130,6 +1180,9 @@ def _beneath(change: Mapping[str, Any]) -> Iterator[str]:
     if past := change.get("past"):
         counts = [f"{past[n]:,} {n}" for n in ("gone", "changed", "ended") if n in past]
         yield f"  of the rows it had: {', '.join(counts)}"
+    if found := (change.get("past") or {}).get("taken"):
+        known = f"{found['rows']:,} of {_names(found['names'])} in {found['list']}"
+        yield f"  of those gone, taken out: {found.get('unknown') or known}"
     if apart := change.get("expected"):
         yield f"  not counted, as its contract expects it: {', '.join(apart)}"
     if by := change.get("by"):

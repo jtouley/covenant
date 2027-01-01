@@ -59,6 +59,9 @@ model tables (`layer` names a layer of covenant.yaml)
                             beside: {name: {model, columns}} has it read whole tables too
     mayLose, mayChange      {limit, reason}: how many rows a new build may lose, or hold with other
                             values: 5%, a number of rows, or the words not judged
+    takenOut                {list: model, on: {its column: this table's}, names, reason}: a row that
+                            is gone because its name is in that list does not count as lost
+                            (taken_out.py)
     keepNoCopy              why this served or incremental table never leaves the machine that
                             built it
     noKey                   why nothing says which row is which, of a table without a primary key
@@ -121,7 +124,7 @@ from functools import cached_property
 from pathlib import Path
 from typing import Any, Literal
 
-from covenant import handed_on, promises, served
+from covenant import handed_on, promises, served, taken_out
 from covenant.changes import flatten
 from covenant.column_types import (
     compared_exactly,
@@ -210,6 +213,7 @@ MODEL_ONLY = (
     "derivedOutput",
     "incremental",
     *MOVES,
+    "takenOut",
     "keepNoCopy",
     "leavesOut",
     "transform",
@@ -1799,7 +1803,9 @@ def _read_tables(project: Project) -> Tables:
         held[table.id] = table
     faults += _not_copies(copies, found) if not faults else []
     if not faults:
-        earlier, faults = served.made(found)
+        faults = taken_out.faults(found)
+        earlier, more = served.made(found)
+        faults += more
         found |= earlier
     if faults:
         raise ContractError("\n".join(faults))

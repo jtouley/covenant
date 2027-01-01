@@ -27,7 +27,8 @@ How a build gets to other machines, and what a server does with it, is in [copie
   that its rules judged nothing: `no_data` in `quality.json`, not `pass`.
 - **No silent loss.** A build is held when over 1% of a served table's earlier rows are gone, or hold other values that no
   contract explains. Rows are matched by the primary key; without one that says which row is which, by all they hold. The message ends in the command
-  that serves that one build: `covenant build --accept-shrink BUILD --reason WHY`.
+  that serves that one build: `covenant build --accept-shrink BUILD --reason WHY`. Rows that [had to go](#rows-that-had-to-go), such as
+  those of a shop that asked to be left out, are told and don't count.
 - **No column goes empty unseen.** The rows may all be there while a publisher's renamed field leaves one column empty. A build is
   [held](#a-column-that-empties) when a column lost all it had, and warns when it lost a quarter.
 - **Every move is logged.** `covenant rollback BUILD --reason` serves an earlier build. [What it took
@@ -398,6 +399,34 @@ the build that brings it, so read such an edit with care; the log names each tab
 Name a `command` when your own code checks something first and then calls `covenant.build.run.build`. `covenant build` then
 refuses and names it, and so does the message of a held build, so give it `--accept-shrink BUILD --reason WHY` too, and pass
 them on as `accept_id` and `accept_shrink`.
+
+### Rows that had to go
+
+A shop asks to be left out, and all its rows go in one build. To the limit that is a loss, and the shop stays public until somebody
+serves the build by hand. `takenOut` names the list of who was taken out:
+
+```yaml
+customProperties:
+  - property: takenOut
+    value:
+      list: int_opted_out              # a model; each row names one who was taken out
+      on: {roaster_id: roaster_id}     # the list's column: this table's column
+      names: 25                        # more names than this in one build excuse nothing
+      reason: a roaster may ask to be left out
+```
+
+- **A row that is gone and whose name is in the list does not count as lost.** Every other lost row does, and the limit stays what it
+  was. It is a share of the rows that are left without those: 8 lost of 700 hold a build, also where 300 more were taken out.
+- **A name that still has a row in the table was not taken out**, so all its rows that went are lost. So they are where a name is
+  nowhere in the list, where more than `names` names went, where the table is empty now, and where the list isn't in the build.
+- **The build tells it**: the rows, how many names and the reason, in its log, on the screen and as `past: taken` in `diff.json`. It
+  never tells which names.
+- The table needs a primary key. The list and the table are read as the new build holds them.
+
+covenant can't see whether somebody really asked. Make the list straight from your record of requests, and set `names` near the most
+that one build can bring. [Why it is so](decisions/0003-rows-that-had-to-go.md).
+
+### A served view
 
 A served view is run again each time it is compared, so serve a costly one as a table.
 
