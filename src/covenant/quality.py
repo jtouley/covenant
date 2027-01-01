@@ -582,7 +582,7 @@ def _is_listed(column: Column) -> str:
 def _asked_once(table: Table, column: Column, tables: Tables, asked: list[Check]) -> list[Check]:
     """These checks, less the question of a view whether the contract lists a value that it takes as
     it is from a table that asks the same. To ask it again is to work the view out again."""
-    if table.materialized != "view" or all(c.name != _is_listed(column) for c in asked):
+    if not _is_view(table) or all(c.name != _is_listed(column) for c in asked):
         return asked
     other = _judges_list(table, column, tables)
     if other is None:
@@ -594,6 +594,15 @@ def _asked_once(table: Table, column: Column, tables: Tables, asked: list[Check]
         else c
         for c in asked
     ]
+
+
+def _is_view(table: Table) -> bool:
+    """Whether covenant.yaml makes it a view and generate.py leaves it one: a model in Python, an
+    incremental one and a grouped one that is not served are stored."""
+    if table.materialized != "view" or table.is_python or table.custom("incremental") is not None:
+        return False
+    grouped = table.custom("grain") is not None or table.custom("history") is not None
+    return table.is_served or not grouped
 
 
 def _judges_list(
@@ -619,7 +628,7 @@ def _judges_list(
     if source.folder is None or source.is_earlier or source.reports_only:
         return None
     passed |= {table.id}
-    if source.materialized == "view" and (further := _judges_list(source, of, tables, passed)):
+    if _is_view(source) and (further := _judges_list(source, of, tables, passed)):
         return further
     return next((c for c in _column_checks(source, of) if c.name == _is_listed(of)), None)
 

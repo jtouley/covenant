@@ -404,6 +404,7 @@ LIST = ["placed", "shipped", "cancelled"]
         ({"sourceField": "status"}, {"filter": "amount > 1"}, "odcs__orders__enum_status"),
         ({}, {"source": "int_orders"}, "odcs__orders__enum_status"),  # a view over a view
         ({}, {"layer": "marts"}, None),  # a table of its own, which costs one look
+        ({}, {"grain": ["order_id", "status"]}, None),  # grouped, so stored in a layer of views
         ({"enum": [*LIST, "lost"]}, {}, None),
         ({"default": "placed"}, {}, None),
         ({"expression": "lower(status)"}, {}, None),
@@ -416,7 +417,7 @@ LIST = ["placed", "shipped", "cancelled"]
 )  # fmt: skip
 def test_a_view_asks_no_list_again_that_the_table_below_asks(shop, status, customs, where) -> None:
     fields = {"order_id": "VARCHAR!", "updated_at": "TIMESTAMP!"}
-    if customs.get("source") == "int_orders":
+    if customs.get("source") == "int_orders" or "grain" in customs:
         fields = {"order_id": "VARCHAR!"}
     column = ("VARCHAR", {"enum": LIST, **status})
     table(shop, "int_seen", {**fields, "status": column}, **{"source": "stg_orders", **customs})
