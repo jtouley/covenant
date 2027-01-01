@@ -23,51 +23,9 @@ may save, and [coffee-data-tracker#425](https://github.com/jtouley/coffee-data-t
 
 ## Decision
 
-**A project opens a limit by giving a setting a range.** The range is in the repository. The value is not: it comes from a
-**revision**, one file that the repository keeps wherever it likes. A limit that no project opens works as today.
-
-In `covenant.yaml`:
-
-```yaml
-settings:
-  opt_outs_a_build:
-    type: INTEGER
-    limit: {unit: names, from: 1, to: 50, evidence: "jtouley/coffee-data-tracker#413"}
-  shrink_limit:
-    type: DOUBLE
-    limit: {unit: share, from: 0.005, to: 0.05, evidence: "why these two ends"}
-build:
-  shrink_limit: $shrink_limit
-```
-
-The revision, `limits.yaml`:
-
-```yaml
-schema: 1
-number: 12
-by: owner
-at: 2027-01-01T09:14:00Z
-reason: more roasters asked to be left out in one week
-limits:
-  - {key: opt_outs_a_build, value: 25, unit: names, evidence: "jtouley/coffee-data-tracker#413"}
-  - {key: shrink_limit, value: 0.01, unit: share, evidence: "why this value"}
-```
-
-The numbers in both are examples, and none was measured.
-
-| Word | In `covenant.yaml` | In the revision |
-| --- | --- | --- |
-| key | the setting's name | the same name |
-| value | never | yes |
-| unit | yes | the same, or the revision is refused |
-| allowed range | `from` and `to`, both included | never |
-| evidence | why the range | why this value |
-
-- **Nothing new in contracts.** A contract says `$opt_outs_a_build`, as it can today. So this adds no word to the
-  [language](0001-contract-language.md).
-- **In `covenant.yaml`,** `build.shrink_limit`, `build.fill_limit` and `build.time_limit_s` may say `$name` at first. Others follow
-  when a repository asks. A range has to lie within what covenant accepts there today.
-- **One value only.** An opened setting that also stands in `vars:`, or in what a build is given, is refused.
+**A project opens a limit by giving it a range**, under `limits:` in `covenant.yaml`. The range is in the repository. The value is
+not: it comes from a **revision**, one file that the repository keeps wherever it likes. [Limits](../limits.md) shows both. A limit
+that no project opens works as today. A setting that a contract reads can't be opened yet.
 
 ### Who does what
 
@@ -82,44 +40,22 @@ covenant reads a file it is handed and talks to no store.
 
 ### What a build uses and writes down
 
-An opened limit is of one of two kinds, by who reads its name. A name that is both is refused.
+An opened limit is read by covenant alone, so it is no part of the build id. The guard already judges a build each time it is
+about to serve it, also one that it kept: a held build is judged again under the next revision without running dbt.
 
-| | A setting that a contract reads | A gate limit: `shrink_limit`, `fill_limit`, `time_limit_s` |
-| --- | --- | --- |
-| Who gets the value | dbt, or `takenOut`, as a variable | covenant alone |
-| What it can change | the rows of a table, or which lost rows are excused | whether a build is served, or how long dbt may run |
-| Build id | part of it, so another value is another build | not part of it |
-| An incremental table whose SQL reads it | worked out again | unchanged |
-
-**A setting** reaches dbt as `Staged(vars=...)` gives one today. The generated SQL already asks for it by name, so nothing is
-generated again. `takenOut.names` changes no table, but it is a dbt variable today and stays part of the id.
-
-**A gate limit** rebuilds nothing. `covenant.yaml` holds `$shrink_limit` and not the number, so another number leaves the file and
-the id as they were. The guard already judges a build each time it is about to serve it, also one that it kept. So a held build is
-judged again under the next revision without running dbt. Opening the limit, or changing its range, is an edit of `covenant.yaml`
-and so another build, as any edit of that file is today.
-
-Each record holds the values, and the revision's number, hash, `by`, `at` and `reason`:
-
-- A run of dbt writes them in its `manifest.json` and its line of `builds/runs.jsonl`.
-- A build that was kept runs no dbt, so neither is written again. Each entry that serves, holds or drafts a build therefore keeps
-  them too, in `builds/serving_log.jsonl`. That is the record of what a build was judged by.
-- `covenant serve` judges a stored draft by the values in the draft's entry, not by the newest revision.
-
-The screen and `diff.json` say each value that differs from the last one used.
-
-A running build keeps what it read. The next one takes the new revision. A program that stays up calls the loader again, as often as
-it chooses, and keeps what it has counted.
+A kept build writes no new `manifest.json` or line of `builds/runs.jsonl`. So each entry of the serving log that serves, holds or
+drafts a build keeps the values, whose they are, and the revision's number, hash, `by`, `at` and `reason`, as does the line of
+`runs.jsonl` of each run. `covenant serve` judges a draft by the values in the draft's entry.
 
 ### What happens when
 
-"The last values" are those of the newest entry of the serving log that served a build and holds any. A revision is taken whole
-or not at all.
+"The last values" are those of the highest revision number in the serving log and `runs.jsonl`. A revision is taken whole or
+not at all.
 
 | Case | What happens |
 | --- | --- |
 | The revision is sound | Its values are used |
-| A value is out of range, a key is missing or unknown, a unit differs, or the file can't be read | The whole revision is refused; the last values are used, and the build says so |
+| A value is out of range, a key that had a value is missing or one is unknown, a unit differs, or the file can't be read | The whole revision is refused; the last values are used, and the build says so |
 | Its number is lower than the last one used | The same |
 | No file, or the store can't be reached | The last values are used, and the build says so |
 | A file is refused, and there are no last values | The build stops |
@@ -217,8 +153,7 @@ contracts marks them with `expectedToChange` today, which a project would have t
 
 - **A default still stands in** for a limit that nobody published a value for.
 - **Two places to look.** The range is in the repository and the value is not.
-- **A setting that a contract reads** still makes another build when it changes, and works out again each incremental table whose
-  SQL reads it.
+- **A setting that a contract reads** can't be opened yet.
 
 ## What else was considered
 
@@ -229,7 +164,7 @@ contracts marks them with `expectedToChange` today, which a project would have t
 | A configuration service, or a table in one cloud | One more thing to run and secure, and the repositories run in different places |
 | covenant fetches from the store itself | Storage would move into the library, with its keys |
 | The range in the revision | Whoever may publish could widen it |
-| A second dictionary of limits beside `settings:` | Two ways to name one value |
+| `$name` in `covenant.yaml`, as a setting is | What dbt gets is part of the build id, and `build:` would hold text where a number is read |
 | Stop on every refused revision | One typo would stop the weekly release |
 | Every opened value in the build id | A gate limit changes no table, and each change would run dbt again |
 

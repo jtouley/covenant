@@ -12,6 +12,8 @@ print(duckdb.connect(f'lake/builds/{served}/warehouse.duckdb', read_only=True).s
 
 How a build gets to other machines, and what a server does with it, is in [copies](copies.md).
 
+The limits that hold a build can be [published without a release](limits.md).
+
 ## What `covenant build` promises
 
 - **Same inputs, same build.** The id is the hash of the files read, the catalog, contracts and dbt project with its

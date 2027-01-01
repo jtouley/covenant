@@ -264,6 +264,7 @@ def _build(args: argparse.Namespace) -> int:
             accept_shrink=accept,
             accept_id=args.accept_shrink,
             draft=args.draft,
+            limits_file=args.limits,
         )
     except BuildHeld as exc:
         show(exc.build_id)
@@ -531,6 +532,9 @@ def parser() -> argparse.ArgumentParser:
     )
     c.add_argument("--reason", help="why, for the serving log")
     c.add_argument("--draft", metavar="WHY", help="build and log it, and don't serve it yet")
+    c.add_argument(
+        "--limits", type=Path, metavar="FILE", help="the values published for the opened limits"
+    )
     c = add("serve", _serve, "Serve a draft, unless LATEST moved since it was built")
     c.add_argument("build_id", help="a draft, or LATEST to write what is served out once more")
     c.add_argument("--reason", required=True, help="why, for the serving log")
