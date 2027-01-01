@@ -21,8 +21,9 @@ has it still, and it shows the new rows. What is made from it runs, and so do it
 
 So is a test, which passed on the same rows. One that ended with a warning runs again, to say so
 again. What depends on the moment, on chance or on anything that `files` does not name is never
-left out, nor is what names a table that no model makes or calls a function that is none of
-DuckDB's own, which may be a macro that reads one. Neither is what is made from it.
+left out, nor is what names a table that no model makes or calls what may be a macro that reads
+one: a function that is none of DuckDB's own, or one in whose name a macro was made. Neither is what
+is made from it.
 
 What each of them reads is taken from dbt's own record of the run, as it was compiled. The record is
 gone from the start of a run until `remember`, so after one that failed, everything runs.
@@ -54,6 +55,19 @@ _NODES = ("model", "seed", "snapshot", "test")
 _VARIABLE = re.compile(r"\bvar\b(?:\s*\(\s*(?:'(\w+)'|\"(\w+)\")\s*[,)])?")
 _ENVIRONMENT = re.compile(r"\benv_var\b(?:\s*\(\s*(?:'(\w+)'|\"(\w+)\"))?")
 # Where each text is a number: a call with its first argument, or a file in place of a table.
+_QUOTED = re.compile(r'"(\w+)"(\s*\()?')
+# A statement that makes a macro is read word by word from `create`, and no further than this. One
+# pattern for all of it would take for ever on some lines.
+_CREATE = re.compile(r"\bcreate\b", re.IGNORECASE)
+_REACH = 4000
+# Blanks and comments of one line, and what a text in YAML or Python puts between two words; then
+# what has to be closed; then what is read.
+_TOKEN = re.compile(
+    r"(?P<gap>\s+|--[^\n]*|\\[nrt]?)|(?P<open>/\*|\{#|\{%|\{\{)"
+    r"""|(?P<word>\w+|"[^"\n]*"|'[^'\n]*')|(?P<other>.)"""
+)
+_CLOSES = {"/*": "*/", "{#": "#}", "{%": "%}", "{{": "}}"}
+_BEFORE_MACRO = frozenset({"or", "replace", "temp", "temporary", "persistent"})
 _CALL = re.compile(r"\b(\w+)\s*\((?:\s*'(\d+)'\s*[,)])?")
 _FILE = re.compile(r"\b(?<!distinct )(?:from|join) '", re.IGNORECASE)
 _SAMPLE = re.compile(r"\b(?:tablesample|using sample)\b", re.IGNORECASE)
@@ -134,6 +148,7 @@ class Unchanged:
         also: str = "",
     ) -> None:
         self._record, self._warehouse, self._project = record, warehouse, project_dir
+        self._code = tuple(code)
         # Where the warehouse lies decides nothing: a lake may be moved.
         told = {n: v for n, v in environment.items() if v != str(warehouse)}
 
@@ -230,7 +245,13 @@ class Unchanged:
         nodes, macros = read["manifest"]["nodes"], read["manifest"]["macros"]
         ended = {one["unique_id"]: one["status"] for one in read["run_results"]["results"]}
         nodes = {uid: node for uid, node in nodes.items() if node["resource_type"] in _NODES}
-        looking = _Looking(self._project, macros, self._now["files"].keys(), nodes)
+        try:
+            made = _macros_made(
+                [self._project, *_beside(self._project), *self._code], self._warehouse
+            )
+        except duckdb.Error:  # then nobody can say what a call means: nothing is kept
+            return
+        looking = _Looking(self._project, macros, self._now["files"].keys(), nodes, made)
         self._nothing_missed(nodes, ended)
         known = {
             uid: {
@@ -273,9 +294,11 @@ class _Looking:
         macros: Mapping[str, Any],
         files: Iterable[str],
         nodes: Mapping[str, Any] | None = None,
+        made: frozenset[str] = frozenset(),
     ) -> None:
         self._project, self._macros, self._files = project, macros, frozenset(files)
         self._made = defaultdict[str, list[tuple[str, str, str]]](list)  # by name
+        self._sure = _own_functions() - made  # what a call of can mean DuckDB's own alone
         for uid, node in (nodes or {}).items():
             if node["resource_type"] != "test":
                 database, schema = (str(node.get(k) or "").lower() for k in ("database", "schema"))
@@ -330,9 +353,7 @@ class _Looking:
 
     def _in_sql(self, node: Mapping[str, Any], reads: _Reads) -> None:
         """What stands in its SQL as dbt ran it."""
-        texts: list[str] = []
-        sql = APART.sub(partial(_numbered, texts), str(node.get("compiled_code") or ""))
-        sql = " ".join(sql.split())
+        sql, texts = _searched(str(node.get("compiled_code") or ""))
         moment, reading = _functions()
         for one in _CALL.finditer(sql):
             called = one[1].lower()
@@ -363,8 +384,8 @@ class _Looking:
             reads.always = "DuckDB can't tell which tables its SQL reads"
             return
         tables, calls = taken
-        if others := calls - _own_functions():  # a macro may read any table
-            reads.always = f"it calls {min(others)}, which is none of DuckDB's own functions"
+        if others := calls - self._sure:  # a macro may read any table
+            reads.always = f"it calls {min(others)}, which may be a macro and not DuckDB's own"
             return
         for database, schema, name in tables:
             made = [
@@ -452,10 +473,21 @@ def _tails(name: str) -> set[str]:
     return {"__".join(parts[at:]) for at in range(len(parts))}
 
 
+def _searched(code: str) -> tuple[str, list[str]]:
+    """The SQL as it is searched for what it reads, and its texts by their numbers."""
+    texts: list[str] = []
+    sql = APART.sub(partial(_numbered, texts), code)
+    # A function may be called by its name in quotes; another quoted name is just a name.
+    sql = _QUOTED.sub(lambda m: m[1] + m[2] if m[2] else " x ", sql)
+    return " ".join(sql.split()), texts
+
+
 def _numbered(texts: list[str], found: re.Match[str]) -> str:
     """A number in place of a text, and nothing in place of a comment. A quoted name may be that of
     a file too."""
     if found[0][0] == '"':
+        if re.fullmatch(r'"\w+"', found[0]):
+            return found[0]  # _QUOTED tells a call from a name
         return " glob( " if re.search(r"[./*:]", found[0]) else " x "
     if found[0][0] != "'":
         return " "
@@ -485,6 +517,68 @@ def _own_functions() -> frozenset[str]:
     """The names of the functions that DuckDB has by itself."""
     rows = query_of("SELECT lower(function_name) FROM duckdb_functions()")
     return frozenset(name for (name,) in rows) | {"!"}  # `5!` is not listed by that name
+
+
+def _macros_made(folders: Iterable[Path], warehouse: Path) -> frozenset[str]:
+    """The names of the macros that were made: those that the warehouse keeps, and those that a
+    file of these folders makes, as a hook may do for one run. Such a macro may stand in the place
+    of a function of DuckDB's own.
+
+    Not seen: one whose name is worked out as it is made, one that a plugin gives DuckDB as a
+    Python function, one that another database keeps and no file here makes, and one whose name
+    stands further than _REACH characters behind its `create`."""
+    try:
+        connection = duckdb.connect(str(warehouse), read_only=True)
+    except duckdb.ConnectionException:  # this process holds it open to write
+        connection = duckdb.connect(str(warehouse))
+    with connection:
+        asked = "SELECT function_name FROM duckdb_functions() WHERE NOT internal"
+        found = {name.lower() for (name,) in connection.execute(asked).fetchall()}
+    for folder in folders:
+        for _, path in _under(folder):
+            if path.suffix in (".sql", ".yml", ".yaml", ".py"):
+                text = path.read_text(encoding="utf-8", errors="replace")
+                found.update(_created(text))
+    return frozenset(found)
+
+
+def _created(text: str) -> Iterator[str]:
+    """The name of each macro or function that a text makes, without its database and schema."""
+    for found in _CREATE.finditer(text):
+        words = _words(text[found.end() : found.end() + _REACH])
+        kind = next((word for word in words if word not in _BEFORE_MACRO), "")
+        if kind in ("macro", "function") and (name := _name(words)):
+            yield name
+
+
+def _words(text: str) -> Iterator[str]:
+    """The words, names and marks of a piece of SQL, without blanks and comments. What Jinja puts
+    in the place of a name stands as it opens, `{{`."""
+    at = 0
+    while found := _TOKEN.match(text, at):
+        at = found.end()
+        if opens := found["open"]:
+            closed = text.find(_CLOSES[opens], at)
+            if closed < 0:
+                return
+            at = closed + 2
+            if opens == "{{":
+                yield opens
+        elif found["gap"] is None:
+            yield found[0].lower()
+
+
+def _name(words: Iterator[str]) -> str:
+    """The last part of the name that begins these words, or nothing."""
+    name, more = "", True  # whether another part of the name may come
+    for word in words:
+        if word == ".":
+            more = True
+        elif not more:
+            break
+        elif name or word not in ("if", "not", "exists"):
+            name, more = word, False
+    return name.strip("\\\"'")  # a quote of SQL, or one that a text in quotes escapes
 
 
 def _variables(texts: Iterable[str]) -> set[str]:
@@ -530,21 +624,24 @@ def _beside(project: Path) -> list[Path]:
 
 
 def _held(at: Path) -> list[tuple[str, str]]:
-    """Every file under a folder, with its hash; links to folders count as what they lead to."""
+    """Every file under a folder, with its hash."""
+    return sorted((name, _file(path)) for name, path in _under(at))
+
+
+def _under(at: Path) -> Iterator[tuple[str, Path]]:
+    """Every file under a folder, by where it lies in it; links to folders count as what they lead
+    to."""
     if at.is_file():
-        return [(at.name, _file(at))]
-    found = []
+        yield at.name, at
+        return
     for folder, below, files in os.walk(at, followlinks=True):
         here = Path(folder).relative_to(at)
         below[:] = [
             n for n in below if n != "__pycache__" and (here / n).as_posix() not in _WRITTEN
         ]
-        found += [
-            ((here / name).as_posix(), _file(Path(folder) / name))
-            for name in files
-            if not name.startswith(".")
-        ]
-    return sorted(found)
+        for name in files:
+            if not name.startswith("."):
+                yield (here / name).as_posix(), Path(folder) / name
 
 
 @cache

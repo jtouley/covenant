@@ -3,6 +3,7 @@
 import json
 import random
 import shutil
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -307,6 +308,24 @@ def test_what_can_not_be_known_runs_each_time_with_all_that_is_made_from_it(tmp_
         ("select getvariable('x')", set(), True),
         ("", set(), True),
         ("select * from rows_of()", set(), True),
+        # A quoted name of a function is that function.
+        ("select * from \"query_table\"('t')", set(), True),
+        ("select * from main.\"query\"('select * from t')", set(), True),
+        ("select * from \"QUERY_TABLE\" /* t */ ('t')", set(), True),
+        ('select "now"() from t', set(), True),
+        ("select * from \"read_parquet\"('a.parquet')", {"a.parquet"}, False),
+        # A macro in the place of one of DuckDB\'s: in the warehouse, or made by a file.
+        ("select lower(k) from t", set(), True),
+        ("select s.upper(k) from t", set(), True),
+        ("select reverse(k) from t", set(), True),
+        # Each with a comment or other marks in the statement that made its macro.
+        ("select ceil(k) from t", set(), True),
+        ("select floor(k) from t", set(), True),
+        ("select round(k) from t", set(), True),
+        ("select sign(k) from t", set(), True),
+        ("select trunc(k) from t", set(), True),
+        ("select sqrt(k) from t", set(), True),
+        ("select exp(k) from t", set(), True),
         ("select k, main.value_of(k) from t", set(), True),
         (
             "select 5!, -k, k like 'a%', k || 'a', coalesce(k, 1), count(*) over () from t",
@@ -327,7 +346,22 @@ def test_what_a_query_says_that_it_reads(tmp_path: Path, sql: str, reads: set[st
     node = {"resource_type": "model", "depends_on": {}, "compiled_code": sql}
     made = {"t": {"resource_type": "model", "name": "t", "schema": "main"}}
     node["unique_id"] = "own"
-    found = unchanged._Looking(tmp_path, {}, ["a.parquet"], made).at(node, "success")
+    (tmp_path / "dbt_project.yml").write_text(
+        'on-run-start: "CREATE OR REPLACE TEMP MACRO {{ target.schema }}.reverse(x) AS 1"\n'
+    )
+    (tmp_path / "made.sql").write_text(
+        "create macro /* c */ ceil(x) as 1;\n"
+        "create /* c */ macro floor(x) as 1;\n"
+        "create macro -- c\nround(x) as 1;\n"
+        "create macro 'sign'(x) as 1;\n"
+        '"create macro \\"trunc\\"(x) as 1"\n'
+        "create {# c #} or replace {% if true %} temp {% endif %} macro sqrt(x) as 1;\n"
+        'create function if not exists "my db" . /* c */ main . exp(x) as 1;\n'
+    )
+    with duckdb.connect(str(tmp_path / "kept.duckdb")) as con:
+        con.execute("create schema s; create macro s.upper(x) as 1; create macro lower(x) as 2")
+    macros = unchanged._macros_made([tmp_path], tmp_path / "kept.duckdb")
+    found = unchanged._Looking(tmp_path, {}, ["a.parquet"], made, macros).at(node, "success")
     assert (found.files & {"a.parquet"}, bool(found.always)) == (reads, always), found.always
 
 
@@ -359,6 +393,25 @@ def test_a_model_that_reads_a_table_by_name_runs_when_that_table_changes(tmp_pat
     assert small.rebuild() == {"a": "success", "b": "success"}, small.said
     assert small.asked("select * from a order by all") == [("x", 9), ("y", 8)]
     assert small.asked("select * from b order by all") == [(8,), (9,)]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "create macro " + "{{}}." * 20_000,
+        "create macro " + "a . " * 25_000,
+        "create /* " * 12_000,
+        "create {% " * 11_000 + "%}",
+        "create " + "or " * 33_000,
+        "create macro " + '"' * 100_000,
+    ],
+)
+def test_a_long_line_is_searched_for_macros_in_no_time(tmp_path: Path, line: str):
+    (tmp_path / "long.sql").write_text(line)
+    duckdb.connect(str(tmp_path / "kept.duckdb")).close()
+    began = time.monotonic()
+    unchanged._macros_made([tmp_path], tmp_path / "kept.duckdb")
+    assert time.monotonic() - began < 5
 
 
 def test_taking_a_query_apart_leaves_duckdbs_shared_connection_free():

@@ -9,6 +9,7 @@ import json
 import math
 import os
 import re
+from collections.abc import Mapping
 from decimal import Decimal
 from functools import cached_property
 from importlib import import_module, metadata
@@ -814,6 +815,14 @@ def parse_yaml(text: str, name: object) -> Any:
         raise ValueError(f"{name} is not valid YAML{at}: {exc.problem}") from None
     except yaml.YAMLError as exc:  # a character YAML does not allow
         raise ValueError(f"{name} is not valid YAML: {str(exc).splitlines()[0]}") from None
+
+
+def dbt_variables(dbt_dir: Path, said: Mapping[str, Any]) -> dict[str, Any]:
+    """The `vars:` of a dbt project as dbt reads them: those of its vars.yml, or else those of its
+    dbt_project.yml, which says `said`. dbt refuses them in both."""
+    file = dbt_dir / "vars.yml"
+    kept = read_yaml(file) if file.is_file() else None
+    return dict((kept or {}).get("vars") or said.get("vars") or {})
 
 
 def read_yaml(path: Path) -> Any:

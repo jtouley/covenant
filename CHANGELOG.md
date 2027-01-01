@@ -17,7 +17,11 @@ stays as it is.
 - A build leaves out what did not change also where a contract uses a `$setting`. v0.5.0 made each such table anew every time, with all
   that is made from it. The rows were right, only late.
 - A program that leaves out what nothing changed for ([`covenant.build.unchanged`](docs/builds.md)) runs a model again when a table changed that
-  its SQL names without a `ref`. v0.5.0 left it out, so it kept old rows. One that names a table which no model makes, or calls a function that is none of DuckDB's own, runs each time.
+  its SQL names without a `ref`. v0.5.0 left it out, so it kept old rows. One that names a table which no model makes, or calls a function that is none of DuckDB's own, runs each time. So does one that reads through a function named in quotes, such as
+  `"query_table"(...)`, or calls a name that a macro was made in, such as `abs`.
+- A variable in `vars.yml` counts as one in `dbt_project.yml` does. `covenant diff` missed that it changed, so a build could be held
+  where a contract's edit answers for it, each such change worked every incremental table out again, and the SQL checks did not see
+  a list there.
 - A `null` that a JSON column holds with blanks beside it is a missing value, as `null` alone was
   ([#104](https://github.com/jtouley/covenant/issues/104)). Rules such as `minProperties` held a build for one. `covenant generate` writes
   other SQL for the rules of JSON columns. Where a whole column holds nothing else, the first build can be held as one in which it
