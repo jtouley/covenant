@@ -1,6 +1,9 @@
 """The faults of test_faithful.py that only a whole build shows: what dbt and the gate make of a
 rule, and what a table, a history and a copy hold in the end."""
 
+import json
+from decimal import Decimal
+
 import pytest
 from builds import HEADER, land, row, served
 from conftest import columns, custom
@@ -190,3 +193,168 @@ def test_a_function_is_not_handed_a_value_that_arrow_changes(shop, kind, changes
         return
     with pytest.raises(ContractError, match=r"int_long.n is .*, and Arrow hands on another value"):
         check_read(one, tables)
+
+
+def _measured_cases():
+    """At each end and inside the range, with a cent either side of the single limit."""
+    from decimal import Decimal
+
+    import judge
+
+    # #54: a measured 12.30 used to equal the quoted, slightly larger limit.
+    amount = Decimal("12.30")
+    query = "select coalesce(max(amount), -1) from {object} where order_id = 'A1230'"
+    for name, limit in (
+        ("equal", "12.30"),
+        ("above", "12.3000000000000001"),
+        ("below", "1.22999999999999999e1"),
+    ):
+        doc = rule(name, query, severity="warning") | {"mustBe": limit}
+        yield "A1230", amount, doc, "pass" if judge.compare(amount, limit) == 0 else "warn"
+
+    for cents in (0, 9, 10, 11, 20, 21):
+        amount = Decimal(cents).scaleb(-2)
+        order = f"A{cents}"
+        query = f"select coalesce(max(amount), -1) from {{object}} where order_id = '{order}'"
+        offset = judge.compare(amount, 0.1)
+        inside = judge.compare(amount, 0) > 0 and judge.compare(amount, 0.2) < 0
+        for word, limit, holds in (
+            ("mustBe", 0.1, offset == 0),
+            ("mustNotBe", 0.1, offset != 0),
+            ("mustBeGreaterThan", 0.1, offset > 0),
+            ("mustBeLessThan", 0.1, offset < 0),
+            ("mustBeGreaterOrEqualTo", 0.1, offset >= 0),
+            ("mustBeLessOrEqualTo", 0.1, offset <= 0),
+            ("mustBeBetween", [0, 0.2], inside),
+            ("mustNotBeBetween", [0, 0.2], not inside),
+        ):
+            name = f"{word.lower()}_{cents}"
+            doc = rule(name, query, severity="warning")
+            del doc["mustBe"]
+            yield order, amount, doc | {word: limit}, "pass" if holds else "warn"
+
+
+def _amount_promises(shop, amounts):
+    import judge
+
+    # DECIMAL(18, 2) turns 0.015 into 0.02, so only a coarser multiple can be broken.
+    options = {"minimum": 0, "maximum": 12.3, "multipleOf": 0.1}
+    listed = [0, 0.1, 12.3]
+
+    def change(d):
+        columns(d)["amount"].update(logicalTypeOptions=options, enum=[{"value": n} for n in listed])
+
+    shop.edit(ORDERS, change)
+
+    def holds(*names):
+        return all(
+            judge.option(name, options[name], amount, "number", False)
+            for amount in amounts
+            for name in names
+        )
+
+    outside = sum(
+        not any(judge.same(amount, n, "number", False) for n in listed) for amount in amounts
+    )
+    return {
+        "between_amount": "pass" if holds("minimum", "maximum") else "fail",
+        "multiple_of_amount": "pass" if holds("multipleOf") else "fail",
+        "enum_amount": "warn" if outside else "pass",
+    }, outside
+
+
+@pytest.mark.parametrize("tests_per", ["rule", "table"])
+def test_measured_rules_agree_from_load_to_dbt_to_report(shop, tests_per):
+    """Exercise the actual generated tests in one build for the whole set of examples."""
+    from covenant import quality
+
+    cases = list(_measured_cases())
+    orders = {order: amount for order, amount, _, _ in cases}
+    orders["Abelow"] = Decimal("-0.01")
+    orders["Aabove"] = Decimal("12.31")
+    expected = {doc["name"]: status for _, _, doc, status in cases}
+    promises, outside = _amount_promises(shop, orders.values())
+    expected.update(promises)
+    rules = [doc for _, _, doc, _ in cases]
+    shop.edit(ORDERS, lambda d: d["schema"][0].update(quality=rules))
+    shop.edit("covenant.yaml", lambda d: d.update(tests_per=tests_per)).sync()
+    data = b"".join(row(order, amount=str(amount)) for order, amount in orders.items())
+    entry = land(shop, HEADER + data)
+    project, tables = shop.project, shop.tables
+    table = tables["orders"]
+    assert _loaded(project, tables, entry, expected) == expected
+
+    build_id, reported, failed = _built_or_failed(project)
+    path = project.lake() / "builds" / build_id / "dbt" / "run_results.json"
+    actual = quality.read_run_results(path)
+    assert failed == any(status == "fail" for status in expected.values())
+    _dbt_agrees(table, tables, actual, expected, tests_per, failed)
+    _report_agrees(reported, expected, outside, failed)
+
+
+def _loaded(project, tables, entry, expected):
+    from covenant import quality
+    from covenant.lake import sources, typed
+
+    source = sources.load_catalog(project)["shop-orders"]
+    ctx = sources.context(project, source, tables)
+    table = tables["orders"]
+    with typed.typed(ctx, entry) as con:
+        here = {quality.TABLE: quality.relation(table)}
+        return {
+            c.name: typed._outcome(con, c, here)
+            for c in quality.checks(table, tables, promises=True)
+            if c.name in expected
+        }
+
+
+def _want(held):
+    return "fail" if "fail" in held else "warn" if "warn" in held else "pass"
+
+
+def _dbt_agrees(table, tables, actual, expected, tests_per, failed):
+    from covenant import quality
+
+    if tests_per == "rule":
+        # dbt owns the generic bounds test in this mode. It has no separate report row.
+        bounds = [
+            v
+            for k, v in actual.items()
+            if "value_between" in k and table.model_name in k and "amount" in k
+        ]
+        assert bounds == [expected.pop("between_amount")], actual
+    seen = set()
+    for test, checks in quality.dbt_tests(table, tables).items():
+        names = {c.name for c in checks} & expected.keys()
+        if not names:
+            continue
+        seen.update(names)
+        # A failed error stops the tests after it. Those are skipped, not agreed.
+        if actual[test] == "skipped":
+            assert failed
+        else:
+            assert actual[test] == _want([expected[n] for n in names])
+    assert seen == expected.keys()
+
+
+def _report_agrees(reported, expected, outside, failed):
+    said = {r["rule"]: r["status"] for r in reported if r["rule"] in expected}
+    for name, status in expected.items():
+        if said.get(name) == "skipped":
+            assert failed
+        else:
+            assert said.get(name) == status, name
+    if said.get("enum_amount") != "skipped":
+        assert [
+            r["value"] for r in reported if r["rule"] == "enum_amount" and r["contract"] == "orders"
+        ] == [outside]
+
+
+def _built_or_failed(project):
+    """A broken bound fails the build. The report is still in that build's folder."""
+    try:
+        made = build(project, draft="check measured rules")
+    except BuildFailed:
+        record = json.loads(next((project.lake() / "builds").glob("*/failure.json")).read_text())
+        return record["build_id"], record["quality"], True
+    return made.build_id, [r.model_dump(mode="json") for r in made.quality], False

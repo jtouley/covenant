@@ -3,13 +3,14 @@ nothing of DuckDB's, so that the two can be held against it (test_judged.py). A 
 one: int, Decimal, float (`Single` for a FLOAT), str, bool, `Moment`, list, dict (a STRUCT or an
 object of a JSON), `Pairs` (a MAP), or None.
 
-`Meaningless` is what has no one answer: a contract that says it ought to be refused."""
+`Meaningless` is what has no one answer: a contract that says it ought to be refused.
+A combination is supported only when this module can say what the promise means."""
 
 import datetime as dt
 import math
 import operator
 import re
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from fractions import Fraction
 
 NS = 10**9
@@ -167,6 +168,46 @@ def same(value, listed, logical, zoned) -> bool:
     if isinstance(listed, int | float):
         raise Meaningless("a number in a list of texts")
     return value == (listed.encode() if isinstance(value, bytes) else listed)
+
+
+# ------------------------------------------------------------------- what can be asked
+
+DIGITS = 38
+_BOUNDS = ("minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum")
+
+
+def _digits(given) -> int | None:
+    """How many digits a written number has. None: it is no number."""
+    try:
+        text = format(Decimal(str(given)), "f")
+    except (InvalidOperation, ValueError):
+        return None
+    whole, _, part = text.lstrip("-").partition(".")
+    return len(whole.lstrip("0") + part.rstrip("0")) or 1
+
+
+def supported(doc, kind: str) -> bool:
+    """Whether each option of this column has one meaning the judge can decide."""
+    logical = doc.get("logicalType")
+    options = doc.get("logicalTypeOptions") or {}
+    if any(
+        name in options and (wide := _digits(options[name])) is not None and wide > DIGITS
+        for name in _BOUNDS
+    ):
+        return False
+    if "multipleOf" in options and (
+        (_digits(options["multipleOf"]) or 0) > DIGITS or kind in ("FLOAT", "DOUBLE", "JSON")
+    ):
+        return False
+    if (
+        options.get("uniqueItems")
+        and kind == "JSON"
+        and (doc.get("items") or {}).get("logicalType") != "string"
+    ):
+        return False
+    return not (
+        logical == "date" and str(kind).startswith("TIMESTAMP") and set(options) & set(_BOUNDS)
+    )
 
 
 # ------------------------------------------------------------------- options
