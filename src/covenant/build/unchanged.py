@@ -189,7 +189,11 @@ class Unchanged:
                 self._now["rests_on"],
                 _stamp(self._warehouse),
             )
-        except (OSError, ValueError, KeyError, TypeError):  # none yet, or one that was cut off
+            # A record of v0.5.1 has no `session`, `ended` or `step`: the next run is dbt's.
+            last["session"]
+            for said in last["nodes"].values():
+                said["ended"], said["step"]
+        except (OSError, ValueError, KeyError, TypeError):  # none yet, cut off, or of v0.5.1
             return None
         return last if same else None
 

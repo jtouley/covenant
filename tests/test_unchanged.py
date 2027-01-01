@@ -205,6 +205,14 @@ def cut_off(small: Kept, _: object) -> None:
     small.record.write_text(small.record.read_text()[:-20])
 
 
+def of_the_last_version(small: Kept, _: object) -> None:
+    last = json.loads(small.record.read_text())
+    last.pop("session")
+    for said in last["nodes"].values():
+        said.pop("ended"), said.pop("step")
+    small.record.write_text(json.dumps(last))
+
+
 @pytest.mark.parametrize(
     "change",
     [
@@ -219,6 +227,7 @@ def cut_off(small: Kept, _: object) -> None:
         put_back,
         written_beside,
         cut_off,
+        of_the_last_version,
         lambda small, _: small.warehouse.unlink(),
         lambda small, _: small.look(),  # a run that began and never ended well
     ],
@@ -231,6 +240,7 @@ def cut_off(small: Kept, _: object) -> None:
             "another file as warehouse",
             "written beside it",
             "a record cut off",
+            "a record of v0.5.1",
         ),
         *("no warehouse", "a run that was stopped"),
     ],
