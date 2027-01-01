@@ -346,7 +346,7 @@ def _query(table: Table, resolver: Resolver, kept: bool = True) -> Query:
         lines.append(f"where {' and '.join(conditions)}")
     together = latest.may_tie(table, source)
     behind = [*lines, *_rows(table, source, selects, asked)]
-    return Query(selects, behind, together, tuple(beside.made.values()), beside.of)
+    return Query(selects, behind, together, tuple(beside.made.values()), beside.of, joins.keys())
 
 
 def _stacked(table: Table, resolver: Resolver) -> list[str]:

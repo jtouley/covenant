@@ -222,17 +222,22 @@ def _allowed(tables: Tables) -> release.Allowed:
     return {name: table.moves for name, table in served_tables(tables).items()}
 
 
-def _may_empty(column: Column) -> str | None:
-    """Why a column may come to hold nothing. That of a reason empties once no value is missing."""
-    of = "no value is missing any more" if column.custom("reasonFor") is not None else None
-    return column.custom("mayEmpty") or of
+def _may_empty(column: Column, gaps: Collection[str]) -> str | None:
+    """Why a column may come to hold nothing. That of a reason empties once no value is missing:
+    none of those that it explains is among the `gaps`, the columns with a missing value."""
+    none_left = column.reason_for and not {*column.reason_for} & {*gaps}
+    return column.custom("mayEmpty") or ("no value is missing any more" if none_left else None)
 
 
-def _emptied(changes: Mapping[str, Any], tables: Tables, limit: float) -> None:
+def _emptied(
+    changes: Mapping[str, Any], tables: Tables, limit: float, built_now: Mapping[str, Any]
+) -> None:
     """Judge each column that may be empty in a row by what it held before. Where a rule of the
-    contract says how full it has to be, a fall within that is none to warn of."""
+    contract says how full it has to be, a fall within that is none to warn of. `built_now` is each
+    table of the new build, with how many rows have a value in each column that is not full."""
     for name, table in served_tables(tables).items():
-        optional = {c.name: _may_empty(c) for c in table.columns if not c.never_empty}
+        gaps = built_now.get(name, {}).get("filled", {})
+        optional = {c.name: _may_empty(c, gaps) for c in table.columns if not c.never_empty}
         ruled = {
             column.name
             for column, rule in table.rules()
@@ -1548,7 +1553,7 @@ def build_diff(
         {name: table for name, table in served_tables(tables).items() if name in there},
         project.config.build.memory_limit,
     )
-    _emptied(changes, tables, project.config.build.fill_limit)
+    _emptied(changes, tables, project.config.build.fill_limit, sides[1]["tables"])
     models = {t.model_name: t for t in built(tables)}
     # Another list in Git is as much the project's own doing as another contract.
     lists = seeds.edited(tables, *(_files(lake, build_id) for build_id in (old, new)))

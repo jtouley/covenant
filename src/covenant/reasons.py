@@ -10,20 +10,27 @@ In a contract of a publisher's text both read one cell: what is no value of `cas
 `cases_why`. A later table that is made from `cases` takes `cases_why` too, or names it under
 `leavesOut`, so that nobody takes a withheld figure for one that was never there. handed_on.py
 says the word by itself where both are taken as they are. What a table works out of such a
-value is missing with it, so the word names that column too: `reasonFor: [cases, rate]`.
+value takes the reason beside it, and says one of two things: it may be missing with that reason,
+so the word names it too (`reasonFor: [cases, rate]`), or it is `required: true` and never
+missing. A count, and a measure that says `has`, are of the known values: what is made from them
+asks nothing.
 """
 
 from collections.abc import Iterable, Iterator
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 
 from covenant import joined, readable
 from covenant.contracts import READING, Column, ContractError, Table
 from covenant.joins import Resolver
-from covenant.readable import Query, columns_read
+from covenant.readable import Query
+from covenant.settings import asked_of_dbt
+from covenant.sqlread import parsed
+from covenant.sqltree import walk
 from covenant.stacked import parts
 from covenant.words import HAS, rules
 
 WORD = "reasonFor"
+_ASKS_IF_THERE = ("OPERATOR_IS_NULL", "OPERATOR_IS_NOT_NULL")
 
 
 def _by_value(columns: Iterable[Column]) -> dict[str, list[Column]]:
@@ -110,6 +117,11 @@ class _Taken:
     reads: dict[str, set[str]]
     whole: dict[str, str]  # a column, and the one that it holds as it is
     before: str = ""  # what stands before the name of a column: the join that reaches it
+    keys: dict[str, set[str]] = field(default_factory=dict)  # what a column finds its row by
+
+    def of_any_kind(self, column: str) -> set[str]:
+        """What a column reads the value of, or finds its row by."""
+        return self.reads[column] | self.keys.get(column, set())
 
 
 def check(table: Table, resolver: Resolver, query: Query | None) -> None:
@@ -140,22 +152,41 @@ def _check_taken(
         name: set[str]().union(*(taken.reads[one.name] for one in said))
         for name, said in _by_value(table.columns).items()
     }
+    held = set(taken.whole.values()).union(*beside.values())  # the reasons that are taken
+    out_of_it = {one.removeprefix(taken.before) for one in left if one.startswith(taken.before)}
     for column in table.columns:
-        for name in sorted(taken.reads[column.name] & reasons.keys()):
-            of = f"{taken.of.id}.{name}"
-            _check_known_only(column, name, of)
-            _check_no_default(column, taken.whole.get(column.name) == name, of)
-            there = beside.get(column.name, set()) | {
-                one for one in reasons[name] if taken.before + one in left
-            }
+        _check_values(column, taken, reasons)
+        worked_out = column.name not in taken.whole or column.custom("default") is not None
+        there = beside.get(column.name, set()) | out_of_it
+        if worked_out and column.never_empty:
+            there = there | held
+        for name in sorted(taken.of_any_kind(column.name) & reasons.keys()):
             missed = [one for one in reasons[name] if one not in there]
             if missed and not column.custom("measure"):
-                out = f", or name {taken.before}{missed[0]} under leavesOut"
-                raise ContractError(
-                    f"{column.name} is made from {of}, and {missed[0]} there says why one is "
-                    f"missing. Take {missed[0]} too, with {column.name} under its {WORD}"
-                    f"{'' if table.custom('history') else out}"
-                )
+                of = f"{taken.of.id}.{name}"
+                out = "" if table.custom("history") else taken.before + missed[0]
+                raise ContractError(_lost(column, of, missed[0], worked_out, out))
+
+
+def _check_values(column: Column, taken: _Taken, reasons: dict[str, list[str]]) -> None:
+    """What a column may not do with a value that it reads. What it finds a row by is none."""
+    for name in sorted(taken.reads[column.name] & reasons.keys()):
+        of = f"{taken.of.id}.{name}"
+        _check_known_only(column, name, of)
+        is_whole = taken.whole.get(column.name) == name and not column.never_empty
+        _check_no_default(column, is_whole, of)
+
+
+def _lost(column: Column, of: str, reason: str, worked_out: bool, out: str) -> str:
+    """The ways to keep the reason. `out` is its name under leavesOut, where that is one."""
+    said = f"{column.name} is made from {of}, and {reason} there says why one is missing. "
+    if worked_out and column.never_empty:
+        said += f"Take {reason} too: {column.name} is required, so nothing more is asked of it"
+    else:
+        said += f"Take {reason} too, with {column.name} under its {WORD}"
+        if worked_out:
+            said += f", or say required: true on {column.name} if it is never missing"
+    return said + (f", or name {out} under leavesOut" if out else "")
 
 
 def _check_known_only(column: Column, name: str, of: str) -> None:
@@ -174,7 +205,7 @@ def _check_known_only(column: Column, name: str, of: str) -> None:
 
 def _check_no_default(column: Column, is_whole: bool, of: str) -> None:
     """A fixed value would stand where a withheld one is, also behind what is worked out of it. A
-    count of the known ones is never missing."""
+    count of the known ones is never missing. Of a required column, another column may stand in."""
     given = column.custom("default")
     parts = given if isinstance(given, list) else [given]
     fixed = given is not None and (is_whole or not all(isinstance(p, dict) for p in parts))
@@ -190,10 +221,8 @@ def _every(table: Table, resolver: Resolver, query: Query | None) -> Iterator[_T
         for part in parts(table, resolver.model):
             if not _by_value(part.source.columns):
                 continue
-            reads = {
-                name: columns_read(table, part.source, sql, values=True)
-                for name, sql in part.columns.items()
-            }
+            there = {c.name.lower() for c in part.source.columns}
+            reads = {name: _values_read(table, there, sql) for name, sql in part.columns.items()}
             yield _Taken(part.source, reads, part.whole)
         return
     source = resolver.model(str(table.source))
@@ -202,50 +231,117 @@ def _every(table: Table, resolver: Resolver, query: Query | None) -> Iterator[_T
     yield from _of_joins(table, source, resolver)
 
 
+def _values_read(table: Table, theirs: set[str], sql: str) -> set[str]:
+    """Which of these columns, each in small letters, the SQL reads the value of: not those of which
+    it only asks whether they have one. What takes the whole row, as `src` by itself and a star do,
+    reads each."""
+    text = table.project.rules.rendered(asked_of_dbt(sql, table.project.config.settings))
+    found, idle = set[str](), set[int]()
+    for part in walk(parsed(f"select {text}")):
+        if part.get("type") in _ASKS_IF_THERE:
+            idle |= {id(one) for one in part.get("children") or ()}
+        if part.get("class") == "STAR":
+            return theirs
+        named = [str(one).lower() for one in part.get("column_names") or ()]
+        if named == ["src"] and "src" not in theirs:
+            return theirs
+        if named and id(part) not in idle:
+            found.add(_column_named(named))
+    return found & theirs
+
+
+def _column_named(named: list[str]) -> str:
+    """The column of a name in parts: its table stands before it, a field of an object behind."""
+    return named[1] if named[0] == "src" and len(named) > 1 else named[0]
+
+
+def _own_reads(table: Table, source: Table, column: Column) -> list[str]:
+    """The columns of its own table whose values a column reads."""
+    found = readable.read_by(column, table, source)
+    if not found or not (text := column.custom("expression")):
+        return found
+    own = {c.name.lower() for c in table.columns}
+    values = _values_read(table, own, str(text))
+    return [name for name in found if name.lower() in values]
+
+
+def _passed_on(column: Column, read: set[str]) -> set[str]:
+    """What is made from a column reads of it in turn. Nothing of one that is never missing, or of a
+    count, and of a measure not what it says `has` of: those are said to be of the known ones."""
+    given = column.custom("measure") or {}
+    if column.never_empty or "count" in given:
+        return set()
+    return read - {name.lower() for how, name in rules(given) if how == HAS}
+
+
 def _through(table: Table, source: Table, reads: dict[str, set[str]]) -> dict[str, set[str]]:
     """The same with what each column reads by way of another column of its own table."""
     if table.custom("history"):
         return reads
-    own = {c.name: readable.read_by(c, table, source) for c in table.columns}
+    own = {c.name: _own_reads(table, source, c) for c in table.columns}
+    columns = {c.name: c for c in table.columns}
     found = {name: set(read) for name, read in reads.items()}
     for _ in own:  # as many steps as a way can have
         for name, by in own.items():
-            found[name] = found[name].union(*(found[one] for one in by))
+            theirs = (_passed_on(columns[one], found[one]) for one in by)
+            found[name] = found[name].union(*theirs)
+    return found
+
+
+def _joined(table: Table, column: Column) -> list[tuple[str, str | None]]:
+    """Each `join.column` that a column reads, in small letters, with the `via` that it says."""
+    found: list[tuple[str, str | None]]
+    found = [(name.lower(), None) for name in joined.read_by(table, column)]
+    given = column.custom("default")
+    for part in given if isinstance(given, list) else [given]:
+        if isinstance(part, dict) and "from" in part:
+            found.append((str(part["from"]).lower(), part.get("via")))
+    if taken := column.custom("from"):
+        found.append((str(taken).lower(), column.custom("via")))
+    return found
+
+
+def _found_by(table: Table, source: Table, column: Column, query: Query | None) -> set[str]:
+    """The columns of the source that a column finds a row of another model by: of a join that it
+    reads, and of `matching`. Where one is withheld, no row is found."""
+    there = {c.name.lower() for c in source.columns}
+    found = set[str]()
+    if query is not None:
+        for name, via in _joined(table, column):
+            for sql in query.keys.get((name.split(".", 1)[0], via), ()):
+                found |= _values_read(table, there, sql)
+    if isinstance(matched := column.custom("matching"), dict):
+        on = matched.get("on")
+        keys = on.values() if isinstance(on, dict) else ()
+        found |= {key.lower() for key in keys if isinstance(key, str)} & there
     return found
 
 
 def _of_source(table: Table, source: Table, query: Query | None) -> _Taken:
     there = {c.name.lower() for c in source.columns}
-    reads, whole = {}, {}
+    reads, whole, keys = {}, {}, {}
     for column in table.columns:
         # Of a history no SQL is read: each column is the source's, or is made by covenant.
         asked = [query.selects[column.name], query.made.get(column.name, "")] if query else []
-        read = [columns_read(table, source, sql, values=True) for sql in asked if sql]
-        field = column.source_field.lower()
-        if column.is_handed_on and column.custom("from") is None and field in there:
-            whole[column.name] = field
+        read = [_values_read(table, there, sql) for sql in asked if sql]
+        field_ = column.source_field.lower()
+        if column.is_handed_on and column.custom("from") is None and field_ in there:
+            whole[column.name] = field_
         if column.name in whole or column.custom("mapped") is not None:
-            read.append({field})
-        if isinstance(matched := column.custom("matching"), dict):
-            on = matched.get("on")
-            keys = on.values() if isinstance(on, dict) else ()
-            read.append({key.lower() for key in keys if isinstance(key, str)} & there)
+            read.append({field_})
         reads[column.name] = set[str]().union(*read)
-    return _Taken(source, _through(table, source, reads), whole)
+        keys[column.name] = _found_by(table, source, column, query)
+    reads, keys = _through(table, source, reads), _through(table, source, keys)
+    return _Taken(source, reads, whole, keys=keys)
 
 
 def _of_joins(table: Table, source: Table, resolver: Resolver) -> Iterator[_Taken]:
     """What is taken of each join, and of each table that a declared key reaches."""
     named, whole, read = joined.models(table), {}, {}
     for column in table.columns:
-        asked = [name.lower() for name in joined.read_by(table, column)]
-        given = column.custom("default")
-        listed = given if isinstance(given, list) else [given]
-        asked += [str(p["from"]).lower() for p in listed if isinstance(p, dict) and "from" in p]
+        read[column.name] = {name for name, _ in _joined(table, column)}
         if taken := column.custom("from"):
             whole[column.name] = str(taken).lower()
-            asked.append(str(taken).lower())
-        read[column.name] = {*asked}
     read = _through(table, source, read)
     models = {one.lower(): model for one, model in named.items()}
     for join in sorted({name.split(".", 1)[0] for asked in read.values() for name in asked}):

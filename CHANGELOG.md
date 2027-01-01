@@ -10,7 +10,8 @@ Contracts stay as they are.
 **New**
 
 - `reasonFor`, on a text column that says why another has no value, such as "suppressed". `missingCodes` forgets which code it was. A later
-  table takes the reason with the value or says that it doesn't, and a sum says that it is of the known values
+  table takes the reason with the value or says that it doesn't, a column that is worked out of one says whether it may be missing, and a
+  sum says that it is of the known values
   ([docs](docs/models.md#a-value-that-may-be-withheld), [why](docs/decisions/0004-reasons-for-missing-values.md)).
 
 ## v0.5.0

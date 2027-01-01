@@ -37,13 +37,15 @@ _PLACE = re.compile(r"^LINE \d+:.*", re.DOTALL | re.MULTILINE)
 class Query:
     """A model in its parts: the SQL of each column, and what stands behind them. With `distinct`,
     rows that are the same are one. `beside` is what a column has worked out next to the row, and
-    `made` the SQL of each such column, by this table's name for it."""
+    `made` the SQL of each such column, by this table's name for it. `keys` holds, for each join
+    and its `via`, the SQL of what a row finds the other one by."""
 
     selects: Mapping[str, str]
     behind: list[str]
     distinct: bool = False
     beside: tuple[str, ...] = ()
     made: Mapping[str, str] = field(default_factory=dict)
+    keys: Mapping[tuple[str, str | None], list[str]] = field(default_factory=dict)
 
     def sql(self, columns: Iterable[str]) -> str:
         made = selected({name: self.selects[name] for name in columns})
@@ -171,43 +173,18 @@ class Beside:
         return [f"cross join (\n  select\n{listed}\n) AS made"]
 
 
-_ASKS_IF_THERE = ("OPERATOR_IS_NULL", "OPERATOR_IS_NOT_NULL")
-
-
-def columns_read(table: Table, source: Table, sql: str, *, values: bool = False) -> set[str]:
-    """The columns of `source` that a model's SQL reads, in small letters. What takes the whole row,
-    as `src` by itself and a star do, reads each. With `values`, less those of which it only asks
-    whether they have one."""
-    text = table.project.rules.rendered(asked_of_dbt(sql, table.project.config.settings))
-    theirs, tree = {column.name.lower() for column in source.columns}, parsed(f"select {text}")
-    found, idle = set[str](), set[int]()
-    for part in walk(tree):
-        if values and part.get("type") in _ASKS_IF_THERE:
-            idle |= {id(one) for one in part.get("children") or ()}
-        if part.get("class") == "STAR":
-            return theirs
-        named = [str(one).lower() for one in part.get("column_names") or ()]
-        if named == ["src"] and "src" not in theirs:
-            return theirs
-        if named and id(part) not in idle:
-            found.add(_column_named(named))
-    return found & theirs
-
-
-def _column_named(named: list[str]) -> str:
-    """The column of a name in parts: its table stands before it, a field of an object behind."""
-    return named[1] if named[0] == "src" and len(named) > 1 else named[0]
-
-
 def check_left_out(table: Table, source: Table, query: Query) -> None:
     """With `leavesOut`, each column of the source is one that a column here is made from, or one
     that the contract names: so a column that comes in later is a decision and no surprise."""
     given = table.custom("leavesOut")
     if given is None:
         return
-    taken = set[str]().union(
-        *(columns_read(table, source, sql) for sql in (*query.selects.values(), *query.beside))
-    )
+    settings, rules = table.project.config.settings, table.project.rules
+    taken: set[str] = set()
+    for sql in (*query.selects.values(), *query.beside):
+        text = rules.rendered(asked_of_dbt(sql, settings))
+        named = [part.get("column_names") or [""] for part in walk(parsed(f"select {text}"))]
+        taken |= {str(one[-1]).lower() for one in named if len(one) == 1 or one[0] == "src"}
     held = {column.name for column in source.columns}
     given = [name for name in given if name in held or "." not in name]  # of a join: reasons.py
     theirs = {column.name: column.name.lower() in taken for column in source.columns}

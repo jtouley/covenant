@@ -32,12 +32,13 @@ of them.
 | --- | --- |
 | **The publisher's file** | Both columns read the cell of `cases`. A code of the `enum` leaves `cases` missing and stands in `cases_why`. So `missingCodes` is not said as well. |
 | **An empty cell** | Both stay empty. Nobody gave a reason, and covenant makes none up. |
-| **A text without a digit that is not in the list,** such as a new code | `cases` is missing, `cases_why` holds the text as it was sent, and the check of the `enum` tells of it: a warning, or a held build where `enum_severity` is `error`. |
-| **Any other text that is no number,** such as `1,005` or `<5` | Refused, as today, since it may be a figure. With `tolerateUnreadable` and its reason it is kept in `cases_why` too. |
+| **In a number, a date or a time, a text without a digit that is not in the list,** such as a new code | `cases` is missing, `cases_why` holds the text as it was sent, and the check of the `enum` tells of it: a warning, or a held build where `enum_severity` is `error`. |
+| **Any other text that is no value,** such as `1,005` or `<5`, and any unlisted text for another type, such as a BOOLEAN, a list, an object or JSON | Refused, as today, since it may be a value. With `tolerateUnreadable` and its reason it is kept in `cases_why` too. |
 | **A later table that is made from `cases`,** taken as it is, mapped or in an `expression` | It takes `cases_why` too, or names it under `leavesOut`. Else the contract is refused. The same goes for a column that a join brings. |
-| **What is worked out of `cases`,** such as a rate | It is missing where `cases` is, so the reason names it as well: `reasonFor: [cases, rate]`. Else the next table could take the rate alone. |
+| **What is worked out of `cases`,** such as a rate | The table takes the reason too, and the column says one of two things. It may be missing with that reason: `reasonFor: [cases, rate]`. Or it is never missing: `required: true`, which each build checks, and nothing more is asked of it. |
+| **What is made from a column that is never missing, from a count, or from a measure that says `has cases`** | Needs no reason: these are said to be of the known values. So does a later table that reads such a column. |
 | **A fixed `default`** on `cases`, or on what is made from it | Refused, since a withheld figure would become a number |
-| **`matching` by `cases`** | Refused unless the reason is left out: no match and not known look the same |
+| **A key that finds another row:** `matching`, `joins`, `asofJoin` and a declared foreign key | What is taken from that row, or asked of it, is worked out of the key as above. Where the key is withheld, no row is found, which looks the same as no match. |
 | **The rows that are served now,** as a source | They keep their reasons too |
 | **A `measure` of `cases`,** such as its sum, average or largest | Refused, unless its `where` says `has cases`. Whoever adds up only what is known says so. |
 | **A text column**, such as a place whose name is withheld | The same. Any text that is not in the list is a value. |
@@ -89,6 +90,10 @@ and doesn't keep them.
 - **A model whose SQL is written by hand, or whose rows a function gives** (`transform`). It has the check that no row holds both, and
   nothing else.
 - **The other side of a match.** Where the key in the other table is the one that is withheld, its row matches nothing.
+- **What a required column holds where a value is withheld.** `coalesce(cases, 1)`, the `false` of a `matching` or a `default` of a join
+  stands there like any other value. The reason beside it says that the value or the key was withheld, and a later table that takes that
+  column alone doesn't see it.
+- **A key that only a `filter`, `pairs` or a `matching` of the whole table reads.** A row with a withheld one is passed over.
 - **A reason that is wrong at the publisher.** covenant keeps what was sent.
 - **Working a withheld figure out** from a total and its other parts. What may be added up, and next to what, is a decision of its own.
 - **A note on a figure that was published,** such as "fewer than 10 samples". That is no reason for a missing value. It stays a column
