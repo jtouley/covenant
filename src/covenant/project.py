@@ -257,6 +257,9 @@ class Build(Strict):
     # Whether a build runs dbt's unit tests, which judge the SQL over rows written by hand and say
     # nothing of its data. A project whose CI runs them may leave them out.
     unit_tests: bool = True
+    # Whether a program that runs dbt itself, into a warehouse that stays, may run the SQL that dbt
+    # made the last time where only data changed (build/prepared.py).
+    reuse_sql: bool = False
     # dbt tests that must have run and passed before a build is served. One that warned, or was
     # turned off, leaves the build recorded and not servable.
     servable_if: list[str] = []

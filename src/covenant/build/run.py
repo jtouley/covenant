@@ -258,6 +258,11 @@ def _expected(tables: Tables) -> dict[str, tuple[str, ...]]:
 def _checked(project: Project, staged: Staged | None) -> Tables:
     """The project's tables, once it is one this build can pin and its files are up to date."""
     typed = project.config.raw.read == "typed"
+    if project.config.build.reuse_sql:
+        raise BuildFailed(
+            "build.reuse_sql is for a program that runs dbt itself, into the same warehouse each "
+            "time. covenant build makes a new one, so dbt makes all SQL anew; take it out"
+        )
     if staged is None and (typed or project.config.catalog is None):
         raise BuildFailed(
             "covenant build pins the files covenant ingest brought in, which needs a catalog and "

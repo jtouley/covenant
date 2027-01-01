@@ -4,13 +4,14 @@ What each release asks of a repository on covenant. [Releases](docs/repositories
 
 ## v0.5.1
 
-Faults of v0.5.0, guards where covenant meets DuckDB and dbt, and one new word for the sake of privacy. A contract that works today
-stays as it is.
+Faults of v0.5.0, guards where covenant meets DuckDB and dbt, one new word for the sake of privacy, and one setting. A contract
+that works today stays as it is.
 
 **To take it**
 
 1. Raise the tag, then `uv lock` and `uv sync`.
-2. `covenant generate`, and `covenant skills --write` where the repository keeps covenant's skills.
+2. `covenant generate`, which also writes anew the raw models that have a list or a struct, and `covenant skills --write` where
+   the repository keeps covenant's skills.
 
 **Mended**
 
@@ -45,6 +46,11 @@ stays as it is.
   only left out a large shop is served, and its record tells how many rows of how many names went. Every other lost row counts as
   before. How many names may go in one build is a number or a setting, which the build can be given and writes down ([#118](https://github.com/jtouley/covenant/issues/118), [the decision](docs/decisions/0003-rows-that-had-to-go.md),
   [how to use it](docs/builds.md#rows-that-had-to-go)).
+- `build: {reuse_sql: true}` is for a program that runs dbt itself while somebody waits. Where only data changed, the SQL that dbt made the
+  last time runs again without dbt, in one transaction, with every test. After any failure nothing of it is left, and dbt runs
+  ([docs](docs/builds.md#without-dbt-where-only-data-changed)). It is off unless you ask for it.
+- A list or a struct in a file that has the type of its contract already is no longer compared value by value. For 170,000 lists of 256
+  numbers that took 4.6 seconds each time a model read them, and now takes 0.3.
 
 ## v0.5.0
 

@@ -181,7 +181,14 @@ def _comes_back(name: str, read: str, kind: str) -> str:
         more = literal(f"[.][0-9]{{{decimals}}}[0-9]*[1-9]|[eE]-")
         text += f" AND NOT regexp_matches(CAST({name} AS VARCHAR), {more})"
     back = f"cast_to_type([{read}], [{name}]) = [{name}]"
-    return f"CASE WHEN typeof({name}) = 'VARCHAR' THEN {text} ELSE {back} END"
+    same = ""
+    if is_nested(kind):
+        # Nothing can differ where the file has that very type, or its list without the length,
+        # which the cast itself asks for. Millions of numbers take seconds to compare.
+        types = dict.fromkeys([kind, kind if '"' in kind else re.sub(r"\[[0-9]+\]", "[]", kind)])
+        given = ", ".join(f"typeof(CAST(NULL AS {one}))" for one in types)
+        same = f" WHEN typeof({name}) IN ({given}) THEN true"
+    return f"CASE WHEN typeof({name}) = 'VARCHAR' THEN {text}{same} ELSE {back} END"
 
 
 def _of_loads(entry: dict[str, Any]) -> dict[str, Any]:
