@@ -405,8 +405,11 @@ build:
   `latency` of such a table are told, and decide neither whether the build is served nor how a command ends, also with severity
   `error`. How its rules ended is in `report` and, marked `reported`, in `quality.json` and the manifest; `covenant status` names those that are broken.
 - **`threads`** is how many models and tests run at once. They share `memory_limit` and the disk, so a few heavy ones at the same
-  moment can fill either, though each fits alone. Unset, it is the number in `profiles.yml`. A build that fails for that says what
-  ran out (the disk, the memory or DuckDB's `max_temp_directory_size`), how much there was, and which models or tests needed more.
+  moment can fill either, though each fits alone. Two that need no temporary disk when each runs alone can still fill it together
+  (seen with DuckDB 2.0.1, [#153](https://github.com/jtouley/covenant/issues/153)), so a build that passes with more than one at
+  once doesn't show that the next one fits. `1` rules this out. Unset, it is the number in `profiles.yml`. A build that fails for
+  lack of room says what ran out (the disk, the memory or DuckDB's `max_temp_directory_size`), how much there was, and which models
+  or tests needed more.
 - **`unit_tests: false`** is for a project whose CI runs dbt's unit tests, which judge the SQL over rows written by hand and say
   nothing of a build's data. No step runs them then, and the manifest names each under `unit_tests_left_out`.
 - **`reuse_sql`** runs the SQL of the last run again [without dbt](#without-dbt-where-only-data-changed) where only data changed.
