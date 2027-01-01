@@ -97,10 +97,24 @@ jobs:
       - uses: ./.github/actions/setup
       - uses: ./.github/actions/quick-start
 
+  # DuckDB's json_serialize_sql output is an internal contract. Running its canary as its own job
+  # lights up exactly which guard or AST assumption changed when testing a DuckDB upgrade.
+  duckdb-compat:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - run: uv run --no-sync pytest -q tests/test_duckdb_compat.py
+
   # The one check to require. always(): GitHub counts a skipped required check as passed.
   result:
     name: CI result
-    needs: [changes, lint, test, quick-start]
+    needs: [changes, lint, test, quick-start, duckdb-compat]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
