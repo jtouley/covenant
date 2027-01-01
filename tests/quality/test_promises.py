@@ -410,8 +410,8 @@ READING = "STRUCT(labels STRUCT(year INTEGER, colour VARCHAR)[])"
 
 
 def broken_parts(doc: dict, kind: str, sent: str | None) -> set[str]:
-    con = duckdb.connect()
-    con.execute(f"create table t as select cast(cast($v as JSON) as {kind}) as c", {"v": sent})
+    made = f"create or replace table t as select cast(cast($v as JSON) as {kind}) as c"
+    DB.execute(made, {"v": sent})
 
     def asked(part: Part) -> list[tuple[str, str]]:
         found = [(limit.option, limit.broken) for limit in part.limits]
@@ -421,7 +421,7 @@ def broken_parts(doc: dict, kind: str, sent: str | None) -> set[str]:
         f"{part.path} {option}"
         for part in parts(doc, "c", kind)
         for option, condition in asked(part)
-        if con.execute(f"select {part.broken(condition)} from t").fetchone()[0]
+        if DB.execute(f"select {part.broken(condition)} from t").fetchone()[0]
     }
 
 
