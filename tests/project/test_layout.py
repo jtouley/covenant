@@ -31,7 +31,8 @@ def test_no_test_file_stands_in_a_folder_that_pytest_passes_over(pytestconfig) -
     passed_over = pytestconfig.getini("norecursedirs")
     hidden = [
         path.relative_to(ROOT).as_posix()
-        for path in (ROOT / "tests").rglob("test_*.py")
+        for pattern in ("test_*.py", "*_test.py")
+        for path in (ROOT / "tests").rglob(pattern)
         for folder in path.relative_to(ROOT).parts[:-1]
         if any(fnmatch.fnmatch(folder, pattern) for pattern in passed_over)
     ]

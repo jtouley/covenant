@@ -18,17 +18,19 @@ IMPORTS_A = "from tests.test_a import X\n"
 
 @pytest.fixture
 def scratch(tmp_path):
-    """Writes files in a repository that has one test module, tests/test_a.py."""
+    """Writes files in a repository that has one test module, tests/test_a.py. It is a folder below
+    tmp_path, so that `..` from it holds nothing of another test's."""
+    root = tmp_path / "repository"
 
     def write(name, text):
-        path = tmp_path / name
+        path = root / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text)
 
     write("pyproject.toml", FAST_ONLY)
     write("tests/__init__.py", "")
     write("tests/test_a.py", "X = 1\n")
-    write.root = tmp_path
+    write.root = root
     return write
 
 
@@ -252,22 +254,58 @@ def test_the_tests_root_is_the_one_the_settings_name(scratch):
 
 
 @pytest.mark.parametrize(
-    "named", ['"test"', '"tests/"', '"tests/test_a.py"', '["tests"]', '"."', '".."', '""']
+    "named",
+    ['"test"', '"tests/test_a.py"', '["tests"]', '"."', '".."', '"tests/.."', '""'],
 )
 def test_a_tests_root_that_is_no_folder_of_the_repository_is_refused(scratch, named):
     scratch("pyproject.toml", PLACED + f"tests = {named}\n")
-    with pytest.raises(ValueError, match=r"\[tool.check_sprawl\] tests = .*root-tests needs one"):
+    beside = scratch.root.parent / "beside.py"
+    beside.write_bytes(
+        b"\xf6"
+    )  # reading it would fail, so the refusal comes before any file is read
+    with pytest.raises(
+        ValueError, match=r"\[tool.check_sprawl\] tests = .*root-tests needs a folder"
+    ):
         sprawl.run(scratch.root)
+    beside.unlink()
     scratch("pyproject.toml", FAST_ONLY + f"tests = {named}\n")  # not asked for: as before
     sprawl.update(scratch.root, accept_new=True)
     assert sprawl.run(scratch.root) == 0
 
 
+def test_an_absolute_tests_root_is_refused(scratch):
+    scratch("pyproject.toml", PLACED + f'tests = "{scratch.root / "tests"}"\n')
+    with pytest.raises(ValueError, match="root-tests needs a folder"):
+        sprawl.run(scratch.root)
+
+
 def test_root_tests_without_a_tests_folder_is_refused(scratch):
     scratch("pyproject.toml", PLACED)
     shutil.rmtree(scratch.root / "tests")
-    with pytest.raises(ValueError, match="tests = 'tests': root-tests needs one folder"):
+    with pytest.raises(ValueError, match="tests = 'tests': root-tests needs a folder"):
         sprawl.run(scratch.root)
+
+
+@pytest.mark.parametrize("named", ["tests", "tests/", "./tests", "src/tests"])
+def test_a_tests_root_is_accepted_however_its_folder_is_written(scratch, named):
+    folder = Path(named).as_posix()
+    scratch(f"{folder}/b_test.py", "X = 1\n")
+    scratch("pyproject.toml", PLACED + f'tests = "{named}"\n')
+    found = sprawl._root_tests(sprawl.Tree(scratch.root))
+    assert f"{folder}/b_test.py" in found
+
+
+def test_a_tests_root_with_no_test_file_is_refused_where_there_are_some_elsewhere(scratch):
+    root = scratch.root
+    subprocess.run(["git", "init", "-q", str(root)], check=True)
+    scratch("docs/conf.py", "X = 1\n")
+    scratch("pyproject.toml", PLACED + 'tests = "docs"\n')
+    with pytest.raises(
+        ValueError, match="'docs': root-tests finds no test file there, .*tests/test_a"
+    ):
+        sprawl.run(root)
+    (root / "tests/test_a.py").unlink()  # a new project has none anywhere
+    assert sprawl._root_tests(sprawl.Tree(root)) == set()
 
 
 @pytest.mark.parametrize("settings", ["", FAST_ONLY], ids=["no settings", "other checks"])
