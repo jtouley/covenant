@@ -38,6 +38,8 @@ jobs:
           fetch-depth: 0 # complexity and contract versions compare with the merge base
       - uses: ./.github/actions/setup
       - uses: ./.github/actions/lint
+      # What a build may lose or change, judged here minutes before the test parts run it again.
+      - run: uv run --no-sync pytest -q -m smoke
 
   # The tests that run dbt again and again have jobs of their own. A new test file runs in `library`
   # until it is named in one of them. macOS has a workflow of its own (macos.yml), which holds nothing up.
