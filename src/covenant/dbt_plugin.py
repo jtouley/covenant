@@ -117,7 +117,7 @@ def wrap_load_source(env: Any) -> None:
     if not isinstance(env_dict, dict):
         raise RuntimeError(f"dbt-duckdb {version} env does not expose __dict__; {_FIX}")
     with _WRAP_LOCK:
-        if isinstance(env_dict.get("load_source"), _Once):
+        if isinstance(getattr(env, "load_source", None), _Once):
             return
         load = _check_load_source(getattr(env, "load_source", None), version)
         env_dict["load_source"] = once(load)

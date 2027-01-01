@@ -100,9 +100,10 @@ def test_installed_dbt_duckdb_local_environment_matches_contract() -> None:
 )
 def test_wrap_load_source_fails_loudly_naming_dbt_duckdb_version(env, expected) -> None:
     version = metadata.version("dbt-duckdb")
-    with pytest.raises(RuntimeError, match=expected) as exc:
-        dbt_plugin.wrap_load_source(env)
-    assert f"dbt-duckdb {version}" in str(exc.value)
+    for _ in range(2):  # a refusal holds on the next connection too
+        with pytest.raises(RuntimeError, match=expected) as exc:
+            dbt_plugin.wrap_load_source(env)
+        assert f"dbt-duckdb {version}" in str(exc.value)
 
 
 def test_configure_connection_fails_loudly_when_env_hook_is_missing(monkeypatch) -> None:
