@@ -1,6 +1,6 @@
 # ADR: a number written with separators
 
-Proposed on 1 January 2027. It counts as decided when the owner merges it.
+Decided on 1 January 2027.
 
 ## The fault it prevents
 

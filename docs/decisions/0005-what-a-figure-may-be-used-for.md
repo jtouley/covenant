@@ -1,6 +1,9 @@
 # ADR: what a figure may be added up across
 
-Proposed on 1 January 2027. It counts as decided when the owner merges it. 0002, 0003 and 0004 are in open pull requests.
+On hold since 1 January 2027. The two words would refuse nothing that health builds today: 2 of its 702 SQL files add up. Health's sums are
+made when a question is asked, and its own code refuses the wrong ones there, so the words wait for the package for queries
+([#43](https://github.com/jtouley/covenant/issues/43)), which would read them. A second repository, or a model built by covenant that
+adds such figures up, would reopen it. 0002, 0003 and 0004 are in open pull requests.
 
 ## The fault it prevents
 
