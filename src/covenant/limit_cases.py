@@ -130,10 +130,11 @@ def holds(case: Case, value: float, side: str, fewest: float) -> bool:
     return amount > value if side == "above" else amount < value
 
 
-def _amiss(project: Project, value: float | None, case: Case) -> str:
+def _amiss(project: Project, values: Mapping[str, float | None], case: Case) -> str:
     """What the value does to the case that it must not; empty if it does right."""
-    opened = project.config.limits.get(case.limit)
-    side, fewest = opened.holds if opened else "above", project.config.build.fewest_missing
+    value, opened = values[case.limit], project.config.limits.get(case.limit)
+    side = opened.holds if opened else "above"
+    fewest = values.get("build.fewest_missing") or project.config.build.fewest_missing
     held = value is not None and holds(case, value, side, fewest)
     if held == (case.expect == "held"):
         return ""
@@ -145,7 +146,7 @@ def _amiss(project: Project, value: float | None, case: Case) -> str:
 
 def wrong(project: Project, values: Mapping[str, float | None], cases: list[Case]) -> list[str]:
     """Each case that these values get wrong. A limit with no value holds nothing."""
-    judged = (_amiss(project, values[c.limit], c) for c in cases if c.limit in values)
+    judged = (_amiss(project, values, c) for c in cases if c.limit in values)
     return [said for said in judged if said]
 
 

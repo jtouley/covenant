@@ -154,3 +154,9 @@ def test_every_default_of_covenant_has_cases_that_a_wrong_value_fails(shop: Shop
     for key, values in WRONG.items():
         for value in values:
             assert limit_cases.wrong(shop.project, {key: value}, found), (key, value)
+
+
+def test_a_fill_case_is_judged_with_the_count_that_is_published_beside_it(shop: Shop) -> None:
+    values = {"build.fill_limit": 0.25, "build.fewest_missing": 500}
+    said = limit_cases.wrong(shop.project, values, limit_cases.parse(OWN))
+    assert any("build.fill_limit 0.25 lets through half-a-column" in one for one in said), said
