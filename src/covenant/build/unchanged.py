@@ -28,8 +28,8 @@ What each of them reads is taken from dbt's own record of the run, as it was com
 gone from the start of a run until `remember`, so after one that failed, everything runs.
 
 Where covenant.yaml has `build: {reuse_sql: true}`, `without_dbt` runs the SQL that dbt made of the
-rest the last time. It does so only while every variable that any of it asks for is what it was; dbt
-runs otherwise, and `why` says for what.
+rest the last time. It does so only while every variable and environment variable that the project
+names is what it was; dbt runs otherwise, and `why` says for what.
 """
 
 import hashlib
@@ -37,7 +37,7 @@ import json
 import os
 import re
 import sys
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import cache, partial
@@ -93,6 +93,10 @@ _BARE = frozenset(
     "current_catalog current_date current_role current_schema current_time current_timestamp "
     "current_user localtime localtimestamp session_user user".split()
 )
+# The files of a project in which dbt renders Jinja.
+_RENDERED = (".sql", ".yml", ".yaml")
+# In place of a file that can't be read here: it may ask for anything.
+_ANYTHING = "{{ env_var(anything) }} {{ var(anything) }}"
 # What profiles.yml may name that is no file of the project: Python, and other databases.
 _FROM_OUTSIDE = re.compile(r"\b(?:plugins|module_paths|attach)\s*:")
 # What dbt writes into a project's folder itself.
@@ -157,6 +161,7 @@ class Unchanged:
         self.why = ""  # what dbt was needed for, once `without_dbt` was asked
         # Where the warehouse lies decides nothing: a lake may be moved.
         told = {n: v for n, v in environment.items() if v != str(warehouse)}
+        self._told = told
 
         def look() -> dict[str, dict[str, str]]:
             return {
@@ -191,11 +196,11 @@ class Unchanged:
                 self._now["rests_on"],
                 _stamp(self._warehouse),
             )
-            # A record of v0.5.1 has no `session`, `ended` or `step`: the next run is dbt's.
+            # A record of v0.5.0 has no `session`, `ended` or `step`: the next run is dbt's.
             last["session"]
             for said in last["nodes"].values():
                 said["ended"], said["step"]
-        except (OSError, ValueError, KeyError, TypeError):  # none yet, cut off, or of v0.5.1
+        except (OSError, ValueError, KeyError, TypeError):  # none yet, cut off, or of v0.5.0
             return None
         return last if same else None
 
@@ -267,17 +272,41 @@ class Unchanged:
             )
         if why := last["session"].get("dbt"):
             raise NeedsDbt(why)
-        if not (steps := self._steps(_moved(last["variables"], self._now["variables"]))):
+        moved = _moved(last["variables"], self._now["variables"])
+        steps = self._steps(moved)
+        self._named_as_before(last["session"]["named"], moved)
+        if not steps:
             return {}
+        # Read again, not kept: the record holds no setting, which may be a secret.
+        said = {**last["session"]["said"], "profiles_dir": str(self._project.resolve())}
         return prepared.run(
             self._warehouse,
-            last["session"]["settings"],
+            prepared.session(self._project, said),
             steps,
             cwd=cwd,
             environment=self._environment,
             timeout=timeout,
             pass_fds=pass_fds,
         )
+
+    def _named_as_before(self, named: Mapping[str, Any], moved: set[str]) -> None:
+        """A model or a test that a variable switched off is in no list of what ran. So dbt runs
+        where one that changed is named anywhere in the project. The variables of what is left out
+        are as they were, or it would not be."""
+        variables = set(named["variables"])
+        if asked := sorted(moved if ANY in variables else variables & moved):
+            raise NeedsDbt(f"the project names the variable {asked[0]}, which changed")
+        before = named["environment"]
+        if asked := sorted(_moved(before, self._environment_of(before))):
+            name = "whose name is worked out" if asked[0] == ANY else asked[0]
+            raise NeedsDbt(f"the project names an environment variable {name}, which changed")
+
+    def _environment_of(self, names: Iterable[str]) -> dict[str, str]:
+        """A hash of each of these, and of the whole where a name is worked out."""
+        names = set(names)
+        if ANY in names:
+            return {ANY: _hash(self._told)}
+        return {name: _hash(self._told.get(name)) for name in names}
 
     def _steps(self, moved: set[str]) -> list[tuple[str, dict[str, str]]]:
         """What has to run, each after all that it reads. `moved` are the variables that changed,
@@ -315,7 +344,8 @@ class Unchanged:
         nodes, macros = read["manifest"]["nodes"], read["manifest"]["macros"]
         ended = {one["unique_id"]: one["status"] for one in read["run_results"]["results"]}
         nodes = {uid: node for uid, node in nodes.items() if node["resource_type"] in _NODES}
-        looking = _Looking(self._project, macros, self._now["files"].keys(), nodes)
+        sources = read["manifest"].get("sources")
+        looking = _Looking(self._project, macros, self._now["files"].keys(), nodes, sources)
         self._nothing_missed(nodes, ended)
         steps = target if self._reuse else None
         known = {
@@ -341,9 +371,17 @@ class Unchanged:
                 raise NeedsDbt(why)
             if hooks:
                 raise NeedsDbt("dbt_project.yml has on-run-start or on-run-end")
-            return {"settings": prepared.session(self._project, said)}
+            prepared.session(self._project, said)  # raises where only dbt can connect
         except NeedsDbt as exc:
             return {"dbt": str(exc)}
+        variables, environment = _named(self._project)
+        return {
+            "said": {name: said.get(name) for name in ("profile", "target")},
+            "named": {
+                "variables": sorted(variables),
+                "environment": self._environment_of(environment),
+            },
+        }
 
     def _remember_again(self, last: Mapping[str, Any], ended: Mapping[str, str]) -> None:
         """After a run without dbt, which leaves no record: every node is what it was."""
@@ -385,8 +423,16 @@ class _Looking:
         macros: Mapping[str, Any],
         files: Iterable[str],
         nodes: Mapping[str, Any] | None = None,
+        sources: Mapping[str, Any] | None = None,
     ) -> None:
         self._project, self._macros, self._files = project, macros, frozenset(files)
+        self._nodes, self._sources = nodes or {}, sources or {}
+        # Two tests may have one name. dbt writes one file of SQL for both, and picks both by it.
+        called = {
+            uid: ".".join(node.get("fqn") or [uid]).lower() for uid, node in self._nodes.items()
+        }
+        count = Counter(called.values())
+        self._shared = {uid for uid, name in called.items() if count[name] > 1}
         self._made = defaultdict[str, list[tuple[str, str, str]]](list)  # by name
         for uid, node in (nodes or {}).items():
             if node["resource_type"] != "test":
@@ -407,14 +453,7 @@ class _Looking:
 
     def at(self, node: Mapping[str, Any], status: str | None, target: Path | None = None) -> _Reads:
         kind, after = node["resource_type"], set(node["depends_on"].get("nodes") or ())
-        asked_of = node["depends_on"].get("macros") or ()
-        written = [str(node.get("raw_code") or ""), *self._called(asked_of)]
-        if kind == "test":
-            given = json.dumps((node.get("test_metadata") or {}).get("kwargs"), ensure_ascii=False)
-            settings = [*self._everywhere, given.replace('\\"', '"')]
-        else:
-            schema = str(node.get("patch_path") or "").partition("://")[2]
-            settings = [*self._everywhere, self._text(schema) if schema else ""]
+        written, settings = self._texts(node)
         config = node.get("config") or {}
         reads = _Reads(
             variables=_variables([*written, *settings]),
@@ -425,13 +464,55 @@ class _Looking:
         # None: a model that stands in others' SQL.
         reads.ended = _again(status or "")
         if target:
-            all_called = self._called(asked_of, own=True)
-            reads.step = prepared.step(node, target, [written[0], *settings, *all_called])
+            reads.step = prepared.step(node, target, self._code(node))
         if why := _whatever_it_says(node, after, written, settings[1:]):
             reads.always = why
         elif kind != "seed":
             self._in_sql(node, reads)
+        if node.get("unique_id") in self._shared:  # neither is left out, nor run without dbt
+            reads.always = "another has its name"
+            reads.step = {"dbt": reads.always} if target else {}
         return reads
+
+    def _texts(self, node: Mapping[str, Any]) -> tuple[list[str], list[str]]:
+        """The code of a node with that of the macros it calls, and the texts that set it up."""
+        asked_of = node["depends_on"].get("macros") or ()
+        written = [str(node.get("raw_code") or ""), *self._called(asked_of)]
+        if node["resource_type"] == "test":
+            given = json.dumps((node.get("test_metadata") or {}).get("kwargs"), ensure_ascii=False)
+            settings = [*self._everywhere, given.replace('\\"', '"')]
+        else:
+            schema = str(node.get("patch_path") or "").partition("://")[2]
+            settings = [*self._everywhere, self._text(schema) if schema else ""]
+        after = node["depends_on"].get("nodes") or ()
+        return written, settings + [self._source(uid) for uid in after if uid.startswith("source.")]
+
+    def _source(self, uid: str) -> str:
+        """The file that says where a source lies."""
+        source = self._sources.get(uid) or {}
+        own = yaml.safe_load(self._text("dbt_project.yml")) or {}
+        if source.get("package_name") != own.get("name"):
+            return _ANYTHING  # its path is that of another project
+        return self._text(str(source.get("original_file_path")))
+
+    def _code(self, node: Mapping[str, Any]) -> list[str]:
+        """All that its SQL was made from, with that of the ephemeral models in it."""
+        code: list[str] = []
+        for one in (node, *self._inlined(node)):
+            written, settings = self._texts(one)
+            asked_of = one["depends_on"].get("macros") or ()
+            code += [written[0], *settings, *self._called(asked_of, own=True)]
+        return code
+
+    def _inlined(self, node: Mapping[str, Any]) -> Iterator[Mapping[str, Any]]:
+        """The ephemeral models that stand in its SQL, also through one another."""
+        todo, seen = list(node["depends_on"].get("nodes") or ()), set[str]()
+        while todo:
+            one = self._nodes.get(uid := todo.pop())
+            if one and uid not in seen and one["config"].get("materialized") == "ephemeral":
+                seen.add(uid)
+                yield one
+                todo += one["depends_on"].get("nodes") or ()
 
     def _called(self, macros: Iterable[str], own: bool = False) -> Iterator[str]:
         """The text of these macros and of those that they call. dbt's `own` ask for nothing that
@@ -615,22 +696,39 @@ def _beside(project: Path) -> list[Path]:
     return sorted(f for f in folders if not f.resolve().is_relative_to(project.resolve()))
 
 
+def _named(project: Path) -> tuple[set[str], set[str]]:
+    """The variables and the environment variables that any file of the project names, switched off
+    or not, with those of its packages."""
+    texts = [
+        path.read_text(encoding="utf-8", errors="replace")
+        for folder in (project, *_beside(project))
+        for name, path in _under(folder)
+        if name.lower().endswith(_RENDERED)
+    ]
+    found = (one for text in texts for one in _ENVIRONMENT.finditer(text))
+    return _variables(texts), {one[1] or one[2] or ANY for one in found}
+
+
 def _held(at: Path) -> list[tuple[str, str]]:
-    """Every file under a folder, with its hash; links to folders count as what they lead to."""
+    """Every file under a folder, with its hash."""
+    return sorted((name, _file(path)) for name, path in _under(at))
+
+
+def _under(at: Path) -> Iterator[tuple[str, Path]]:
+    """Every file under a folder, by its name there; links to folders count as what they lead to."""
     if at.is_file():
-        return [(at.name, _file(at))]
-    found = []
+        yield at.name, at
+        return
     for folder, below, files in os.walk(at, followlinks=True):
         here = Path(folder).relative_to(at)
         below[:] = [
             n for n in below if n != "__pycache__" and (here / n).as_posix() not in _WRITTEN
         ]
-        found += [
-            ((here / name).as_posix(), _file(Path(folder) / name))
+        yield from (
+            ((here / name).as_posix(), Path(folder) / name)
             for name in files
             if not name.startswith(".")
-        ]
-    return sorted(found)
+        )
 
 
 @cache

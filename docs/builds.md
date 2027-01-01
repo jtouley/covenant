@@ -294,13 +294,18 @@ run.remember(target)
 - **It's the same SQL and the same list.** Both come from dbt's record of the last run that ended well. No model or test is left out
   that dbt would have run, but dbt's unit tests, which judge the SQL and not the data. Before a table is replaced, the names and types
   of its new columns are compared with the old ones, as dbt does under a contract.
-- **It only ever says yes.** All of it is one transaction. A test that fails, an error, or a stop after `timeout` undoes everything, and
-  dbt runs. So a broken rule is told by dbt, in the words you know, and takes longer than without the setting. A test that warned is
-  printed as `WARN` and its name.
-- **dbt runs too, and the log says why,** where a definition or a version changed, where a variable changed that anything to run asks
-  for (such as the day), and for whatever dbt does more than run one statement: hooks, incremental models, snapshots, seeds, Python,
-  indexes, keys as constraints, grants, comments in the database, stored failures, a macro in the place of one of dbt's, and code that
-  asks the warehouse or the environment while it compiles. So it does for extensions, plugins, secrets or `attach` in `profiles.yml`.
+- **It only ever says yes.** All of it is one transaction. A test that fails or an error undoes everything, and dbt runs. So a
+  broken rule is told by dbt, in the words you know, and takes longer than without the setting. A test that warned is printed as `WARN`
+  and its name.
+- **It has a time limit of its own**: `timeout` seconds, else `build.time_limit_s`. A run that is stopped then hands the work to dbt,
+  which starts its own time.
+- **dbt runs too, and the log says why,** where a definition or a version changed, and where a variable or an environment variable
+  changed that any file of the project names (such as the day), since it may switch a model or a test on. It runs for whatever dbt does
+  more than run one statement: hooks, incremental models, snapshots, seeds, Python, indexes, keys as constraints, grants, comments in
+  the database, stored failures, a macro in the place of one of dbt's, two tests of one name, and code that asks the warehouse or the
+  environment while it compiles, in an ephemeral model too. So it does for extensions, plugins, secrets or `attach` in `profiles.yml`.
+- **dbt's `profiles_dir` is the project folder**, given as a whole path, with `profiles.yml` in it; else dbt runs each time. The
+  settings in it are read anew for each run, and the record holds none of them.
 - `cwd` is the folder that dbt would run in. It runs as a process of its own with the `environment` you gave `Unchanged`. A lock that dbt
   inherits goes in `pass_fds`.
 

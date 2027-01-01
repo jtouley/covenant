@@ -38,7 +38,7 @@ _ASKS = re.compile(
     r"\badapter\s*\.(?!\s*(?:dispatch|quote)\b)|\bmodules\b(?!\.re\.)|"
     r"\b(?:run_query|statement|load_result|load_relation|load_cached_relation|env_var|flags|"
     r"run_started_at|invocation_id|invocation_args_dict|dbt_metadata_envs|selected_resources|"
-    r"thread_id|is_incremental|should_full_refresh|get_columns_in_\w+|"
+    r"thread_id|exceptions|is_incremental|should_full_refresh|get_columns_in_\w+|"
     r"get_column_schema_from_query)\b"
 )
 _JINJA = re.compile(r"\{\{.*?\}\}|\{%.*?%\}", re.DOTALL)
@@ -63,8 +63,9 @@ def session(project: Path, said: Mapping[str, Any]) -> dict[str, str]:
         raise NeedsDbt(f"dbt was run with {set_flag}")
     if any(options.get(name) for name in ("error", "include")):
         raise NeedsDbt("dbt was told which warnings are errors")
-    texts = [(project / name).read_text(encoding="utf-8") for name in ("dbt_project.yml",)]
-    texts.append((project / "profiles.yml").read_text(encoding="utf-8"))
+    _own_profiles(project, str(said.get("profiles_dir") or ""))
+    names = ("dbt_project.yml", "profiles.yml")
+    texts = [(project / name).read_text(encoding="utf-8") for name in names]
     own, profiles = (yaml.safe_load(text) or {} for text in texts)
     profile = profiles.get(said.get("profile") or own.get("profile")) or {}
     output = (profile.get("outputs") or {}).get(said.get("target") or profile.get("target"))
@@ -76,6 +77,15 @@ def session(project: Path, said: Mapping[str, Any]) -> dict[str, str]:
     if "{{" in json.dumps(settings, default=str) or "{%" in json.dumps(settings, default=str):
         raise NeedsDbt("the settings in profiles.yml are worked out by dbt")
     return {str(name): str(value) for name, value in settings.items()}
+
+
+def _own_profiles(project: Path, used: str) -> None:
+    """The profiles.yml that counts for all here is the one in the project folder, so dbt has to
+    have read that one. A relative folder is one of wherever dbt ran, which nothing here knows."""
+    folder = Path(used)
+    own = folder.is_absolute() and folder.resolve() == project.resolve()
+    if not (own and (project / "profiles.yml").is_file()):
+        raise NeedsDbt("dbt's profiles_dir is not the project folder with its profiles.yml")
 
 
 def replaced(macros: Iterable[str]) -> str | None:
@@ -95,11 +105,13 @@ def step(node: Mapping[str, Any], target: Path, written: Iterable[str]) -> dict[
 
 def _step(node: Mapping[str, Any], target: Path, written: Iterable[str]) -> dict[str, str]:
     config, kind = node.get("config") or {}, str(node["resource_type"])
-    if _made_as(node, kind) == "ephemeral":
-        return {"kind": "ephemeral"}  # it stands in the SQL of others
-    _of_one_statement(node, config)
+    ephemeral = _made_as(node, kind) == "ephemeral"
+    if not ephemeral:
+        _of_one_statement(node, config)
     if found := _ASKS.search("\n".join(b for text in written for b in _JINJA.findall(text))):
         raise NeedsDbt(f"its code asks for {found[0].strip()} as it compiles")
+    if ephemeral:
+        return {"kind": "ephemeral"}  # it stands in the SQL of others
     sql, select = _ran(node, target), str(node.get("compiled_code") or "")
     if not sql.strip() or not select.strip():
         raise NeedsDbt("dbt kept no SQL of it")

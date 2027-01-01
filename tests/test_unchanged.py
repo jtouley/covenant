@@ -63,6 +63,7 @@ class Kept(Plain):
         self.environment = {"SMALL_DB": str(self.warehouse)}
         self.record, self.code = root / "record.json", list[Path]()
         self.reuse, self.went = False, list[str]()  # why dbt ran each time, and "" where it did not
+        self.told = list[str]()  # what dbt is given beside what `build` says
         self.load("a", "x,1\ny,2"), self.load("b", "x,10\ny,20")
 
     def load(self, name: str, rows: str) -> None:
@@ -110,7 +111,8 @@ class Kept(Plain):
             ended = {uid.split(".")[2]: how for uid, how in run._ended.items()}
         else:
             self.went.append(run.why)
-            ended = self.build(*run.flags(), variables=self.variables)
+            given = (*run.flags(), *self.told)
+            ended = self.build(*given, variables=self.variables, **self.environment)
         if {*ended.values()} <= {"success", "pass", "warn"}:
             run.remember(self.target)
         return ended
@@ -240,7 +242,7 @@ def of_the_last_version(small: Kept, _: object) -> None:
             "another file as warehouse",
             "written beside it",
             "a record cut off",
-            "a record of v0.5.1",
+            "a record of v0.5.0",
         ),
         *("no warehouse", "a run that was stopped"),
     ],
@@ -625,6 +627,8 @@ MODEL = {
         ({}, {}, "{{ env_var('HOME') }}", "asks for env_var"),
         ({}, {}, "{{ modules.datetime.datetime.now() }}", "asks for modules"),
         ({}, {}, "{{ run_started_at }}", "asks for run_started_at"),
+        ({}, {}, "{% do exceptions.warn('x') %}", "asks for exceptions"),
+        ({}, {"materialized": "ephemeral"}, "{{ run_query('select 1') }}", "asks for run_query"),
     ],
 )
 def test_what_only_dbt_can_run(tmp_path: Path, said: Any, config: Any, code: str, why: str | None):
@@ -648,10 +652,14 @@ def test_what_only_dbt_can_run(tmp_path: Path, said: Any, config: Any, code: str
         ("", {"store_failures": True}, "dbt was run with store_failures"),
         ("", {"empty": True}, "dbt was run with empty"),
         ("", {"target": "there"}, "which output of profiles.yml counts"),
+        ("", {"profiles_dir": "/elsewhere"}, "profiles_dir is not the project folder"),
+        ("", {"profiles_dir": "."}, "profiles_dir is not the project folder"),
+        ("", {"profiles_dir": None}, "profiles_dir is not the project folder"),
     ],
 )
 def test_a_connection_that_only_dbt_can_make(tmp_path: Path, profile: str, flags: Any, why: Any):
     one = Plain(tmp_path, {"profiles.yml": PROFILE.replace(", threads: 4", profile)})
+    flags = {"profiles_dir": str(one.dbt), **flags}
     if why is None:
         given = prepared.session(one.dbt, flags)
         assert given == ({"TimeZone": "UTC"} if "UTC" in profile else {})
@@ -660,32 +668,186 @@ def test_a_connection_that_only_dbt_can_make(tmp_path: Path, profile: str, flags
         prepared.session(one.dbt, flags)
 
 
+EPHEMERAL = "{{ config(materialized='ephemeral') }}"
+ASKING = (
+    EPHEMERAL + "{% set asked = 'select max(v) from ' ~ ref('a') %}"
+    "{% set most = run_query(asked) if execute %}select {{ most.rows[0][0] if execute }} as v"
+)
+
+
 @pytest.mark.parametrize(
-    "name, text, why",
+    "files, why, shown",
     [
-        ("dbt_project.yml", PROJECT + "on-run-end: [select 1]\n", "on-run-start or on-run-end"),
         (
-            "macros/own.sql",
-            "{% macro duckdb__create_view_as(relation, sql) %}create view {{ relation }} as "
-            "({{ sql }}){% endmacro %}",
-            "the project has a duckdb__create_view_as of its own",
+            {"dbt_project.yml": PROJECT + "on-run-end: [select 1]\n"},
+            "on-run-start or on-run-end",
+            "a",
         ),
         (
-            "models/most.sql",
-            "{% set asked = 'select max(v) from ' ~ ref('a') %}"
-            "{% set most = run_query(asked) if execute %}"
-            "select {{ most.rows[0][0] if execute }} as v",
+            {
+                "macros/own.sql": "{% macro duckdb__create_view_as(relation, sql) %}"
+                "create view {{ relation }} as ({{ sql }}){% endmacro %}"
+            },
+            "the project has a duckdb__create_view_as of its own",
+            "a",
+        ),
+        (
+            {"models/most.sql": ASKING.removeprefix(EPHEMERAL)},
             "most is for dbt alone: its code asks for run_query as it compiles",
+            "most",
+        ),
+        (
+            {"models/e.sql": ASKING, "models/m.sql": "select * from {{ ref('e') }}"},
+            "e is for dbt alone: its code asks for run_query as it compiles",
+            "m",
+        ),
+        (
+            {  # left out itself, and in the SQL of one that runs, through another
+                "models/e.sql": EPHEMERAL + "{% set n = adapter.get_relation(target.database, "
+                "'main', 'no') %}select 1 as one",
+                "models/f.sql": EPHEMERAL + "select * from {{ ref('e') }}",
+                "models/m.sql": "select v from {{ ref('a') }}, {{ ref('f') }}",
+            },
+            "m is for dbt alone: its code asks for adapter.",
+            "m",
         ),
     ],
-    ids=["a hook of the project", "a macro in the place of dbt's", "a query as dbt compiles"],
+    ids=[
+        *("a hook of the project", "a macro in the place of dbt's", "a query as dbt compiles"),
+        *("a query of an ephemeral model", "an ephemeral model that is left out"),
+    ],
 )
-def test_a_project_that_only_dbt_can_run(tmp_path: Path, name: str, text: str, why: str):
-    one = Kept(tmp_path / "one", {"models/a.sql": FILES["models/a.sql"], name: text})
+def test_a_project_that_only_dbt_can_run(
+    tmp_path: Path, files: dict[str, str], why: str, shown: str
+):
+    one = Kept(tmp_path / "one", {"models/a.sql": FILES["models/a.sql"], **files})
     one.reuse = True
     assert one.rebuild()["a"] == "success", one.said
     one.load("a", "x,3")
     assert one.rebuild()["a"] == "success"
-    assert why in one.went[1] and one.asked("select v from a") == [(3,)]
-    if "most" in why:
-        assert one.asked("select v from most") == [(3,)]
+    assert why in one.went[1] and one.asked(f"select v from {shown}") == [(3,)]
+
+
+def _source(schema: str) -> str:
+    return f'sources:\n- name: raw\n  schema: "{schema}"\n  tables: [{{name: t}}]\n'
+
+
+def _two_schemas(kept: Kept) -> None:
+    with duckdb.connect(str(kept.warehouse)) as con:
+        for at, name in enumerate(("one", "two"), 1):
+            con.execute(f"create schema {name}; create table {name}.t as select {at} as v")
+
+
+@pytest.mark.parametrize("through", [False, True], ids=["itself", "through an ephemeral model"])
+@pytest.mark.parametrize(
+    "schema, first, why",
+    [
+        ("{{ var('src', 'one') }}", "", "asks for src, which changed"),
+        (
+            "{{ env_var('SRC', 'one') }}",
+            "is for dbt alone: its code asks for env_var",
+            "is for dbt alone: its code asks for env_var",
+        ),
+    ],
+    ids=["a variable", "the environment"],
+)
+def test_a_source_that_a_variable_places(
+    tmp_path: Path, schema: str, first: str, why: str, through: bool
+):
+    read = "select * from {{ source('raw', 't') }}"
+    between = {"models/e.sql": EPHEMERAL + read, "models/m.sql": "select * from {{ ref('e') }}"}
+    files = between if through else {"models/m.sql": read}
+    one = Kept(tmp_path / "one", {"models/s.yml": _source(schema), **files})
+    one.reuse = True
+    _two_schemas(one)
+    assert one.rebuild()["m"] == "success", one.said
+    assert one.rebuild()["m"] == "success"
+    assert first in one.went[1] and bool(first) == bool(one.went[1]), one.went
+    one.variables["src"] = one.environment["SRC"] = "two"
+    assert one.rebuild()["m"] == "success"
+    assert why in one.went[2] and one.asked("select v from m") == [(2,)]
+
+
+def _switched(by: str) -> dict[str, str]:
+    on = f"{{{{ {by} == 'yes' }}}}"
+    return {
+        "models/a.sql": FILES["models/a.sql"],
+        "models/extra.sql": f"{{{{ config(enabled={by} == 'yes') }}}}"
+        "select k from {{ ref('a') }}",
+        "tests/positive.sql": "select * from {{ ref('a') }} where v < 0",
+        "tests/positive.yml": f'data_tests:\n- name: positive\n  config: {{enabled: "{on}"}}\n',
+    }
+
+
+@pytest.mark.parametrize(
+    "by, why",
+    [
+        ("var('strict', 'no')", "the project names the variable strict, which changed"),
+        ("env_var('STRICT', 'no')", "names an environment variable STRICT, which changed"),
+    ],
+    ids=["a variable", "the environment"],
+)
+@pytest.mark.parametrize("reuse", [False, True], ids=["dbt", "without"])
+@pytest.mark.parametrize("new_rows", [True, False], ids=["with new rows", "with nothing else"])
+def test_what_a_variable_switches_on_runs(
+    tmp_path: Path, by: str, why: str, reuse: bool, new_rows: bool
+):
+    one = Kept(tmp_path / "one", _switched(by))
+    one.reuse = reuse
+    assert one.rebuild() == {"a": "success"}, one.said
+    if new_rows:
+        one.load("a", "x,-1")  # which the test that is switched on refuses, so extra waits
+    one.variables["strict"] = one.environment["STRICT"] = "yes"
+    ended = one.rebuild()
+    expected = ("skipped", "fail") if new_rows else ("success", "pass")
+    assert (ended.get("extra"), ended.get("positive")) == expected, one.said
+    if reuse:
+        assert why in one.went[1]
+
+
+@pytest.mark.parametrize("broken", ["a", "b"])
+def test_tests_of_one_name_are_each_judged_by_their_own_sql(tmp_path: Path, broken: str):
+    tested = "- name: {}\n  columns: [{{name: {}, data_tests: [not_null]}}]\n"
+    files = {
+        "models/order_item.sql": "select k as id from read_csv('data/a.csv')",
+        "models/order.sql": "select k as item_id from read_csv('data/b.csv')",
+        "models/s.yml": "models:\n"
+        + tested.format("order", "item_id")
+        + tested.format("order_item", "id"),
+    }
+    one = Kept(tmp_path / "one", files)
+    one.reuse = True
+    assert one.rebuild().keys() == {"order", "order_item", "not_null_order_item_id"}, one.said
+    one.load(broken, ",1\ny,2")
+    assert "fail" in one.rebuild().values()
+    assert "another has its name" in one.went[1]
+
+
+@pytest.mark.parametrize("kept_in_project", [True, False], ids=["a second one", "the only one"])
+def test_a_profile_that_dbt_read_elsewhere_is_for_dbt_alone(tmp_path: Path, kept_in_project: bool):
+    one = Kept(tmp_path / "one", {"models/a.sql": FILES["models/a.sql"]})
+    one.reuse = True
+    elsewhere = one.root / "prof"
+    elsewhere.mkdir()
+    (elsewhere / "profiles.yml").write_text(PROFILE)
+    if not kept_in_project:
+        (one.dbt / "profiles.yml").unlink()
+    one.told = ["--profiles-dir", str(elsewhere)]
+    for rows in ("x,3", "x,4"):
+        one.load("a", rows)
+        assert one.rebuild() == {"a": "success"}, one.said
+    assert "profiles_dir is not the project folder" in one.went[1]
+
+
+def test_the_record_holds_no_setting_of_the_profile(tmp_path: Path):
+    files = {
+        "profiles.yml": PROFILE.replace("threads: 4", "settings: {TimeZone: 'Asia/Tokyo'}"),
+        "models/a.sql": "select k, make_timestamptz(0)::varchar as t from read_csv('data/a.csv')",
+    }
+    one = Kept(tmp_path / "one", files)
+    one.reuse = True
+    assert one.rebuild() == {"a": "success"}, one.said
+    assert "Asia/Tokyo" not in one.record.read_text()
+    one.load("a", "z,1")
+    assert one.rebuild() == {"a": "success"} and one.went[1] == ""
+    assert one.asked("select * from a") == [("z", "1970-01-01 09:00:00+09")]
