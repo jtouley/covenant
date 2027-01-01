@@ -1663,7 +1663,11 @@ def _settings(project: Project) -> str:
     text = (project.dbt_dir / "dbt_project.yml").read_text(encoding="utf-8")
     said = {part: (yaml.safe_load(text) or {}).get(part) for part in ("vars", "models", "seeds")}
     said["vars"] = dbt_variables(project.dbt_dir, said) or said["vars"]
-    return hashlib.sha256(json.dumps(said, sort_keys=True, default=str).encode()).hexdigest()
+    try:
+        held = json.dumps(said, sort_keys=True, default=str)
+    except (TypeError, ValueError):  # keys of several types, or a value that holds itself
+        held = repr(said)
+    return hashlib.sha256(held.encode()).hexdigest()
 
 
 def _files(lake: Path, build_id: str) -> dict[str, str]:
