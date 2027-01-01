@@ -26,7 +26,6 @@ from pathlib import Path
 from typing import Any
 
 import duckdb
-import yaml
 
 from covenant.sqltext import literal, quote
 
@@ -60,6 +59,8 @@ class NeedsDbt(Exception):
 
 def session(project: Path, said: Mapping[str, Any]) -> dict[str, str]:
     """The settings that dbt gives each connection. `said` are the flags of its run."""
+    from covenant.project import read_as_dbt  # not for the process that runs the SQL
+
     options = said.get("warn_error_options") or {}
     if set_flag := next((name for name in _FLAGS if said.get(name)), None):
         raise NeedsDbt(f"dbt was run with {set_flag}")
@@ -67,8 +68,7 @@ def session(project: Path, said: Mapping[str, Any]) -> dict[str, str]:
         raise NeedsDbt("dbt was told which warnings are errors")
     _own_profiles(project, str(said.get("profiles_dir") or ""))
     names = ("dbt_project.yml", "profiles.yml")
-    texts = [(project / name).read_text(encoding="utf-8") for name in names]
-    own, profiles = (yaml.safe_load(text) or {} for text in texts)
+    own, profiles = (read_as_dbt(project / name) or {} for name in names)
     profile = profiles.get(said.get("profile") or own.get("profile")) or {}
     output = (profile.get("outputs") or {}).get(said.get("target") or profile.get("target"))
     if not isinstance(output, dict):

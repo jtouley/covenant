@@ -49,12 +49,11 @@ from pathlib import Path
 from typing import Any
 
 import duckdb
-import yaml
 
 import covenant
 from covenant.build import prepared
 from covenant.build.prepared import NeedsDbt
-from covenant.project import Project
+from covenant.project import Project, read_as_dbt
 from covenant.sqlread import cursor, query_of
 from covenant.sqltext import APART
 from covenant.sqltree import Node, ctes, function
@@ -537,7 +536,7 @@ class _Looking:
     def _source(self, uid: str) -> str:
         """The file that says where a source lies."""
         source = self._sources.get(uid) or {}
-        own = yaml.safe_load(self._text("dbt_project.yml")) or {}
+        own = read_as_dbt(self._project / "dbt_project.yml") or {}
         if source.get("package_name") != own.get("name"):
             return _ANYTHING  # its path is that of another project
         return self._text(str(source.get("original_file_path")))
@@ -843,7 +842,7 @@ def _rests_on(
 
 def _beside(project: Path) -> list[Path]:
     """The folders outside the project that dbt_project.yml names, such as `../macros`."""
-    said = yaml.safe_load((project / "dbt_project.yml").read_text(encoding="utf-8")) or {}
+    said = read_as_dbt(project / "dbt_project.yml") or {}
     named = [v for k, v in said.items() if k.endswith("-paths") or k == "packages-install-path"]
     folders = {project / n for v in named for n in ([v] if isinstance(v, str) else v or [])}
     return sorted(f for f in folders if not f.resolve().is_relative_to(project.resolve()))

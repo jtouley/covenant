@@ -978,6 +978,22 @@ def test_what_may_read_a_table_unsaid_is_for_dbt_alone(tmp_path: Path, sql: str,
     assert f"a_reads is for dbt alone: {why}" in one.went[1]
 
 
+def test_what_dbt_reads_and_covenant_would_not_keeps_nothing_from_running_without_dbt(
+    tmp_path: Path,
+):
+    files = {
+        "vars.yml": "vars:\n  zip: 010\n  by: {1: a}\n",
+        "profiles.yml": PROFILE.replace("threads: 4", "threads: 010"),
+        "models/t.sql": "select '{{ var(\"zip\") }}' as zip, v from read_csv('data/a.csv')",
+    }
+    one = Kept(tmp_path / "one", files)
+    one.reuse = True
+    assert one.rebuild() == {"t": "success"}, one.said
+    one.load("a", "x,7")
+    assert one.rebuild() == {"t": "success"} and one.went[1] == "", one.went[1]
+    assert one.asked("select distinct zip from t") == [("8",)]
+
+
 def test_the_record_holds_no_setting_of_the_profile(tmp_path: Path):
     files = {
         "profiles.yml": PROFILE.replace("threads: 4", "settings: {TimeZone: 'Asia/Tokyo'}"),
