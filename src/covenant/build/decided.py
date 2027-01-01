@@ -111,9 +111,7 @@ class Deciding:
 
     def of(self, one: Incremental) -> dict[str, str | None]:
         """Everything that decides the rows of this table beside its input, with what it is now."""
-        # Where each of its variables counts by itself, vars.yml does not count as a file.
-        apart = self.vars_file if self.vars else None
-        files = [n for n in self.pinned["files"] if n != apart and self._sets(one, n)]
+        files = [name for name in self.pinned["files"] if self._sets(one, name)]
         said = [
             _said((self.project.root / name).read_text(encoding="utf-8", errors="replace"))
             for name in files
@@ -121,6 +119,9 @@ class Deciding:
         ]
         macros = self._called(said)
         said += [macro.said for macro in macros]
+        # Where each variable counts by itself, what these files hold of them counts no second time:
+        # vars.yml is searched like dbt_project.yml, and its hash is left out.
+        apart = {self.vars_file} if self.vars else set[str]()
         return {
             **{
                 name: self.pinned["contracts"].get(name, {}).get("sha256")
@@ -128,7 +129,7 @@ class Deciding:
             },
             **self.pinned["engines"],
             **{name: _hash(self.pinned["code"][part]) for part, name in CODE.items()},
-            **{name: self.pinned["files"][name] for name in files},
+            **{name: self.pinned["files"][name] for name in files if name not in apart},
             **({self.settings: self.rest} if self.rest else {}),
             **{macro.label: _hash(macro.text) for macro in macros},
             **self._variables(said),

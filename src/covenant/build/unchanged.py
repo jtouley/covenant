@@ -56,12 +56,18 @@ _VARIABLE = re.compile(r"\bvar\b(?:\s*\(\s*(?:'(\w+)'|\"(\w+)\")\s*[,)])?")
 _ENVIRONMENT = re.compile(r"\benv_var\b(?:\s*\(\s*(?:'(\w+)'|\"(\w+)\"))?")
 # Where each text is a number: a call with its first argument, or a file in place of a table.
 _QUOTED = re.compile(r'"(\w+)"(\s*\()?')
-# What makes a macro, as a hook or a plugin writes it, with its name after any database and schema.
-_CREATED = re.compile(
-    r"\bcreate\s+(?:or\s+replace\s+)?(?:temp(?:orary)?\s+)?(?:macro|function)\s+"
-    r"(?:if\s+not\s+exists\s+)?(?:(?:\{\{.*?\}\}|\"[^\"]*\"|\w+)\s*\.\s*)*\"?(\w+)",
-    re.IGNORECASE,
+# A statement that makes a macro is read word by word from `create`, and no further than this. One
+# pattern for all of it would take for ever on some lines.
+_CREATE = re.compile(r"\bcreate\b", re.IGNORECASE)
+_REACH = 4000
+# Blanks and comments of one line, and what a text in YAML or Python puts between two words; then
+# what has to be closed; then what is read.
+_TOKEN = re.compile(
+    r"(?P<gap>\s+|--[^\n]*|\\[nrt]?)|(?P<open>/\*|\{#|\{%|\{\{)"
+    r"""|(?P<word>\w+|"[^"\n]*"|'[^'\n]*')|(?P<other>.)"""
 )
+_CLOSES = {"/*": "*/", "{#": "#}", "{%": "%}", "{{": "}}"}
+_BEFORE_MACRO = frozenset({"or", "replace", "temp", "temporary", "persistent"})
 _CALL = re.compile(r"\b(\w+)\s*\((?:\s*'(\d+)'\s*[,)])?")
 _FILE = re.compile(r"\b(?<!distinct )(?:from|join) '", re.IGNORECASE)
 _SAMPLE = re.compile(r"\b(?:tablesample|using sample)\b", re.IGNORECASE)
@@ -519,7 +525,8 @@ def _macros_made(folders: Iterable[Path], warehouse: Path) -> frozenset[str]:
     of a function of DuckDB's own.
 
     Not seen: one whose name is worked out as it is made, one that a plugin gives DuckDB as a
-    Python function, and one that another database keeps and no file here makes."""
+    Python function, one that another database keeps and no file here makes, and one whose name
+    stands further than _REACH characters behind its `create`."""
     try:
         connection = duckdb.connect(str(warehouse), read_only=True)
     except duckdb.ConnectionException:  # this process holds it open to write
@@ -531,8 +538,47 @@ def _macros_made(folders: Iterable[Path], warehouse: Path) -> frozenset[str]:
         for _, path in _under(folder):
             if path.suffix in (".sql", ".yml", ".yaml", ".py"):
                 text = path.read_text(encoding="utf-8", errors="replace")
-                found.update(name.lower() for name in _CREATED.findall(text))
+                found.update(_created(text))
     return frozenset(found)
+
+
+def _created(text: str) -> Iterator[str]:
+    """The name of each macro or function that a text makes, without its database and schema."""
+    for found in _CREATE.finditer(text):
+        words = _words(text[found.end() : found.end() + _REACH])
+        kind = next((word for word in words if word not in _BEFORE_MACRO), "")
+        if kind in ("macro", "function") and (name := _name(words)):
+            yield name
+
+
+def _words(text: str) -> Iterator[str]:
+    """The words, names and marks of a piece of SQL, without blanks and comments. What Jinja puts
+    in the place of a name stands as it opens, `{{`."""
+    at = 0
+    while found := _TOKEN.match(text, at):
+        at = found.end()
+        if opens := found["open"]:
+            closed = text.find(_CLOSES[opens], at)
+            if closed < 0:
+                return
+            at = closed + 2
+            if opens == "{{":
+                yield opens
+        elif found["gap"] is None:
+            yield found[0].lower()
+
+
+def _name(words: Iterator[str]) -> str:
+    """The last part of the name that begins these words, or nothing."""
+    name, more = "", True  # whether another part of the name may come
+    for word in words:
+        if word == ".":
+            more = True
+        elif not more:
+            break
+        elif name or word not in ("if", "not", "exists"):
+            name, more = word, False
+    return name.strip("\\\"'")  # a quote of SQL, or one that a text in quotes escapes
 
 
 def _variables(texts: Iterable[str]) -> set[str]:

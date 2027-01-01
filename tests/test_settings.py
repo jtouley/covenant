@@ -185,6 +185,14 @@ def test_an_expression_with_a_setting_is_still_only_a_default(kept) -> None:
     assert "$usual" in built(kept, "int_made")
 
 
+def give(shop: Shop, file: str, given: dict) -> None:
+    """Variables in one of the two files where dbt reads them."""
+    if file == "vars.yml":
+        shop.write(f"transform/{file}", yaml.safe_dump(given))
+    else:
+        shop.edit(f"transform/{file}", lambda d: d.update(given))
+
+
 @pytest.mark.parametrize("file", ["dbt_project.yml", "vars.yml"])
 def test_another_value_works_out_again_the_models_that_name_it_and_no_other(
     shop, capfd, file
@@ -194,10 +202,7 @@ def test_another_value_works_out_again_the_models_that_name_it_and_no_other(
 
     def built_with(**limits) -> dict[str, str | None]:
         given = {"vars": {"limits": limits}}
-        if file == "vars.yml":
-            shop.write(f"transform/{file}", yaml.safe_dump(given))
-        else:
-            shop.edit(f"transform/{file}", lambda d: d.update(given))
+        give(shop, file, given)
         manifest = build(shop.project)
         return {name: said.get("why") for name, said in manifest.carried.items()}
 
@@ -219,6 +224,23 @@ def test_another_value_works_out_again_the_models_that_name_it_and_no_other(
             with pytest.raises(BuildFailed):
                 built_with(**value)
             assert why in "".join(capfd.readouterr())
+
+
+@pytest.mark.parametrize("file", ["dbt_project.yml", "vars.yml"])
+def test_a_macro_that_only_a_variable_names_counts(shop, file) -> None:
+    beside_a_plain_one(shop, "int_dear", "is_dear BOOLEAN", "amount >= 20")
+    given = {"vars": {"least": "{{ least_value() }}"}}
+    give(shop, file, given)
+
+    def built_with(value: int) -> str:
+        macro = f"{{% macro least_value() %}}{value}{{% endmacro %}}"
+        shop.write("transform/macros/least.sql", macro)
+        return str(build(shop.project).carried["int_dear"].get("why"))
+
+    shop.sync()
+    land(shop, shop.sample)
+    built_with(1000000)
+    assert "the macro least_value" in built_with(0)
 
 
 def as_dbt_writes(kind: str, value: object) -> str:
