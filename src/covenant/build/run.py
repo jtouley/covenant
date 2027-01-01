@@ -62,6 +62,7 @@ from covenant.build import (
     looked,
     mark,
     moved,
+    old_sources,
     questions,
     release,
     rows,
@@ -1288,12 +1289,26 @@ def build(
                 _repeat(manifest, given)
         except BuildManifestError as exc:
             raise BuildFailed(str(exc)) from exc
+        _say_old_sources(given, builds / build_id)
         if draft is None:
             _promote(project, tables, lake, manifest, accept_shrink)
         elif release.latest_id(builds) != build_id:
             _since(project, tables, lake, release.latest_id(builds), build_id)
             release.draft(builds, build_id, draft)
     return manifest
+
+
+def _say_old_sources(given: _Inputs, directory: Path) -> None:
+    """Warn of each source whose newest load was refused, so that an older one was read."""
+    found = old_sources.lines(
+        given.lake,
+        directory,
+        given.loads,
+        served_tables(given.tables),
+        given.built_at,
+    )
+    for line in old_sources.say(directory, found):
+        print(f"WARN {line}", file=sys.stderr)
 
 
 def serve(

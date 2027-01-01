@@ -17,7 +17,8 @@ From QuantFlux's landing.py, itself ported from health-data-registry's.
 import json
 import os
 from collections.abc import Iterator
-from datetime import UTC, datetime
+from dataclasses import dataclass
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
@@ -74,3 +75,32 @@ def landings(lake: Path, source_id: str) -> Iterator[tuple[str, dict[str, Any]]]
     """Every load's name and landing file, oldest first."""
     for path in sorted((lake / "landing" / source_id).glob("*.json")):
         yield path.stem, json.loads(path.read_text(encoding="utf-8"))
+
+
+@dataclass(frozen=True)
+class Refused:
+    """One thing asked for whose newest load has no manifest."""
+
+    scope: Scope
+    load: str
+    problem: str
+    since: date  # when the first of the loads of it was made, since the last one accepted
+
+
+def refused(lake: Path, source_id: str) -> list[Refused]:
+    """Each thing asked for whose newest load was not accepted, and why."""
+    newest: dict[str, Refused | None] = {}
+    for name, doc in landings(lake, source_id):
+        scope = doc["scope"]
+        if "list" in scope:  # the publisher's index, fetched to be read
+            continue
+        # An item asked for over another range, or given in another file, is the same to load.
+        same = ("start", "end", "by_hand")
+        key = json.dumps({k: v for k, v in scope.items() if k not in same}, sort_keys=True)
+        if doc["manifest"] is not None:
+            newest[key] = None
+            continue
+        before = newest.get(key)
+        since = before.since if before else datetime.strptime(name[:8], "%Y%m%d").date()
+        newest[key] = Refused(scope, name, doc["problem"] or "never finished", since)
+    return [one for one in newest.values() if one]

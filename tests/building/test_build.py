@@ -279,6 +279,37 @@ def test_what_dbt_reads_otherwise_than_the_id_says_holds_the_build(built, monkey
     assert served(built) == before and "--reject" not in said
 
 
+def test_a_build_says_that_it_read_an_old_file_where_a_newer_one_was_refused(built, capsys) -> None:
+    lake = built.project.lake()
+    warned = ["--root", str(built.root), "build"]
+
+    def said() -> list[str]:
+        capsys.readouterr()
+        assert main(warned) == 0
+        return [x for x in capsys.readouterr().err.splitlines() if x.startswith("WARN shop-orders")]
+
+    def refused(content: bytes) -> None:
+        with pytest.raises(ValueError, match="."):
+            land(built, content, "2026-02")
+
+    assert said() == []
+    refused(HEADER)  # no rows
+    first = sorted((lake / "landing/shop-orders").glob("*.json"))[-1]
+    first.rename(first.with_name(f"20260105T000000.000000Z-{first.name.partition('Z-')[2]}"))
+    (line,) = said()
+    assert "shop-orders 2026-02: old since 2026-01-05" in line
+    assert "read the load " in line and " of 2026-01, fetched " in line and "days ago" in line
+    assert "marts.fct_daily_sales" in line and "holds no rows" in line
+    kept = lake / "builds" / str(served(built)) / "old_sources.json"
+    assert json.loads(kept.read_text()) == [line.removeprefix("WARN ")]
+    refused(b"order_id,status\nA1,placed\n")  # a contracted column is missing
+    (line,) = said()
+    assert "old since 2026-01-05" in line and "holds no rows" not in line
+    land(built, HEADER + row("C1", day="2026-02-01"), "2026-02")
+    assert said() == []
+    assert not (lake / "builds" / str(served(built)) / "old_sources.json").exists()
+
+
 def lay_out_otherwise(left) -> None:
     """As a later dbt might: the same content under another name."""
     path = left / "dbt/partial_parse.msgpack"
