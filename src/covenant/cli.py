@@ -303,7 +303,9 @@ def _late(project: Project, made: "BuildManifest", started: datetime) -> int:
 
     if made.built_at >= started:
         return 0  # its own checks have just asked
-    found = late(tables_file(project.lake() / "builds" / made.build_id), load_tables(project))
+    once = {r.contract for r in made.quality if r.value_hidden}
+    warehouse = tables_file(project.lake() / "builds" / made.build_id)
+    found = late(warehouse, load_tables(project), once)
     _say([f"LATE {line}" for _, line in found])
     return int(any(severity == "error" for severity, _ in found))
 

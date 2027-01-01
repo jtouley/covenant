@@ -43,6 +43,7 @@ import duckdb
 import yaml
 
 import covenant
+from covenant.sqlread import cursor
 from covenant.sqltext import APART
 from covenant.sqltree import ctes
 
@@ -374,7 +375,9 @@ class _Looking:
 def _tables(sql: str) -> set[tuple[str, str, str]] | None:
     """The database, the schema and the name of each table that a query reads, as far as it says
     them. None where DuckDB can't take the query apart."""
-    row = duckdb.execute("SELECT json_serialize_sql(?::VARCHAR)", [sql]).fetchone()
+    # Not DuckDB's shared connection: a result left unfinished there stops whoever uses it next.
+    with cursor() as connection:
+        row = connection.execute("SELECT json_serialize_sql(?::VARCHAR)", [sql]).fetchone()
     told = json.loads(row[0]) if row else {"error": True}
     if told["error"]:
         return None

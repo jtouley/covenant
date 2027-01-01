@@ -450,6 +450,44 @@ def test_a_failed_build_is_reported_while_a_new_one_would_read_the_same(built) -
         assert build_problems(built.tables, lake) == expected
 
 
+def test_a_private_source_hides_the_number_of_what_it_reaches_alone(built, capsys) -> None:
+    """One private raw table hid the number of every rule of the project."""
+    source = yaml.safe_load((built.root / "catalog/shop-orders.yaml").read_text())
+    source |= {"id": "shop-secrets", "access": "private"}
+    built.write("catalog/shop-secrets.yaml", yaml.safe_dump(source))
+    contract = yaml.safe_load((built.root / "contracts/orders.odcs.yaml").read_text())
+    contract["id"] = contract["schema"][0]["name"] = "secrets"
+    contract["customProperties"][0]["value"] = "shop-secrets"
+    built.write("contracts/secrets.odcs.yaml", yaml.safe_dump(contract, sort_keys=False))
+    asked = {"type": "sql", "description": "Few.", "dimension": "accuracy", "severity": "error"}
+    rules = [
+        asked | {"name": "own", "mustBe": 0, "query": "select count(*) from {object}"},
+        asked
+        | {
+            "name": "of_both",
+            "mustBe": 0,
+            "query": "select count(*) from {object} left join secrets using (order_id)",
+        },
+    ]
+    orders = "contracts/models/int_orders.odcs.yaml"
+    built.edit(orders, lambda d: d["schema"][0].update(quality=rules))
+    built.sync()
+    land(built, built.sample, source="shop-secrets")
+    capsys.readouterr()
+    assert main(["--root", str(built.root), "build"]) == 1
+    said = capsys.readouterr().err
+    assert re.search(r"int_orders\.own: Few\. \d+ break this", said)
+    assert "int_orders.of_both: Few. Measured a number that is not shown" in said
+    (record,) = (built.project.lake() / "builds").glob("*/failure.json")
+    for found in (
+        json.loads(record.read_text())["quality"],
+        json.loads(record.with_name("quality.json").read_text()),
+    ):
+        held = {r["rule"]: r for r in found if r["rule"] in ("own", "of_both")}
+        assert held["own"]["value"] > 0 and not held["own"]["value_hidden"]
+        assert held["of_both"]["value"] is None and held["of_both"]["value_hidden"]
+
+
 @pytest.mark.parametrize("hidden", ["the source", "the project"])
 def test_a_value_that_is_not_shown_is_named_by_its_column_and_period(built, hidden) -> None:
     """The rule's own words alone sent the owner into the warehouse of the held build."""
