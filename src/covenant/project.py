@@ -814,12 +814,23 @@ def parse_yaml(text: str, name: object) -> Any:
         raise ValueError(f"{name} is not valid YAML: {str(exc).splitlines()[0]}") from None
 
 
+def read_as_dbt(path: Path) -> Any:
+    """A file of a dbt project as dbt reads it, to see what it holds. read_yaml is stricter, and
+    would refuse a project that dbt takes, as one with a variable `010`."""
+    loader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)  # dbt's own
+    try:
+        return yaml.load(path.read_text(encoding="utf-8"), Loader=loader)  # noqa: S506 - a safe one
+    except (yaml.YAMLError, UnicodeDecodeError) as exc:
+        raise ValueError(f"{path} can't be read as dbt reads it: {exc}") from None
+
+
 def dbt_variables(dbt_dir: Path, said: Mapping[str, Any]) -> dict[str, Any]:
     """The `vars:` of a dbt project as dbt reads them: those of its vars.yml, or else those of its
     dbt_project.yml, which says `said`. dbt refuses them in both."""
     file = dbt_dir / "vars.yml"
-    kept = read_yaml(file) if file.is_file() else None
-    return dict((kept or {}).get("vars") or said.get("vars") or {})
+    kept = read_as_dbt(file) if file.is_file() else None
+    held = (kept or {}).get("vars") or said.get("vars") or {}
+    return {str(name): value for name, value in held.items()}
 
 
 def read_yaml(path: Path) -> Any:

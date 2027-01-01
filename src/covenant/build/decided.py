@@ -39,7 +39,7 @@ from covenant.build import manifest as build_manifest
 from covenant.build.imports import reached
 from covenant.generate import is_generated
 from covenant.incremental import LOADS, PENDING, Incremental
-from covenant.project import Project, dbt_variables, read_yaml
+from covenant.project import Project, dbt_variables, read_as_dbt, read_yaml
 
 # What of the pinned code counts for every table. The commit and what is not committed do not: they
 # move with every edit of any file, and those that count are hashed by themselves.
@@ -249,7 +249,7 @@ def _vars_apart(project: Project) -> tuple[dict[str, Any], str | None]:
     """The `vars:` of the dbt project, and a hash of dbt_project.yml without them. Nothing where
     some stand under the name of a package, since then a name alone does not say which value
     counts."""
-    said = read_yaml(project.dbt_dir / "dbt_project.yml") or {}
+    said = read_as_dbt(project.dbt_dir / "dbt_project.yml") or {}
     given = dbt_variables(project.dbt_dir, said)
     install = project.dbt_dir / str(said.get("packages-install-path") or "dbt_packages")
     packages = [read_yaml(path) or {} for path in install.glob("*/dbt_project.yml")]
@@ -265,7 +265,7 @@ def _at(given: Any, path: Sequence[str]) -> Any:
 
 
 def _hash(held: Any) -> str | None:
-    return None if held is None else build_manifest.hash_of(held)
+    return None if held is None else build_manifest.hash_of_read(held)
 
 
 def _held(at: Path) -> dict[str, str]:
