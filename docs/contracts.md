@@ -56,7 +56,9 @@ schema:
 How the publisher's text is read is said per column: `dateFormat`, `booleanValues`, `missingCodes` (codes that mean
 "nothing", each as the publisher spells it: `-999` is not `-999.0`) and `mayBeAbsent`. With `tolerateUnreadable` and a
 reason, a value that can't be read, or a part of it that breaks its promise, only warns. A `dateFormat` has a year, a month and a day,
-each once. A year of `%Y` has four digits:
+each once. It may have a time of day, and a fraction of a second as
+`%S.%f` (six digits at most), `%S.%g` (three) or `%S.000`. A `DATE` holds no time, so only midnight is read: any other time
+can't be read, and is never cut off. A year of `%Y` has four digits:
 `26` can't be read, and `0024`, a slip of whoever wrote it, is the year 24, for a rule to judge. Where two numbers run together, as in `%Y%m%d`,
 each has all of its digits. A `sourceField` may
 also be a fact about the file: `file:last_modified` or `file:retrieved_at`. A number with more decimals than its column

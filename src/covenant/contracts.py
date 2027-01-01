@@ -240,7 +240,8 @@ _NOT_IN_A_SEED = COLUMN_PROPERTIES - {"promises", "dateFormat", "booleanValues",
 # What a column of an export may promise only where its model's column does: nothing checks a copy.
 _COPIED = ("primaryKey", "required", "unique", "relationships", "enum", "logicalTypeOptions")
 # strptime's year, month, day and time of day only, with plain separators between them.
-_DATE_LAYOUT = re.compile(r"(%[YmbdByHMSpI]|[-/., :T])+")
+# A fraction of a second stands behind its %S and a point: %f, %g or noughts.
+_DATE_LAYOUT = re.compile(r"(%S[.](%f|%g|0+)|%[YmbdByHMSpI]|[-/., :T])+")
 ORDER = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)( (asc|desc))?( nulls (first|last))?")
 # The figures a derived output may give, each over the column it pools.
 _ONE = r"((?:src[.])?(?:[A-Za-z_][A-Za-z0-9_]*|\"[^\"]+\"))"
@@ -884,7 +885,7 @@ class Column:
             raise ContractError(
                 f"{self.name}: dateFormat applies to DATE columns: a year (%Y, %y), %m, %b or %B "
                 "and %d, each once, with plain separators between them, and a time of day if one "
-                "is sent. %M are minutes"
+                "is sent, with a fraction as %S.%f, %S.%g or %S.000. %M are minutes"
             )
 
     def _check_boolean_values(self) -> None:
