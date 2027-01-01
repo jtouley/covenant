@@ -14,7 +14,7 @@ anything is written (`check`).
 
 import re
 from collections.abc import Iterable, Iterator, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import cache
 from typing import Any
 
@@ -36,12 +36,16 @@ _PLACE = re.compile(r"^LINE \d+:.*", re.DOTALL | re.MULTILINE)
 @dataclass(frozen=True)
 class Query:
     """A model in its parts: the SQL of each column, and what stands behind them. With `distinct`,
-    rows that are the same are one. `beside` is what a column has worked out next to the row."""
+    rows that are the same are one. `beside` is what a column has worked out next to the row, and
+    `made` the SQL of each such column, by this table's name for it. `keys` holds, for each join
+    and its `via`, the SQL of what a row finds the other one by."""
 
     selects: Mapping[str, str]
     behind: list[str]
     distinct: bool = False
     beside: tuple[str, ...] = ()
+    made: Mapping[str, str] = field(default_factory=dict)
+    keys: Mapping[tuple[str, str | None], list[str]] = field(default_factory=dict)
 
     def sql(self, columns: Iterable[str]) -> str:
         made = selected({name: self.selects[name] for name in columns})
@@ -155,10 +159,11 @@ class Beside:
     def __init__(self, read: set[str]) -> None:
         self.read = read
         self.made: dict[str, str] = {}
+        self.of: dict[str, str] = {}  # the same, by the name of the column
 
     def take(self, column: Column, sql: str) -> str:
         name = quote(f"__made_{column.name}")
-        self.made[name] = sql
+        self.made[name] = self.of[column.name] = sql
         return f"made.{name}"
 
     def sql(self) -> list[str]:
@@ -180,6 +185,8 @@ def check_left_out(table: Table, source: Table, query: Query) -> None:
         text = rules.rendered(asked_of_dbt(sql, settings))
         named = [part.get("column_names") or [""] for part in walk(parsed(f"select {text}"))]
         taken |= {str(one[-1]).lower() for one in named if len(one) == 1 or one[0] == "src"}
+    held = {column.name for column in source.columns}
+    given = [name for name in given if name in held or "." not in name]  # of a join: reasons.py
     theirs = {column.name: column.name.lower() in taken for column in source.columns}
     if strange := [name for name in given if name not in theirs]:
         raise ContractError(f"leavesOut: {source.id} has no column {', '.join(strange)}")

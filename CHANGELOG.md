@@ -2,10 +2,10 @@
 
 What each release asks of a repository on covenant. [Releases](docs/repositories.md#releases) says what the numbers promise.
 
-## v0.5.1
+## v0.6.0
 
-Faults of v0.5.0, guards where covenant meets DuckDB and dbt, one new word for the sake of privacy, and one setting. A contract
-that works today stays as it is.
+Faults of v0.5.0 mended, guards where covenant meets DuckDB and dbt, and new words and settings. A contract that works today
+stays as it is.
 
 **To take it**
 
@@ -29,8 +29,6 @@ that works today stays as it is.
   lost every value.
 - In a project that shows no values, a value that can't be read is named by its column, the count and the first period again
   ([#110](https://github.com/jtouley/covenant/issues/110)).
-- `threads` under `build:` says how many models and tests run at once. A build that ran out of disk or memory, or reached
-  DuckDB's `max_temp_directory_size`, says which ([#115](https://github.com/jtouley/covenant/issues/115)).
 - A view asks no `enum` again that a table below it asks, and `quality.json` names that table
   ([#114](https://github.com/jtouley/covenant/issues/114)). On large tables each such check worked the view out once more. This
   is a view of a layer that `covenant.yaml` makes `materialized: view`, with each row of the table once and the column as it
@@ -39,14 +37,21 @@ that works today stays as it is.
 - The look for keys before a push reads text of two bytes to a letter whatever stands beside a key. A file whose name looks like
   a key has a mark of its own in the message, `<hidden 3f2a>`, and an excuse under `remote: not_secret:` names that. One that says
   `<hidden>` has to be written again, unless the name looked like a password.
+- `covenant check` now parses requirement pins with `packaging.requirements` instead of a regex, so pinned tools with extras (such as `sqlfluff[rs]`) are enforced and non-matching environment markers are respected.
+- The `dbt-duckdb` plugin now verifies `DuckDBConnectionManager.env()` and `env.load_source`'s attribute and arity before wrapping it, failing loudly with the installed `dbt-duckdb` version if an upstream release changes the internal hook.
+- Clarified the DuckDB exact-hold comment and pinned `sqlglot` in covenant's own dev group.
+- A list or a struct in a file that has the type of its contract already is no longer compared value by value. For 170,000 lists of 256
+  numbers that took 4.6 seconds each time a model read them, and now takes 0.3.
+
+**New**
+
+- `threads` under `build:` says how many models and tests run at once. A build that ran out of disk or memory, or reached
+  DuckDB's `max_temp_directory_size`, says which ([#115](https://github.com/jtouley/covenant/issues/115)).
 - A private source hides the values of the tables that it reaches, and no longer those of every table
   ([#113](https://github.com/jtouley/covenant/issues/113)). A rule on a table that reads public sources only shows its number again, on
   the screen, in `quality.json` and in `failure.json`, lists the keys of the rows that break it and may hold a band over builds.
   Where covenant can't tell what a table is made from, it hides: [what a private source hides](docs/builds.md#what-a-private-source-hides). `private: true`,
   `keepNoCopy` and a model that is never stored hide every table, as before.
-- `covenant check` now parses requirement pins with `packaging.requirements` instead of a regex, so pinned tools with extras (such as `sqlfluff[rs]`) are enforced and non-matching environment markers are respected.
-- The `dbt-duckdb` plugin now verifies `DuckDBConnectionManager.env()` and `env.load_source`'s attribute and arity before wrapping it, failing loudly with the installed `dbt-duckdb` version if an upstream release changes the internal hook.
-- Clarified the DuckDB exact-hold comment and pinned `sqlglot` in covenant's own dev group.
 - A served table can name the list of those who were to be left out: `takenOut`. Their rows no longer count as lost, so a build that
   only left out a large shop is served, and its record tells how many rows of how many names went. Every other lost row counts as
   before. How many names may go in one build is a number or a setting, which the build can be given and writes down ([#118](https://github.com/jtouley/covenant/issues/118), [the decision](docs/decisions/0003-rows-that-had-to-go.md),
@@ -54,8 +59,11 @@ that works today stays as it is.
 - `build: {reuse_sql: true}` is for a program that runs dbt itself while somebody waits. Where only data changed, the SQL that dbt made the
   last time runs again without dbt, in one transaction, with every test. After any failure nothing of it is left, and dbt runs
   ([docs](docs/builds.md#without-dbt-where-only-data-changed)). It is off unless you ask for it.
-- A list or a struct in a file that has the type of its contract already is no longer compared value by value. For 170,000 lists of 256
-  numbers that took 4.6 seconds each time a model read them, and now takes 0.3.
+- `reasonFor`, on a text column that says why another has no value, such as "suppressed". `missingCodes` forgets which code it was. A later
+  table takes the reason with the value or says that it doesn't, a column that is worked out of one says whether it may be missing, and a
+  sum says that it is of the known values
+  ([docs](docs/models.md#a-value-that-may-be-withheld), [why](docs/decisions/0004-reasons-for-missing-values.md)).
+
 
 ## v0.5.0
 

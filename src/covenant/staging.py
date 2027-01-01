@@ -15,6 +15,7 @@ from collections.abc import Collection, Mapping, Sequence
 import duckdb
 from duckdb.sqltypes import DuckDBPyType
 
+from covenant.column_types import is_number
 from covenant.contracts import Column, Table
 from covenant.sqltext import literal, quote
 from covenant.written import FINEST, UTC, clock, pattern
@@ -45,13 +46,17 @@ def _text(column: Column) -> str:
     """The publisher's text, trimmed; empty text and the declared missing codes are NULL."""
     own = quote(column.name)
     raw = f"NULLIF({own if column.kind == 'BLOB' else f'trim({own})'}, '')"  # a blank is a byte
-    for code in column.custom("missingCodes") or []:
-        raw = f"NULLIF({raw}, {literal(str(code))})"
+    for code in column.missing_codes:
+        raw = f"NULLIF({raw}, {literal(code)})"
     return raw
 
 
 def typed(column: Column) -> str:
     """The typed read of one publisher field, empty where the text does not fit."""
+    return _read(column) if column.explains is None else _reason(column.explains)
+
+
+def _read(column: Column) -> str:
     raw, kind = _text(column), column.kind
     if kind == "BOOLEAN":
         return _flag(raw, column.flags)
@@ -83,6 +88,11 @@ def typed(column: Column) -> str:
         f"CASE WHEN regexp_full_match({raw}, {literal(_FITS_NARROW)}) "
         f"THEN CAST(TRY_CAST({raw} AS {_NARROW}) AS {column.type}) ELSE {read} END"
     )
+
+
+def _reason(of: Column) -> str:
+    """What stands in the cell of a value and is none: a code, or what can't be read."""
+    return f"CASE WHEN ({_read(of)}) IS NULL THEN NULLIF(trim({quote(of.name)}), '') END"
 
 
 def _flag(raw: str, flags: Mapping[str, Sequence[object]]) -> str:
@@ -281,7 +291,7 @@ def _problem(column: Column, expected: bool) -> tuple[str, str] | None:
     """The one way a column's value can be unreadable: (reason, condition). Where one is
     `expected`, an empty value is one too."""
     raw, empty = f"trim({quote(column.name)})", f"({typed(column)}) IS NULL"
-    if column.kind in _PLAIN and not column.custom("missingCodes"):
+    if column.kind in _PLAIN and not column.missing_codes:
         plain = literal(_PLAIN[column.kind])
         empty = f"CASE WHEN regexp_full_match({raw}, {plain}) THEN false ELSE {empty} END"
     if expected:
@@ -291,8 +301,12 @@ def _problem(column: Column, expected: bool) -> tuple[str, str] | None:
         return None
     said = f"the publisher sent something here that isn't {_expected(column)}"
     sent = f"{raw} <> ''"
-    if column.custom("missingCodes"):
+    if column.missing_codes:
         sent = f"{_text(column)} IS NOT NULL"
+    if column.reasons and (is_number(column.kind) or column.kind.startswith(("DATE", "TIME"))):
+        # Without a digit it is no value in another form, but a reason that the contract doesn't
+        # list yet. It is kept as one, and the check of that list tells of it.
+        sent += f" AND regexp_matches({raw}, '\\p{{N}}')"
     return said, f"{sent} AND {empty}"
 
 

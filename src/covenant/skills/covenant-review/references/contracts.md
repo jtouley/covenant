@@ -40,7 +40,8 @@ the need:
 | `mayLose`, `mayChange`, `shrink_limit` | that share of the rows gone or changed |
 | `takenOut` | every row of up to `names` names that its list holds. Ask where the list comes from: a fault that puts a name there takes its rows out unseen. It should be made from the record of requests alone, and `names` be near the most of one build |
 | `reportOnly`, `servable_if` | the table's rules decide nothing |
-| `tolerateUnreadable`, `mayBeAbsent`, `missingCodes` | a bad or absent value becomes an empty one |
+| `tolerateUnreadable`, `mayBeAbsent`, `missingCodes` | a bad or absent value becomes an empty one. Codes that give a reason belong in a `reasonFor` column |
+| a `reasonFor` column under `leavesOut`, `has <value>` in a `where`, `coalesce` of such a value | readers no longer see that a figure was withheld, or take a sum of the known ones for a total |
 | `mayEmpty`, `fill_limit` | a column that loses its values, all of them or that share |
 | `keyMayBeEmpty` | rows without that part are one row, or repeat |
 | `layer_exceptions`, `workarounds`, `sql: exceptions` or `levels` | that rule, for that file |

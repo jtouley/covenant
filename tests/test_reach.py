@@ -404,6 +404,19 @@ def test_a_reference_is_public_where_it_is_a_list_of_the_project(two, seeded) ->
     assert measured(two, "int_orders") == {"of_both": (7, False) if seeded else (None, True)}
 
 
+@pytest.mark.parametrize(
+    "source, told", [("stg_orders", (7, False)), ("stg_secrets", (None, True))]
+)
+def test_how_many_rows_have_a_value_and_a_reason_is_told_of_a_public_table_alone(two, source, told):
+    why = ("VARCHAR", {"enum": ["S"], "reasonFor": "cases"})
+    table(two, "int_reasons", KEY | {"cases": "BIGINT", "cases_why": why}, source=source)
+    tables = two.tables
+    asked = {c.test_name: 7 for t in built(tables) for c in checks(t, tables)}
+    found = {(r.contract, r.rule): r for r in results(tables, {}, asked)}
+    one = found["int_reasons", "either_cases_or_cases_why"]
+    assert (one.value, one.value_hidden) == told
+
+
 def test_the_rows_of_a_public_table_are_listed_and_of_a_hidden_one_not(two, tmp_path) -> None:
     import duckdb
 
