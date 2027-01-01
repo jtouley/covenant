@@ -19,7 +19,7 @@ from covenant.lake import remote
 from covenant.lake.huggingface import HuggingFace
 from covenant.lake.ingest import Refused
 
-ROOT = Path(__file__).parents[1]
+ROOT = Path(__file__).parents[2]
 OLD = "v0.4.0"
 MART = "contracts/models/fct_daily_sales.odcs.yaml"
 TABLE = "marts.fct_daily_sales"

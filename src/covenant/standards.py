@@ -43,7 +43,7 @@ def load_schema(kind: Kind, path: Path) -> dict[str, Any]:
 
 
 # White space to Python's `\\s` in the pattern of an id, and none to Rust's. A document that holds
-# one is left to Python; tests/test_standards.py asks both about every character there is.
+# one is left to Python; tests/contracts/test_standards.py asks both about every character there is.
 _READ_APART = re.compile(r"\\u(?:001[c-f]|0085)")
 
 

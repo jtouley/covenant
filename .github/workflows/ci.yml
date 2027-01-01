@@ -51,9 +51,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
-      BUILDS: tests/test_build.py tests/test_queries.py tests/test_timing.py tests/test_unchanged.py tests/test_bands.py tests/test_looked.py
-      KEPT: tests/test_history.py tests/test_row_history.py tests/test_incremental.py tests/test_transform.py tests/test_served.py
-      STEPS: tests/test_steps.py tests/test_staged.py tests/test_settings.py tests/test_rules.py tests/test_build_id.py tests/test_follow.py tests/test_emptied.py tests/test_secrets.py
+      BUILDS: tests/building/test_build.py tests/building/test_queries.py tests/building/test_timing.py tests/building/test_unchanged.py tests/quality/test_bands.py tests/building/test_looked.py
+      KEPT: tests/building/test_history.py tests/tables/test_row_history.py tests/tables/test_incremental.py tests/tables/test_transform.py tests/tables/test_served.py
+      STEPS: tests/building/test_steps.py tests/building/test_staged.py tests/tables/test_settings.py tests/tables/test_rules.py tests/building/test_build_id.py tests/storage/test_follow.py tests/quality/test_emptied.py tests/storage/test_secrets.py
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -109,7 +109,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup
-      - run: uv run --no-sync pytest -q tests/test_duckdb_compat.py
+      - run: uv run --no-sync pytest -q tests/project/test_duckdb_compat.py
 
   # The one check to require. always(): GitHub counts a skipped required check as passed.
   result:

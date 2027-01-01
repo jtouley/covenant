@@ -16,7 +16,7 @@ from covenant.cli import main
 from covenant.project import Project
 from covenant.scaffold import _template
 
-ROOT = Path(__file__).parents[1]
+ROOT = Path(__file__).parents[2]
 
 
 def test_duckdb_is_never_older_than_2_0_1() -> None:

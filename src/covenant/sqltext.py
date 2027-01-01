@@ -29,7 +29,7 @@ KIND = re.compile(r"\b((?:[A-Z]\w*[ ])(?:\w+[ ]){0,3}?)Error\b")
 # TODO(jtouley/covenant#90): a DECIMAL of DuckDB has 38 digits. Wider ones are merged there and not
 # released (duckdb/duckdb#26955). Until they are, what takes more is refused by `check_digits`, as
 # DuckDB rounds it without a word (duckdb/duckdb#27195) or fails (duckdb/duckdb#29396). The first
-# test in tests/test_precision.py fails once that is over.
+# test in tests/contracts/test_precision.py fails once that is over.
 DIGITS = 38
 WIDER = "https://github.com/jtouley/covenant/issues/90"
 # How dbt-duckdb opens what a model in Python raised, with every line of it.

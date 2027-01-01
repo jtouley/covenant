@@ -23,7 +23,7 @@ dependencies = [
     "duckdb==2.0.1",
     "httpx>=0.28,<1",
     "jsonschema>=4.23,<5",
-    # Pinned: tests/test_standards.py holds it to accept nothing that jsonschema refuses.
+    # Pinned: tests/contracts/test_standards.py holds it to accept nothing that jsonschema refuses.
     "jsonschema-rs==0.68.0",
     "packaging>=24,<27",
     "pyarrow==27.0.0",
@@ -112,17 +112,17 @@ only_mutate = [
     "src/covenant/sqltext.py",
 ]
 pytest_add_cli_args_test_selection = [
-    "tests/test_limits.py",
-    "tests/test_precision.py",
-    "tests/test_promises.py",
-    "tests/test_quality.py",
-    "tests/test_taken.py",
-    "tests/test_bands.py",
+    "tests/quality/test_limits.py",
+    "tests/contracts/test_precision.py",
+    "tests/quality/test_promises.py",
+    "tests/quality/test_quality.py",
+    "tests/contracts/test_taken.py",
+    "tests/quality/test_bands.py",
 ]
 # These two build a shop several times, and look at the same past from further away.
 pytest_add_cli_args = [
-    "--deselect=tests/test_bands.py::test_a_build_unlike_those_before_it_is_held_until_somebody_accepts_it",
-    "--deselect=tests/test_bands.py::test_rows_that_were_accepted_as_lost_leave_a_band_its_past",
+    "--deselect=tests/quality/test_bands.py::test_a_build_unlike_those_before_it_is_held_until_somebody_accepts_it",
+    "--deselect=tests/quality/test_bands.py::test_rows_that_were_accepted_as_lost_leave_a_band_its_past",
 ]
 do_not_mutate_patterns = ['^\s+f?"SELECT '] # which is the same query in small letters
 
@@ -158,6 +158,7 @@ paths = ["."]
 exclude = [".venv/**", "src/covenant/skills/**"]
 
 [tool.check_sprawl]
+checks = ["test-imports", "fixture-dupes", "dead-code", "dead-fixtures", "root-tests"]
 dead_code_kinds = ["function", "method", "class", "property", "import", "unreachable"]
 
 [tool.vulture]
