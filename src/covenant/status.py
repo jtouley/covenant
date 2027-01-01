@@ -210,7 +210,7 @@ def lines(project: Project, today: date) -> list[str]:
         ]
         out += [f"  {line}" for line in looked.told(found[0].not_judged)]
         tables_of = kept.tables_file(lake / "builds" / found[0].build_id)
-        out += [f"  LATE {line}" for _, line in late(tables_of, tables)]
+        out += [f"  LATE {line}" for _, line in late(tables_of, tables, found[0].quality)]
         diff = lake / "builds" / found[0].build_id / "diff.json"
         if diff.is_file():
             out += [

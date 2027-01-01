@@ -15,6 +15,7 @@ import pytest
 import yaml
 from builds import HEADER, KEPT, SERVED, ask, copy_there, land, pushed, row, served
 from conftest import Api, Shop, columns, custom, keyed
+from models import table
 
 from covenant.build import kept, release, run, steps
 from covenant.build.run import BuildFailed, BuildHeld
@@ -450,6 +451,58 @@ def test_a_failed_build_is_reported_while_a_new_one_would_read_the_same(built) -
         assert build_problems(built.tables, lake) == expected
 
 
+def test_a_private_source_hides_the_number_of_what_it_reaches_alone(built, capsys) -> None:
+    """One private raw table hid the number of every rule of the project."""
+    source = yaml.safe_load((built.root / "catalog/shop-orders.yaml").read_text())
+    source |= {"id": "shop-secrets", "access": "private"}
+    built.write("catalog/shop-secrets.yaml", yaml.safe_dump(source))
+    contract = yaml.safe_load((built.root / "contracts/orders.odcs.yaml").read_text())
+    contract["id"] = contract["schema"][0]["name"] = "secrets"
+    contract["customProperties"][0]["value"] = "shop-secrets"
+    built.write("contracts/secrets.odcs.yaml", yaml.safe_dump(contract, sort_keys=False))
+    asked = {"type": "sql", "description": "Few.", "dimension": "accuracy", "severity": "error"}
+    rules = [
+        asked | {"name": "own", "mustBe": 0, "query": "select count(*) from {object}"},
+        asked
+        | {
+            "name": "of_both",
+            "mustBe": 0,
+            "query": "select count(*) from {object} left join secrets using (order_id)",
+        },
+    ]
+    orders = "contracts/models/int_orders.odcs.yaml"
+    built.edit(orders, lambda d: d["schema"][0].update(quality=rules))
+    built.sync()
+    land(built, built.sample, source="shop-secrets")
+    capsys.readouterr()
+    assert main(["--root", str(built.root), "build"]) == 1
+    said = capsys.readouterr().err
+    assert re.search(r"int_orders\.own: Few\. \d+ break this", said)
+    assert "int_orders.of_both: Few. Measured a number that is not shown" in said
+    (record,) = (built.project.lake() / "builds").glob("*/failure.json")
+    for found in (
+        json.loads(record.read_text())["quality"],
+        json.loads(record.with_name("quality.json").read_text()),
+    ):
+        held = {r["rule"]: r for r in found if r["rule"] in ("own", "of_both")}
+        assert held["own"]["value"] > 0 and not held["own"]["value_hidden"]
+        assert held["of_both"]["value"] is None and held["of_both"]["value_hidden"]
+
+
+@pytest.mark.parametrize("hidden", ["the source", "the project"])
+def test_a_value_that_is_not_shown_is_named_by_its_column_and_period(built, hidden) -> None:
+    """The rule's own words alone sent the owner into the warehouse of the held build."""
+    if hidden == "the source":
+        built.edit("catalog/shop-orders.yaml", lambda d: d.update(access="private"))
+    else:
+        built.edit("covenant.yaml", lambda d: d.setdefault("build", {}).update(private=True))
+    land(built, HEADER + row("B0") + row("B1", amount="n/a"), "2026-02")
+    with pytest.raises(BuildFailed) as failed:
+        run.build(built.project)
+    assert "values_are_read: amount: 1 value(s), first in 2026-02" in str(failed.value)
+    assert "n/a" not in str(failed.value)
+
+
 @pytest.mark.parametrize(
     ("bad", "said"),
     [
@@ -496,6 +549,65 @@ def test_a_value_the_enum_does_not_list_warns_or_holds_as_the_project_says(built
     held = json.loads(listed)["orders.enum_status"]
     assert held["rows"] == 1 and [row["order_id"] for row in held["first"]] == ["B1"]
     assert "B1" not in manifest.model_dump_json()
+
+
+# A view above a table that lists the values of a column ----------------------------
+
+
+def _seen(shop, **customs) -> None:
+    """int_seen: a view that takes the status of stg_orders as it is."""
+    status = ("VARCHAR", {"enum": ["placed", "shipped", "cancelled"]})
+    fields = {"order_id": "VARCHAR!", "updated_at": "TIMESTAMP!", "status": status}
+    table(shop, "int_seen", fields, source="stg_orders", **customs)
+    shop.sync()
+
+
+def _line(manifest, contract: str):
+    (found,) = [r for r in manifest.quality if (r.contract, r.rule) == (contract, "enum_status")]
+    return found
+
+
+def test_a_view_of_every_row_takes_the_line_of_the_table_below(built) -> None:
+    _seen(built)
+    land(built, HEADER + row("B1", status="lost"), "2026-02")
+    manifest = run.build(built.project)
+    seen = _line(manifest, "int_seen")
+    assert (seen.status, seen.value) == ("warn", 1)
+    assert seen.condition == "value = 0.0, asked of orders"
+    listed = built.project.lake() / "builds" / manifest.build_id / "broken_rows.json"
+    assert "int_seen.enum_status" not in json.loads(listed.read_text())
+
+
+@pytest.mark.parametrize(
+    ("view", "customs", "status"),
+    [
+        ("int_orders", None, "pass"),  # the latest row of each order, as the template has it
+        ("int_seen", {"filter": "status <> 'lost'"}, "pass"),
+        ("int_seen", {"filter": "order_id = 'nobody'"}, "no_data"),
+    ],
+)
+def test_a_view_is_told_nothing_of_rows_it_does_not_hold(built, view, customs, status) -> None:
+    if customs:
+        _seen(built, **customs)
+    lost = row("B1", day="2026-02-01", status="lost") + row("B1", day="2026-02-05")
+    land(built, HEADER + lost, "2026-02")
+    manifest = run.build(built.project)
+    assert (_line(manifest, "orders").status, _line(manifest, view).status) == ("warn", status)
+
+
+@pytest.mark.parametrize("setting", ["servable_if", "may_skip"])
+def test_a_test_that_a_setting_names_stays(built, setting) -> None:
+    name = "odcs__int_seen__warnings"
+    asked = [name] if setting == "servable_if" else {name: "a reason that is long enough"}
+    built.edit("covenant.yaml", lambda d: d.update(tests_per="table"))
+    built.edit("covenant.yaml", lambda d: d["build"].update({setting: asked}))
+    _seen(built)
+    land(built, HEADER + row("B1"), "2026-02")
+    if setting == "may_skip":
+        with pytest.raises(BuildFailed, match=f"{name}, which is a contract's rule"):
+            run.build(built.project)
+        return
+    assert run.build(built.project).servable == {name: "pass"}
 
 
 @pytest.mark.parametrize("tests_per", ["rule", "table"])
@@ -773,7 +885,7 @@ def mart_by_hand(shop: Shop, sql: str) -> Shop:
     return shop.write("transform/models/marts/fct_daily_sales.sql", sql).edit(MART, contract)
 
 
-@pytest.mark.parametrize("settings", [False, True])
+@pytest.mark.parametrize("settings", [False, True, "vars.yml"])
 def test_what_moves_by_itself_explains_no_restated_value(shop, monkeypatch, settings) -> None:
     monkeypatch.setenv("AS_OF", "2026-12-24")
     mart_by_hand(shop, HAND).sync()
@@ -786,7 +898,10 @@ def test_what_moves_by_itself_explains_no_restated_value(shop, monkeypatch, sett
     shop.write("transform/models/marts/fct_daily_sales.sql", HAND.replace("a day", "per day"))
     shop.edit(MART, lambda c: c["schema"][0].update(description="Other words.")).sync()
     more = {"vars": {"least": 1}} if settings else {"version": "9.9.9"}
-    shop.edit("transform/dbt_project.yml", lambda d: d.update(more))
+    if settings == "vars.yml":  # where dbt reads them too
+        shop.write("transform/vars.yml", "vars: {least: 1}\n")
+    else:
+        shop.edit("transform/dbt_project.yml", lambda d: d.update(more))
     if settings:  # which a person wrote there, and which the contract's edit answers for
         run.build(shop.project)
         assert served(shop) != first

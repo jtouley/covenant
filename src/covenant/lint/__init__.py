@@ -7,7 +7,8 @@ lock            uv.lock matches pyproject.toml
 ruff, format    lint and formatting
 types           mypy
 complexity      no new or worsened function over LIMIT in cognitive complexity
-sprawl          no new test-to-test imports, duplicate fixtures or dead code
+sprawl          no new test-to-test imports, duplicate fixtures or dead code; where asked for, no
+                new test module directly in the tests root
 copies          no new copy-pasted blocks
 workflows       actionlint, with shellcheck on every `run:` block, and zizmor: actions pinned to a
                 commit, least permissions, no untrusted input in a script

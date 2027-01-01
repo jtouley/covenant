@@ -61,3 +61,10 @@ def test_a_figure_takes_what_it_is_made_from(shop) -> None:
 def test_a_column_that_nobody_decided_on_is_refused(shop, left, said) -> None:
     with pytest.raises(ContractError, match=said):
         made(shop, left)
+
+
+def test_a_star_takes_no_column_by_its_name(shop) -> None:
+    """A table that was accepted with `columns(...)` stays accepted."""
+    fields = {"id": TAKEN["id"]}
+    fields["most"] = ("INTEGER", {"expression": "greatest(*columns('^amount$'), 0)"})
+    assert made(shop, ["status", "amount", "note", "seen"], fields)

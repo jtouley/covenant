@@ -34,6 +34,7 @@ from dbt_common.clients.jinja import (
     extract_toplevel_blocks,
 )
 
+from covenant.project import dbt_variables
 from covenant.sqltext import APART, uncommented
 
 REF, SOURCE, VAR, MACRO = "ref__", "source__", "var__", "macro__"
@@ -294,9 +295,9 @@ def _written(text: str) -> str:
     return "expression" if tree.get("from_table", {}).get("type") == "EMPTY" else "pieces"
 
 
-def _given(said: dict[str, Any]) -> dict[str, Any]:
+def _given(variables: dict[str, Any]) -> dict[str, Any]:
     """The project's variables that hold more than one value."""
-    return {k: v for k, v in (said.get("vars") or {}).items() if v and isinstance(v, dict | list)}
+    return {k: v for k, v in variables.items() if v and isinstance(v, dict | list)}
 
 
 def _macros(module: Any) -> dict[str, Any]:
@@ -346,7 +347,7 @@ class Reader:
         self.name = name
         self.state = _State()
         said = yaml.safe_load((dbt_dir / "dbt_project.yml").read_text(encoding="utf-8")) or {}
-        self.given = _given(said)
+        self.given = _given(dbt_variables(dbt_dir, said))
         self.files: list[str] = []
         self.kinds: dict[str, str] = {}
         self.bodies: dict[str, Any] = {}

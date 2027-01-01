@@ -43,7 +43,17 @@ import duckdb
 import yaml
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError
 
-from covenant import bands, broken_rows, ephemeral, incremental, only_into, pairs, seeds
+from covenant import (
+    bands,
+    broken_rows,
+    ephemeral,
+    incremental,
+    only_into,
+    pairs,
+    seeds,
+    settings,
+    taken_out,
+)
 from covenant.build import (
     carry,
     earlier,
@@ -69,14 +79,14 @@ from covenant.build.staged import (
     document_hash,
     prepare,
 )
-from covenant.contracts import Table, Tables, load_tables, named_sources
+from covenant.contracts import Column, Table, Tables, load_tables, named_sources
 from covenant.files import append_record, read_records, run_url, who
 from covenant.generate import generate, sync
 from covenant.history import loads_read
 from covenant.lake import store
 from covenant.lake.store import Load
 from covenant.products import load_products
-from covenant.project import EARLIER, Project
+from covenant.project import EARLIER, Project, dbt_variables
 from covenant.quality import (
     HELD,
     QualityResult,
@@ -92,7 +102,7 @@ from covenant.quality import (
     without_a_past,
     without_rows,
 )
-from covenant.sqltext import file_literal, literal
+from covenant.sqltext import DISK_FULL, MEMORY_FULL, SPILL_FULL, file_literal, literal, no_room
 from covenant.versions import git
 
 PINNED_ID = r"build-[0-9a-f]{64}"
@@ -179,6 +189,9 @@ class BuildManifest(BaseModel):
     decided_by: dict[str, dict[str, str | None]] = {}
     # Each table of `pairs`: the rows of its source, the pairs, and the most for one row (pairs.py).
     pairs: dict[str, dict[str, int]] = {}
+    # Each setting that a `takenOut` names: how many names this build may lose, or why none
+    # (taken_out.py).
+    may_take: dict[str, int | str] = {}
 
     @property
     def read(self) -> Mapping[str, Sequence[Load | StagedFile]]:
@@ -222,11 +235,22 @@ def _allowed(tables: Tables) -> release.Allowed:
     return {name: table.moves for name, table in served_tables(tables).items()}
 
 
-def _emptied(changes: Mapping[str, Any], tables: Tables, limit: float) -> None:
+def _may_empty(column: Column, gaps: Collection[str]) -> str | None:
+    """Why a column may come to hold nothing. That of a reason empties once no value is missing:
+    none of those that it explains is among the `gaps`, the columns with a missing value."""
+    none_left = column.reason_for and not {*column.reason_for} & {*gaps}
+    return column.custom("mayEmpty") or ("no value is missing any more" if none_left else None)
+
+
+def _emptied(
+    changes: Mapping[str, Any], tables: Tables, limit: float, built_now: Mapping[str, Any]
+) -> None:
     """Judge each column that may be empty in a row by what it held before. Where a rule of the
-    contract says how full it has to be, a fall within that is none to warn of."""
+    contract says how full it has to be, a fall within that is none to warn of. `built_now` is each
+    table of the new build, with how many rows have a value in each column that is not full."""
     for name, table in served_tables(tables).items():
-        optional = {c.name: c.custom("mayEmpty") for c in table.columns if not c.never_empty}
+        gaps = built_now.get(name, {}).get("filled", {})
+        optional = {c.name: _may_empty(c, gaps) for c in table.columns if not c.never_empty}
         ruled = {
             column.name
             for column, rule in table.rules()
@@ -245,6 +269,11 @@ def _expected(tables: Tables) -> dict[str, tuple[str, ...]]:
 def _checked(project: Project, staged: Staged | None) -> Tables:
     """The project's tables, once it is one this build can pin and its files are up to date."""
     typed = project.config.raw.read == "typed"
+    if project.config.build.reuse_sql:
+        raise BuildFailed(
+            "build.reuse_sql is for a program that runs dbt itself, into the same warehouse each "
+            "time. covenant build makes a new one, so dbt makes all SQL anew; take it out"
+        )
     if staged is None and (typed or project.config.catalog is None):
         raise BuildFailed(
             "covenant build pins the files covenant ingest brought in, which needs a catalog and "
@@ -571,6 +600,14 @@ def _failed(
     return BuildFailed(_refusal(directory, given, verdict, why))
 
 
+def _may_take(given: _Inputs) -> dict[str, int | str]:
+    """How many names each setting of a `takenOut` says this build may lose (taken_out.py)."""
+    if not taken_out.settings_named(given.tables):  # else the project's variables are not ours
+        return {}
+    staged = given.pinned.get("staged") or {}
+    return taken_out.counts(given.tables, settings.variables(given.project.dbt_dir, staged))
+
+
 def _run(directory: Path, given: _Inputs) -> BuildManifest:
     """Run dbt in `directory` and judge it. A pass writes manifest.json; a
     failure writes failure.json and raises BuildFailed."""
@@ -593,8 +630,10 @@ def _run(directory: Path, given: _Inputs) -> BuildManifest:
         in_full=given.in_full,
     )
     carry.lay(found, tables, given.lake, directory, limit)
+    may_take = _may_take(given)  # before dbt: not what the project says once it is done
     try:
         given = replace(given, carried=found)
+        free = shutil.disk_usage(directory).free
         status = _run_dbt(given, directory, build_id)
     except steps.TimedOut as exc:
         late = [f"{exc}, the build.time_limit_s of covenant.yaml"]
@@ -628,6 +667,7 @@ def _run(directory: Path, given: _Inputs) -> BuildManifest:
     broken = _broken(directory, tables, quality, verdict)
     if not verdict.passed:
         why = [
+            *_no_room(verdict, given.project, free),
             *broken,
             *_unevaluated(verdict),
             f"dbt: {verdict.reason()}",
@@ -656,6 +696,7 @@ def _run(directory: Path, given: _Inputs) -> BuildManifest:
         carried={name: carried.record() for name, carried in found.items()},
         decided_by={name: carried.decided_by for name, carried in found.items()},
         pairs=pairs.counted(tables, warehouse, {*verdict.reported} - kept.held(warehouse)),
+        may_take=may_take,
     )
     warehouse.chmod(0o444)
     _log_run(directory, given, verdict)
@@ -674,6 +715,26 @@ def _report(directory: Path, given: _Inputs) -> dict[str, Any]:
     for uid, found in looked.at_nothing(directory / steps.REPORT, asking).items():
         said["nodes"][uid] = found.outcome
     return said
+
+
+def _no_room(verdict: release.Verdict, project: Project, free: int) -> list[str]:
+    """What the machine had too little of, if a model or a test failed for that. `free` is the room
+    on the disk when dbt began, as DuckDB has taken its own files away by now."""
+    given, found = project.config.build, []
+    now = f"; now it is {given.threads}" if given.threads else ""
+    fewer = f", or lower build.threads in covenant.yaml, so that fewer run at once{now}"
+    room = f"{free / 1e9:.1f} GB were free when dbt began"
+    spill = "Raise it where profiles.yml sets it; where not, it is 90% of the free disk: free some"
+    for full, what, mend in (
+        (DISK_FULL, room, "Free some"),
+        (SPILL_FULL, room, spill),
+        (MEMORY_FULL, f"build.memory_limit is {given.memory_limit}", "Raise it"),
+    ):
+        failed = (*verdict.model_errors, *verdict.rule_errors)
+        if names := [item["node"] for item in failed if no_room(item["message"]) == full]:
+            also = "" if given.threads == 1 else fewer
+            found.append(f"{full}: {what}, and {', '.join(names)} needed more. {mend}{also}")
+    return found
 
 
 def _unevaluated(verdict: release.Verdict) -> list[str]:
@@ -1541,8 +1602,9 @@ def build_diff(
         *files,
         {name: table for name, table in served_tables(tables).items() if name in there},
         project.config.build.memory_limit,
+        taken_out.of(tables, read_manifest(lake, new).may_take),
     )
-    _emptied(changes, tables, project.config.build.fill_limit)
+    _emptied(changes, tables, project.config.build.fill_limit, sides[1]["tables"])
     models = {t.model_name: t for t in built(tables)}
     # Another list in Git is as much the project's own doing as another contract.
     lists = seeds.edited(tables, *(_files(lake, build_id) for build_id in (old, new)))
@@ -1596,11 +1658,18 @@ def _pair(builds: Path, old: str | None, new: str | None) -> tuple[str, str]:
 
 
 def _settings(project: Project) -> str:
-    """The hash of what dbt_project.yml has dbt fill into the SQL. The rest of it, such as its
-    version, makes no table otherwise."""
+    """The hash of what dbt_project.yml and vars.yml have dbt fill into the SQL. The rest of the
+    former, such as its version, makes no table otherwise."""
     text = (project.dbt_dir / "dbt_project.yml").read_text(encoding="utf-8")
     said = {part: (yaml.safe_load(text) or {}).get(part) for part in ("vars", "models", "seeds")}
-    return hashlib.sha256(json.dumps(said, sort_keys=True, default=str).encode()).hexdigest()
+    said["vars"] = dbt_variables(project.dbt_dir, said) or said["vars"]
+    try:
+        held = json.dumps(said, sort_keys=True, default=str)
+        if not build_manifest.keyed_by_text(said):
+            held = repr(said)
+    except (TypeError, ValueError):  # keys of several types, or a value that holds itself
+        held = repr(said)
+    return hashlib.sha256(held.encode()).hexdigest()
 
 
 def _files(lake: Path, build_id: str) -> dict[str, str]:

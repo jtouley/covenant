@@ -16,7 +16,7 @@ from covenant.cli import main
 from covenant.project import Project
 from covenant.scaffold import _template
 
-ROOT = Path(__file__).parents[1]
+ROOT = Path(__file__).parents[2]
 
 
 def test_duckdb_is_never_older_than_2_0_1() -> None:
@@ -25,9 +25,27 @@ def test_duckdb_is_never_older_than_2_0_1() -> None:
 
 
 def test_engines_and_tools_are_each_held_at_one_version() -> None:
-    assert {"dbt-core", "dbt-duckdb", "duckdb", "pyarrow", "ruff", "pytest"} <= set(
+    assert {"dbt-core", "dbt-duckdb", "duckdb", "pyarrow", "ruff", "pytest", "sqlfluff"} <= set(
         environment.pins()
     )
+
+
+def test_pins_parses_extras_and_markers_and_skips_ranges(monkeypatch) -> None:
+    reqs = [
+        "duckdb==2.0.1",
+        "sqlfluff[rs]==4.6.1; extra == 'dev'",
+        "httpx>=0.28,<1",
+        "wild==1.2.*",
+        "wrong-os==9.9.9; sys_platform == 'nonexistent'",
+        "wrong-os-dev==9.9.9; extra == 'dev' and sys_platform == 'nonexistent'",
+        "Exact_Name===3.4.5",
+    ]
+    monkeypatch.setattr(environment.metadata, "requires", lambda name: reqs)
+    assert environment.pins() == {
+        "duckdb": "2.0.1",
+        "sqlfluff": "4.6.1",
+        "exact-name": "3.4.5",
+    }
 
 
 def test_a_new_project_is_in_the_shared_environment(shop) -> None:

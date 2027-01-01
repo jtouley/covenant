@@ -9,6 +9,7 @@ import json
 import math
 import os
 import re
+from collections.abc import Mapping
 from decimal import Decimal
 from functools import cached_property
 from importlib import import_module, metadata
@@ -243,6 +244,9 @@ class Build(Strict):
     # `layers:` that dbt builds.
     served_layers: list[str] = []
     memory_limit: str = Field(default="6GB", pattern=r"^[0-9]+(MB|GB)$")
+    # How many models and tests dbt runs at once, which share that memory and the disk. Unset, the
+    # `threads` of profiles.yml.
+    threads: int | None = Field(default=None, ge=1)
     # How long dbt may take before it is stopped; unset, as long as it needs.
     time_limit_s: float | None = Field(default=None, gt=0)
     # `with` runs a test right after its model and skips what depends on one that failed; `after`
@@ -253,6 +257,9 @@ class Build(Strict):
     # Whether a build runs dbt's unit tests, which judge the SQL over rows written by hand and say
     # nothing of its data. A project whose CI runs them may leave them out.
     unit_tests: bool = True
+    # Whether a program that runs dbt itself, into a warehouse that stays, may run the SQL that dbt
+    # made the last time where only data changed (build/prepared.py).
+    reuse_sql: bool = False
     # dbt tests that must have run and passed before a build is served. One that warned, or was
     # turned off, leaves the build recorded and not servable.
     servable_if: list[str] = []
@@ -811,6 +818,25 @@ def parse_yaml(text: str, name: object) -> Any:
         raise ValueError(f"{name} is not valid YAML{at}: {exc.problem}") from None
     except yaml.YAMLError as exc:  # a character YAML does not allow
         raise ValueError(f"{name} is not valid YAML: {str(exc).splitlines()[0]}") from None
+
+
+def read_as_dbt(path: Path) -> Any:
+    """A file of a dbt project as dbt reads it, to see what it holds. read_yaml is stricter, and
+    would refuse a project that dbt takes, as one with a variable `010`."""
+    loader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)  # dbt's own
+    try:
+        return yaml.load(path.read_text(encoding="utf-8"), Loader=loader)  # noqa: S506 - a safe one
+    except (yaml.YAMLError, UnicodeDecodeError) as exc:
+        raise ValueError(f"{path} can't be read as dbt reads it: {exc}") from None
+
+
+def dbt_variables(dbt_dir: Path, said: Mapping[str, Any]) -> dict[str, Any]:
+    """The `vars:` of a dbt project as dbt reads them: those of its vars.yml, or else those of its
+    dbt_project.yml, which says `said`. dbt refuses them in both."""
+    file = dbt_dir / "vars.yml"
+    kept = read_as_dbt(file) if file.is_file() else None
+    held = (kept or {}).get("vars") or said.get("vars") or {}
+    return {str(name): value for name, value in held.items()}
 
 
 def read_yaml(path: Path) -> Any:

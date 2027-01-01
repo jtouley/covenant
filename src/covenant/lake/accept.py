@@ -41,7 +41,7 @@ def wanted(table: Table) -> Wanted:
     return Wanted(
         member=str(table.custom("member")),
         fields={c.name: c.source_field for c in table.columns},
-        may_be_absent=frozenset(c.name for c in table.columns if c.custom("mayBeAbsent")),
+        may_be_absent=frozenset(c.name for c in table.columns if c.may_be_absent),
         texts=frozenset(c.name for c in table.columns if "BLOB" not in c.kind),
     )
 

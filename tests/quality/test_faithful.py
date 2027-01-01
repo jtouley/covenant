@@ -14,7 +14,7 @@ from models import made, rule, seed, table
 
 import covenant
 from covenant import seeds
-from covenant.build import moved, rows
+from covenant.build import manifest, moved, rows
 from covenant.build.run import build
 from covenant.contracts import Allowance, ContractError
 from covenant.guard import ContractSqlRefused
@@ -642,7 +642,7 @@ def test_a_null_that_a_json_holds_breaks_no_promise_of_a_value(shop) -> None:
                    properties=[{"name": "a", "logicalType": "string", "required": True}],
                    )  # fmt: skip
     con = duckdb.connect()
-    for value, broken in (("null", False), ("{}", True), ('{"a": "b"}', False)):
+    for value, broken in (("null", False), (" null\n", False), ("{}", True), ('{"a": "b"}', False)):
         con.execute("create or replace table t as select '1' as order_id, ?::json as x", [value])
         off = {
             n
@@ -655,9 +655,9 @@ def test_a_null_that_a_json_holds_breaks_no_promise_of_a_value(shop) -> None:
 @pytest.mark.parametrize(
     ("metric", "missing"),
     [
-        ({"metric": "nullValues"}, 1),
-        ({"metric": "missingValues", "arguments": {"missingValues": [None]}}, 1),
-        ({"metric": "missingValues", "arguments": {"missingValues": [None, "{}"]}}, 3),
+        ({"metric": "nullValues"}, 3),
+        ({"metric": "missingValues", "arguments": {"missingValues": [None]}}, 3),
+        ({"metric": "missingValues", "arguments": {"missingValues": [None, "{}"]}}, 5),
     ],
 )
 def test_a_null_that_a_json_holds_is_a_missing_value(shop, metric, missing) -> None:
@@ -665,9 +665,12 @@ def test_a_null_that_a_json_holds_is_a_missing_value(shop, metric, missing) -> N
              "description": "d", "dimension": "accuracy", "severity": "error"}  # fmt: skip
     asked = with_x(shop, physicalType="JSON", logicalType="object", quality=[lacks])["none"]
     con = duckdb.connect()
-    held = """unnest(['null', '{}', ' { }', '"null"', '{"a": null}'])::json"""
+    held = """unnest(['null', ' null ', chr(10) || 'null' || chr(9), '{}', ' { }', '"null"',
+              '{"a": null}'])::json"""
     con.execute(f"create table t as select {held} as x")
     assert con.execute(asked.sql({"{object}": "t"})).fetchone() == (missing,)
+    # And no value of the column for the comparison with the build in use.
+    assert manifest._rows_hash(con, "t", [["x", "JSON"]])[2] == [4]
 
 
 @pytest.mark.parametrize(

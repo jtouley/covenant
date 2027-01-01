@@ -3,5 +3,6 @@
   "fixture-dupes": [],
   "dead-code": [],
   "dead-fixtures": [],
-  "_settings_sha256": "fdada09800f4effc65ca9d19d4277ac15f7c02836e52b46a5bab07a22c05fafc"
+  "_settings_sha256": "be53686d39108a516dd72dce85f36454d376e742c8f49176cd598dd6dec52312",
+  "root-tests": []
 }

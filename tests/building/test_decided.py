@@ -4,8 +4,9 @@ from pathlib import Path
 
 import pytest
 
-from covenant.build.decided import _dbt_calls, _said, _vars_apart
+from covenant.build.decided import _dbt_calls, _hash, _said, _vars_apart
 from covenant.build.imports import reached
+from covenant.build.run import _settings
 
 KIT = {
     "__init__.py": "",
@@ -114,6 +115,43 @@ def test_the_variables_of_a_dbt_project_stand_apart_unless_one_package_has_its_o
     assert _vars_apart(shop.project)[1] == rest
     shop.edit("transform/dbt_project.yml", lambda d: d["vars"].update({d["name"]: {"day": "x"}}))
     assert _vars_apart(shop.project) == ({}, None)
+
+
+@pytest.mark.parametrize("file", ["dbt_project.yml", "vars.yml"])
+@pytest.mark.parametrize(
+    "held",
+    [
+        "010",  # covenant's own reader refuses it
+        "1:30",
+        "2026-01-01",  # no JSON
+        "{1: a, b: c}",  # no order among its keys
+        "{2026-01-01: 1}",
+        "!!set {x: null}",
+        "&again [*again]",  # holds itself
+    ],
+)
+def test_a_variable_that_dbt_takes_is_never_refused(shop, file, held) -> None:
+    text = f"vars:\n  zip: {held}\n  9: kept\n"
+    path = shop.root / "transform" / file
+    path.write_text((path.read_text() if path.is_file() else "") + text)
+    found, rest = _vars_apart(shop.project)
+    assert rest and found.keys() == {"zip", "9"}
+    assert _hash(found["zip"]) and _settings(shop.project)
+
+
+@pytest.mark.parametrize("file", ["dbt_project.yml", "vars.yml"])
+@pytest.mark.parametrize("key", ["1", "true", "null"])
+def test_a_key_counts_with_its_type(shop, file, key) -> None:
+    """Jinja tells `{1: a}` from `{"1": a}`, which JSON writes alike."""
+    path = shop.root / "transform" / file
+    before = path.read_text() if path.is_file() else ""
+    hashes = []
+    for held in (f"{{{key}: a}}", f"{{'{key}': a}}", f"[{{in: {{{key}: a}}}}]"):
+        path.write_text(f"{before}vars:\n  zip: {held}\n")
+        hashes.append((_hash(_vars_apart(shop.project)[0]["zip"]), _settings(shop.project)))
+    path.write_text(f"{before}vars:\n  zip: [{{in: {{'{key}': a}}}}]\n")
+    hashes.append((_hash(_vars_apart(shop.project)[0]["zip"]), _settings(shop.project)))
+    assert len({one for one, _ in hashes}) == len({two for _, two in hashes}) == 4
 
 
 @pytest.mark.parametrize(

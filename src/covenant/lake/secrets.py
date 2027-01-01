@@ -25,6 +25,7 @@ import base64
 import binascii
 import bz2
 import gzip
+import hashlib
 import io
 import lzma
 import re
@@ -110,8 +111,15 @@ BROKEN = (
     *(zipfile.BadZipFile, tarfile.TarError),
 )
 SHOWN = 10
-# What a refusal puts for a name that looks like a key itself.
-HIDDEN = "<hidden>"
+# What a refusal puts for a name that looks like a key itself. A mark after it tells two such names
+# apart, so that an excuse for one is none for the next. Only a long random key gets one: whoever
+# guesses at a password could try each guess against its mark.
+HIDDEN = "<hidden"
+MARKED = frozenset(KINDS) - {
+    "a private key",
+    "an address with a password",
+    "a password by its name",
+}
 # Where Arrow keeps its own schema in a Parquet file, with the notes of each field.
 ARROW = "ARROW:schema"
 
@@ -232,11 +240,19 @@ def _look_at_files(
         return
     for name, place in [*found.called.items()]:
         if kinds := _kinds(con, f"{name}\n{place}", found):
-            parts = [HIDDEN if _kinds(con, part, found) else part for part in place.split("/")]
+            parts = [_hide(part, _kinds(con, part, found)) for part in place.split("/")]
             shown = "/".join(parts)
-            found.called[name] = shown = HIDDEN if _kinds(con, shown, found) else shown
+            found.called[name] = shown = _hide(shown, _kinds(con, shown, found))
             for kind in kinds:
                 found.hit(name, shown, kind, "has a name that holds")
+
+
+def _hide(name: str, kinds: Collection[str]) -> str:
+    """A name as a message may say it, where it holds what looks like these kinds."""
+    if not kinds:
+        return name
+    mark = f" {hashlib.sha256(name.encode()).hexdigest()[:4]}" if MARKED.issuperset(kinds) else ""
+    return f"{HIDDEN}{mark}>"
 
 
 def _look_in_table(con: Any, name: str, path: Path, found: _Found) -> None:
@@ -375,13 +391,16 @@ def _batches(files: Mapping[str, Path], closed: set[str], shape: Any) -> Iterato
 
 
 def _pieces(name: str, path: Path, closed: set[str]) -> Iterator[str]:
-    """The text of a file, a byte to a letter: a key has no letters of any other kind."""
+    """The text of a file, a byte to a letter: a key has no letters of any other kind. Text of two
+    bytes to a letter is read as that too, from an even and from an odd byte."""
     with path.open("rb") as handle:
         try:
             for piece in _unpacked(handle, DEEP):
                 yield piece.decode("latin-1")
                 if b"\0" in piece and any(run in piece.translate(LETTERS) for run in WIDE):
                     yield piece.replace(b"\0", b"").decode("latin-1")
+                    for order in ("utf-16-le", "utf-16-be"):
+                        yield from (piece[at:].decode(order, "replace") for at in (0, 1))
         except BROKEN:
             closed.add(name)
 

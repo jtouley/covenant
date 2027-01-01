@@ -7,8 +7,12 @@ from random import Random
 import duckdb
 import pytest
 import yaml
+from builds import HEADER, ask, land, row
 from conftest import Shop, columns, custom
+from models import table
 
+from covenant.build import run
+from covenant.build.run import BuildFailed
 from covenant.contracts import ContractError
 from covenant.lake.typed import _outcome
 from covenant.promises import in_test
@@ -24,6 +28,7 @@ from covenant.quality import (
     unreadable,
 )
 from covenant.sqltext import exact, recorded
+from covenant.staging import problem_select
 
 
 @pytest.fixture
@@ -260,6 +265,49 @@ def test_a_tolerated_value_is_only_warned_of(shop) -> None:
     }
 
 
+@pytest.mark.usefixtures("no_pause")
+@pytest.mark.parametrize("tolerated", [False, True])
+def test_a_grouped_number_is_one_number_to_every_check(shop, tolerated) -> None:
+    def grouped(contract) -> None:
+        amount = columns(contract)["amount"]
+        del amount["required"]
+        amount["logicalTypeOptions"] = {"minimum": 0, "maximum": 2000}
+        custom(amount, "thousandsSeparator", ",")
+        if tolerated:
+            custom(amount, "tolerateUnreadable", "the shop slips at times")
+
+    shop.edit("contracts/orders.odcs.yaml", grouped)
+    for name, column in (("int_orders", "amount"), ("fct_daily_sales", "sales")):
+        path = f"contracts/models/{name}.odcs.yaml"
+        shop.edit(path, lambda d, column=column: columns(d)[column].pop("required", None))
+    shop.sync()
+
+    def sent(*amounts) -> bytes:
+        rows = [row(f"A{at}", amount=f'"{amount}"') for at, amount in enumerate(amounts, 1)]
+        return b"".join([HEADER, *rows])
+
+    land(shop, sent("1,005.567", "5", "1,00"))
+    tables = shop.tables
+    if tolerated:
+        run.build(shop.project)
+        assert ask(shop, "select amount from intermediate.int_orders order by order_id") == [
+            (Decimal("1005.57"),), (Decimal("5.00"),), (None,)
+        ]  # fmt: skip
+        _, warehouse = run.latest_build(shop.project.lake())
+        listing = problem_select(tables["orders"], tolerated=True)
+        (told,) = unreadable(warehouse, tables["orders"], listing)
+        assert "amount: 1 value(s), such as '1,00'" in told
+    else:
+        with pytest.raises(BuildFailed, match="such as '1,00'") as refused:
+            run.build(shop.project)
+        assert "1,005" not in str(refused.value) and "amount: 1 value(s)" in str(refused.value)
+    # A limit judges the number.
+    land(shop, sent("2,000.00", "2,001"), "2026-02")
+    land(shop, sent("5", "6", "7"))
+    with pytest.raises(BuildFailed, match="at most 2000. 1 breaks this"):
+        run.build(shop.project)
+
+
 @pytest.mark.parametrize(
     ("measured", "operator", "limit", "held"),
     [
@@ -389,3 +437,94 @@ def test_the_limit_of_a_rule_is_the_number_that_the_contract_says(linked, said, 
         return
     held = checks(linked.tables["int_orders"], linked.tables)
     assert [c.condition for c in held if c.name == "limited"] == [asked]
+
+
+# A list that the table below asks already ------------------------------------------------
+
+LIST = ["placed", "shipped", "cancelled"]
+
+
+@pytest.mark.parametrize(
+    ("status", "customs", "where"),
+    [
+        ({}, {}, "odcs__orders__enum_status"),
+        ({"sourceField": "status"}, {}, "odcs__orders__enum_status"),
+        # Anything that may leave a row out, or give one several times, keeps its own.
+        ({}, {"filter": "amount > 1"}, None),
+        ({}, {"latest": {"key": ["order_id"], "order": ["updated_at desc"]}}, None),
+        ({}, {"matching": [{"model": "stg_orders", "rows": "keep", "on": {
+            "order_id": "order_id", "updated_at": "updated_at"}}]}, None),
+        ({}, {"keep": ["is_sound"]}, None),
+        ({}, {"joins": {"near": {"model": "stg_orders", "equal": ["order_id"],
+            "on_or_before": "updated_at", "key": "updated_at", "unmatched": "drop"}}}, None),
+        ({}, {"joins": {"near": {"model": "stg_orders", "equal": ["order_id"],
+            "on_or_before": "updated_at", "key": "updated_at"}}}, "odcs__orders__enum_status"),
+        ({}, {"joins": {"near": {"model": "stg_orders", "on": {
+            "order_id": "order_id", "updated_at": "updated_at"}}}}, "odcs__orders__enum_status"),
+        ({}, {"source": "int_orders"}, "odcs__int_orders__enum_status"),  # which keeps its own
+        ({}, {"layer": "marts"}, None),  # a table of its own, which costs one look
+        ({}, {"grain": ["order_id", "status"]}, None),  # grouped, so stored in a layer of views
+        ({"enum": [*LIST, "lost"]}, {}, None),
+        ({"default": "placed"}, {}, None),
+        ({"expression": "lower(status)"}, {}, None),
+        ({"mapped": {"placed": "placed", "shipped": "shipped", "cancelled": "placed"}}, {}, None),
+        ({"from": "shipped.status"}, {"joins": {"shipped": {"model": "stg_orders", "on": {
+            "order_id": "order_id", "updated_at": "updated_at"}}}}, None),
+        ({}, {"source": [{"model": "stg_orders"},
+                         {"model": "stg_orders", "values": {"status": "shipped"}}]}, None),
+    ],
+)  # fmt: skip
+def test_a_view_asks_no_list_again_that_the_table_below_asks(shop, status, customs, where) -> None:
+    fields = {"order_id": "VARCHAR!", "updated_at": "TIMESTAMP!"}
+    if customs.get("source") == "int_orders" or "grain" in customs:
+        fields = {"order_id": "VARCHAR!"}
+    column = ("VARCHAR", {"enum": LIST, **status})
+    fields["status"] = column
+    if "near" in customs.get("joins", {}):  # a join that no column reads is refused
+        fields["paid"] = ("DOUBLE", {"from": "near.amount"})
+    if "keep" in customs:
+        fields["is_sound"] = ("BOOLEAN", {"expression": "order_id is not null"})
+    table(shop, "int_seen", fields, **{"source": "stg_orders", **customs})
+    tables = shop.tables
+    (found,) = [c for c in checks(tables["int_seen"], tables) if c.name == "enum_status"]
+    assert found.judged_by == where
+    assert ("odcs__int_seen__enum_status" in dbt_tests(tables["int_seen"], tables)) is (
+        where is None
+    )
+
+
+@pytest.mark.parametrize("how", ["reports only", "another type", "another list"])
+def test_a_view_asks_itself_where_the_table_below_asks_something_else(shop, how) -> None:
+    def change(contract) -> None:
+        if how == "reports only":
+            custom(contract, "reportOnly", "a person reads it after the release")
+            shop.edit("covenant.yaml", lambda d: d["build"].update(report_only="later"))
+        elif how == "another list":
+            del columns(contract)["status"]["enum"][0]
+        columns(contract)["amount"]["enum"] = [{"value": 1, "description": "d"}]
+
+    shop.edit("contracts/orders.odcs.yaml", change)
+    name, kind, listed = ("status", "VARCHAR", LIST)
+    if how == "another type":
+        name, kind, listed = ("amount", "DOUBLE", [1])
+    fields = {"order_id": "VARCHAR!", "updated_at": "TIMESTAMP!"}
+    table(shop, "int_seen", {**fields, name: (kind, {"enum": listed})}, source="stg_orders")
+    tables = shop.tables
+    (found,) = [c for c in checks(tables["int_seen"], tables) if c.name == f"enum_{name}"]
+    assert found.judged_by is None
+
+
+def test_views_that_name_each_other_are_left_for_dbt_to_refuse(shop) -> None:
+    fields = {"status": ("VARCHAR", {"enum": LIST})}
+    table(shop, "int_seen", fields, source="int_again")
+    table(shop, "int_again", fields, source="int_seen")
+    assert checks(shop.tables["int_seen"], shop.tables)
+
+
+def test_a_view_over_a_view_is_answered_by_the_table_that_asks(shop) -> None:
+    fields = {"order_id": "VARCHAR!", "updated_at": "TIMESTAMP!"}
+    fields["status"] = ("VARCHAR", {"enum": LIST})
+    table(shop, "int_mid", fields, source="stg_orders")
+    table(shop, "int_seen", fields, source="int_mid")
+    (found,) = [c for c in checks(shop.tables["int_seen"], shop.tables) if c.name == "enum_status"]
+    assert found.judged_by == "odcs__orders__enum_status"
