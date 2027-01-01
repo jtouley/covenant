@@ -1406,6 +1406,11 @@ class Table:
         if len({rule.name for _, rule in rules}) != len(rules):
             raise ContractError("quality rule names repeat")
         for column, rule in rules:
+            if column is not None and rule.is_covenants:
+                raise ContractError(
+                    f"{column.name}: {rule.name}: engine covenant runs a band of the table, and "
+                    f"nothing would run it here: put it on the table, with `of: {column.name}`"
+                )
             if rule.kind != "library":
                 continue
             if column is None:
@@ -1433,7 +1438,7 @@ class Table:
                 idle.remove(f"{column.name}.notInModel")
                 if not _reason(why):
                     raise ContractError(f"{column.name}: notInModel gives a written reason")
-        idle += [rule.name for _, rule in self.rules() if rule.runs_here]
+        idle += [rule.name for _, rule in self.rules() if rule.runs_here or rule.is_covenants]
         if idle:
             raise ContractError(
                 f"{', '.join(idle)}: nothing here builds or measures an export; say it in the "
@@ -1976,11 +1981,11 @@ def raw_sources(tables: Tables) -> list[str]:
     return sorted({t.custom("catalogSource") for t in tables.values() if t.reads_text})
 
 
-def not_run(tables: Tables) -> list[str]:
+def not_run(tables: Iterable[Table]) -> list[str]:
     """Rules a contract holds that this library does not run (types custom and text)."""
     return [
         f"{table.id}.{rule.name}"
-        for table in tables.values()
+        for table in tables
         for _, rule in table.rules()
         if not (rule.runs_here or rule.is_covenants)
     ]

@@ -7,6 +7,7 @@ import pytest
 import yaml
 from conftest import columns, custom
 
+from covenant.cli import main
 from covenant.contracts import ContractError, every_table
 
 INT, MART = "contracts/models/int_orders.odcs.yaml", "contracts/models/fct_daily_sales.odcs.yaml"
@@ -56,6 +57,26 @@ def test_an_export_that_is_no_copy_is_refused(export, change, said) -> None:
     export.edit(EXPORT, change)
     with pytest.raises(ContractError, match=said):
         _ = export.tables
+
+
+@pytest.mark.parametrize(
+    ("rule", "refused"),
+    [
+        ({"type": "custom", "engine": "covenant", "implementation": {"band": {}}}, True),
+        ({"type": "custom", "engine": "soda", "implementation": "x"}, False),
+        ({"type": "text"}, False),
+    ],
+    ids=["covenant's own", "another engine's", "text"],
+)
+def test_a_rule_of_an_export_is_counted_or_refused(export, capsys, rule, refused) -> None:
+    rule = {"name": "probe", "description": "d", **rule}
+    export.edit(EXPORT, lambda d: d["schema"][0].update(quality=[rule]))
+    assert main(["--root", str(export.root), "generate"]) == (1 if refused else 0)
+    said = capsys.readouterr()
+    if refused:
+        assert "probe: nothing here builds or measures an export" in said.err
+    else:
+        assert "1 rules of type custom or text are not run by covenant" in said.out
 
 
 def test_how_a_copy_writes_its_times_is_no_promise(shop) -> None:

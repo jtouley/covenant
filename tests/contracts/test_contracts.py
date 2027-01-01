@@ -9,10 +9,10 @@ import pytest
 from conftest import columns, custom
 from models import table
 
-from covenant import standards
+from covenant import bands, quality, standards
 from covenant.cli import main
 from covenant.column_types import canonical, duckdb_type
-from covenant.contracts import ContractError, Table, load_tables
+from covenant.contracts import ContractError, Table, load_tables, not_run
 from covenant.project import parse_yaml
 
 
@@ -693,3 +693,61 @@ def test_a_time_that_yaml_would_cut_off_is_refused() -> None:
     assert held["a"].microsecond == 123456
     with pytest.raises(ValueError, match="finer than a microsecond"):
         parse_yaml("a: 2026-01-01 10:00:00.1234567", "c.yaml")
+
+
+BAND = {"of": "rows", "over": "builds", "last": 3, "times": 3}
+KINDS = {
+    "library": {"type": "library", "metric": "nullValues", "mustBe": 0},
+    "library of rows": {"type": "library", "metric": "rowCount", "mustBeGreaterThan": 0},
+    "sql": {"type": "sql", "query": "select count(*) from {object}", "mustBe": 0},
+    "covenant's own": {"type": "custom", "engine": "covenant", "implementation": {"band": BAND}},
+    "another engine's": {"type": "custom", "engine": "soda", "implementation": "x"},
+    "text": {"type": "text"},
+}
+
+
+def placed(d, place, rule):
+    schema = d["schema"][0]
+    if place == "table":
+        schema["quality"] = [rule]
+    elif place == "column":
+        columns(d)["amount"]["quality"] = [rule]
+    else:
+        item = {"logicalType": "string", "physicalType": "VARCHAR", "quality": [rule]}
+        tags = {"name": "tags", "physicalType": "VARCHAR[]", "logicalType": "array"}
+        schema["properties"].append(tags | {"description": "d", "items": item})
+
+
+RUN, COUNTED, INSIDE = "run", "counted", "quality is checked on a column, not inside one"
+
+
+@pytest.mark.parametrize(
+    ("kind", "place", "then"),
+    [
+        ("library", "table", "nullValues is a column rule"),
+        ("library", "column", RUN),
+        ("library of rows", "table", RUN),
+        ("library of rows", "column", "rowCount is a table rule"),
+        ("sql", "table", RUN),
+        ("sql", "column", RUN),
+        ("covenant's own", "table", RUN),
+        ("covenant's own", "column", "amount: probe: .*put it on the table"),
+        ("another engine's", "table", COUNTED),
+        ("another engine's", "column", COUNTED),
+        ("text", "table", COUNTED),
+        ("text", "column", COUNTED),
+        *((kind, "inside a column", INSIDE) for kind in KINDS),
+    ],
+)
+def test_every_rule_is_run_counted_or_refused(shop, kind, place, then) -> None:
+    rule = {"name": "probe", "description": "d", **KINDS[kind]}
+    shop.edit("contracts/orders.odcs.yaml", lambda d: placed(d, place, rule))
+    if then not in (RUN, COUNTED):
+        with pytest.raises(ContractError, match=f"orders.odcs.yaml, orders: .*{then}"):
+            _ = shop.tables
+        return
+    tables = shop.tables
+    ran = [c.name for c in quality.checks(tables["orders"], tables)]
+    ran += [one.name for one in bands.every(tables, over_builds=True)]
+    assert any(name.endswith("probe") for name in ran) == (then == RUN)
+    assert ("orders.probe" in not_run(tables.values())) == (then == COUNTED)
