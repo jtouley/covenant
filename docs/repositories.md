@@ -48,9 +48,9 @@ go](decisions/0003-rows-that-had-to-go.md).
 
 A fix for a hole in security comes as a patch, even where it refuses something that passed.
 
-A change here that ships doesn't release itself. It is merged to `main` with a bullet under `## Unreleased` in
-[the changelog](../CHANGELOG.md), or its tests fail. When a release is wanted, a pull request raises the version and turns that
-heading into the release's; CI releases that version once every check has passed on `main`, and the release starts its upload
+A change here that ships doesn't release itself. It is merged to `main` with bullets in a file of its own under
+`changes/`, or its tests fail. When a release is wanted, a pull request raises the version and moves those bullets into
+[the changelog](../CHANGELOG.md) under it; CI releases that version once every check has passed on `main`, and the release starts its upload
 to PyPI ([pypi.yml](../.github/workflows/pypi.yml)). Nobody tags. A released version and its part of the changelog stay as
 they are.
 

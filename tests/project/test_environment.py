@@ -90,10 +90,18 @@ def _parts(changelog: str) -> list[tuple[str, str]]:
     return list(zip(cut[1::2], cut[2::2], strict=True))
 
 
-def _entries(changelog: str) -> set[str]:
-    """The lines of the bullets under `## Unreleased`."""
-    said = dict(_parts(changelog)).get("Unreleased", "")
-    return {line.strip() for line in said.splitlines() if line.startswith(("- ", "  "))} - {""}
+def _bullets(text: str) -> set[str]:
+    return {line.strip() for line in text.splitlines() if line.startswith(("- ", "  "))} - {""}
+
+
+def _waiting_words(root: Path, ref: str | None = None) -> set[str]:
+    """The bullets of the files in changes/, here or at a commit."""
+    if ref is None:
+        texts = [path.read_text() for path in root.glob("changes/*.md")]
+    else:
+        names = _git(root, "ls-tree", "--name-only", ref, "changes/").split()
+        texts = [_git(root, "show", f"{ref}:{name}") for name in names if name.endswith(".md")]
+    return _bullets("\n".join(texts))
 
 
 def _released(changelog: str, latest: str) -> str:
@@ -115,48 +123,26 @@ def _shipped(root: Path, since: str) -> list[str]:
     return changed + ["[project] in pyproject.toml"] * (now != then)
 
 
-def _raised(root: Path, log: str, tag: str) -> list[str]:
-    """A release on its way: the version is raised, and its tag is not there yet."""
-    found = []
-    if not dict(_parts(log)).get(tag, "").strip():
-        found.append(f"CHANGELOG.md says nothing under ## {tag}: turn ## Unreleased into it")
-    if _entries(log):
-        found.append(
-            f"{tag} has no tag yet, so nothing may stand under ## Unreleased: wait for the release "
-            f"and `git fetch --tags`; if this change makes the release, move it all under ## {tag}"
-        )
-    return found
+def _version(root: Path, ref: str) -> str:
+    return "v" + tomllib.loads(_git(root, "show", f"{ref}:pyproject.toml"))["project"]["version"]
 
 
-def _before(root: Path, base: str | None, latest: str) -> str | None:
-    """The commit to hold this change to, if it is one that owes a bullet of its own. A push to main
-    is its own base, so it is held to the commit before it, once nothing waits to be committed. The
-    change that raised the version owes none: its words are the release's."""
+def _this_change(root: Path, tag: str, part: str, base: str | None) -> list[str]:
+    """What the change at hand owes. A push to main is its own base, so it is held to the commit
+    before it, once nothing waits to be committed."""
     if base is None:
-        return None
+        return []
     at = _git(root, "rev-parse", base, "HEAD").split()
     if at[0] == at[1] and not _git(root, "status", "--porcelain", "--untracked-files=no"):
         base = "HEAD^"
-    then = tomllib.loads(_git(root, "show", f"{base}:pyproject.toml"))["project"]["version"]
-    return base if f"v{then}" == latest else None
-
-
-def _waiting(root: Path, log: str, latest: str, base: str | None) -> list[str]:
-    """Between releases: whatever ships is said under ## Unreleased."""
-    found = []
-    if (changed := _shipped(root, latest)) and not _entries(log):
-        found.append(
-            f"say under ## Unreleased in CHANGELOG.md what ships since {latest}: "
-            + ", ".join(changed)
-        )
-    base = _before(root, base, latest)
-    changed = _shipped(root, base) if base else []
-    if changed and not _entries(log) - _entries(_git(root, "show", f"{base}:CHANGELOG.md")):
-        found.append(
-            "this change says nothing new under ## Unreleased in CHANGELOG.md, and ships: "
-            + ", ".join(changed)
-        )
-    return found
+    if _version(root, base) != tag:  # it makes the release, so its words are the release's
+        lost = sorted(_waiting_words(root, base) - _bullets(part))
+        return [f"## {tag} leaves out: {'; '.join(lost)}"] if lost else []
+    changed = _shipped(root, base)
+    if changed and not _waiting_words(root) - _waiting_words(root, base):
+        said = "this change says nothing new in changes/, and ships: "
+        return [said + ", ".join(changed)]
+    return []
 
 
 def release_problems(root: Path, base: str | None) -> list[str]:
@@ -167,20 +153,33 @@ def release_problems(root: Path, base: str | None) -> list[str]:
     latest = max((t for t in tags if re.fullmatch(r"v\d+\.\d+\.\d+", t)), key=_number)
     log = (root / "CHANGELOG.md").read_text()
     found = []
-    if "Unreleased" in [name for name, _ in _parts(log)][1:]:
-        found.append("## Unreleased stands first in CHANGELOG.md, and once")
     if _released(log, latest) != _released(_git(root, "show", f"{latest}:CHANGELOG.md"), latest):
         found.append(
             f"CHANGELOG.md from ## {latest} down is not as {latest} was released: a released "
-            "part stays as it is, and what is new goes under ## Unreleased"
+            "part stays as it is, and what is new goes in changes/"
         )
     if _number(tag) < _number(latest):
         return [*found, f"{tag} is older than {latest}: raise the version past it, or merge main"]
+    parts = _parts(log)
+    if [name for name, _ in parts[:1]] != [tag]:
+        found.append(f"CHANGELOG.md starts with ## {tag}; what waits for a release is in changes/")
+    part = dict(parts).get(tag, "")
     if tag == latest:
-        return found + _waiting(root, log, latest, base)
-    return found + _raised(root, log, tag)
+        if (changed := _shipped(root, latest)) and not _waiting_words(root):
+            said = f"say in a file under changes/ what ships since {latest}: "
+            found.append(said + ", ".join(changed))
+    else:  # a release on its way: the version is raised, and its tag is not there yet
+        if not part.strip():
+            found.append(f"CHANGELOG.md says nothing under ## {tag}")
+        if _waiting_words(root):
+            found.append(
+                f"{tag} has no tag yet, so no file may wait in changes/: wait for the release and "
+                f"`git fetch --tags`, or move what it says under ## {tag} and delete it"
+            )
+    return found + _this_change(root, tag, part, base)
 
 
+@pytest.mark.smoke
 def test_nothing_ships_unsaid_and_no_release_is_written_over() -> None:
     """The rules of a release (docs/repositories.md#releases), on this checkout."""
     if not (ROOT / ".git").exists() or not _git(ROOT, "tag", "--list", "v*"):
@@ -190,37 +189,44 @@ def test_nothing_ships_unsaid_and_no_release_is_written_over() -> None:
 
 _OLD = "## v1.1.0\n\n- b\n\n## v1.0.0\n\n- a\n"
 _PROJECT = '[project]\nname = "x"\nversion = "1.1.0"\ndependencies = []\n'
+Files = dict[str, str | None]  # None takes a file away
 
 
-def _log(*unreleased: str, above: str = "", old: str = _OLD) -> str:
-    said = "".join(f"- {line}\n" for line in unreleased)
-    return "# Changelog\n\n" + (f"## Unreleased\n\n{said}\n" if said else "") + above + old
+def _log(above: str = "", old: str = _OLD) -> str:
+    return "# Changelog\n\n" + above + old
 
 
-def _write(root: Path, files: dict[str, str]) -> None:
+def _write(root: Path, files: Files) -> None:
     for name, content in files.items():
         (root / name).parent.mkdir(parents=True, exist_ok=True)
-        (root / name).write_text(content)
+        if content is None:
+            (root / name).unlink()
+        else:
+            (root / name).write_text(content)
 
 
-def _commit(root: Path, files: dict[str, str]) -> None:
+def _commit(root: Path, files: Files) -> None:
     _write(root, files)
     _git(root, "add", "-A")
     who = ("-c", "user.name=t", "-c", "user.email=t@invalid", "-c", "commit.gpgsign=false")
     _git(root, *who, "commit", "-qm", "c", "--allow-empty", "--no-verify")
 
 
-CODE = {"src/a.py": "a = 2\n"}
-_1_2 = {"pyproject.toml": _PROJECT.replace("1.1.0", "1.2.0")}
-
-
 def _repository(root: Path) -> None:
     """One that released v1.0.0 and v1.1.0, at its first commit."""
-    _git(root, "init", "-q")
+    _git(root, "init", "-q", "-b", "main")
     first = {"pyproject.toml": _PROJECT, "CHANGELOG.md": _log(), "README.md": ""}
     _commit(root, first | {"src/a.py": "a = 1\n", ".github/actions/a.yml": "1\n"})
     _git(root, "tag", "v1.0.0")
     _git(root, "tag", "v1.1.0")
+
+
+CODE: Files = {"src/a.py": "a = 2\n"}
+MORE: Files = {"src/a.py": "a = 3\n"}
+SAID: Files = CODE | {"changes/c.md": "- c\n"}
+_RAISE: Files = {"pyproject.toml": _PROJECT.replace("1.1.0", "1.2.0")}
+RELEASE: Files = _RAISE | {"CHANGELOG.md": _log("## v1.2.0\n\n- c\n\n")}
+GATHERED: Files = RELEASE | {"changes/c.md": None}
 
 
 @pytest.mark.parametrize(
@@ -228,33 +234,22 @@ def _repository(root: Path) -> None:
     [
         ({}, {}, ""),
         ({}, {"README.md": "x"}, ""),
-        ({}, CODE | {"CHANGELOG.md": _log("c")}, ""),
+        ({}, SAID, ""),
         ({}, CODE, "what ships since v1.1.0: src/a.py"),
         ({}, {".github/actions/a.yml": "2\n"}, "what ships since v1.1.0"),
         ({}, {"pyproject.toml": _PROJECT.replace("[]", '["y"]')}, "[project] in pyproject.toml"),
-        (CODE | {"CHANGELOG.md": _log("c")}, {"src/a.py": "a = 3\n"}, "says nothing new"),
-        (
-            CODE | {"CHANGELOG.md": _log("c")},
-            {"src/a.py": "a = 3\n", "CHANGELOG.md": _log("c", "d")},
-            "",
-        ),
-        ({}, _1_2 | {"CHANGELOG.md": _log(above="## v1.2.0\n\n- c\n\n")}, ""),
-        ({}, _1_2, "says nothing under ## v1.2.0"),
-        ({}, _1_2 | {"CHANGELOG.md": _log(above="## v1.2.0\n\n")}, "says nothing under ## v1.2.0"),
-        (
-            {},
-            _1_2 | {"CHANGELOG.md": _log("d", above="## v1.2.0\n\n- c\n\n")},
-            "nothing may stand under ## Unreleased",
-        ),
-        (
-            {},
-            {"CHANGELOG.md": _log(old=_OLD.replace("- b", "- b, and c"))},
-            "as v1.1.0 was released",
-        ),
+        (SAID, MORE, "says nothing new"),
+        (SAID, MORE | {"changes/c.md": "- c\n- d\n"}, ""),
+        (SAID, GATHERED, ""),
+        ({}, _RAISE, "says nothing under ## v1.2.0"),
+        ({}, _RAISE | {"CHANGELOG.md": _log("## v1.2.0\n\n")}, "says nothing under ## v1.2.0"),
+        (SAID, RELEASE, "no file may wait in changes/"),
+        (SAID, GATHERED | {"CHANGELOG.md": _log("## v1.2.0\n\n- d\n\n")}, "leaves out: - c"),
+        ({}, {"CHANGELOG.md": _log(old=_OLD.replace("- b", "- b, c"))}, "as v1.1.0 was released"),
         ({}, {"CHANGELOG.md": _log(old=_OLD.replace("- a", "- z"))}, "as v1.1.0 was released"),
+        ({}, {"CHANGELOG.md": _log("## Unreleased\n\n- c\n\n")}, "starts with ## v1.1.0"),
         ({}, {"pyproject.toml": _PROJECT.replace("1.1.0", "1.0.0")}, "older than v1.1.0"),
         ({}, {"pyproject.toml": _PROJECT.replace("1.1.0", "1.0.1")}, "older than v1.1.0"),
-        ({}, {"CHANGELOG.md": _log(above="## v1.2.0\n\n- c\n\n## Unreleased\n\n")}, "first"),
     ],
     ids=[
         "as released",
@@ -263,17 +258,18 @@ def _repository(root: Path) -> None:
         "code, unsaid",
         "an action, unsaid",
         "a dependency, unsaid",
-        "more code under an entry that is there",
+        "more code under words that are there",
         "more code, said",
         "a release",
         "a version without a part",
         "a version with an empty part",
-        "a release that leaves an entry behind",
+        "a release that leaves a file behind",
+        "a release that drops what a file said",
         "a released part, added to",
         "an older part, changed",
+        "a part that is no release",
         "a released version again",
         "a version between releases",
-        "Unreleased below a release",
     ],
 )
 def test_what_a_change_may_do_to_a_release(tmp_path, merged, change, says) -> None:
@@ -285,26 +281,47 @@ def test_what_a_change_may_do_to_a_release(tmp_path, merged, change, says) -> No
 
 
 @pytest.mark.parametrize(
-    ("pushed", "released", "says"),
+    ("before", "pushed", "tagged", "says"),
     [
-        ({"src/a.py": "a = 3\n"}, False, "says nothing new"),
-        ({"src/a.py": "a = 3\n", "CHANGELOG.md": _log("c", "d")}, False, ""),
-        (
-            _1_2 | {"src/a.py": "a = 3\n", "CHANGELOG.md": _log(above="## v1.2.0\n\n- c\n\n")},
-            True,
-            "",
-        ),
+        (SAID, MORE, False, "says nothing new"),
+        (SAID, MORE | {"changes/d.md": "- d\n"}, False, ""),
+        (SAID, GATHERED | MORE, True, ""),
+        (SAID | GATHERED, MORE, False, "says nothing new"),
+        (SAID | GATHERED, MORE | {"changes/d.md": "- d\n"}, False, "no file may wait"),
     ],
-    ids=["unsaid", "said", "the release itself, once tagged"],
+    ids=[
+        "unsaid",
+        "said",
+        "the release itself, once tagged",
+        "unsaid while the version has no tag",
+        "said while the version has no tag",
+    ],
 )
-def test_a_push_to_main_is_held_to_its_own_commit(tmp_path, pushed, released, says) -> None:
+def test_a_push_to_main_is_held_to_its_own_commit(tmp_path, before, pushed, tagged, says) -> None:
     _repository(tmp_path)
-    _commit(tmp_path, CODE | {"CHANGELOG.md": _log("c")})
+    _commit(tmp_path, {k: v for k, v in before.items() if v is not None})
     _commit(tmp_path, pushed)
-    if released:
+    if tagged:
         _git(tmp_path, "tag", "v1.2.0")
     found = release_problems(tmp_path, "HEAD")
     assert says in "\n".join(found) if says else not found
+
+
+@pytest.mark.parametrize("tagged", [True, False], ids=["after the tag", "before the tag"])
+def test_a_change_from_before_a_release_lands_outside_its_part(tmp_path, tagged) -> None:
+    """Git merges it cleanly, and nothing runs it again first."""
+    _repository(tmp_path)
+    _git(tmp_path, "switch", "-qc", "other")
+    _commit(tmp_path, CODE | {"changes/b.md": "- b2\n"})
+    _git(tmp_path, "switch", "-q", "main")
+    _commit(tmp_path, RELEASE)
+    if tagged:
+        _git(tmp_path, "tag", "v1.2.0")
+    _git(tmp_path, "merge", "--squash", "-q", "other")
+    _commit(tmp_path, {})
+    assert (tmp_path / "CHANGELOG.md").read_text() == RELEASE["CHANGELOG.md"]
+    found = release_problems(tmp_path, "HEAD")
+    assert "no file may wait" in "\n".join(found) if not tagged else not found
 
 
 def _workflow(name: str) -> dict:
@@ -313,12 +330,21 @@ def _workflow(name: str) -> dict:
 
 def test_a_release_waits_for_a_green_main() -> None:
     jobs = _workflow("ci.yml")["jobs"]
-    release = jobs["release"]
+    release, workflow = jobs["release"], _workflow("release.yml")
     assert release["uses"] == "./.github/workflows/release.yml" and release["needs"] == "result"
-    assert "refs/heads/main" in release["if"]
-    assert not re.search("always|failure|cancelled", release["if"])
+    assert release["if"] == "github.event_name != 'pull_request' && github.ref == 'refs/heads/main'"
     assert set(jobs["result"]["needs"]) == set(jobs) - {"result", "release"}
-    assert list(_workflow("release.yml")[True]) == ["workflow_call"]  # YAML reads `on` as true
+    assert list(workflow[True]) == ["workflow_call"]  # YAML reads `on` as true
+    assert workflow["concurrency"] == {"group": "release", "cancel-in-progress": False}
+
+
+def test_the_release_rules_run_whatever_a_pull_request_touches() -> None:
+    """One that changes only docs skips the tests, and CHANGELOG.md is docs. `lint` always runs."""
+    lint = _workflow("ci.yml")["jobs"]["lint"]
+    assert "if" not in lint and lint["steps"][0]["with"]["fetch-depth"] == 0
+    assert any("pytest -q -m smoke" in step.get("run", "") for step in lint["steps"])
+    marks = getattr(test_nothing_ships_unsaid_and_no_release_is_written_over, "pytestmark", [])
+    assert "smoke" in [mark.name for mark in marks]
 
 
 @pytest.mark.parametrize(
@@ -333,7 +359,7 @@ def test_release_yml_releases_a_version_once_and_only_one_that_is_said(
     _git(tmp_path / "remote", "init", "-q")
     _commit(tmp_path / "remote", {})
     _git(tmp_path / "remote", "tag", "v1.1.0")
-    log = _log("d", above="## v1.2.0\n\n- c\n\n")
+    log = _log("## v1.2.0\n\n- c\n\n")
     _write(tmp_path, {"pyproject.toml": _PROJECT.replace("1.1.0", version), "CHANGELOG.md": log})
     jobs = _workflow("release.yml")["jobs"]
 
