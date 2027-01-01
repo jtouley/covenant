@@ -34,13 +34,11 @@ rules over other tables are wine-registry's.
 import hashlib
 import json
 import math
-import operator
 import re
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from decimal import Decimal
-from functools import cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, Literal, get_args
 
@@ -50,7 +48,6 @@ from covenant import bands, latency
 from covenant.build.manifest import node_name
 from covenant.column_types import differences, hashed, is_number
 from covenant.contracts import (
-    OPERATORS,
     Column,
     ContractError,
     Rule,
@@ -65,8 +62,9 @@ from covenant.history_steps import ended_at_once
 from covenant.incremental import incremental_of
 from covenant.latest import may_tie
 from covenant.promises import among, fault_of, there
-from covenant.sqltext import APART, IN_UTC, NO_VALUE, exact, literal, number, quote, recorded, shown
+from covenant.sqltext import APART, IN_UTC, NO_VALUE, exact, literal, quote, recorded, shown
 from covenant.staging import problem_select, raw_relation, typed
+from covenant.thresholds import Comparison, Single
 from covenant.written import pattern
 
 if TYPE_CHECKING:
@@ -84,43 +82,11 @@ TOLD_AS_ONE = ("pass", "skipped", "not_run")
 SERVED = ("pass", "warn")
 # What each check measured, by the name of its test.
 Measured = dict[str, float | Decimal | None]
-COMPARE: dict[str, Callable[[Any, Any], bool]] = {
-    "mustBe": operator.eq,
-    "mustNotBe": operator.ne,
-    "mustBeGreaterThan": operator.gt,
-    "mustBeGreaterOrEqualTo": operator.ge,
-    "mustBeLessThan": operator.lt,
-    "mustBeLessOrEqualTo": operator.le,
-}
 EXAMPLES = 3
 SHAPE = "columns_and_types"
 NO_NAME = re.compile(r"[^\w.:-]+")
 # A file this small says nothing by a column it leaves empty.
 EMPTY_COLUMN_ROWS = 20
-
-
-class Single(float):
-    """A number of a FLOAT column."""
-
-
-def _limit_beside(value: float | Decimal, limit: float | Decimal) -> Any:
-    """A limit as DuckDB compares it with that value: a DOUBLE and a FLOAT as such, and any other
-    number digit by digit. Beside a FLOAT it makes a limit one too, and is asked for that one:
-    Python would round twice, and can end at the FLOAT beside it."""
-    if not isinstance(value, float):
-        return Decimal(str(limit))
-    if not isinstance(value, Single):
-        return float(limit)
-    return _single(number(limit))
-
-
-@cache
-def _single(written: str) -> float:
-    import duckdb
-
-    with duckdb.connect() as con:
-        ((near,),) = con.execute(f"SELECT CAST({written} AS FLOAT)").fetchall()
-    return float(near)
 
 
 @dataclass(frozen=True)
@@ -129,8 +95,7 @@ class Check:
     name: str
     column: str | None
     query: str
-    operator: str
-    threshold: tuple[float | Decimal, ...]
+    comparison: Comparison
     severity: Severity
     dimension: str
     description: str
@@ -153,11 +118,7 @@ class Check:
 
     @property
     def condition(self) -> str:
-        if len(self.threshold) == 2:
-            low, high = map(number, self.threshold)
-            inside = f"value > {low} AND value < {high}"
-            return inside if self.operator == "mustBeBetween" else f"NOT ({inside})"
-        return f"value {OPERATORS[self.operator]} {number(self.threshold[0])}"
+        return self.comparison.condition
 
     @property
     def test_name(self) -> str:
@@ -175,19 +136,14 @@ class Check:
             if self.warns_without:
                 return "warn"
             return "not_evaluated" if self.judges_values else "error"
-        limits = [_limit_beside(value, limit) for limit in self.threshold]
-        if len(self.threshold) == 2:
-            low, high = limits
-            holds = (low < value < high) == (self.operator == "mustBeBetween")
-        else:
-            holds = COMPARE[self.operator](value, limits[0])
+        holds = self.comparison.holds(value)
         return "pass" if holds else "fail" if self.severity == "error" else "warn"
 
     def told(self, said: Status | None) -> float | Decimal | None:
         """The value that dbt's outcome gives by itself, if it does: a check that asks for one
         number has it where it passed. Not of an error rule, which the warehouse is asked too."""
-        exact = self.operator == "mustBe" and self.severity == "warning"
-        return self.threshold[0] if exact and said == "pass" else None
+        exact = self.comparison.name == "mustBe" and self.severity == "warning"
+        return self.comparison.values[0] if exact and said == "pass" else None
 
     def broken_sql(self) -> str:
         """The check's name and value where it is broken, as the odcs_check macro asks one."""
@@ -394,8 +350,7 @@ def own_checks(table: Table, tables: Tables) -> list[Check]:
                 name=rule.name,
                 column=column.name if column else None,
                 query=query,
-                operator=rule.operator,
-                threshold=rule.threshold,
+                comparison=rule.comparison,
                 severity=rule.severity,
                 dimension=str(rule.doc.get("dimension") or "conformity"),
                 description=str(rule.doc.get("description") or rule.name),
@@ -438,8 +393,7 @@ def _none(
         table=table.id,
         name=name,
         query=query,
-        operator="mustBe",
-        threshold=(0.0,),
+        comparison=Comparison("mustBe", (0.0,)),
         dimension=dimension,
         description=description,
         column=column,
@@ -653,8 +607,7 @@ def _latency_checks(table: Table) -> list[Check]:
             name=f"latency_{one.column.name}",
             column=one.column.name,
             query=one.query,
-            operator="mustBeLessOrEqualTo",
-            threshold=(one.limit,),
+            comparison=Comparison("mustBeLessOrEqualTo", (one.limit,)),
             severity=one.severity,
             dimension="timeliness",
             description=one.said,
@@ -1208,7 +1161,7 @@ def broken_checks(quality: list[QualityResult], tables: Tables) -> list[tuple[Ta
 def _broken(check: Check, value: float | Decimal) -> str:
     """What was promised, in the contract's words, and what was found instead."""
     said = shown(value)
-    if check.operator == "mustBe" and check.threshold == (0,):
+    if check.comparison.name == "mustBe" and check.comparison.values == (0,):
         return f"{check.description} {said} {'breaks' if value == 1 else 'break'} this."
     return f"{check.description} Measured {said}; needs {check.condition}."
 

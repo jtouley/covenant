@@ -32,7 +32,7 @@ def _allows_no_double(rule: Rule) -> bool:
     """Whether it holds a build for a single row that is there twice, as a key does."""
     if rule.metric != "duplicateValues" or rule.severity != "error":
         return False
-    return rule.operator == "mustBe" and rule.threshold == (0,)
+    return rule.operator == "mustBe" and rule.comparison.values == (0,)
 
 
 def found(tables: Tables) -> list[str]:

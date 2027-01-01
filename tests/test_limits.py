@@ -14,7 +14,7 @@ from covenant import quality
 from covenant.contracts import ContractError, Rule
 from covenant.lake.typed import _outcome
 from covenant.project import parse_yaml
-from covenant.promises import in_test, limits, parts
+from covenant.promises import limits, parts
 from covenant.sqltext import exact, number, recorded
 
 LEAST = f"0.{'0' * 37}1"  # above zero that a DECIMAL holds
@@ -68,11 +68,11 @@ def test_the_bound_of_a_float_column_is_the_limit_of_a_rule(option, limit, sign)
     """DuckDB compares a FLOAT with 0.00001 as a FLOAT and with 1e-05 as a DOUBLE."""
     operator, broken = RULE[option]
     limit = sign + limit
-    ((bound,), said) = limits(bounded(option, limit), "n", "FLOAT"), float(limit)
+    (bound,) = limits(bounded(option, limit), "n", "FLOAT")
     at_the_limit = not option.startswith("exclusive")
     assert kept(rule_of(operator, limit), limit, "FLOAT") == (at_the_limit, at_the_limit)
     with holding(limit, "FLOAT") as con:
-        sql = f"select {bound.broken}, n {broken} {in_test(said, 'number', 'FLOAT')} from orders"
+        sql = f"select {bound.broken}, n {broken} {bound.argument} from orders"
         assert con.execute(sql).fetchone() == (not at_the_limit, not at_the_limit), sql
 
 
@@ -193,14 +193,19 @@ def test_a_float_and_a_double_are_each_judged_as_what_they_are(kind, value, limi
 
 
 def test_the_argument_of_dbts_test_keeps_every_digit() -> None:
-    assert in_test(9007199254740993, "integer", "HUGEINT") == 9007199254740993
-    assert in_test(-9007199254740993, "integer", "HUGEINT") == -9007199254740993
-    assert in_test(0.125, "number", "DOUBLE") == 0.125
+    def argument(given, logical, kind):
+        doc = {"logicalType": logical, "logicalTypeOptions": {"maximum": given}}
+        (bound,) = limits(doc, "n", kind)
+        return bound.argument
+
+    assert argument(9007199254740993, "integer", "HUGEINT") == 9007199254740993
+    assert argument(-9007199254740993, "integer", "HUGEINT") == -9007199254740993
+    assert argument(0.125, "number", "DOUBLE") == 0.125
     for edge, past in ((2**64 - 1, 2**64), (-(2**63), -(2**63) - 1)):  # as dbt's manifest has it
-        assert in_test(edge, "integer", "HUGEINT") == edge
-        assert in_test(past, "integer", "HUGEINT") == str(past)
+        assert argument(edge, "integer", "HUGEINT") == edge
+        assert argument(past, "integer", "HUGEINT") == str(past)
     long = "-9007199254740993.25"
-    assert in_test(long, "number", "DECIMAL(38,2)") == long
+    assert argument(long, "number", "DECIMAL(38,2)") == long
 
 
 def test_a_limit_between_two_floats_is_the_one_that_duckdb_takes() -> None:
@@ -239,3 +244,34 @@ def test_a_day_in_a_json_is_bounded_as_a_day() -> None:
         with holding(json.dumps({"day": given}), "JSON") as con:
             sql = f"select {part.broken(limit.broken)} from orders"
             assert con.execute(sql).fetchone() == (broken,)
+
+
+@pytest.mark.parametrize("word", ["mustBeBetween", "mustNotBeBetween"])
+@pytest.mark.parametrize("value", [-1, 0, 1, 99, 100, 101])
+def test_between_leaves_both_ends_out(word, value):
+    rule = rule_of(word, "[0, 100]")
+    expected = (0 < value < 100) == (word == "mustBeBetween")
+    assert kept(rule, str(value), "INTEGER") == (expected, expected)
+    assert (rule.judged(value) == "pass") == expected
+
+
+@pytest.mark.parametrize(
+    ("word", "limit", "reason"),
+    [
+        ("mustBeBetween", "1", "takes .*low, high"),
+        ("mustNotBeBetween", "[1, 2, 3]", "takes .*low, high"),
+        ("mustBeBetween", "[2, 1]", "low first"),
+        ("mustBeBetween", "[1, 1]", "low first"),
+        ("mustBeBetween", "[1.0e+23, 99999999999999999999999]", "low first"),
+        ("mustBe", "[1]", "takes a number"),
+        ("mustBe", "[1, 2]", "takes a number"),
+    ],
+)
+def test_an_operator_requires_its_own_number_of_limits(word, limit, reason):
+    with pytest.raises(ContractError, match=reason):
+        rule_of(word, limit)
+
+
+def test_range_order_uses_the_same_numbers_as_the_query():
+    check = rule_of("mustBeBetween", "[99999999999999999999998, 1.0e+23]")
+    assert kept(check, "99999999999999999999999", "DECIMAL(24,0)") == (True, True)

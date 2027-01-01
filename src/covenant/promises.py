@@ -8,10 +8,9 @@ names it, so a contract never promises what no build looks at.
 
 import datetime as dt
 import math
-import re
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
-from decimal import InvalidOperation
+from decimal import Decimal, InvalidOperation
 from fractions import Fraction
 from functools import cache
 from typing import Any
@@ -37,6 +36,7 @@ from covenant.sqltext import (
     figures,
     literal,
     number,
+    plainly,
     quote,
 )
 from covenant.written import is_a_moment, pattern
@@ -84,6 +84,7 @@ class Limit:
     option: str
     broken: str
     said: str  # completes "Every <column>"
+    argument: int | float | str | None = None  # numeric bound for dbt
 
 
 @dataclass(frozen=True)
@@ -136,7 +137,7 @@ def among(values: Iterable[Any], kind: str) -> list[str]:
     """Values that a contract lists, as SQL to look for one of a column's among them. DuckDB makes
     one type of a list and the column, so each number is held beside the longest of them all."""
     values = list(values)
-    if (held := _held(kind) if is_number(kind) else None) is None:
+    if (held := _held(kind)) is None:
         return [_beside(value, kind) for value in values]
     decimals, before = held
     if kind == "UHUGEINT" and (below := [v for v in values if _counts(v) and v < 0]):
@@ -184,11 +185,11 @@ def _held(kind: str) -> tuple[int, int] | None:
     return None if decimals is None else (decimals, digits(held) - decimals)
 
 
-def in_test(given: Any, logical: str, kind: str) -> int | float | str:
+def in_test(text: str) -> int | float | str:
     """A bound of a column as the argument of a dbt test, which writes it into its SQL: a float
     past 16 digits would be written as 1e+16, and that is a DOUBLE. dbt's manifest holds no whole
     number of more than 64 bits, so a longer one is its digits as text."""
-    text, near = _at(given, logical, kind), float(given)
+    near = float(text)
     if text == repr(near):
         return near
     return int(text) if "." not in text and -(2**63) <= int(text) < 2**64 else text
@@ -207,7 +208,7 @@ def _at(given: Any, logical: str, kind: str) -> str:
     of = _JSON_TYPES[logical][0] if kind == "JSON" else str(duckdb.type(kind))
     if not is_a_moment(str(given), of):
         raise ValueError(f"{given} is no {of}, which would take it for another moment")
-    if logical == "timestamp" and re.fullmatch(pattern("DATE") or "", str(given)):
+    if logical == "timestamp" and is_a_moment(str(given), "DATE"):
         raise ValueError(
             f"{given} is a day, and a {of} would take it for its midnight. Give the time too, "
             f"such as {given}T00:00:00"
@@ -240,8 +241,7 @@ def _off_multiple(value: str, given: Any, kind: str) -> str:
     # decimals than the column would have DuckDB divide wide columns as DOUBLE.
     ones = 10**decimals
     least = math.lcm(step.numerator * ones, step.denominator) // step.denominator
-    whole, part = divmod(least, ones)
-    said = f"{whole}.{part:0{decimals}}".rstrip("0") if part else str(whole)
+    said = plainly(Decimal(f"{least}e-{decimals}"))
     _check_exact(f"CAST(NULL AS {duckdb.type(kind)}) % {said}", given, kind)
     return f"{value} % {said} <> 0"
 
@@ -259,11 +259,13 @@ def _check_exact(sql: str, given: Any, kind: str) -> None:
 def _limit(option: str, given: Any, logical: str, value: str, kind: str) -> Limit:
     if option in _BOUNDS:
         sign, said = _BOUNDS[option]
-        broken = f"{value} {sign} {_at(given, logical, kind)}"
+        written = _at(given, logical, kind)
+        broken = f"{value} {sign} {written}"
         if sign.startswith("<") and kind in ("DOUBLE", "FLOAT"):
             # For DuckDB what is no number at all, as 0/0 is, is more than any other.
             broken = f"({broken} OR isnan({value}))"
-        return Limit(option, broken, f"is {said} {given}")
+        argument = in_test(written) if logical in _NUMBERS else None
+        return Limit(option, broken, f"is {said} {given}", argument)
     if option in _SIZES:
         sign, said, counted = _SIZES[option]
         broken = f"{_size(option, value, kind)} {sign} {int(given)}"

@@ -538,4 +538,4 @@ def test_same_rule_limit_in_each_spelling(digits, leading, sign):
                 rule.check()
         else:
             rule.check()
-            assert rule.threshold == (whole,)
+            assert rule.comparison.values == (whole,)

@@ -111,7 +111,6 @@ types and hand-written marts, and coffee-data-tracker's contracts of several tab
 """
 
 import hashlib
-import math
 import re
 from collections.abc import Hashable, Iterable, Iterator, Mapping
 from copy import deepcopy
@@ -141,20 +140,10 @@ from covenant.project import (
     Seeds,
     read_yaml,
 )
-from covenant.sqltext import exact, number, plainly, quote
+from covenant.sqltext import plainly, quote
 from covenant.standards import conform
+from covenant.thresholds import OPERATORS, Comparison
 
-OPERATORS = {
-    "mustBe": "=",
-    "mustNotBe": "<>",
-    "mustBeGreaterThan": ">",
-    "mustBeGreaterOrEqualTo": ">=",
-    "mustBeLessThan": "<",
-    "mustBeLessOrEqualTo": "<=",
-    # Both ends are left out, as the standard defines it: quality.py writes these.
-    "mustBeBetween": "",
-    "mustNotBeBetween": "",
-}
 METRICS = ("nullValues", "missingValues", "invalidValues", "duplicateValues", "rowCount")
 ARGUMENTS = {
     "missingValues": {"missingValues"},
@@ -444,25 +433,12 @@ class Rule:
     def operator(self) -> str:
         return next(op for op in OPERATORS if self.doc.get(op) is not None)
 
-    @property
-    def threshold(self) -> tuple[float | Decimal, ...]:
-        """The number of the operator, or two. The standard's schema lets `mustBe` take a text."""
-        bound = self.doc[self.operator]
-        given = bound if isinstance(bound, list | tuple) else (bound,)
+    @cached_property
+    def comparison(self) -> Comparison:
         try:
-            found = tuple(map(exact, given))
-            fits = not any(isinstance(one, bool) for one in given)
-            fits = fits and all(map(math.isfinite, found))
-        except (ArithmeticError, TypeError, ValueError):
-            fits = False
-        if not fits:
-            raise ContractError(f"{self.name}: {self.operator} takes a number")
-        try:
-            for one in found:
-                number(one)  # it refuses a limit that SQL would be off by a little
+            return Comparison.read(self.operator, self.doc[self.operator])
         except ValueError as exc:
             raise ContractError(f"{self.name}: {self.operator} {exc}") from None
-        return found
 
     def check(self) -> None:
         if not re.fullmatch(r"[a-z][a-z0-9_]{0,80}", self.name):
@@ -482,8 +458,7 @@ class Rule:
             self._check_list()
         if self.kind == "library":
             self._check_metric()
-        if len(self.threshold) == 2 and self.threshold[0] >= self.threshold[1]:
-            raise ContractError(f"{self.name}: between takes [low, high], low first")
+        _ = self.comparison
 
     def _check_list(self) -> None:
         if self.doc.get("unit") == "percent":

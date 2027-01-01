@@ -6,7 +6,7 @@ from contextlib import nullcontext
 import duckdb
 import pytest
 
-from covenant.promises import Part, among, in_test, limits, parts
+from covenant.promises import Part, among, limits, parts
 from covenant.sqltext import number
 
 
@@ -237,7 +237,7 @@ def test_the_longest_whole_number_may_have_a_bound(kind) -> None:
     for bound in (0, 100):
         doc = {"logicalType": "number", "logicalTypeOptions": {"minimum": bound}}
         assert broken_by(doc, kind, longest) == []
-        argument = in_test(bound, "number", kind)
+        argument = limits(doc, "n", kind)[0].argument
         asked = f"select '{longest}'::{kind} < {argument}"
         assert duckdb.sql(asked).fetchall() == [(False,)]
 

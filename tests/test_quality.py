@@ -1,5 +1,6 @@
 """The checks a contract asks for, on small tables made by hand."""
 
+import operator as op
 from dataclasses import replace
 from decimal import Decimal
 from random import Random
@@ -11,9 +12,8 @@ from conftest import Shop, columns, custom
 
 from covenant.contracts import ContractError
 from covenant.lake.typed import _outcome
-from covenant.promises import in_test
+from covenant.promises import limits
 from covenant.quality import (
-    COMPARE,
     TABLE,
     QualityResult,
     answered,
@@ -24,6 +24,17 @@ from covenant.quality import (
     unreadable,
 )
 from covenant.sqltext import exact, recorded
+from covenant.thresholds import Comparison
+
+# The expected answer is independent of the production operator table.
+COMPARE = {
+    "mustBe": op.eq,
+    "mustNotBe": op.ne,
+    "mustBeGreaterThan": op.gt,
+    "mustBeGreaterOrEqualTo": op.ge,
+    "mustBeLessThan": op.lt,
+    "mustBeLessOrEqualTo": op.le,
+}
 
 
 @pytest.fixture
@@ -283,7 +294,7 @@ def test_a_measured_number_is_judged_as_sql_judges_it(
     """After a build, of one load by itself, and by the condition that dbt's test asks."""
     check = _key_of(linked)
     held_in = "double" if isinstance(measured, float) else "decimal(38, 2)"
-    asked = replace(check, operator=operator, threshold=(limit,), severity="error",
+    asked = replace(check, comparison=Comparison(operator, (limit,)), severity="error",
                     query=f"select '{measured}'::{held_in} from {{object}}", reads={})  # fmt: skip
     said = "pass" if held else "fail"
     con = duckdb.connect()
@@ -317,10 +328,14 @@ def test_exact_numbers_are_judged_as_python_compares_them(linked, kind) -> None:
     for _ in range(300):
         (value, limit), word = _near(drawn, kind), drawn.choice(list(COMPARE))
         con.execute("update one set n = $1", [value])
-        asked = replace(check, operator=word, threshold=(exact(limit),), severity="error",
+        asked = replace(check, comparison=Comparison(word, (exact(limit),)), severity="error",
                         query="select max(n) from {object}", reads={})  # fmt: skip
         logical = "integer" if kind == "bigint" else "number"
-        ends = {end: in_test(limit, logical, kind.upper()) for end in ("minimum", "maximum")}
+        doc = {
+            "logicalType": logical,
+            "logicalTypeOptions": dict.fromkeys(("minimum", "maximum"), limit),
+        }
+        ends = {x.option: x.argument for x in limits(doc, "n", kind.upper())}
         said = {
             "dbt": con.execute(f"select {asked.condition} from (select n as value from one)")
             .fetchone()[0],
@@ -336,7 +351,7 @@ def test_exact_numbers_are_judged_as_python_compares_them(linked, kind) -> None:
 @pytest.mark.parametrize("word", COMPARE)
 def test_a_number_of_a_float_column_is_judged_as_sql_judges_it(linked, limit, word) -> None:
     """DuckDB makes the limit a FLOAT before it compares the two."""
-    asked = replace(_key_of(linked), operator=word, threshold=(limit,), severity="error",
+    asked = replace(_key_of(linked), comparison=Comparison(word, (limit,)), severity="error",
                     query="select max(n) from {object}", reads={})  # fmt: skip
     con = duckdb.connect()
     con.execute("create table one as select 0.1::float as n")
