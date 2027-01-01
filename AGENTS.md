@@ -28,5 +28,5 @@ changed in `BUILDS`, `KEPT` and `STEPS` in `.github/workflows/ci.yml` and in `[t
 where it is named there; `tests/project/test_layout.py` checks that each name there exists.
 
     uv run covenant lint sprawl            # placement, dead code and the rest of sprawl
-    uv run pytest -n auto tests/lint/      # one folder's tests
+    uv run covenant test                   # the tests of what changed
     uv run pre-commit run --all-files      # what a push is checked with, as in CLAUDE.md

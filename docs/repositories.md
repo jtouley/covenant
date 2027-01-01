@@ -25,7 +25,7 @@ exclude-dependencies = ["dbt-core-experimental-parser"]
 build-constraint-dependencies = [...]  # copy the list from covenant's pyproject.toml
 
 [tool.uv.sources]
-odcs-covenant = { git = "https://github.com/jtouley/covenant", tag = "v0.5.1" }
+odcs-covenant = { git = "https://github.com/jtouley/covenant", tag = "v0.6.0" }
 ```
 
 The last list holds what builds covenant and actionlint-py, which come without a wheel. `uv.lock` doesn't hold it, and uv
@@ -51,7 +51,7 @@ Nobody makes a release. A change here that ships raises the version, or its test
 check has passed on `main`.
 
 Dependabot raises the tag in `pyproject.toml` and `uv.lock`, and the commit of covenant's actions in `.github/workflows/`
-where the tag stands beside it: `@<commit> # v0.5.1`. The [template](../src/covenant/template/dependabot.yml) has it look every
+where the tag stands beside it: `@<commit> # v0.6.0`. The [template](../src/covenant/template/dependabot.yml) has it look every
 week, and lets covenant's releases skip the week that others wait.
 
 Each release has the built package and signed provenance, which says what run built it from which commit:
@@ -119,6 +119,23 @@ list only shrinks: a file that has moved fails until `covenant lint --fix sprawl
 
 A folder with no `__init__.py` is imported by pytest under the file's bare name, so keep test file names unique.
 Give no test folder the name `build` or `dist`: pytest does not look in either, so its tests would not run.
+
+### The tests of a change
+
+    uv run covenant test
+
+runs the tests of what differs from where the branch left main, uncommitted work included. The hook `covenant-test` runs it at
+each push; `uv run pre-commit install` puts that hook in place. CI goes on running every test.
+
+A test file is left out only where nothing leads from it to a changed file: no import, no module named in a string, no
+command that runs one. Every test runs where that can't be told, and the first line says why: a workflow, a lock file, a
+macro or other packaged data, a `conftest.py`, a deleted file, a module that no test is seen to use or that a data file names.
+Tests that find files from where they stand (`Path(__file__)`) run on every change, and a document runs the tests that name
+its kind. A library that every fixture loads gets little out of this: most changes to its modules still run most of its tests.
+
+It does not follow a module loaded by a name that is put together as it runs. More arguments for pytest go in
+`[tool.covenant_test]`, as in `pytest_args = ["-n", "auto"]`. `--list` names the tests and runs none, and `--base REF`
+compares with another commit.
 
 ### Version bumps
 
