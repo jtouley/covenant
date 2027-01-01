@@ -36,7 +36,7 @@ import json
 import math
 import operator
 import re
-from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from decimal import Decimal
@@ -50,6 +50,7 @@ from covenant import bands, latency
 from covenant.build.manifest import node_name
 from covenant.column_types import differences, hashed, is_number
 from covenant.contracts import (
+    AFTER,
     OPERATORS,
     Column,
     ContractError,
@@ -148,6 +149,8 @@ class Check:
     listing: str | None = None
     # The key of each row that breaks it (broken_rows.py).
     rows: str | None = None
+    # The dbt test that asks it instead, of the table that the column is taken from as it is.
+    judged_by: str | None = None
     # Placeholder in the query -> the dbt model it stands for, beside {object}.
     reads: Mapping[str, str] = field(default_factory=dict)
 
@@ -561,7 +564,7 @@ def _column_checks(table: Table, column: Column) -> list[Check]:
     if column.enum and all(r.arguments for r in own):
         other = _is_invalid({}, column)
         said, severity = f"Every {column.name} is {_LISTED}", table.project.config.enum_severity
-        ask(f"enum_{column.name}", other, said, severity)
+        ask(_is_listed(column), other, said, severity)
     for limit in column.limits:
         if limit.option in _asked_as_bounds(column):
             continue
@@ -570,6 +573,59 @@ def _column_checks(table: Table, column: Column) -> list[Check]:
     for name, broken, said, at in _asked_inside(table, column):
         ask(name, broken, said, at)
     return found
+
+
+def _is_listed(column: Column) -> str:
+    return f"enum_{column.name}"
+
+
+def _asked_once(table: Table, column: Column, tables: Tables, asked: list[Check]) -> list[Check]:
+    """These checks, less the question of a view whether the contract lists a value that it takes as
+    it is from a table that asks the same. To ask it again is to work the view out again."""
+    if table.materialized != "view" or all(c.name != _is_listed(column) for c in asked):
+        return asked
+    other = _judges_list(table, column, tables)
+    if other is None:
+        return asked
+    beside = f"Judged on {other.table}, which it is taken from as it is."
+    return [
+        replace(c, judged_by=other.test_name, description=f"{c.description} {beside}")
+        if c.name == _is_listed(column)
+        else c
+        for c in asked
+    ]
+
+
+def _judges_list(
+    table: Table, column: Column, tables: Tables, passed: frozenset[str] = frozenset()
+) -> Check | None:
+    """The check of another table, which a build asks, that every value of the column is one of the
+    same list; None where the column could hold another value than that table, or where unsure."""
+    if table.source is None or table.hand_written or table.is_python or table.is_raw:
+        return None
+    # Views that name each other as source, which dbt is the one to refuse.
+    if table.id in passed:
+        return None
+    # A field of `elements` and the other side of `pairs` may bear the name of the source's column.
+    if any(table.custom(way) is not None for way in ("elements", "pairs", "history")):
+        return None
+    if not column.is_handed_on or any(column.custom(way) is not None for way in AFTER):
+        return None
+    source = model_named(tables, table.source)
+    near = column.source_field.lower()
+    of = next((c for c in source.columns if c.name.lower() == near), None)
+    if of is None or (of.kind, _values(of)) != (column.kind, _values(column)):
+        return None
+    if source.folder is None or source.is_earlier or source.reports_only:
+        return None
+    passed |= {table.id}
+    if source.materialized == "view" and (further := _judges_list(source, of, tables, passed)):
+        return further
+    return next((c for c in _column_checks(source, of) if c.name == _is_listed(of)), None)
+
+
+def _values(column: Column) -> set[str]:
+    return {f"{type(one.value).__name__} {one.value}" for one in column.enum}
 
 
 _LISTED = "one the contract lists; another is new, to review."
@@ -853,7 +909,7 @@ def checks(table: Table, tables: Tables, promises: bool | None = None) -> list[C
     found += [c for c in _promises(table, tables) if every or c.severity == "warning"]
     found += own_checks(table, tables)
     for column in table.columns:
-        found += _column_checks(table, column)
+        found += _asked_once(table, column, tables, _column_checks(table, column))
     for pairs in table.foreign_keys:
         found += _reference(table, pairs, tables, table.severity("relationships"))
     filled = {TABLE, *(one for check in found for one in check.reads)}
@@ -905,8 +961,8 @@ def _unseen(table: Table, tables: Tables) -> Callable[[Check], bool]:
 def dbt_tests(table: Table, tables: Tables) -> dict[str, list[Check]]:
     """The dbt tests that run a table's checks, by name: one each, or one for those that fail a
     build and one for those that only warn. With the latter, a check that the warehouse can't be
-    asked again has a test of its own too."""
-    found = checks(table, tables)
+    asked again has a test of its own too. What another table's test asks has none."""
+    found = [check for check in checks(table, tables) if check.judged_by is None]
     if table.one_test_per_rule:
         return {check.test_name: [check] for check in found}
     bundles: dict[str, list[Check]] = {}
@@ -1082,6 +1138,20 @@ def _recorded(check: Check, value: float | Decimal | None, private: bool) -> dic
     return {"value": shown, "value_hidden": hidden}
 
 
+def _from_below(tables: Tables, known: Sequence[QualityResult]) -> Iterator[QualityResult]:
+    """Of each check that the table below asks, how it ended there."""
+    ended = {(r.contract, r.rule): r for r in known}
+    every = [(table, check) for table in built(tables) for check in checks(table, tables)]
+    by_test = {c.test_name: ended.get((t.id, c.name)) for t, c in every if c.judged_by is None}
+    for table, check in every:
+        if check.judged_by is not None and (there := by_test.get(check.judged_by)) is not None:
+            own: dict[str, Any] = {"contract": table.id, "rule": check.name}
+            own["column"] = check.column
+            own["condition"] = f"{there.condition}, asked of {there.contract}"
+            own["reported"] = table.reports_only
+            yield there.model_copy(update=own)
+
+
 def _judged_nothing(table: Table, check: Check, empty: Collection[str]) -> bool:
     return (table.id in empty and check.of_each_row) or check.test_name in empty
 
@@ -1120,7 +1190,7 @@ def results(
                         **_recorded(check, value, private),
                     )
                 )
-    return out
+    return [*out, *_from_below(tables, out)]
 
 
 def _is_private(table: Table) -> bool:
@@ -1202,7 +1272,9 @@ def broken_checks(quality: list[QualityResult], tables: Tables) -> list[tuple[Ta
         (table.id, c.name): (table, c) for table in built(tables) for c in checks(table, tables)
     }
     broken = [r for r in quality if r.status in ("fail", "warn") and not r.reported]
-    return [asked[r.contract, r.rule] for r in broken]
+    found = [asked[r.contract, r.rule] for r in broken]
+    # Its rows are listed once, for the table that asks it.
+    return [(table, check) for table, check in found if check.judged_by is None]
 
 
 def _broken(check: Check, value: float | Decimal) -> str:

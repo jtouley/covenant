@@ -92,7 +92,7 @@ from covenant.quality import (
     without_a_past,
     without_rows,
 )
-from covenant.sqltext import file_literal, literal
+from covenant.sqltext import DISK_FULL, MEMORY_FULL, file_literal, literal, no_room
 from covenant.versions import git
 
 PINNED_ID = r"build-[0-9a-f]{64}"
@@ -595,6 +595,7 @@ def _run(directory: Path, given: _Inputs) -> BuildManifest:
     carry.lay(found, tables, given.lake, directory, limit)
     try:
         given = replace(given, carried=found)
+        free = shutil.disk_usage(directory).free
         status = _run_dbt(given, directory, build_id)
     except steps.TimedOut as exc:
         late = [f"{exc}, the build.time_limit_s of covenant.yaml"]
@@ -628,6 +629,7 @@ def _run(directory: Path, given: _Inputs) -> BuildManifest:
     broken = _broken(directory, tables, quality, verdict)
     if not verdict.passed:
         why = [
+            *_no_room(verdict, given.project, free),
             *broken,
             *_unevaluated(verdict),
             f"dbt: {verdict.reason()}",
@@ -674,6 +676,23 @@ def _report(directory: Path, given: _Inputs) -> dict[str, Any]:
     for uid, found in looked.at_nothing(directory / steps.REPORT, asking).items():
         said["nodes"][uid] = found.outcome
     return said
+
+
+def _no_room(verdict: release.Verdict, project: Project, free: int) -> list[str]:
+    """What the machine had too little of, if a model or a test failed for that. `free` is the room
+    on the disk when dbt began, as DuckDB has taken its own files away by now."""
+    given, found = project.config.build, []
+    now = f"; now it is {given.threads}" if given.threads else ""
+    fewer = f", or lower build.threads in covenant.yaml, so that fewer run at once{now}"
+    for full, what, mend in (
+        (DISK_FULL, f"{free / 1e9:.1f} GB were free when dbt began", "Free some"),
+        (MEMORY_FULL, f"build.memory_limit is {given.memory_limit}", "Raise it"),
+    ):
+        failed = (*verdict.model_errors, *verdict.rule_errors)
+        if names := [item["node"] for item in failed if no_room(item["message"]) == full]:
+            also = "" if given.threads == 1 else fewer
+            found.append(f"{full}: {what}, and {', '.join(names)} needed more. {mend}{also}")
+    return found
 
 
 def _unevaluated(verdict: release.Verdict) -> list[str]:

@@ -14,6 +14,11 @@ Faults of v0.5.0. Raise the tag, then `uv lock`, `uv sync` and `covenant generat
   lost every value.
 - In a project that shows no values, a value that can't be read is named by its column, the count and the first period again
   ([#110](https://github.com/jtouley/covenant/issues/110)).
+- `threads` under `build:` says how many models and tests run at once, and a build that ran out of disk or memory says so
+  ([#115](https://github.com/jtouley/covenant/issues/115)).
+- A view asks no `enum` again of a column that it takes as it is from a table with the same list, and `quality.json` names the table
+  that was asked ([#114](https://github.com/jtouley/covenant/issues/114)). On large tables each such check worked the view out once
+  more. `covenant generate` takes those tests out.
 - The look for keys before a push reads text of two bytes to a letter whatever stands beside a key. A file whose name looks like
   a key has a mark of its own in the message, `<hidden 3f2a>`, and an excuse under `remote: not_secret:` names that. One that says
   `<hidden>` has to be written again, unless the name looked like a password.

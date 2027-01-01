@@ -27,6 +27,50 @@ def _read(said: BuildFailed) -> str:
     return Path(re.search(r"Record: (\S+)", str(said))[1]).read_text()
 
 
+# What a machine has room for ------------------------------------------------------
+
+
+@pytest.mark.parametrize("private", [False, True])
+@pytest.mark.parametrize(
+    ("room", "said"),
+    [
+        (
+            {"max_temp_directory_size": "1MB"},
+            r"the disk is full: \d+\.\d GB were free when dbt began",
+        ),
+        ({"temp_directory": ""}, "the memory is full: build.memory_limit is 60MB"),
+    ],
+)
+def test_a_build_that_finds_no_room_says_what_was_full(landed, private, room, said) -> None:
+    settings(landed, private=private, memory_limit="60MB", threads=2)
+    profiles = landed.root / "transform/profiles.yml"
+    shared = "      settings:\n"
+    more = "".join(f"        {name}: '{value}'\n" for name, value in room.items())
+    profiles.write_text(profiles.read_text().replace(shared, shared + more))
+    landed.write(
+        "transform/models/intermediate/big.sql",
+        "{{ config(materialized='table') }} select md5(i::varchar) || md5((i + 1)::varchar) as x\n"
+        "from range(3000000) as t (i) order by x",
+    )
+    # Another step that ran at the same moment may be named beside it.
+    asked = rf"{said}, and (\w+, )*big(, \w+)* needed more\. .*lower build\.threads .*; now it is 2"
+    with pytest.raises(BuildFailed, match=asked):
+        build(landed.project)
+
+
+def test_as_many_steps_run_at_once_as_the_project_says(landed) -> None:
+    def threads(target: str) -> set[str]:
+        folder = landed.project.lake() / "builds" / served(landed) / target
+        record = json.loads((folder / "run_results.json").read_text())
+        return {result["thread_id"] for result in record["results"]} - {"main"}
+
+    build(landed.project)
+    assert len(threads("dbt")) > 1  # of profiles.yml
+    settings(landed, threads=1, tests="after")
+    build(landed.project)
+    assert len(threads("dbt")) == len(threads("dbt_models")) == 1
+
+
 # Tests after all models --------------------------------------------------------
 
 
@@ -696,6 +740,20 @@ def test_an_error_names_the_model_the_column_and_its_kind_and_no_value(landed, w
             "Runtime Error in model x\n  Python model failed:\n  Binder Error: Ann",
             "Python model failed",
         ),
+        (
+            "IO Error: Could not write file /home/ann/x: No space left on device",
+            "IO Error: the disk is full",
+        ),
+        ("IO Error: Cannot open file /home/ann/x", "IO Error"),
+        (
+            "Out of Memory Error: failed to offload data block of size 160.0 KiB",
+            "Out of Memory Error: the disk is full",
+        ),
+        (
+            "Out of Memory Error: could not allocate block of size 256.0 KiB",
+            "Out of Memory Error: the memory is full",
+        ),
+        ("Conversion Error: No space left on device", "Conversion Error"),
         ("Ann", "Unknown Error"),
         ("", ""),
         ('Binder Error: Referenced column "nope" not found', None),

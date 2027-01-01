@@ -243,6 +243,9 @@ class Build(Strict):
     # `layers:` that dbt builds.
     served_layers: list[str] = []
     memory_limit: str = Field(default="6GB", pattern=r"^[0-9]+(MB|GB)$")
+    # How many models and tests dbt runs at once, which share that memory and the disk. Unset, the
+    # `threads` of profiles.yml.
+    threads: int | None = Field(default=None, ge=1)
     # How long dbt may take before it is stopped; unset, as long as it needs.
     time_limit_s: float | None = Field(default=None, gt=0)
     # `with` runs a test right after its model and skips what depends on one that failed; `after`

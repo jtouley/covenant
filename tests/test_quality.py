@@ -8,6 +8,7 @@ import duckdb
 import pytest
 import yaml
 from conftest import Shop, columns, custom
+from models import table
 
 from covenant.contracts import ContractError
 from covenant.lake.typed import _outcome
@@ -389,3 +390,67 @@ def test_the_limit_of_a_rule_is_the_number_that_the_contract_says(linked, said, 
         return
     held = checks(linked.tables["int_orders"], linked.tables)
     assert [c.condition for c in held if c.name == "limited"] == [asked]
+
+
+# A list that the table below asks already ------------------------------------------------
+
+LIST = ["placed", "shipped", "cancelled"]
+
+
+@pytest.mark.parametrize(
+    ("status", "customs", "where"),
+    [
+        ({}, {}, "odcs__orders__enum_status"),
+        ({"sourceField": "status"}, {"filter": "amount > 1"}, "odcs__orders__enum_status"),
+        ({}, {"source": "int_orders"}, "odcs__orders__enum_status"),  # a view over a view
+        ({}, {"layer": "marts"}, None),  # a table of its own, which costs one look
+        ({"enum": [*LIST, "lost"]}, {}, None),
+        ({"default": "placed"}, {}, None),
+        ({"expression": "lower(status)"}, {}, None),
+        ({"mapped": {"placed": "placed", "shipped": "shipped", "cancelled": "placed"}}, {}, None),
+        ({"from": "shipped.status"}, {"joins": {"shipped": {"model": "stg_orders", "on": {
+            "order_id": "order_id", "updated_at": "updated_at"}}}}, None),
+        ({}, {"source": [{"model": "stg_orders"},
+                         {"model": "stg_orders", "values": {"status": "shipped"}}]}, None),
+    ],
+)  # fmt: skip
+def test_a_view_asks_no_list_again_that_the_table_below_asks(shop, status, customs, where) -> None:
+    fields = {"order_id": "VARCHAR!", "updated_at": "TIMESTAMP!"}
+    if customs.get("source") == "int_orders":
+        fields = {"order_id": "VARCHAR!"}
+    column = ("VARCHAR", {"enum": LIST, **status})
+    table(shop, "int_seen", {**fields, "status": column}, **{"source": "stg_orders", **customs})
+    tables = shop.tables
+    (found,) = [c for c in checks(tables["int_seen"], tables) if c.name == "enum_status"]
+    assert found.judged_by == where
+    assert ("odcs__int_seen__enum_status" in dbt_tests(tables["int_seen"], tables)) is (
+        where is None
+    )
+
+
+@pytest.mark.parametrize("how", ["reports only", "another type", "another list"])
+def test_a_view_asks_itself_where_the_table_below_asks_something_else(shop, how) -> None:
+    def change(contract) -> None:
+        if how == "reports only":
+            custom(contract, "reportOnly", "a person reads it after the release")
+            shop.edit("covenant.yaml", lambda d: d["build"].update(report_only="later"))
+        elif how == "another list":
+            del columns(contract)["status"]["enum"][0]
+        columns(contract)["amount"]["enum"] = [{"value": 1, "description": "d"}]
+
+    shop.edit("contracts/orders.odcs.yaml", change)
+    name, kind, listed = ("status", "VARCHAR", LIST)
+    if how == "another type":
+        name, kind, listed = ("amount", "DOUBLE", [1])
+    fields = {"order_id": "VARCHAR!", "updated_at": "TIMESTAMP!"}
+    table(shop, "int_seen", {**fields, name: (kind, {"enum": listed})}, source="stg_orders")
+    tables = shop.tables
+    (found,) = [c for c in checks(tables["int_seen"], tables) if c.name == f"enum_{name}"]
+    assert found.judged_by is None
+
+
+def test_views_that_name_each_other_are_left_for_dbt_to_refuse(shop) -> None:
+    fields = {"status": ("VARCHAR", {"enum": LIST})}
+    table(shop, "int_seen", fields, source="int_again")
+    table(shop, "int_again", fields, source="int_seen")
+    assert checks(shop.tables["int_seen"], shop.tables)

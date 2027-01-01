@@ -492,6 +492,9 @@ def test_bad_data_is_never_served(built, bad, said) -> None:
     assert (str(keys) in str(failed.value)) is keys.is_file() is (said != "not kept")
 
 
+VIEWED = ("int_orders", "enum_status")
+
+
 @pytest.mark.parametrize("severity", ["warning", "error"])
 def test_a_value_the_enum_does_not_list_warns_or_holds_as_the_project_says(built, severity) -> None:
     before = served(built)
@@ -510,6 +513,11 @@ def test_a_value_the_enum_does_not_list_warns_or_holds_as_the_project_says(built
     held = json.loads(listed)["orders.enum_status"]
     assert held["rows"] == 1 and [row["order_id"] for row in held["first"]] == ["B1"]
     assert "B1" not in manifest.model_dump_json()
+    # The view above takes the column as it is, and the record says who was asked.
+    (above,) = [r for r in manifest.quality if (r.contract, r.rule) == VIEWED]
+    assert (above.status, above.value) == ("warn", 1)
+    assert above.condition == "value = 0.0, asked of orders"
+    assert "int_orders.enum_status" not in json.loads(listed)
 
 
 @pytest.mark.parametrize("tests_per", ["rule", "table"])
@@ -609,12 +617,12 @@ def test_one_dbt_test_for_a_table_still_names_each_broken_rule(built) -> None:
     assert found["orders", "enum_status"] == ("warn", 1)
     assert {status for status, _ in found.values()} == {"pass", "warn"}
     # The same promises as the generic tests. dbt ran one test for the lot, and one for what only
-    # warns, such as the list of a status that int_orders takes over.
+    # warns. Of the status that int_orders takes over, orders was asked.
     assert found["orders", "unique_key"] == found["orders", "not_null_amount"] == ("pass", 0)
     ran = json.loads(
         (run.latest_build(built.project.lake())[1].parent / "dbt/run_results.json").read_text()
     )
-    assert sum(r["unique_id"].startswith("test.") for r in ran["results"]) == 5
+    assert sum(r["unique_id"].startswith("test.") for r in ran["results"]) == 4
 
     bad = row("B1", amount="-5.00") * 2 + row("") + row("B2", day="03/02/2026")
     land(built, HEADER + bad, "2026-03")
