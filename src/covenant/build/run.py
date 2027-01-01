@@ -1665,6 +1665,8 @@ def _settings(project: Project) -> str:
     said["vars"] = dbt_variables(project.dbt_dir, said) or said["vars"]
     try:
         held = json.dumps(said, sort_keys=True, default=str)
+        if not build_manifest.keyed_by_text(said):
+            held = repr(said)
     except (TypeError, ValueError):  # keys of several types, or a value that holds itself
         held = repr(said)
     return hashlib.sha256(held.encode()).hexdigest()

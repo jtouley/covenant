@@ -115,9 +115,20 @@ def hash_of_read(held: Any) -> str:
     or keys of several types. One hash means one thing held. Where what is held has no order, as a
     set has none, it may differ from run to run, and what reads it counts as changed."""
     try:
-        return hash_of(held)
+        found = hash_of(held)
     except (TypeError, ValueError):
-        return hashlib.sha256(repr(held).encode()).hexdigest()
+        found = ""
+    if found and keyed_by_text(held):
+        return found
+    return hashlib.sha256(repr(held).encode()).hexdigest()
+
+
+def keyed_by_text(held: Any) -> bool:
+    """Whether each key in it is text. JSON writes the keys `1` and `"1"` alike, as `true` and
+    `"true"`, and Jinja tells them apart. Not for what holds itself, which JSON refuses first."""
+    if isinstance(held, dict):
+        return all(isinstance(key, str) for key in held) and keyed_by_text([*held.values()])
+    return not isinstance(held, list | tuple) or all(map(keyed_by_text, held))
 
 
 def build_id_of(pinned: Mapping[str, Any]) -> str:

@@ -139,6 +139,21 @@ def test_a_variable_that_dbt_takes_is_never_refused(shop, file, held) -> None:
     assert _hash(found["zip"]) and _settings(shop.project)
 
 
+@pytest.mark.parametrize("file", ["dbt_project.yml", "vars.yml"])
+@pytest.mark.parametrize("key", ["1", "true", "null"])
+def test_a_key_counts_with_its_type(shop, file, key) -> None:
+    """Jinja tells `{1: a}` from `{"1": a}`, which JSON writes alike."""
+    path = shop.root / "transform" / file
+    before = path.read_text() if path.is_file() else ""
+    hashes = []
+    for held in (f"{{{key}: a}}", f"{{'{key}': a}}", f"[{{in: {{{key}: a}}}}]"):
+        path.write_text(f"{before}vars:\n  zip: {held}\n")
+        hashes.append((_hash(_vars_apart(shop.project)[0]["zip"]), _settings(shop.project)))
+    path.write_text(f"{before}vars:\n  zip: [{{in: {{'{key}': a}}}}]\n")
+    hashes.append((_hash(_vars_apart(shop.project)[0]["zip"]), _settings(shop.project)))
+    assert len({one for one, _ in hashes}) == len({two for _, two in hashes}) == 4
+
+
 @pytest.mark.parametrize(
     ("name", "calls"),
     [
