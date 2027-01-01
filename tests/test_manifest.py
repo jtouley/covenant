@@ -42,8 +42,18 @@ def test_the_pin_covers_each_input_and_holds_no_clock(shop: Any) -> None:
     # dbt's own output is never an input
     shop.write("transform/target/run_results.json", "{}")
     first = pin()
-    parts = {"manifest_version", "inputs", "contracts", "files", "environment", "code", "engines"}
+    parts = {
+        "manifest_version",
+        "inputs",
+        "contracts",
+        "files",
+        "folders",
+        "environment",
+        "code",
+        "engines",
+    }
     assert set(first) == parts
+    assert first["folders"] == ["seeds"]
     assert first["contracts"]["contracts/orders.odcs.yaml"]["version"] == "1.0.0"
     assert not any("target" in name for name in first["files"])
     assert bm.build_id_of(pin()) == bm.build_id_of(first)  # nothing of the moment

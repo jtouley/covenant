@@ -201,6 +201,64 @@ remote:
 - They are never read back, and a push writes them only when a build was served or ran. So what you delete from one stays
   deleted until the next release. `covenant serve LATEST --reason WHY` has the next push write them once more.
 
+## Rebuilding one pin in two checkouts
+
+```sh
+covenant diff --against ../baseline > comparison.json
+covenant diff BUILD_ID --against ../baseline > comparison.json
+```
+
+Run from the candidate project. Use a trusted baseline checkout with its own environment
+prepared by `uv sync --locked`. The command runs that checkout's code with your permissions.
+The baseline uses its `.venv/bin/python`, the candidate the Python running covenant.
+Both must support `covenant build --draft` with the default project config.
+
+The input is the current served build's pin unless you name one. Each checkout gets a new
+temporary lake containing just the pinned loads. The command checks their hashes, builds two
+drafts, verifies their input manifests, environment hashes, and the seed and pinned folders
+named in the pin, then compares their warehouses as below. The report includes the original pin,
+both draft ids and engine versions. Neither draft is served. Allow space for both copies and
+builds. A pin that does not name those folders is refused.
+
+Use this with ordinary catalog loads. A build that needs staged inputs, a previous warehouse,
+or a project's own build command cannot be replayed this way. Use the two-file comparison for
+those. Run a failing checkout's build separately to diagnose it. The comparison hides child logs.
+
+## Comparing two warehouse files
+
+```sh
+covenant diff --warehouses old.duckdb new.duckdb > comparison.json
+```
+
+Use two trusted local files built from the same inputs. You supply both files and check the inputs.
+The command opens both read-only, serves neither and reports every table and view, including those
+without contracts. Views run on the current engine. A view that needs external files stops the comparison.
+
+The JSON gives table names, counts and changed column names, with no row values. Two files with
+no table or view are refused. A missing table or a change of column names, order or types counts
+as a difference and skips that table's rows.
+With a unique key from this project's contracts, each changed row counts once and each column has
+its own count. For a decimal, `"each_by": "0.01"` means every difference in that column was one cent
+at scale two. Rounding may explain it. It still counts. Without a usable key the report counts rows
+found only on either side, including repeated copies. Comparisons use DuckDB equality, with no
+allowance for floating-point noise. The command exits zero only if everything compared equal.
+
+For FLOAT and DOUBLE, `"possible_rounding": "0.01"` means every changed pair's displayed
+values differ by a cent. The hint requires a common step from 0.1 through 0.000000000001
+and both values must round-trip through DECIMAL(30,12). It never changes the verdict.
+
+For either warehouse comparison you can omit a table in the invoking project's covenant.yaml.
+
+```yaml
+build:
+  diff_exclude:
+    main.run_log: Each draft writes its own run time
+```
+
+Use exact schema and table names. The report lists each exclusion and its reason under
+`excluded`. An empty reason, a name absent on both sides or excluding everything stops
+the comparison. These exclusions have no effect on publication checks.
+
 ## Which rows moved
 
 ```sh

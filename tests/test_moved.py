@@ -1,14 +1,18 @@
 """The rows that moved between two builds: the list, and that it agrees with the numbers of the
 guard."""
 
+import json
 import random
+import shutil
+import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 import duckdb
 import pytest
 from builds import land, served
 
-from covenant.build import moved, rows
+from covenant.build import compare, moved, rows
 from covenant.build.run import BuildHeld, build
 from covenant.cli import main
 from covenant.sqltext import file_literal
@@ -194,3 +198,158 @@ def test_numbers_without_a_key_are_told_apart_as_with_one(tmp_path, old, new, ch
     without.mkdir()
     assert guard(with_a_key, *sides)["changed"] == changed
     assert guard(without, *sides, key=())["changed"] == changed
+
+
+def test_a_warehouse_reports_changed_figures_and_rows_separately(tmp_path):
+    def figures(cents):
+        return f"""select i as id, 'private example' as label,
+                   {cents}::decimal(38, 2) as price,
+                   if(i < 3, {cents}, 0)::decimal(9, 2) as fee from range(22) t(i)"""
+
+    old = warehouse(tmp_path / "old.db", figures("3.01"))
+    new = warehouse(tmp_path / "new.db", figures("3.00"))
+    report = compare.warehouses(old, new, {("marts", "t"): ["id"]}, "1GB")
+    assert not report["same"]
+    assert "private example" not in json.dumps(report)
+    (table,) = report["tables"]
+    assert table["changed"] == 22
+    assert table["columns"] == {
+        "price": {"changed": 22, "each_by": "0.01"},
+        "fee": {"changed": 3, "each_by": "0.01"},
+    }
+
+
+def test_an_added_row_does_not_cancel_a_lost_one(tmp_path):
+    old = warehouse(
+        tmp_path / "old.db", values("(1, 'x', 1.00)", "(2, 'y', 1.00)", "(3, 'z', 3.00)")
+    )
+    new = warehouse(
+        tmp_path / "new.db", values("(1, 'x', 1.01)", "(2, 'Y', null)", "(4, 'z', 3.00)")
+    )
+    (table,) = compare.warehouses(old, new, {("marts", "t"): ["id"]}, "1GB")["tables"]
+    assert (table["removed"], table["added"], table["changed"]) == (1, 1, 2)
+    assert table["columns"] == {"name": {"changed": 1}, "price": {"changed": 2}}
+
+
+def test_warehouses_count_unmatched_copies_and_include_views(tmp_path):
+    old = warehouse(tmp_path / "old.db", "select 1 as id from range(2)")
+    new = warehouse(tmp_path / "new.db", "select 1 as id")
+    with duckdb.connect(str(new)) as con:
+        con.execute("create view extra as select * from marts.t")
+    report = compare.warehouses(old, new, {("marts", "t"): ["id"]}, "1GB")
+    extra, base = report["tables"]
+    assert extra["table"] == "extra" and extra["missing_from"] == "old"
+    assert (base["only_old"], base["only_new"]) == (1, 0)
+
+
+def test_empty_warehouses_are_refused(shop, tmp_path, capsys):
+    a, b = tmp_path / "a.db", tmp_path / "b.db"
+    duckdb.connect(str(a)).close()
+    duckdb.connect(str(b)).close()
+    capsys.readouterr()
+    assert main(["--root", str(shop.root), "diff", "--warehouses", str(a), str(b)]) == 1
+    assert "no table or view to compare" in capsys.readouterr().err
+
+
+def test_diff_warehouses_prints_counts_without_serving(shop, tmp_path, capsys):
+    a, b = tmp_path / "a.db", tmp_path / "b.db"
+    for path in (a, b):
+        warehouse(path, "select 'unnamed' as x")
+    args = ["--root", str(shop.root), "diff", "--warehouses", str(a), str(b)]
+    assert main(args) == 0
+    assert json.loads(capsys.readouterr().out)["same"]
+    with duckdb.connect(str(b)) as con:
+        con.execute("alter table marts.t add column y int")
+    assert main(args) == 1
+    assert json.loads(capsys.readouterr().out)["tables"][0]["schema_changed"]
+    assert main([*args, "--rows", TABLE]) == 1
+    assert main([*args[:-1], str(tmp_path / "missing.db")]) == 1
+    assert not (tmp_path / "missing.db").exists()
+
+
+def test_against_replays_only_the_pin_in_two_drafts(built, tmp_path, capsys):
+    other = tmp_path / "other"
+    shutil.copytree(built.root, other, ignore=shutil.ignore_patterns("lake", ".venv"))
+    (other / ".venv").symlink_to(Path(sys.prefix), target_is_directory=True)
+    lake = built.project.lake()
+    original = served(built)
+    land(built, built.sample, period="2026-02")
+    before = set(lake.rglob("*"))
+    args = ["--root", str(built.root), "diff", "--against", str(other)]
+    capsys.readouterr()
+    assert main(args) == 0, capsys.readouterr()
+    report = json.loads(capsys.readouterr().out)
+    assert report["same"] and report["pin"] == original
+    assert "fct_daily_sales" in {row["table"] for row in report["tables"]}
+    assert served(built) == original and before == set(lake.rglob("*"))
+    assert not (other / "lake").exists()
+    assert report["drafts"]["old"]["engines"] == report["drafts"]["new"]["engines"]
+    assert main([*args, "--rows", TABLE]) == 1
+    # A copy cannot be trusted just because its name is a digest.
+    for file in (lake / "raw").iterdir():
+        file.unlink()
+        file.write_bytes(b"changed")
+    assert main([*args, original]) == 1
+    assert "pinned hash" in capsys.readouterr().err
+
+
+def test_against_checks_pinned_folders_named_in_the_pin(built, tmp_path, capsys):
+    rates = built.root / "rates"
+    rates.mkdir()
+    (rates / "r.csv").write_text("k,v\na,1\n")
+    built.edit("covenant.yaml", lambda d: d.setdefault("build", {}).update(pinned=["rates"]))
+    build(built.project)
+    other = tmp_path / "other"
+    shutil.copytree(built.root, other, ignore=shutil.ignore_patterns("lake", ".venv"))
+    (other / ".venv").symlink_to(Path(sys.prefix), target_is_directory=True)
+    (other / "rates" / "r.csv").write_text("k,v\na,CHANGED\n")
+    args = ["--root", str(built.root), "diff", "--against", str(other)]
+    capsys.readouterr()
+    assert main(args) == 1
+    assert "seed or project input differs from the pin" in capsys.readouterr().err
+    built.edit("covenant.yaml", lambda d: d["build"].pop("pinned", None))
+    capsys.readouterr()
+    assert main(args) == 1
+    assert "seed or project input differs from the pin" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("kind", ["FLOAT", "DOUBLE"])
+def test_rounding_hint_requires_uniform_changes_and_never_passes(tmp_path, kind):
+    def side(name, second):
+        return warehouse(
+            tmp_path / name,
+            f"select id, x as price from (values (1,6.80::{kind}),(2,{second}::{kind})) v(id,x)",
+        )
+
+    old = side("old", "1.01")
+    with duckdb.connect(str(old)) as con:
+        con.execute("update marts.t set price = 6.79 where id = 1")
+    for i, value in enumerate(["1.00", "1.03", "null", "'inf'", "1e-20"]):
+        new = side(str(i), value)
+        report = compare.warehouses(old, new, {("marts", "t"): ["id"]}, "1GB")
+        assert not report["same"]
+        price = report["tables"][0]["columns"]["price"]
+        assert price["changed"] == 2
+        assert price.get("possible_rounding") == ("0.01" if i == 0 else None)
+
+
+def test_diff_exclusions_are_explicit_and_reported(shop, tmp_path, capsys):
+    a, b = (warehouse(tmp_path / name, "select 1 as x") for name in ("a", "b"))
+    args = ["--root", str(shop.root), "diff", "--warehouses", str(a), str(b)]
+
+    def exclude(name, reason):
+        shop.edit(
+            "covenant.yaml", lambda d: d.setdefault("build", {}).update(diff_exclude={name: reason})
+        )
+        return main(args)
+
+    assert exclude(TABLE, "everything") == 1
+    with duckdb.connect(str(b)) as con:
+        con.execute("create table extra as select 2")
+    assert exclude("main.typo", "unmatched") == 1
+    assert exclude("main.extra", "   ") == 1
+    capsys.readouterr()
+    assert exclude("main.extra", "run metadata") == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["excluded"] == {"main.extra": "run metadata"}
+    assert [t["table"] for t in report["tables"]] == ["t"]

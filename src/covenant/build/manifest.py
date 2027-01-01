@@ -11,6 +11,9 @@ canonical JSON):
                       installed packages and the folders outside
                       it that dbt_project.yml names, and the folders named
                       under build.pinned. Links are followed, as dbt does
+    folders           the seed folder and the folders named under build.pinned,
+                      so a later comparison can check those inputs even if a
+                      checkout no longer lists them
     environment       the sha256 of each variable the dbt project asks for with
                       env_var('NAME'), or null where it is not set. Not those
                       named COVENANT_..., which the build sets itself
@@ -335,6 +338,7 @@ def pin(
         },
         "contracts": contract_files(project),
         "files": project_files(project, dbt),
+        "folders": [project.config.seeds.files, *project.config.build.pinned],
         "environment": _variables(dbt.variables),
         "code": dict(code),
         "engines": dict(engine_versions or engines()),

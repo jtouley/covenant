@@ -12,7 +12,7 @@ Run each with `uv run`; `--help` has the options.
 | `covenant skills --write` | install or update the skills for coding agents: [covenant-review](repositories.md#a-review) and the [odcs-skills](https://github.com/jtouley/odcs-skills) |
 | `covenant lint` | the [code checks](repositories.md#the-same-checks); `covenant lint ruff types` runs only those |
 | `covenant ingest SOURCE` | fetch what is missing; `PERIOD --file F` for one fetched by hand |
-| `covenant build`, `diff`, `rollback` | build and serve, compare two builds, go back |
+| `covenant build`, `diff`, `rollback` | build and serve, compare two builds or warehouses, go back |
 | `covenant serve BUILD` | serve a [draft](builds.md#a-draft) or a held build; `serve LATEST` writes the exports once more |
 | `covenant gate --target DIR --warehouse FILE` | judge a dbt run you made yourself; it serves nothing and logs nothing. Without the file, or `COVENANT_WAREHOUSE`, some tests that [never looked](builds.md#a-test-that-passed-without-looking) go unseen |
 | `covenant push`, `pull` | keep the lake in [private datasets](copies.md#a-private-copy) off this machine |
