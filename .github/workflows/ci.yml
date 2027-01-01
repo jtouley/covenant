@@ -51,8 +51,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
-      BUILDS: tests/building/test_build.py tests/building/test_queries.py tests/building/test_timing.py tests/building/test_unchanged.py tests/quality/test_bands.py tests/building/test_looked.py
-      KEPT: tests/building/test_history.py tests/tables/test_row_history.py tests/tables/test_incremental.py tests/tables/test_transform.py tests/tables/test_served.py
+      BUILDS: tests/building/test_build.py tests/building/test_queries.py tests/building/test_timing.py tests/building/test_unchanged.py tests/building/test_looked.py
+      KEPT: tests/building/test_history.py tests/tables/test_row_history.py tests/tables/test_incremental.py tests/tables/test_transform.py tests/tables/test_served.py tests/quality/test_bands.py
       STEPS: tests/building/test_steps.py tests/building/test_staged.py tests/tables/test_settings.py tests/tables/test_rules.py tests/building/test_build_id.py tests/storage/test_follow.py tests/quality/test_emptied.py tests/storage/test_secrets.py
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
