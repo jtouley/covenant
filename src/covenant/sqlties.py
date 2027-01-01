@@ -12,6 +12,7 @@ from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from functools import cached_property
 
+from covenant.contracts import Table
 from covenant.sqlread import REF
 from covenant.sqltree import (
     QUERIES,
@@ -31,7 +32,11 @@ Finding = tuple[Node, str]
 Path = tuple[str, ...]  # a column as it is written: its relation, if that is named, and its name
 
 _WHATEVER = frozenset({"any_value", "first", "last", "arbitrary"})
-_BY_ORDER = frozenset({"arg_max", "arg_min", "max_by", "min_by"})
+_ENDS = frozenset({"first", "last"})  # with an order of their own, the row at its end
+_BY_ORDER = frozenset(
+    "arg_max arg_min max_by min_by arg_max_null arg_min_null arg_max_nulls_last "
+    "arg_min_nulls_last".split()
+)
 _NUMBER = "WINDOW_ROW_NUMBER"
 _RANKS = {"WINDOW_RANK": "rank()", "WINDOW_RANK_DENSE": "dense_rank()"}
 # What gives another row's value, or a number by the order. One that takes a value may end its order
@@ -41,6 +46,14 @@ _OF_A_ROW = frozenset({"WINDOW_FIRST_VALUE", "WINDOW_LAST_VALUE", "WINDOW_NTH_VA
 _TEXTS = frozenset({"string_agg", "group_concat", "listagg"})
 _LISTS = frozenset({"list", "array_agg"})
 _TAKES_ONE = frozenset({"ARRAY_EXTRACT", "ARRAY_SLICE"})
+# What gives one answer of a list, whichever order it is in, and what may stand between the two.
+_ANY_ORDER = frozenset(
+    "list_sort array_sort list_reverse_sort array_reverse_sort len array_length list_count "
+    "list_unique list_min list_max list_contains list_has_all list_has_any".split()
+)
+# What gives several rows for one where it stands in a select list, by DuckDB's own functions.
+_MULTIPLIES = frozenset("unnest unlist generate_subscripts regexp_split_to_table".split())
+_HANDS_ON = frozenset({"list_distinct", "array_distinct", "flatten"})
 _LESS = ("exclude", "replace", "rename")
 
 
@@ -50,6 +63,47 @@ def modifiers(query: Node, kind: str) -> list[Node]:
 
 def _orders(part: Node) -> list[Node]:
     return [order["expression"] for order in part.get("orders") or []]
+
+
+def _is_by_order(part: Node) -> bool:
+    """Whether an aggregate takes the value of the row at one end of an order."""
+    if part.get("class") != "FUNCTION":
+        return False
+    if function(part) in _ENDS:
+        return bool(_orders(part.get("order_bys") or {}))
+    return function(part) in _BY_ORDER and len(arguments(part)) > 1
+
+
+def _terms(part: Node) -> list[Node]:
+    """What the order of such an aggregate goes by."""
+    if function(part) in _ENDS:
+        return _orders(part["order_bys"])
+    by = arguments(part)[1]
+    return arguments(by) if function(by) in ("row", "struct_pack") else [by]
+
+
+def _in_any_order(parts: Iterable[Node]) -> set[int]:
+    """The lists of which only that is asked which no order changes, as in list_sort(list(x))."""
+    found = set()
+    for part in parts:
+        if function(part) in _ANY_ORDER:
+            inner = arguments(part)[0]
+            while function(inner) in _HANDS_ON:
+                inner = arguments(inner)[0]
+            found.add(id(inner))
+    return found
+
+
+def _limit(query: Node) -> Node | None:
+    """The limit of a query, if it chooses rows: `exists (select 1 … limit 1)` asks for none in
+    particular."""
+    limits = [m["limit"] for m in modifiers(query, "LIMIT_MODIFIER") if m.get("limit")]
+    chosen = query.get("select_list") or [{}]
+    return (
+        limits[0]
+        if limits and constant(limits[0]) != "0" and not all(map(is_value, chosen))
+        else None
+    )
 
 
 def _within(tree: object) -> Iterator[Node]:
@@ -71,6 +125,11 @@ def _own(query: Node) -> list[Node]:
     return list(_within(list(said)))
 
 
+def _multiplies(query: Node) -> bool:
+    """Whether a query may give one of its rows several times."""
+    return any(function(part) in _MULTIPLIES for part in _within(query.get("select_list")))
+
+
 def _all_of(condition: Node | None) -> list[Node]:
     if not condition:
         return []
@@ -86,7 +145,7 @@ _FIRST: Mapping[str, set[tuple[str | None, str | None]]] = {
 }
 
 
-def _is_first(node: Node) -> bool:
+def is_first(node: Node) -> bool:
     """`= 1`, `<= 1`, `< 2`, or the same turned round."""
     sides = constant(node.get("left") or {}), constant(node.get("right") or {})
     return sides in _FIRST.get(str(node.get("type")), set())
@@ -170,11 +229,25 @@ class _Rows:
         return key <= self.own(plain) and not starred and not key & named
 
 
-class Ties:
-    """What is known of the rows of each query in a model."""
+def keys_of(table: Table) -> list[frozenset[str]]:
+    """The columns no two rows of a table share, by a promise that holds a build. Rows without a
+    value share that, so a unique column is one only where it is required."""
+    keys = [
+        frozenset({c.name.lower()})
+        for c in table.columns
+        if c.unique and c.never_empty and c.severity("unique") == "error"
+    ]
+    if table.key and table.severity("primaryKey") == "error":
+        keys.append(frozenset(c.name.lower() for c in table.key))
+    return keys
 
-    def __init__(self, model: Model, known: Keys) -> None:
-        self.model, self.known = model, known
+
+class Ties:
+    """What is known of the rows of each query in a model. A `strict` reading believes no order
+    that nothing proves, and asks for one of a list too."""
+
+    def __init__(self, model: Model, known: Keys, *, strict: bool = False) -> None:
+        self.model, self.known, self.strict = model, known, strict
         self.ctes = {name: body for query in model.parts for name, body in ctes(query)}
         self._asked: set[str] = set()
         self.queries = [part for part in model.parts if part.get("type") == "SELECT_NODE"]
@@ -220,6 +293,8 @@ class Ties:
         distinct = modifiers(query, "DISTINCT_MODIFIER")
         if distinct and not distinct[0].get("distinct_on_targets") and all(map(called, chosen)):
             found.append(frozenset(map(called, chosen)))
+        if _multiplies(query):
+            return found
         if grouped := query.get("group_expressions"):
             return [*found, *self._called(query, grouped)]
         for window in self._first_rows(query):
@@ -246,7 +321,7 @@ class Ties:
     def _first_rows(self, query: Node) -> Iterator[Node]:
         """The row_number that a query keeps the first of."""
         for part in _all_of(query.get("qualify")):
-            if _is_first(part):
+            if is_first(part):
                 sides = [self._meant(query, part[side]) for side in ("left", "right")]
                 yield from (side for side in sides if side.get("type") == _NUMBER)
 
@@ -282,7 +357,7 @@ class Ties:
             meant = [self._meant(query, part) for part in grouped]
             settled = all(self.model.shape(part) in shapes for part in meant)
             # A group may be told by fewer columns than it is written with.
-            if settled or (len(orders) > 1 and not picks):
+            if settled or (len(orders) > 1 and not picks and not self.strict):
                 return None
             return self._needs([", ".join(sorted(filter(None, map(called, meant))))])
         rows = self._rows(query)
@@ -294,6 +369,10 @@ class Ties:
         # A bare name behind a join may be either side's, so it proves nothing and refutes nothing.
         if keys and not any(key <= own | bare for key in keys):
             return self._needs(sorted(", ".join(sorted(key)) for key in keys))
+        if self.strict and not keys:
+            return (
+                "nothing says which columns no two of its rows share, so its order may leave ties"
+            )
         if len(orders) > 1 or not picks:
             return None
         return (
@@ -311,7 +390,18 @@ class Ties:
 
     # ---------------------------------------------------------------------- findings
 
+    def unsettled(self) -> Iterator[Finding]:
+        """What takes a row by its place where the order does not say which row that is."""
+        for query in self.queries:
+            yield from self._windows(query)
+            yield from self._aggregates(query)
+            yield from self._by_order(query)
+        for part in self.model.parts:
+            if part.get("type") in QUERIES:
+                yield from self._cut(part)
+
     def findings(self) -> Iterator[Finding]:
+        """That, and what says it in another form than the one."""
         for query in self.queries:
             yield from self._windows(query)
             yield from self._ranks(query)
@@ -342,7 +432,7 @@ class Ties:
 
     def _ranks(self, query: Node) -> Iterator[Finding]:
         for part in _within(query.get("qualify")):
-            if _is_first(part):
+            if is_first(part):
                 for side in ("left", "right"):
                     kind = str(self._meant(query, part[side]).get("type"))
                     if kind in _RANKS:
@@ -351,8 +441,11 @@ class Ties:
     def _aggregates(self, query: Node) -> Iterator[Finding]:
         own = _own(query)
         taken = {id(p["children"][0]) for p in own if p.get("type") in _TAKES_ONE}
+        settled = _in_any_order(own)
         for part in own:
             name = function(part)
+            if _is_by_order(part) or id(part) in settled:
+                continue
             if name in _WHATEVER and part.get("class") in ("FUNCTION", "WINDOW"):
                 yield part, f"`{name}` gives what came first; min() of one value is it"
             elif name == "mode":
@@ -366,24 +459,22 @@ class Ties:
         orders = _orders(part.get("order_bys") or {})
         if self._holds(orders, arguments(part)[0]):
             return None
-        if not orders and not takes_one and function(part) in _LISTS:
+        if not (orders or takes_one or self.strict) and function(part) in _LISTS:
             return None  # as a set; which order it has is not said
         by = query.get("group_expressions") or []
         return self.open(query, by, orders, groups=False, picks=takes_one)
 
     def _by_order(self, query: Node) -> Iterator[Finding]:
-        """arg_max and its like, and the order each goes by."""
-        taken = [p for p in _own(query) if function(p) in _BY_ORDER and len(arguments(p)) > 1]
+        """arg_max, `last(x order by y)` and their like, and the order each goes by."""
+        taken = [part for part in _own(query) if _is_by_order(part)]
         orders = Counter(map(self._order, taken))
         for part in taken:
-            value, by = arguments(part)[:2]
-            terms = arguments(by) if function(by) == "row" else [by]
+            value, terms = arguments(part)[0], _terms(part)
             if orders[self._order(part)] > 1:
                 yield part, "several of these over one order pick a row in pieces"
-            elif not self._holds([*terms, *arguments(by)[-1:]], value) and not self._is_settled(
-                query, part, terms
-            ):
-                form = f"{function(part)}(x, (…, x))"
+            elif not self._holds(terms, value) and not self._is_settled(query, part, terms):
+                name = function(part)
+                form = f"{name}(x order by …, x)" if name in _ENDS else f"{name}(x, (…, x))"
                 yield part, f"its order may leave ties: end it with the value, {form}"
 
     def _is_settled(self, query: Node, part: Node, terms: list[Node]) -> bool:
@@ -396,25 +487,29 @@ class Ties:
         )
 
     def _order(self, part: Node) -> tuple[str, str]:
-        """What an arg_max orders by, and which rows it looks at."""
+        """What an arg_max or a `last` orders by, and which rows it looks at."""
         looked = part.get("filter")
         shape = self.model.shape
-        return shape(arguments(part)[1]), shape(looked) if looked else ""
+        by = part["order_bys"] if function(part) in _ENDS else arguments(part)[1]
+        return shape(by), shape(looked) if looked else ""
 
     def _limits(self, query: Node) -> Iterator[Finding]:
         for found in modifiers(query, "DISTINCT_MODIFIER"):
             if found.get("distinct_on_targets"):
                 yield found, "`distinct on`"
-        limits = [m["limit"] for m in modifiers(query, "LIMIT_MODIFIER") if m.get("limit")]
-        chosen = query.get("select_list") or [{}]
-        # `exists (select 1 … limit 1)` asks for no row in particular.
-        if not limits or constant(limits[0]) == "0" or all(map(is_value, chosen)):
+        ordered = modifiers(query, "ORDER_MODIFIER")
+        if ordered and (limit := _limit(query)) and constant(limit) == "1":
+            yield ordered[0], "`order by … limit 1`"
+        else:
+            yield from self._cut(query)
+
+    def _cut(self, query: Node) -> Iterator[Finding]:
+        """A `limit` whose rows are not the same in every build."""
+        if (limit := _limit(query)) is None:
             return
         ordered = modifiers(query, "ORDER_MODIFIER")
-        if ordered and constant(limits[0]) == "1":
-            yield ordered[0], "`order by … limit 1`"
-        elif not ordered:
-            yield limits[0], "`limit` without an order gives any rows"
+        if not ordered:
+            yield limit, "`limit` without an order gives any rows"
         elif said := self._open_at_the_end(query, _orders(ordered[0])):
             yield ordered[0], said
 
@@ -424,6 +519,8 @@ class Ties:
         if modifiers(query, "DISTINCT_MODIFIER") and all(map(called, query["select_list"])):
             lacking = {*map(called, query["select_list"])} - _plain(orders)
             return self._needs([", ".join(sorted(lacking))]) if lacking else None
+        if _multiplies(query):
+            query = {"select_list": []}  # it is cut after that, so no key of its rows settles it
         return self.open(query, [], orders, picks=True)
 
     def _asof(self, join: Node) -> Iterator[Finding]:
@@ -467,5 +564,5 @@ class Ties:
                     number, by, kinds = by, number, _AT_LEAST
                 kind = numbered.get("".join(_plain([number])))
                 limited = kind == "row_number()" and is_value(by) and part["type"] in kinds
-                if kind and (limited or _is_first(part)):
+                if kind and (limited or is_first(part)):
                     yield part, "compare row_number() in `qualify`, in the query that gives it"

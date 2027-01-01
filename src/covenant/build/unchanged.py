@@ -16,6 +16,9 @@ A model is left out where the last run that ended well holds it, and all of thes
     the dbt variables that it, its macros and its schema file ask for;
     every model that it reads.
 
+So is a view that reads changed tables, but whose own SQL and types are as they were: the warehouse
+has it still, and it shows the new rows. What is made from it runs, and so do its tests.
+
 So is a test, which passed on the same rows. One that ended with a warning runs again, to say so
 again. What depends on the moment, on chance or on anything that `files` does not name is never
 left out, and neither is what is made from it.
@@ -91,15 +94,17 @@ class _Reads:
     variables: set[str] = field(default_factory=set)
     after: set[str] = field(default_factory=set)
     always: str = ""  # why it runs each time
+    is_view: bool = False
+    typed: bool = False  # its columns have the types that its contract says
 
     def record(self) -> dict[str, Any]:
         parts = {name: sorted(getattr(self, name)) for name in ("files", "variables", "after")}
-        return {**parts, "always": self.always}
+        return {**parts, "always": self.always, "is_view": self.is_view, "typed": self.typed}
 
     @classmethod
     def of(cls, said: Mapping[str, Any]) -> "_Reads":
         files, variables, after = (set(said[part]) for part in ("files", "variables", "after"))
-        return cls(files, variables, after, said["always"])
+        return cls(files, variables, after, said["always"], said["is_view"], said["typed"])
 
 
 class Unchanged:
@@ -123,27 +128,33 @@ class Unchanged:
         also: str = "",
     ) -> None:
         self._record, self._warehouse, self._project = record, warehouse, project_dir
-        self._now = {
-            # Where the warehouse lies decides nothing: a lake may be moved.
-            "rests_on": _rests_on(
-                project_dir,
-                code,
-                {n: v for n, v in environment.items() if v != str(warehouse)},
-                also,
-            ),
-            "files": {name: _file(path) for name, path in files.items()},
-            "variables": {name: _hash(value) for name, value in variables.items()},
-        }
+        # Where the warehouse lies decides nothing: a lake may be moved.
+        told = {n: v for n, v in environment.items() if v != str(warehouse)}
+
+        def look() -> dict[str, dict[str, str]]:
+            return {
+                "rests_on": _rests_on(project_dir, code, told, also),
+                "files": {name: _file(path) for name, path in files.items()},
+                "variables": {name: _hash(value) for name, value in variables.items()},
+            }
+
+        self._look, self._now = look, look()
         self._known: dict[str, _Reads] = {}
-        self.left_out: dict[str, str] = {}  # each model and test: a name for dbt, by its id
+        # Each model and test that has the same rows as before: a name for dbt, by its id.
+        self.left_out: dict[str, str] = {}
+        self.standing: dict[
+            str, str
+        ] = {}  # each view that need not be made anew, though its rows may
         last = self._last()
         record.unlink(missing_ok=True)
         if last:
             self._known = {uid: _Reads.of(said) for uid, said in last["nodes"].items()}
             changed = self._changed(last)
-            self.left_out = {
-                uid: said["called"] for uid, said in last["nodes"].items() if uid not in changed
-            }
+            called = {uid: said["called"] for uid, said in last["nodes"].items()}
+            self.left_out = {uid: name for uid, name in called.items() if uid not in changed}
+            if self.left_out:  # else whoever runs dbt may begin with an empty warehouse
+                stands = self._stands(last, changed)
+                self.standing = {uid: name for uid, name in called.items() if uid in stands}
 
     def _last(self) -> dict[str, Any] | None:
         """The record of the last run, if the project and the warehouse still are what they were."""
@@ -175,15 +186,37 @@ class Unchanged:
             found |= more
         return found
 
+    def _stands(self, last: Mapping[str, Any], changed: set[str]) -> set[str]:
+        """The views among them that would be written again word for word, over columns of the same
+        types. Where a type did change after all, DuckDB refuses to read the view."""
+        files = _moved(last["files"], self._now["files"])
+        variables = _moved(last["variables"], self._now["variables"])
+        return {
+            uid
+            for uid in changed
+            if (view := self._known[uid]).is_view
+            and not (view.always or view.files & files or view.variables & variables)
+            and not (variables and ANY in view.variables)
+            and all(self._known[one].typed for one in view.after & changed)
+        }
+
     def flags(self) -> list[str]:
         """What to tell `dbt build`."""
         if not self.left_out:
             return []
         # Empty: a test is only left out where it is named, and not because its model is.
-        return ["--exclude", *sorted(self.left_out.values()), "--indirect-selection", "empty"]
+        names = sorted({*self.left_out.values(), *self.standing.values()})
+        return ["--exclude", *names, "--indirect-selection", "empty"]
 
     def remember(self, target: Path) -> None:
-        """Keep what the next run needs to know of this one, which ended well, from dbt's folder."""
+        """Keep what the next run needs to know of this one, which ended well, from dbt's folder.
+        Where a file changed while dbt ran, nobody can say which one it read: nothing is kept, and
+        the next run does everything."""
+        try:
+            if self._look() != self._now:
+                return
+        except FileNotFoundError:
+            return
         read = {
             name: json.loads((target / f"{name}.json").read_text(encoding="utf-8"))
             for name in ("manifest", "run_results")
@@ -197,7 +230,9 @@ class Unchanged:
             uid: {
                 "called": ".".join(node["fqn"]),
                 **(
-                    self._known[uid] if uid in self.left_out else looking.at(node, ended.get(uid))
+                    self._known[uid]
+                    if uid in self.left_out or uid in self.standing
+                    else looking.at(node, ended.get(uid))
                 ).record(),
             }
             for uid, node in nodes.items()
@@ -214,6 +249,7 @@ class Unchanged:
             for uid, node in nodes.items()
             if uid not in ended
             and uid not in self.left_out
+            and uid not in self.standing
             and node["config"].get("materialized") != "ephemeral"
         ]
         if missed:
@@ -248,7 +284,13 @@ class _Looking:
         else:
             schema = str(node.get("patch_path") or "").partition("://")[2]
             settings = [*self._everywhere, self._text(schema) if schema else ""]
-        reads = _Reads(variables=_variables([*written, *settings]), after=after)
+        config = node.get("config") or {}
+        reads = _Reads(
+            variables=_variables([*written, *settings]),
+            after=after,
+            is_view=config.get("materialized") == "view",
+            typed=bool((config.get("contract") or {}).get("enforced")),
+        )
         if status not in ("success", "pass", None):  # none: a model that stands in others' SQL
             reads.always = f"it ended with: {status}"
         elif why := _whatever_it_says(node, after, written, settings[1:]):
@@ -419,7 +461,9 @@ def _file(path: Path) -> str:
         return hashlib.file_digest(handle, "sha256").hexdigest()
 
 
-def _stamp(warehouse: Path) -> list[int]:
-    """Whether the file is the one a run left: nobody wrote in it, or put another in its place."""
-    held = warehouse.stat()
-    return [held.st_size, held.st_mtime_ns, warehouse.with_name(f"{warehouse.name}.wal").exists()]
+def _stamp(warehouse: Path) -> list[list[int]]:
+    """Whether the file is the one a run left: nobody wrote in it, or put another in its place.
+    What is written last may still lie in the file beside it, which DuckDB takes in later."""
+    beside = warehouse.with_name(f"{warehouse.name}.wal")
+    held = [warehouse.stat(), *([beside.stat()] if beside.exists() else [])]
+    return [[one.st_size, one.st_mtime_ns] for one in held]

@@ -17,6 +17,7 @@ from collections.abc import Mapping
 from datetime import datetime
 from pathlib import Path
 
+from covenant import parquet
 from covenant.build import kept, release
 from covenant.build import manifest as build_manifest
 from covenant.build.manifest import sha256_file
@@ -69,6 +70,7 @@ def adopt(
     builds, limit = lake / "builds", project.config.build.memory_limit
     if unknown := sorted(tables.keys() - served_tables(contracts).keys()):
         raise ValueError(f"no contract serves {', '.join(unknown)}")
+    parquet.check_whole({path: name for name, path in tables.items()})
     with one_at_a_time(lake):
         directory, log = builds / build_id, release.serving_log(builds)
         known = any(e["action"] == "adopt" and e["build_id"] == build_id for e in log)

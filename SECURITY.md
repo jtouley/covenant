@@ -22,4 +22,5 @@ whoever runs `covenant`. Do not run it on a repository you do not trust.
 
 ## Versions
 
-Only the newest commit on `main` is supported. Repositories pin a commit, and get a fix by moving that pin.
+Only the newest [release](https://github.com/jtouley/covenant/releases) is supported. A fix comes as a patch release: raise the tag
+to get it. [Releases](docs/repositories.md#releases) says how.

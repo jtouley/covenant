@@ -43,7 +43,7 @@ def test_an_element_and_its_place_reach_other_models(notes) -> None:
         "note": NOTE,
         "called": ("VARCHAR", {"from": "of_step.called"}),
         "taste": TASTE,
-        "is_known": ("BOOLEAN", {"matching": {"model": "int_tastes", "on": {"note": "word"}}}),
+        "is_known": ("BOOLEAN", {"matching": {"model": "int_tastes", "on": {"word": "note"}}}),
     }
     found = made(notes, fields, joins={"of_step": OF_STEP})
     assert found == by_hand(f"""
@@ -64,13 +64,21 @@ def test_an_expression_takes_the_element_and_its_place(notes) -> None:
     )
 
 
+def test_dbt_finds_no_with_clause_where_a_list_is_spread(notes) -> None:
+    """dbt puts what an ephemeral parent or a unit test brings behind the first WITH it finds."""
+    table(notes, "int_made", {**ONE, "note": NOTE}, source="int_cups", elements=SPREAD)
+    assert "with" not in built(notes, "int_made").lower().split()
+
+
 def test_a_join_of_the_source_stays_before_the_elements(notes) -> None:
     table(notes, "int_shops", {"shop": "VARCHAR!", "city": "VARCHAR"})
     fields = {**ONE, "note": NOTE, "taste": TASTE, "city": ("VARCHAR", {"from": "of_shop.city"})}
     joins = {"of_shop": {"model": "int_shops", "on": {"shop": "shop"}}}
     table(notes, "int_made", fields, source="int_cups", elements=SPREAD, joins=joins)
     sql = built(notes, "int_made")
-    assert sql.index(" AS j2 on ") < sql.index("cross join unnest") < sql.index(" AS j1 on ")
+    assert (
+        sql.index(" AS j2 on ") < sql.index("cross join (select unnest") < sql.index(" AS j1 on ")
+    )
 
 
 def test_rows_stay_by_what_an_element_finds(notes) -> None:
@@ -80,7 +88,7 @@ def test_rows_stay_by_what_an_element_finds(notes) -> None:
     kept = made(notes, fields, keep=["is_acid"])
     assert kept == by_hand(f"{asked} on t.word = e.note where t.taste = 'acid'")
     del fields["is_acid"], fields["taste"]
-    match = {"model": "int_tastes", "on": {"note": "word"}}
+    match = {"model": "int_tastes", "on": {"word": "note"}}
     kept = made(notes, fields, matching=[match | {"rows": "drop"}])
     assert kept == by_hand(f"""select c.cup, e.place, e.note {LIST}
         where not exists (select 1 from int_tastes as t where t.word = e.note)""")
@@ -92,7 +100,7 @@ def test_a_name_that_the_source_has_too_is_refused_as_a_key(notes) -> None:
     spread = SPREAD | {"element": "grade"}
     assert len(made(notes, fields, elements=spread)) == 5  # it is no key here, so it may be there
     clash = "grade is a column of int_cups and what elements gives here"
-    match = {"model": "int_tastes", "on": {"grade": "word"}}
+    match = {"model": "int_tastes", "on": {"word": "grade"}}
     of_word = {"of_word": {"model": "int_tastes", "on": {"word": "grade"}}}
     for column, customs in (
         (("VARCHAR", {"from": "int_tastes.taste", "via": "grade"}), {}),

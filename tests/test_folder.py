@@ -44,6 +44,22 @@ def test_what_is_pushed_to_a_folder_comes_back(tmp_path, disk) -> None:
     assert held.files["notes/a/one.txt"].read_text() == "one"
 
 
+def test_a_fetch_reads_a_pattern_as_a_push_does_and_refuses_one_that_nothing_fits(
+    tmp_path, disk
+) -> None:
+    here, cache = tmp_path / "here", tmp_path / "cache"
+    for name in ("notes/one.txt", "notes/a/two.txt"):
+        _write(here / name, name)
+    held = Dataset(fixed=["notes/**/*"])
+    assert push(disk, here, "local/shop", held) == 2
+    assert fixed.fetch(disk, "local/shop", held.fixed, cache).files.keys() == {
+        "notes/one.txt",
+        "notes/a/two.txt",
+    }
+    with pytest.raises(ValueError, match=r"local/shop holds no file that fits orders/\*, so"):
+        fixed.fetch(disk, "local/shop", ["notes/*", "orders/*"], cache)
+
+
 def test_a_folder_that_changed_meanwhile_takes_no_push(tmp_path, disk) -> None:
     disk.create_private("shop")
     _, before = disk.state("shop")

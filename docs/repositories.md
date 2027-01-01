@@ -43,6 +43,8 @@ reach every repository at once, with its scheduled jobs.
 | minor, 0.**2**.0 | add something; until 1.0 also refuse a contract that passed, or write generated files anew | read [the changelog](../CHANGELOG.md), then `covenant generate` |
 | major, **1**.0.0 | from 1.0 on, what a minor may do until then | the same |
 
+Why the words of a contract are as they are, and when one may be added, is in [decisions](decisions/0001-contract-language.md).
+
 A fix for a hole in security comes as a patch, even where it refuses something that passed.
 
 Nobody makes a release. A change here that ships raises the version, or its tests fail, and CI releases that version once every
@@ -77,12 +79,16 @@ command, so they cannot disagree. The hook adds `--fix`, which lets ruff and sql
 Settings stay in each repository's `pyproject.toml` and `.jscpd.json`. Old findings can sit in `.sprawl-baseline.json` and
 `.jscpd-baseline.json`, which only shrink: `covenant lint --fix` drops what is fixed, and adding to them takes
 `--accept-new`. Both options act on the gates named, as in `covenant lint --fix sprawl copies`, and on all without a name, but
-for `covenant lint --fix contracts`: that puts [words where SQL says the same](contracts.md#sql-that-a-word-says), and has to be named.
+for `covenant lint --fix contracts`: that puts [words where SQL says the same](models.md#sql-that-a-word-says), and has to be named.
 covenant's own baselines are empty.
 
 `complexity` and `versions` compare with the commit a change started from: the pull request's base, else `origin/HEAD`,
 `origin/main`, `origin/master`, or a local `main` or `master`. Where none of these is there, they fail, and `COVENANT_BASE`
 names the branch or commit to use.
+
+`contracts`, `sql` and `versions` judge every dbt project of the repository: each `covenant.yaml` that Git knows, also where the root has
+none. Its paths start in its own folder where the project is complete there, or else in the repository's root. Where both
+would do, or neither, the gate refuses and names the two.
 
 A gate with nothing to judge says `skipped` and why. One that passes over something says so under its `ok`: a function an
 ignore comment hides, or a finding this change adds to a baseline.
@@ -98,6 +104,14 @@ A changed contract needs a higher version. [`change_classes.yaml`](../src/covena
 
 A larger bump always passes and a lower version never does. A project's own classes, in `contracts/_change_classes.yaml`,
 count from the change after the one that adds them, and so do its `metadata_properties`.
+
+### A review
+
+A check judges what it was given; whether a contract says what the rows do is for a reader. `covenant skills --write` puts
+[covenant-review](../src/covenant/skills/covenant-review/SKILL.md) into `.claude/skills/`, for a coding agent that reviews a pull
+request here or in a repository built with covenant. It follows awkward rows through the change, holds it to the one way of doing each
+thing, and has the parts of the dbt, DuckDB and ODCS reviews that apply. There is one copy, so a repository doesn't write review
+rules of its own for this. What is missing in it is an issue here.
 
 ## Build with it, not onto it
 

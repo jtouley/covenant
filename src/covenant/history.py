@@ -13,6 +13,7 @@ them, in its own types.
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+from decimal import Decimal
 from functools import cached_property
 from pathlib import Path
 from typing import Any
@@ -57,13 +58,14 @@ ELSEWHERE = (
     "latest",
     "asofJoin",
     "joins",
+    "pairs",
     "derivedOutput",
 )
 ENDS = (TO, "is_current", "ending")  # what a later load fills in on a version that it ends
 # After the name of a history that goes on from the build in use: the loads it has yet to read.
 NEW_LOADS = "__new_loads"
 HELPER = "__"  # how each column that the SQL below makes for itself begins
-USUAL = Allowance("the usual limit", share=0.5)
+USUAL = Allowance("the usual limit", share=Decimal("0.5"))
 
 
 @dataclass(frozen=True)
@@ -357,7 +359,7 @@ class History:
         limit = self.may_end
         if limit.rows is None and limit.share is None:
             return "select 0", {}
-        most = f"{limit.rows}" if limit.rows is not None else f"{limit.share} * __held"
+        most = limit.most_of("__held")
         model = f"{{{self.source.id}}}"
         relation, reads = model, {model: self.source.model_name}
         if self.source.reads_text:

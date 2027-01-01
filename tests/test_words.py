@@ -3,14 +3,9 @@
 from datetime import date
 
 import pytest
-from models import CUPS, ROWS, built, run, table
+from models import CUPS, ROWS, built, made, run, table
 
 from covenant.contracts import ContractError
-
-
-def made(shop, fields: dict, rows: dict[str, str] | None = None, **customs) -> list[tuple]:
-    table(shop, "int_made", fields, **({"source": "int_cups"} | customs))
-    return sorted(run(built(shop, "int_made"), ROWS | (rows or {})), key=str)
 
 
 def refused(shop, said: str, fields: dict, **customs) -> None:
@@ -42,29 +37,32 @@ def same(shop, by_hand: str) -> bool:
         ({"quantile": "price", "at": 0.25}, "DOUBLE", 2.25, 5),
         ({"any": "is_hot"}, "BOOLEAN", True, None),
         ({"every": "is_hot"}, "BOOLEAN", False, None),
-        ({"last": "grade", "by": ["day", "cup"]}, "VARCHAR", "bad", "best"),
+        ({"last": "grade", "by": ["day", "cup"], "where": ["has grade"]}, "VARCHAR", "bad", "best"),
         ({"first": "grade", "by": ["day", "cup"]}, "VARCHAR", "good", "best"),
         # Two cups of one day: the grade itself decides, and never the place of a row in a file.
-        ({"last": "grade", "by": ["day"]}, "VARCHAR", "good", "best"),
+        ({"last": "grade", "by": ["day"], "where": ["is_hot"]}, "VARCHAR", "good", None),
         ({"first": "grade", "by": ["day"]}, "VARCHAR", "bad", "best"),
+        # The last cup of shop a has no price: that is what it holds, and not the one before.
+        ({"last": "price", "by": ["day", "cup"]}, "DOUBLE", None, 5),
+        ({"last": "price", "by": ["day", "cup"], "where": ["has price"]}, "DOUBLE", 3, 5),
+        ({"first": "is_hot", "by": ["cup"]}, "BOOLEAN", True, None),
+        ({"first": "is_big", "by": ["cup"], "where": ["not is_hot"]}, "BOOLEAN", None, None),
+        ({"count": "rows", "where": ["has grade", "is_big"]}, "BIGINT", 1, 1),
         ({"count": "rows", "where": ["is_hot"]}, "BIGINT", 2, 0),
         ({"sum": "price", "where": ["is_hot", "not is_big"]}, "DOUBLE", 3, None),
+        # A cup without a grade has none of them, and a group that has no such cup holds nothing.
+        ({"sum": "price", "where": {"grade": "bad"}}, "DOUBLE", 3, None),
+        ({"count": "rows", "where": {"grade": "good", "price": 2}}, "BIGINT", 1, 0),
+        ({"max": "cup", "where": {"day": date(2026, 1, 1)}}, "INTEGER", 2, None),
+        ({"median": "cup", "where": {"day": "2026-01-01"}}, "DOUBLE", 1.5, None),
+        ({"average": "price", "where": {"cup": 2}}, "DECIMAL(9, 2)", 3, None),
+        ({"last": "price", "by": ["cup"], "where": {"day": "2026-01-03"}}, "DOUBLE", None, None),
+        ({"count": "rows", "where": {"grade": "it's"}}, "BIGINT", 0, 0),
     ],
 )
 def test_a_measure_is_one_figure_of_a_group(cups, figure, kind, a, b) -> None:
     fields = {"shop": "VARCHAR!", "n": (kind, {"measure": figure})}
     assert made(cups, fields, grain=["shop"]) == [("a", a), ("b", b)]
-
-
-def test_an_average_is_a_decimal_before_it_is_rounded(cups) -> None:
-    """1.005 is no DOUBLE: the nearest is a little less, and would give 1.00."""
-    fields = {"shop": "VARCHAR!", "n": ("DECIMAL(9, 2)", {"measure": {"average": "price"}})}
-    rows = "(1, 'a', 1.00), (2, 'a', 1.01)) t(cup, shop, price)"
-    ((_, found),) = made(cups, fields, {"int_cups": rows}, grain=["shop"])
-    assert str(found) == "1.01"
-    assert 'CAST(CAST(avg(src."price") AS DECIMAL(38, 8)) AS DECIMAL(9, 2))' in built(
-        cups, "int_made"
-    )
 
 
 @pytest.mark.parametrize(
@@ -78,11 +76,53 @@ def test_an_average_is_a_decimal_before_it_is_rounded(cups) -> None:
         ({"sum": "price", "where": ["grade"]}, "Say the rule once, as a BOOLEAN column of int_cu"),
         ({"last": "cup", "by": ["grade"]}, "grade may be empty in int_cups, and then nothing"),
         ({"sum": "nope"}, "no column nope"),
+        ({"sum": "price", "where": {}}, "where lists columns, .*, or gives each its value"),
+        ({"sum": "price", "where": {"nope": "bad"}}, "int_cups has no column nope"),
+        ({"sum": "price", "where": {"cup": "bad"}}, "where: cup: 'bad' is no INTEGER"),
+        ({"sum": "price", "where": {"cup": 1.5}}, "where: cup: 1.5 is no INTEGER"),
+        ({"sum": "price", "where": {"grade": 1}}, "1 is no VARCHAR; put it in quotes"),
+        ({"sum": "price", "where": {"grade": None}}, "grade is None, and an empty value equals no"),
+        ({"sum": "price", "where": {"grade": ["bad"]}}, r"\['bad'\], and that is not one value"),
+        # A list of names says that already.
+        ({"sum": "price", "where": {"is_hot": True}}, r"its name says it: \[is_hot\] or \[not is_"),
+        ({"sum": "price", "where": ["is_hot", {"grade": "bad"}]}, "where lists columns, "),
+        ({"sum": "price", "where": {"grade": "$usual"}}, r"\$usual is no setting"),
+        ({"sum": "price", "where": {"grade": "$build_id"}}, "build_id"),
+        ({"sum": "price", "where": {"of_shop.kind": "bar"}}, "has no join of_shop"),
     ],
 )
 def test_a_measure_that_says_two_things_or_none_is_refused(cups, figure, said) -> None:
     fields = {"shop": "VARCHAR!", "n": ("DOUBLE", {"measure": figure})}
     refused(cups, said, fields, grain=["shop"])
+
+
+def test_a_value_that_the_columns_enum_does_not_list_is_refused(cups) -> None:
+    table(cups, "int_cups", {**CUPS, "grade": ("VARCHAR", {"enum": ["good", "bad", "best"]})})
+    count = {"count": "rows", "where": {"grade": "god"}}
+    fields = {"shop": "VARCHAR!", "n": ("BIGINT", {"measure": count})}
+    refused(cups, "'god' is no value of grade, by its enum", fields, grain=["shop"])
+    count["where"] = {"grade": "good"}
+    assert made(cups, fields, grain=["shop"]) == [("a", 1), ("b", 0)]
+
+
+def test_a_value_of_more_than_16_digits_is_found_by_each_of_them(cups) -> None:
+    """1e+16 is a DOUBLE, and then the price a cent beside it is one of its rows."""
+    table(cups, "int_cups", {**CUPS, "price": "DECIMAL(19, 2)"})
+    count = {"count": "rows", "where": {"price": 1e16}}
+    fields = {"shop": "VARCHAR!", "n": ("BIGINT", {"measure": count})}
+    made(cups, fields, grain=["shop"])
+    assert 'src."price" = 10000000000000000)' in built(cups, "int_made")
+    table(cups, "int_cups", {**CUPS, "price": "DOUBLE"})
+    count["where"] = {"price": 1e-50}
+    refused(cups, "measure: where: price: 1e-50 takes 51 digits", fields, grain=["shop"])
+
+
+def test_the_rows_of_a_value_are_those_of_a_filter_by_hand(cups) -> None:
+    figure = {"max": "price", "where": {"grade": "good", "day": "2026-01-01"}}
+    fields = {"shop": "VARCHAR!", "n": ("DOUBLE", {"measure": figure})}
+    made(cups, fields, grain=["shop"])
+    asked = """src."grade" = 'good' and src."day" = '2026-01-01'"""
+    assert f"""max(src."price") filter (where {asked})""" in built(cups, "int_made")
 
 
 def test_rows_counted_beside_a_column_of_that_name_is_refused(cups) -> None:
@@ -153,6 +193,33 @@ def test_values_are_mapped_and_an_empty_one_stays_empty(cups) -> None:
         "select cup, case when grade is null then null when grade = 'good' then 1 when grade = "
         "'best' then 2 else 0 end from {{ ref('int_cups') }}",
     )
+
+
+def test_values_that_the_table_works_out_are_mapped(cups) -> None:
+    low = {"low": ("VARCHAR", {"expression": "lower(grade)"})}
+    rank = {"rank": ("INTEGER", {"sourceField": "low", "mapped": GRADES})}
+    fields = {"cup": "INTEGER!", **low, **rank}
+    assert made(cups, fields) == [(1, "good", 1), (2, "bad", 0), (3, None, None), (4, "best", 2)]
+    # A third step, over one that may stop the build, is for the model after this one.
+    steps = {"step": ("INTEGER", {"sourceField": "rank", "mapped": {"map": {0: 0, 1: 1, 2: 1}}})}
+    strict = {"rank": ("INTEGER", {"sourceField": "low",
+              "mapped": {"map": {"good": 1, "bad": 0, "best": 2}}})}  # fmt: skip
+    refused(cups, "rank: mapped takes the values of low, .*work low out in the model before",
+            {**fields, **strict, **steps})  # fmt: skip
+    refused(cups, "mapped reads low, which this table works out further down. Put low above rank",
+            {"cup": "INTEGER!", **rank, **low})  # fmt: skip
+    itself = {"rank": ("INTEGER", {"mapped": GRADES})}
+    refused(
+        cups, "neither int_cups nor this table has another column", {"cup": "INTEGER!", **itself}
+    )
+    # The source's column comes first, as in an expression.
+    again = {"grade": ("VARCHAR", {"expression": "upper(src.grade)"})}
+    fields = {
+        "cup": "INTEGER!",
+        **again,
+        "rank": ("INTEGER", {"sourceField": "grade", "mapped": GRADES}),
+    }
+    assert made(cups, fields)[0] == (1, "GOOD", 1)
 
 
 def test_a_value_that_is_not_mapped_stops_the_build(cups) -> None:
@@ -281,14 +348,59 @@ def test_a_column_says_whether_a_row_matches(opened) -> None:
 @pytest.mark.parametrize(
     ("asked", "said"),
     [
-        ({"on": {"cup": "shop"}, "rows": "keep"}, "int_cups.cup, a INTEGER, with int_open.shop"),
+        ({"on": {"shop": "cup"}, "rows": "keep"}, "int_cups.cup, a INTEGER, with int_open.shop"),
         ({"on": {"shop": "shop"}, "rows": "some"}, "rows is keep, for those that match, or drop"),
         ({"on": {"shop": "shop"}}, "matching is {model"),
         ({"on": {"shop": "nope"}, "rows": "keep"}, "no column nope"),
+        ({"on": {"cup": "shop"}, "rows": "keep"}, "of int_open on the left: write shop: cup"),
     ],
 )
 def test_a_match_that_could_mean_either_is_refused(opened, asked, said) -> None:
     refused(opened, said, {"cup": "INTEGER!"}, matching=[{"model": "int_open", **asked}])
+
+
+_SOLD = "('a', true, false), ('a', true, null), ('b', true, true), ('c', false, false)) t"
+SALES = {"int_sales": _SOLD + "(shop, is_open, is_old)"}
+OF_SALES = {"model": "int_sales", "on": {"shop": "shop"}}
+
+
+@pytest.mark.parametrize(
+    ("where", "found"),
+    [
+        (["is_open", "not is_old"], {"a": True, "b": False}),
+        (["is_open"], {"a": True, "b": True}),
+        ("is_old", {"a": False, "b": True}),
+        (["not is_open"], {"a": False, "b": False}),
+    ],
+)
+def test_only_the_rows_count_that_where_names(cups, where, found) -> None:
+    table(cups, "int_sales", {"shop": "VARCHAR*", "is_open": "BOOLEAN", "is_old": "BOOLEAN"})
+    asked = OF_SALES | {"where": where}
+    sold = ("BOOLEAN*", {"matching": asked})
+    fields = {"cup": "INTEGER!", "shop": "VARCHAR*", "sold": sold}
+    rows = made(cups, fields, SALES)
+    assert {shop: held for _, shop, held in rows} == found
+    # What is read again is worked out by a join.
+    fields["unsold"] = ("BOOLEAN", {"expression": "not sold"})
+    assert made(cups, fields, SALES) == [(*row, not row[2]) for row in rows]
+    kept = made(cups, {"cup": "INTEGER!", "shop": "VARCHAR*"}, SALES,
+                matching=[asked | {"rows": "keep"}])  # fmt: skip
+    assert {shop for _, shop in kept} == {shop for shop, held in found.items() if held}
+
+
+@pytest.mark.parametrize(
+    ("where", "said"),
+    [
+        (["shop"], "true or false, and int_sales.shop is a VARCHAR"),
+        (["is_new"], "int_sales has no column is_new"),
+        ([], "where lists columns"),
+        ({"is_open": True}, "where lists columns"),
+    ],
+)
+def test_where_of_a_matching_names_true_or_false_columns(cups, where, said) -> None:
+    table(cups, "int_sales", {"shop": "VARCHAR*", "is_open": "BOOLEAN"})
+    asked = OF_SALES | {"where": where, "rows": "keep"}
+    refused(cups, said, {"cup": "INTEGER!"}, matching=[asked])
 
 
 # ---------------------------------------------------------------------- what a row is
@@ -304,6 +416,19 @@ def test_a_list_gives_a_row_for_each_element_and_its_place(cups) -> None:
         (4, 2, None),
         (4, 3, "sour"),
     ]
+
+
+def test_the_place_alone_is_enough_to_read_the_element(cups) -> None:
+    spread = {"of": "notes", "position": "place"}
+    said = ("VARCHAR", {"expression": "upper(notes[place])"})
+    fields = {"cup": "INTEGER!", "place": "INTEGER!", "said": said}
+    assert made(cups, fields, elements=spread) == [
+        (1, 1, "SOUR"), (1, 2, "SWEET"), (4, 1, "SOUR"), (4, 2, None), (4, 3, "SOUR")
+    ]  # fmt: skip
+    refused(cups, "int_cups.grade is VARCHAR, which is no list", fields,
+            elements={"of": "grade", "position": "place"})  # fmt: skip
+    refused(cups, "with element: <a column of this table>, position: .*, or both", fields,
+            elements={"of": "notes"})  # fmt: skip
 
 
 def test_an_element_of_another_type_is_refused(cups) -> None:

@@ -11,8 +11,8 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
+from covenant.build import kept, looked, release
 from covenant.build import manifest as build_manifest
-from covenant.build import release
 from covenant.build.run import BuildManifest, latest_build
 from covenant.contracts import Tables, load_tables, stale
 from covenant.history import loads_read
@@ -20,6 +20,7 @@ from covenant.lake import store
 from covenant.lake.landing import landings
 from covenant.lake.sources import Source, adapter_type, barred, context, load_catalog
 from covenant.project import Project
+from covenant.quality import late
 
 SHOWN = 5
 
@@ -202,9 +203,17 @@ def lines(project: Project, today: date) -> list[str]:
     out += [f"  PROBLEM {problem}" for problem in build_problems(tables, lake)]
     if found:
         out += [
-            f"  {'reported' if r.reported else 'warning'} {r.contract}.{r.rule}: {r.value}, "
+            f"  {'reported' if r.reported else 'warning'} {r.contract}.{r.rule}: {r.shown}, "
             f"expected {r.condition}"
             for r in found[0].quality
             if r.broken
         ]
+        out += [f"  {line}" for line in looked.told(found[0].not_judged)]
+        tables_of = kept.tables_file(lake / "builds" / found[0].build_id)
+        out += [f"  LATE {line}" for _, line in late(tables_of, tables)]
+        diff = lake / "builds" / found[0].build_id / "diff.json"
+        if diff.is_file():
+            out += [
+                f"  warning {line}" for line in release.told_empty(json.loads(diff.read_text()))
+            ]
     return out

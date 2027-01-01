@@ -1,0 +1,24 @@
+name: Quick start
+description: The package as a new project meets it, installed from the wheel and not from the checkout.
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: uv build --wheel -o "$RUNNER_TEMP/dist"
+    - shell: bash
+      run: |
+        mkdir "$RUNNER_TEMP/shop" && cd "$RUNNER_TEMP/shop"
+        git init -q -b main
+        wheel="$(echo "$RUNNER_TEMP"/dist/*.whl)"
+        uvx --from "$wheel" covenant init shop
+        # This commit's wheel in place of the one on main.
+        sed -i.bak "s|^odcs-covenant = .*|odcs-covenant = { path = \"$wheel\" }|" pyproject.toml && rm pyproject.toml.bak
+        # A wheel does not know its commit, which the workflows pin the actions to.
+        sed -i.bak "s|covenant/.github/actions/\(.*\)@main|covenant/.github/actions/\1@$GITHUB_SHA|" .github/workflows/covenant.yml && rm .github/workflows/covenant.yml.bak
+        uv sync
+        uv run covenant ingest shop-orders 2026-01 --file sample/2026-01.csv
+        uv run covenant build
+        # A new project passes its own hooks as written.
+        git add -A
+        # The base of this pull request is no branch of that project.
+        env -u GITHUB_BASE_REF uv run pre-commit run --all-files --show-diff-on-failure

@@ -6,7 +6,7 @@ repos:
     hooks:
       - id: trailing-whitespace
         # The skills covenant copies stay as they are. Every other hook reads them too.
-        exclude: &copied ^\.claude/skills/(odcs-context/|odcs-data-contracts/|SOURCE\.md$|LICENSE-odcs-skills$)
+        exclude: &copied ^\.claude/skills/(covenant-review/|odcs-context/|odcs-data-contracts/|SOURCE\.md$|LICENSE-odcs-skills$)
       - id: end-of-file-fixer
         exclude: *copied
       - id: mixed-line-ending

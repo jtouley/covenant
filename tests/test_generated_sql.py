@@ -35,6 +35,7 @@ def int_model(shop, name: str, customs: list, fields: list[str]) -> None:
 
 
 ORDERS = "contracts/orders.odcs.yaml"
+INT_ORDERS = "contracts/models/int_orders.odcs.yaml"
 INT = [("layer", "intermediate"), ("source", "int_orders")]
 
 
@@ -47,7 +48,13 @@ INT = [("layer", "intermediate"), ("source", "int_orders")]
 )
 def test_an_asof_join_takes_the_first_row_after_or_on_the_day(shop, word, found) -> None:
     shop.edit(ORDERS, keyed("status", "ordered_on"))
-    asof = {"model": "stg_orders", "equal": ["status"], word: "ordered_on", "key": "ordered_on"}
+    asof = {
+        "model": "stg_orders",
+        "equal": ["status"],
+        word: "ordered_on",
+        "key": "ordered_on",
+        "unmatched": "drop" if word == "on_or_after" else "keep",
+    }
     int_model(
         shop,
         "int_next",
@@ -78,6 +85,8 @@ def test_an_asof_join_takes_the_first_row_after_or_on_the_day(shop, word, found)
 )
 def test_an_asof_join_that_could_take_the_wrong_row_is_refused(shop, change, said) -> None:
     shop.edit(ORDERS, change)
+    day = {"physicalType": "DATE", "logicalType": "date"}
+    shop.edit(INT_ORDERS, lambda d: columns(d)["ordered_on"].update(day))
     asof = {"model": "stg_orders", "equal": ["status"], "after": "ordered_on", "key": "ordered_on"}
     fields = ["order_id VARCHAR", "next INTEGER from=stg_orders.amount"]
     int_model(shop, "int_next", [*INT, ("asofJoin", asof)], fields)
@@ -119,7 +128,7 @@ def test_a_key_part_that_may_be_empty_is_joined_as_a_value(shop, asof) -> None:
             lambda d: d["schema"][0].update(relationships=[pair]),
         )
     how = {"model": "stg_orders", "equal": ["status"], "on_or_after": "ordered_on",
-           "key": "ordered_on"}  # fmt: skip
+           "key": "ordered_on", "unmatched": "drop"}  # fmt: skip
     fields = ["order_id VARCHAR", "theirs INTEGER from=stg_orders.amount"]
     int_model(shop, "int_next", [*INT, *([("asofJoin", how)] if asof else [])], fields)
     day = "date '2026-01-01'"
@@ -367,6 +376,26 @@ def test_the_latest_row_of_a_source_that_may_lack_its_key_is_refused(shop) -> No
         built(shop, "int_orders")
 
 
+@pytest.mark.parametrize(
+    ("kept", "leaves_out"),
+    [
+        ("order_id is not null", True),
+        ("status <> 'lost' and (src.order_id is not null and amount > 0)", True),
+        ("order_id is not null or amount > 0", False),
+        ("not (order_id is not null)", False),
+        ("status is not null", False),
+    ],
+)
+def test_a_filter_may_leave_out_the_rows_without_their_key(shop, kept, leaves_out) -> None:
+    shop.edit(ORDERS, lambda d: columns(d)["order_id"].pop("required"))
+    shop.edit(INT_ORDERS, lambda d: custom(d["schema"][0], "filter", kept))
+    if leaves_out:
+        assert "order_id" in built(shop, "int_orders").partition("where")[2]
+        return
+    with pytest.raises(ContractError, match="leave them out with filter: order_id is not null"):
+        built(shop, "int_orders")
+
+
 def typed_orders(shop, kind: str, logical: str) -> str:
     """The raw model of a file that carries types, whose amount the contract gives this one."""
 
@@ -382,6 +411,8 @@ def typed_orders(shop, kind: str, logical: str) -> str:
         custom(d, "latestBy", "amount")
         keyed("order_id")(d)
 
+    for model in (shop.root / "contracts/models").iterdir():
+        model.unlink()  # they take over columns that this file has not
     shop.edit("covenant.yaml", config).edit(ORDERS, contract)
     return raw_sql(shop.tables["orders"])
 
@@ -395,20 +426,54 @@ def typed_orders(shop, kind: str, logical: str) -> str:
         ("DATE", "date", "timestamp '2026-01-01'", "timestamp '2026-01-01 10:00'"),
         ("DATE", "date", "'2026-01-01'", "'2026-01-01 10:00:00'"),
         ("TIMESTAMP", "timestamp", "'2026-01-01 10:00:00Z'", "'2026-01-01 10:00:00+05:00'"),
-        ("TIMESTAMP", "timestamp", "'infinity'", "'2026-01-01 10:00 Europe/Paris'"),
+        ("TIMESTAMP", "timestamp", "'2026-01-01'", "'2026-01-01 10:00 Europe/Paris'"),
+        ("TIMESTAMP", "timestamp", "'2026-01-01T10:00:00.1234560'", "'infinity'"),
+        ("TIMESTAMP", "timestamp", "'2026-01-01 10:00+00'", "'2026-01-01 10:00:00.1234567'"),
         ("TIMESTAMP_S", "timestamp", "date '2026-01-01'", "timestamp '2026-01-01 10:00:00.9'"),
         ("TIME", "time", "'10:00:00.5'", "'10:00:00-08'"),
-        ("TIME", "time", "'10:00:00+00'", "timestamp '2026-01-01 10:00:00'"),
+        ("TIME", "time", "'10:00'", "timestamp '2026-01-01 10:00:00'"),
+        ("TIME", "time", "'10:00:00'", "'10:00 PM'"),
+        ("TIME", "time", "'10:00:00+00'", "'10:00:00.1234567'"),
+        ("TIME[]", "array", "[time '10:00:00']", "'[10:00:00]'"),
+        ("TIMESTAMP[]", "array", "[timestamp '2026-01-01 10:00:00']", "'[2026-01-01]'"),
+        ("DECIMAL(9, 0)", "number", "'5.0'", "'5.7'"),
+        ("DECIMAL(9, 0)", "number", "5.0::double", "'5e-1'"),
+        ("DECIMAL(9, 2)[]", "array", "[5.77::double]", "'[5.777]'"),
+        ("INTEGER[]", "array", "[5]", "'[5.7]'"),
         ("BOOLEAN", "boolean", "true", "2"),
         ("BOOLEAN", "boolean", "1", "0.5"),
         ("BOOLEAN", "boolean", "'false'", "-1"),
+        ("DECIMAL(9, 2)", "number", "2.01::double", "1.239::double"),
+        ("DECIMAL(9, 2)", "number", "2.01::float", "1.239::float"),
+        ("DECIMAL(9, 2)", "number", "1.200::decimal(18, 3)", "1.239::decimal(18, 3)"),
+        ("DECIMAL(9, 2)", "number", "'+2.0100'", "'1.239'"),
+        ("DECIMAL(9, 2)", "number", "'1.5e1'", "'1.5e-3'"),
+        ("DECIMAL(9, 2)", "number", "7::bigint", "0.001::double"),
+        ("DOUBLE", "number", "9007199254740992", "9007199254740993"),
+        ("DOUBLE", "number", "'0.10'", "0.1234567890123456789::decimal(38, 19)"),
+        ("FLOAT", "number", "0.5::double", "1.1::double"),
+        ("BIGINT[]", "array", "[1.0::double, null]", "[1.5::double]"),
+        ("STRUCT(n BIGINT)", "object", "{'n': 1::double}", "{'n': 1.5::double}"),
+        (
+            "TIMESTAMP WITH TIME ZONE",
+            "timestamp",
+            "timestamp '2026-01-01 10:00:00.5'",
+            "timestamp_ns '2026-01-01 10:00:00.123456789'",
+        ),
     ],
 )
 def test_a_typed_file_holds_what_its_contract_says_or_stops(shop, kind, logical, good, bad) -> None:
     sql = typed_orders(shop, kind, logical)
     assert len(run(sql, {"orders": f"('a', {good}), ('b', null)) t(order_id, amount)"})) == 2
-    with pytest.raises(duckdb.Error, match=f"amount: the file holds a value that is no {kind}"):
+    said = re.escape(f"amount: the file holds a value that is no {kind}")
+    with pytest.raises(duckdb.Error, match=said):
         run(sql, {"orders": f"('a', {bad})) t(order_id, amount)"})
+
+
+def test_a_typed_column_that_is_all_null_is_empty_whatever_its_type(shop) -> None:
+    sql = typed_orders(shop, "DECIMAL(9, 2)", "number")
+    for empty in ("null", "null::double", "null::varchar"):
+        assert run(sql, {"orders": f"('a', {empty})) t(order_id, amount)"}) == [("a", None)]
 
 
 def test_the_latest_typed_row_is_decided_by_its_value_and_not_its_text(shop) -> None:

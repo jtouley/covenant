@@ -123,6 +123,21 @@ def test_a_window_looks_along_every_row_and_then_rows_are_kept(cups) -> None:
     assert rows(cups, fields, "where is_first", grain=["shop"], keep=["is_first"]) == [("a", True)]
 
 
+FIRST = "row_number() over (partition by shop order by price desc nulls last, cup) = 1"
+
+
+def test_the_first_row_of_a_key_is_latest_and_nothing_else(cups) -> None:
+    fields = {"cup": "INTEGER!", "is_big": "BOOLEAN", "shop": "VARCHAR", "price": "DECIMAL(9, 2)"}
+    said = {"is_first": ("BOOLEAN", {"expression": FIRST})}
+    with pytest.raises(ContractError, match="first row of each shop, and that is what latest is"):
+        table(cups, "int_made", fields | said, source="int_cups", keep=["is_first"])
+        cups.generate()
+    # Of all cups, and kept if it is big: latest would take the first of the big ones.
+    table(cups, "int_made", fields | said | {"is_ok": ("BOOLEAN", {"expression": "src.is_big"})},
+          source="int_cups", keep=["is_first", "is_ok"])  # fmt: skip
+    assert cups.generate()
+
+
 def test_keep_comes_after_filter_and_matching_and_before_latest(shops) -> None:
     asked = {
         "filter": "cup <> 1 or is_big",
@@ -173,6 +188,7 @@ def test_an_empty_source_gives_no_row(cups) -> None:
         (DEAR, ["is_cheap"], "int_made has no column is_cheap"),
         (DEAR, ["is_dear", "not is_dear"], "keep names is_dear twice"),
         (DEAR, ["cup"], "true or false, and cup is a INTEGER"),
+        (DEAR, ["has is_dear"], "keep lists true or false columns of this table"),
         (("BOOLEAN", {"sourceField": "is_hot"}), ["not is_dear"], "in filter: not is_hot"),
     ],
 )

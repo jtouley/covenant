@@ -44,10 +44,13 @@ class TimedOut(RuntimeError):
     """dbt was stopped, as it took longer than the project allows."""
 
 
-def dbt_command(project: Project, *args: str) -> list[str]:
-    """dbt on this project. -P keeps the folder it is started in off Python's path, where a file
-    of the project's named calendar.py would stand in for Python's own."""
+def dbt_command(project: Project, *args: str, wordless: bool = False) -> list[str]:
+    """dbt on this project, `wordless` where it may not repeat a value (wordless.py). -P keeps the
+    folder it is started in off Python's path, where a file of the project's named calendar.py would
+    stand in for Python's own."""
     run = "import sys; from dbt.cli.main import cli; sys.exit(cli())"
+    if wordless:
+        run = "from covenant.build.wordless import main; main()"
     folder = ["--project-dir", str(project.dbt_dir), "--profiles-dir", str(project.dbt_dir)]
     return [sys.executable, "-P", "-c", run, *args, *folder]
 
@@ -113,10 +116,13 @@ def run(
     leave_out: Sequence[str] = (),
     select: Sequence[str] = (),
     hidden: bool,
+    wordless: str | None = None,
 ) -> int:
     """Run the steps of one build in `directory`: 0, or the status of the first that failed.
     `given` is what dbt is told beside its project. `select` names the nodes of a run that is only
-    a part (part.py), which holds no lock. `hidden` keeps dbt's words off the screen."""
+    a part (part.py), which holds no lock. `hidden` keeps dbt's words off the screen, and
+    `wordless` leaves out of them what may repeat a value, so that no file has it either. It is the
+    key to the mark on what covenant itself says there (mark.py)."""
     limit = project.config.build.time_limit_s
     until = None if limit is None else time.monotonic() + limit
     first = targets(project, directory)[0] / DBT_PARSED
@@ -130,7 +136,7 @@ def run(
             # on, and until it ends another build is refused.
             return subprocess.run(  # noqa: S603 - our own
                 [
-                    *dbt_command(project, "--quiet", *command),
+                    *dbt_command(project, "--quiet", *command, wordless=wordless is not None),
                     *folders,
                     *_reading(first, directory / target / DBT_PARSED),
                     *("--no-use-colors", *given),
@@ -140,6 +146,8 @@ def run(
                 check=False,
                 cwd=project.root,
                 timeout=left,
+                input=wordless,
+                text=True,
                 pass_fds=() if lock is None else (lock,),
                 stdout=to,
                 stderr=to,

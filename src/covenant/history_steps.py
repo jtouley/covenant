@@ -137,7 +137,7 @@ def ended_at_once(one: Incremental, history: History) -> str:
     limit = history.may_end
     if limit.rows is None and limit.share is None:
         return "select 0"
-    most = f"{limit.rows}" if limit.rows is not None else f"{limit.share} * __held"
+    most = limit.most_of("__held")
     loads = f"{quote(one.table.schema)}.{quote(f'{one.name}{LOADS}')}"
     began = "".join(f" {line}" for line in _began(one, loads))
     whose = "began._period as __period, " if one.from_files else ""

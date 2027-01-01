@@ -19,6 +19,7 @@ from models import CUPS, table
 
 from covenant.contracts import Tables, load_tables
 from covenant.generate import generate, sync
+from covenant.handed_on import full, repeated
 from covenant.lake import fetch
 from covenant.project import Project
 from covenant.scaffold import scaffold
@@ -45,11 +46,25 @@ class Shop:
         return (self.root / "sample/2026-01.csv").read_bytes()
 
     def edit(self, file: str, change: Edit) -> "Shop":
+        """Change a file. `change` sees each column of a contract with what it takes over, and what
+        is then still said by the table below is left out again."""
         path = self.root / file
-        document = yaml.safe_load(path.read_text())
+        documents = self._contracts() if file.endswith(".odcs.yaml") else {}
+        document = self.full(file) if documents else yaml.safe_load(path.read_text())
         change(document)
+        for (path_, _, column), words in repeated({**documents, file: document}, "stg_").items():
+            for word in words if path_ == file and column in columns(document) else ():
+                columns(document)[column].pop(word, None)
         path.write_text(yaml.safe_dump(document, sort_keys=False))
         return self
+
+    def full(self, file: str) -> dict[str, Any]:
+        """A contract, each column with what it takes over."""
+        return full(self._contracts(), "stg_").documents[file]
+
+    def _contracts(self) -> dict[str, dict[str, Any]]:
+        paths = sorted((self.root / "contracts").rglob("*.odcs.yaml"))
+        return {p.relative_to(self.root).as_posix(): yaml.safe_load(p.read_text()) for p in paths}
 
     def write(self, file: str, text: str) -> "Shop":
         path = self.root / file
@@ -81,6 +96,16 @@ def shop(template: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Ite
     root = tmp_path / "shop"
     shutil.copytree(template, root)
     yield Shop(root)
+
+
+@pytest.fixture
+def landed(shop: Shop) -> Shop:
+    """A shop whose first file is there, and which may write models by hand."""
+    from builds import land  # which needs this file
+
+    land(shop, shop.sample)
+    shop.edit("covenant.yaml", lambda d: d.update(handwritten="allow"))
+    return shop
 
 
 @pytest.fixture

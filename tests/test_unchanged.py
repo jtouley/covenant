@@ -166,6 +166,11 @@ def put_back(small: Kept, _: object) -> None:
     small.warehouse.write_bytes(small.warehouse.read_bytes())
 
 
+def written_beside(small: Kept, _: object) -> None:
+    beside = small.warehouse.with_name(f"{small.warehouse.name}.wal")
+    beside.write_bytes(b"what a program that still runs wrote last")
+
+
 def cut_off(small: Kept, _: object) -> None:
     small.record.write_text(small.record.read_text()[:-20])
 
@@ -182,6 +187,7 @@ def cut_off(small: Kept, _: object) -> None:
         lambda small, _: small.environment.update(TZ="Asia/Tokyo"),
         written_in,
         put_back,
+        written_beside,
         cut_off,
         lambda small, _: small.warehouse.unlink(),
         lambda small, _: small.look(),  # a run that began and never ended well
@@ -190,7 +196,12 @@ def cut_off(small: Kept, _: object) -> None:
         *("a macro", "a model", "a contract", "a seed", "the project", "the profile"),
         *unchanged.VERSIONS,
         *("covenant's code", "a flag of dbt's", "what the profile asks for", "a time zone"),
-        *("written in the warehouse", "another file as warehouse", "a record cut off"),
+        *(
+            "written in the warehouse",
+            "another file as warehouse",
+            "written beside it",
+            "a record cut off",
+        ),
         *("no warehouse", "a run that was stopped"),
     ],
 )
@@ -204,6 +215,15 @@ def test_a_build_that_failed_is_none_to_go_on_from(small: Kept):
     assert small.rebuild()["a_and_dated"] == "fail"
     small.load("a", "x,1\ny,2")
     assert small.rebuild().keys() == EVERYTHING
+
+
+@pytest.mark.parametrize("name", ["models/a.sql", "../data/b.csv"])
+def test_a_file_that_changes_while_dbt_runs_is_none_to_go_on_from(small: Kept, name: str):
+    run = small.look()
+    small.build(*run.flags(), variables=small.variables)
+    small.write(name, (small.dbt / name).read_text() + "\n")
+    run.remember(small.target)
+    assert small.look().flags() == []
 
 
 def test_a_plugins_code_counts_and_has_to_be_named(small: Kept):
@@ -301,6 +321,63 @@ def test_a_variable_of_a_macro_that_dbt_calls_by_itself_counts_for_every_model(t
     assert one.rebuild() == {"a": "success"}
     one.variables["ending"] = "_x"
     assert one.rebuild() == {"a": "success"} and one.asked("select count(*) from a_x") == [(2,)]
+
+
+def _typed(name: str) -> str:
+    return (
+        f"models:\n- name: {name}\n  config: {{contract: {{enforced: true}}}}\n"
+        "  columns: [{name: k, data_type: varchar}, {name: v, data_type: bigint}]\n"
+    )
+
+
+VIEWS = {
+    "models/a.sql": "select k, v::bigint as v from read_csv('data/a.csv')",
+    "models/a.yml": _typed("a"),
+    "models/seen.sql": "{{ config(materialized='view') }}"
+    "select k, v from {{ ref('a') }} where v > 0",
+    "models/seen.yml": _typed("seen"),
+    "models/above.sql": "{{ config(materialized='view') }}select * from {{ ref('seen') }}",
+    "models/asked.sql": "{{ config(materialized='view') }}"
+    "select k, v * {{ var('factor') }} as v from {{ ref('a') }}",
+    "models/loose.sql": "select * from read_csv('data/b.csv')",
+    "models/on_loose.sql": "{{ config(materialized='view') }}select * from {{ ref('loose') }}",
+    "models/counted.sql": "select count(*) as n from {{ ref('above') }}",
+    "models/apart.sql": "select 1 as one",
+    "tests/seen_is_small.sql": "select 1 from {{ ref('seen') }} where v > 100",
+}
+VIEW_MODELS = ("a", "seen", "above", "asked", "loose", "on_loose", "counted", "apart")
+
+
+def test_a_view_that_would_be_written_word_for_word_again_stands(tmp_path: Path):
+    kept = Kept(tmp_path / "kept", VIEWS)
+    assert kept.rebuild().keys() == {*VIEW_MODELS, "seen_is_small"}, kept.said
+
+    def same_as_a_full_build(name: str) -> None:
+        full = kept.copy(tmp_path / name)
+        full.record.unlink(), full.warehouse.unlink()
+        assert {*full.rebuild().values()} == {"success", "pass"}
+        for model in VIEW_MODELS:
+            asked = f'select * from "{model}" order by all'
+            assert kept.asked(asked) == full.asked(asked), model
+
+    kept.load("a", "x,1\ny,2\nz,3")
+    run = kept.copy(tmp_path / "looked").look()
+    # Its rows are others now, so nobody may take it for one that stayed as it was.
+    assert "model.small.seen" in run.standing and "model.small.seen" not in run.left_out
+    assert kept.rebuild() == dict.fromkeys(("a", "counted"), "success") | {"seen_is_small": "pass"}
+    same_as_a_full_build("rows")
+
+    kept.variables["factor"] = 5
+    assert kept.rebuild().keys() == {"asked"}
+    same_as_a_full_build("variable")
+
+    kept.load("b", "x,one")  # a table without types of its own has others now
+    assert kept.rebuild().keys() == {"loose", "on_loose"}
+    same_as_a_full_build("types")
+
+    kept.load("a", "x,1\ny,200")  # what reads the view is not saved from its test
+    assert kept.rebuild()["seen_is_small"] == "fail"
+    assert kept.look().flags() == []
 
 
 def test_dbt_leaving_out_more_than_was_meant_is_noticed(small: Kept):

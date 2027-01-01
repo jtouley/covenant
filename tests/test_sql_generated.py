@@ -10,29 +10,21 @@ from covenant.generate import is_generated
 from covenant.lint import sql as gate
 from covenant.project import SQL_KINDS
 
-VIEWS = """
-models:
-  stg_open_orders:
-    table: papers
-    description: Papers still open, by their latest row.
-    columns:
-      - {name: id, from: paper}
-      - {name: status, default: placed}
-      - {name: gone, default: false}
-      - {name: seen, default: {var: first_day}}
-    drop: [amount, day]
-    not_null: [seen]
-    match_vars: {day: day}
-    latest: {key: [paper], order: ["seen desc nulls last", status]}
-    retracted: gone
-    materialized: table
-    materialized_why: two models read it
-"""
 DERIVED = {"reason": "sums over many orders", "reviewed": "2026-01-01", "minimumRows": 10}
 REASON = "a step that no contract can say"
 BY_HAND = {
     **dict.fromkeys(["int_inputs", "int_scored", "int_seen"], "parsing"),
     "int_graded": "package",
+}
+# What makes the reason of each true.
+APART = {
+    "int_inputs.sql": (
+        "select newest.order_id",
+        "select split_part(newest.order_id, '#', 1) as order_id",
+    ),
+    "int_scored.sql": ("order_id,", "split_part(order_id, '#', 1) as order_id,\n   "),
+    "int_seen.sql": ("max(answer)", "max(split_part(answer, '#', 1))"),
+    "int_graded.py": ("import pyarrow as pa\n", "import pyarrow as pa\nimport shop.grades\n"),
 }
 STRICT = {
     "levels": dict.fromkeys(SQL_KINDS, "error"),
@@ -42,6 +34,10 @@ STRICT = {
     ],
 }
 STRICT_ALONE = {"levels": STRICT["levels"]}
+QUALIFIED = (
+    "select shop from {{ ref('int_marks') }}\n"
+    "qualify rank() over (partition by shop order by day) = 1"
+)
 FILE = [("catalogSource", ANSWERS), ("member", "file")]
 PAPERS = ["paper VARCHAR*", "seen TIMESTAMP*", "day DATE", "status VARCHAR!", "gone BOOLEAN"]
 PAPERS.append("amount DECIMAL(18, 2)")
@@ -71,12 +67,25 @@ def every_kind(shop):
     """The incremental tables and histories of incremental_shop, and what else a contract asks."""
     furnish(shop)
     models = "contracts/models"
-    said = {"views": "views.yml", "handwritten": "allow", "sql": STRICT}
+    said = {"handwritten": "allow", "sql": STRICT}
     shop.edit("covenant.yaml", lambda c: c.update(said))
+    shop.edit("covenant.yaml", lambda c: c["build"].update(packages=["shop"]))
+    for name, (plain, taken_apart) in APART.items():
+        ((path, text),) = [(p, p.read_text()) for p in shop.project.models_dir.rglob(name)]
+        assert plain in text
+        path.write_text(text.replace(plain, taken_apart, 1))
     shop.write("contracts/papers.odcs.yaml", contract("papers", PAPERS, *FILE, layer=""))
     lines = contract("lines", LINES, *FILE, ("latestBy", "at"), layer="")
     shop.write("contracts/lines.odcs.yaml", lines)
-    shop.write("views.yml", VIEWS)
+    fields = {
+        "id": ("VARCHAR!", {"sourceField": "paper"}),
+        "status": ("VARCHAR*", {"default": "placed"}),
+        "gone": ("BOOLEAN*", {"default": False}),
+        "seen": "TIMESTAMP*",
+    }
+    said = {"filter": "seen is not null", "leavesOut": ["day", "amount"]}
+    said["latest"] = {"key": ["paper"], "order": ["seen desc", "status asc"]}
+    table(shop, "int_open_papers", fields, source="stg_papers", **said)
     # A history of every load, read in full.
     full = ("history", {"from": "snapshots"})
     history = contract("int_full_history", HISTORY, ("source", "stg_orders"), full)
@@ -110,7 +119,7 @@ def every_kind(shop):
 def test_every_model_that_covenant_writes_passes_the_gate(shop, capsys) -> None:
     every_kind(shop).sync()
     written = {p.stem for p in shop.project.models_dir.rglob("*.sql") if is_generated(p)}
-    assert {"stg_papers", "stg_lines", "int_full_history", "stg_open_orders"} <= written
+    assert {"stg_papers", "stg_lines", "int_full_history", "int_open_papers"} <= written
     assert {"int_seen_history__loads", "int_order_history__changes", "int_joined"} <= written
     code = gate.run(shop.root)
     assert (capsys.readouterr().out, code) == ("", 0)
@@ -129,6 +138,18 @@ def test_so_do_those_over_files_that_carry_types(shop, capsys, cast) -> None:
     shop.write("contracts/lines.odcs.yaml", lines).sync()
     code = gate.run(shop.root)
     assert (capsys.readouterr().out, code) == ("", 0)
+
+
+def write_cups(cups) -> None:
+    """The one model by hand, which the others read."""
+    rows = ",\n".join(
+        f"    cast(split_part(order_id, '-', {place}) as {kind.rstrip('!*').lower()}) as {name}"
+        for place, (name, kind) in enumerate(CUPS.items(), 1)
+    )
+    cups.write(
+        "transform/models/intermediate/int_cups.sql",
+        f"select\n{rows}\nfrom {{{{ ref('stg_orders') }}}}\n",
+    )
 
 
 def test_what_every_word_writes_passes_the_sql_gate(cups, capsys) -> None:
@@ -221,6 +242,7 @@ def test_what_every_word_writes_passes_the_sql_gate(cups, capsys) -> None:
         filter="price > 1",
     )
     made("dropped", one, matching=[on | {"rows": "drop"}])
+    made("paid", {**one, "price": ("DECIMAL(9, 2)", {"default": 0})})
     made(
         "both",
         {**one, "price": money, "mark": "VARCHAR"},
@@ -264,13 +286,24 @@ def test_what_every_word_writes_passes_the_sql_gate(cups, capsys) -> None:
             settings={"as_of": {"type": "DATE"}, "usual": {"type": "VARCHAR", "var": "x.usual"}},
         ),
     )
-    rows = ",\n".join(
-        f"    cast(order_id as {kind.rstrip('!*').lower()}) as {n}" for n, kind in CUPS.items()
-    )
-    cups.write(
-        "transform/models/intermediate/int_cups.sql",
-        f"select\n{rows}\nfrom {{{{ ref('stg_orders') }}}}\n",
-    )
+    write_cups(cups)
     cups.sync()
     status = gate.run(cups.root)
     assert status == 0, capsys.readouterr().out
+
+
+def test_a_latest_whose_rows_may_tie_passes_and_the_same_by_hand_does_not(cups, capsys) -> None:
+    table(cups, "int_marks", {"shop": "VARCHAR*", "day": "DATE*"}, source="int_cups")
+    fields = {"shop": "VARCHAR!", "day": "DATE*"}
+    table(cups, "int_last", fields, source="int_marks", latest={"key": ["shop"], "order": ["day"]})
+    given = {"kind": "by_hand", "model": "int_cups", "what": "parsing", "reason": REASON}
+    cups.edit("covenant.yaml", lambda d: d.update(sql=STRICT_ALONE | {"exceptions": [given]}))
+    write_cups(cups)
+    cups.sync()
+    assert "rank() over" in next(cups.project.models_dir.rglob("int_last.sql")).read_text()
+    code = gate.run(cups.root)
+    assert (capsys.readouterr().out, code) == ("", 0)
+    macro = f"{{% macro last() %}}\n{QUALIFIED}\n{{% endmacro %}}\n"
+    cups.write("transform/macros/last.sql", macro)
+    assert gate.run(cups.root) == 1
+    assert "`rank()` keeps every row that ties" in capsys.readouterr().out

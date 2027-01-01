@@ -6,7 +6,8 @@ typed, defaulted, mapped, counted or summed, or follows a named rule. A [contrac
 writes the SQL. SQL by hand is for an algorithm, and then for that one step, in a model of its own.
 
 `covenant lint sql` holds a repository to it, for the models by hand and for those covenant writes. It is one of the gates
-of [`covenant lint`](repositories.md#the-same-checks), so the commit hook and CI run it. `covenant lint --fix sql` lays the
+of [`covenant lint`](repositories.md#the-same-checks), so the commit hook and CI run it, on every dbt project of the
+repository: each has a `covenant.yaml`, and Git knows [where they are](repositories.md#the-same-checks). `covenant --config <file> lint sql` judges one. `covenant lint --fix sql` lays the
 models by hand out and rewrites the forms that say the same. Where DuckDB would read another query after that, the file
 stays as it was.
 
@@ -15,7 +16,7 @@ stays as it was.
 | Kind | A finding | What to do |
 | --- | --- | --- |
 | `repeated_query` | the same query in two places, in one model or in several, or a macro that writes a whole query called in two models | make it a model, built once; a variable or a macro where it reads nothing |
-| `repeated_rule` | the same rule in two models, macros or contracts, or the text of one that [covenant.yaml names](contracts.md#rules) | make it a column of the model they read, or a model; a macro only where it can be neither |
+| `repeated_rule` | the same rule in two models, macros or contracts, or the text of one that [covenant.yaml names](models.md#rules) | make it a column of the model they read, or a model; a macro only where it can be neither |
 | `stacked` | more queries selected one from another than `depth` | make the lower ones models |
 | `by_hand` | a model by hand with no exception, or a contract's `expression` or `filter` over the limit | say it in a contract, or name why it is an algorithm |
 | `form` | one of [the forms](#the-forms) written another way | write the form |
@@ -28,7 +29,8 @@ and neither is an `exists` that only follows a key.
 
 **A rule** decides something: a comparison with a limit or a set of values, `x is not true`, conditions that hold together
 (also among others), `case`, `or`, `coalesce` with a value of its own, the row that wins, an aggregate with a `filter` or a
-parameter, and a calculation of three steps or more. `x between 1 and 9` is `x >= 1 and x <= 9`, and `10.0` is `10`. No rule
+parameter, and a calculation of three steps or more. `x between 1 and 9` is `x >= 1 and x <= 9`, `10.0` is `10`, and the values
+of `x in ('a', 'b')` may stand in any order. No rule
 are how two tables are joined, `x is null`, a column compared with one value or with 0 or 1, `coalesce(x, 0)` and
 `coalesce(x, '')`, a bare aggregate, and text put together. A macro is one place, whoever calls it.
 
@@ -41,12 +43,14 @@ The gate does not see
 
 - a rule written in two ways that mean the same, such as `price > 100` and `not price <= 100`;
 - two sets of values that differ in one, or a value that is a variable here and a number there;
-- a rule in dbt's tests or in Python.
+- a rule in Python, or in dbt's tests, of which it judges the depth alone.
 
 **Depth** is the longest line of queries that select one from another below a model's last `select`. A CTE is one, and so is
 a query in brackets under `from`. A query inside a condition or a value is none, but what it reads counts as read by the
 query it stands in. So 1, the limit, means CTEs that read tables only, and a last `select` over them. It counts a CTE that
-reads itself once. `depth: 2` under `sql:` moves the limit for a project.
+reads itself once. A project can ask for less with `depth: 0`. For more there is no setting: each model or test takes an
+[exception](#exceptions), which an owner of the repository has to agree to. dbt's own tests are held to this limit too, for a
+check that nobody can follow is no check. Split one that stacks into several, or let it read a model.
 
 **An expression in a contract** has no query in it, one `case` and not one in another, and at most 12 calls, casts,
 comparisons, conjunctions and choices. Of the 158 expressions measured when the number was set, half had 2 of these, nine in
@@ -61,12 +65,13 @@ can't read and DuckDB can.
 
 covenant's own models and macros are judged like yours, and a test in covenant holds every kind of them to it. What stands
 twice in its macros alone is not told you, for you can't mend it. One exception
-stands in its code: the model of a [`history`](contracts.md#what-changed-from-one-load-to-the-next) may stack queries. Each
+stands in its code: the model of a [`history`](models.md#what-changed-from-one-load-to-the-next) may stack queries. Each
 step of it needs a window over the one before, and as tables every build would write them to be read once.
 
 ## Exceptions
 
-An exception names a model, or `macro <name>`, with the reason. One that excuses nothing any more is an error. There is no
+An exception names a model, a test, or `macro <name>`, with the reason. One of kind `stacked` also says in `approved_by` who
+agreed and when, such as `ana, 2026-05-30`. An agent asks; it doesn't write that by itself. An exception that excuses nothing any more is an error. There is no
 baseline file.
 
 ```yaml
@@ -85,8 +90,10 @@ sql:
 | `sqlfluff` | the rule's code |
 | `repeated_query`, `stacked` | nothing |
 
-The reason for a model by hand is checked where that can be done: `recursive` has a recursive query, `files` a `read_…` call
-and `package` is a model in Python. `parsing` also lets the longer expressions of a table's contract through.
+The reason for a model by hand has to be true of it, or of a macro it calls: `recursive` has a recursive query, `files` a `read_…`
+call, and `parsing` calls what takes a text, a list or JSON apart, such as `regexp_extract`, `string_split`, `unnest` or `strptime`.
+`package` is a model in Python that imports one of `build.packages`. Whether a contract could say it as well is for a reviewer.
+`parsing` also lets those longer expressions of a table's contract through that take a value apart.
 
 A `noqa` comment does nothing, a `.sqlfluff` of the repository is not read, and a `-- sqlfluff:` line in a model is refused.
 For more of sqlfluff's rules, list their codes under `more_rules`.
@@ -99,7 +106,7 @@ can't mend at once under `levels`, with the last day on which they are warnings.
 
 ```yaml
 sql:
-  levels: {stacked: {warn_until: 2026-12-31}, form: {warn_until: 2026-12-31}}
+  levels: {stacked: {warn_until: 2027-03-31}, form: {warn_until: 2027-03-31}}
 ```
 
 ## The forms
@@ -119,8 +126,8 @@ The ratios below are of 8 million rows with 2 million keys, on DuckDB 2.0.1 with
 `qualify row_number() over (partition by <key> order by <when> desc, <key of the rows>) = 1`
 
 - Why: One place says which row wins, and it wins whole. The order ends with columns no two rows share, so every build picks the same row.
-- Refused: `distinct on`; `order by … limit 1`; a sample; `row_number()` compared outside `qualify`; `rank()` or `dense_rank()` in its place, which keep every row that ties; `any_value`, `first` and `last`, which give what came first (`min` says the same of a group that holds one value), and `mode`, which does so among the most frequent; several `arg_max` over one order, which pick a row in pieces, as each skips the rows where its own value is empty; an [order that leaves ties](#an-order-that-leaves-ties). One column's newest value beside other aggregates is `arg_max(x, (<when>, x))`, or `arg_max(x, (<when>, <key>))` where a contract says the key.
-- What would change it: Another form that picks the same rows in less than 0.8 of the time or memory. `distinct on` took 1.4 times as long, and `arg_max` 1.2 to 1.4 times.
+- Refused: `distinct on`; `order by … limit 1`; a sample; `row_number()` compared outside `qualify`; `rank()` or `dense_rank()` in its place, which keep every row that ties; `any_value`, and `first` or `last` without an order, which give what came first (`min` says the same of a group that holds one value), and `mode`, which does so among the most frequent; several `arg_max` or `last` over one order, which pick a row in pieces; an [order that leaves ties](#an-order-that-leaves-ties). One column's newest value beside other aggregates is `last(x order by <when>, x)`, or `last(x order by <when>, <key>)` where a contract says the key. It gives what that row holds, empty or not. `arg_max` passes over the rows where `x` is empty: `filter (where x is not null)` says so.
+- What would change it: Another form that picks the same rows in less than 0.8 of the time or memory. `distinct on` took 1.4 times as long, and `arg_max` 1.2 to 1.4 times. For one column `arg_max_null(x, (<when>, x))` took 1.3 to 1.7 times as long as `last`, which DuckDB works out by the same function over a shorter key.
 - Found by: covenant's own check.
 
 ### A matching row is there, or is not (`present_or_absent`)
@@ -164,7 +171,7 @@ The ratios below are of 8 million rows with 2 million keys, on DuckDB 2.0.1 with
 `sum(x) filter (where …)`, `count(*) filter (where …)`
 
 - Why: The condition is apart from what is added up, and rows left out are not counted as empty.
-- Refused: `sum(case when … then x end)`, `sum(if(…))`, `count_if(…)`.
+- Refused: `sum(case when … then x end)`, `sum(if(…, x, null))`, `count_if(…)`; `sum(case when … then x else 0 end)`, which is `coalesce(sum(x) filter (where …), 0)`, as a sum of no row is empty. `avg(case when … then x else 0 end)` is another figure, since each 0 counts, and may stay.
 - What would change it: `filter` slower than the `case` on the rows of a real build. It takes 0.8 of its time.
 - Found by: covenant's own check.
 
@@ -257,13 +264,19 @@ asked of whatever takes a row, or a number, by its place:
 - `row_number()`, also as a column, `ntile`, `lag`, `lead`, `first_value`, `last_value`, `nth_value`, and any window counted
   in `rows`;
 - `limit`, and a `limit` without an order;
-- `list`, `array_agg` and `string_agg` with an `order by`, and `string_agg(…)` and `list(…)[1]` without one;
+- `arg_max(x, y)`, `last(x order by y)` and their like;
+- `list`, `array_agg` and `string_agg` with an `order by`, and `string_agg(…)` and `list(…)[1]` without one.
+  A list that is only sorted, counted or searched, as in `list_sort(list(x))`, needs none;
 - `asof join`, which takes one of the rows that are equally near.
 
 An order leaves no ties if it holds, together with what the rows are partitioned or grouped by, a key of the rows it reads.
-That is the primary key or a `unique` column in the contract of the model it reads, what a query below groups by, all the
-columns of a `select distinct`, or what that query keeps one row for. A join that adds no row changes nothing in this. The
+That is the primary key or a `unique` and required column in the contract of the model it reads, what a query below groups by, all the
+columns of a `select distinct`, or what that query keeps one row for. A join that adds no row changes nothing in this, but a
+`select` with `unnest` gives a row several times, and no key holds after it. The
 value itself will do where only that is taken: `first_value(x) over (partition by k order by x)`.
 
 Where nothing says what is unique, an order is believed. Only one that has a single term and picks a row, in `qualify`,
-`limit` or `[1]`, is refused even then. `rank()` as a column gives equal rows the same number, so it is let be.
+`limit` or `[1]`, is refused even then. `rank()` as a column gives equal rows the same number, so it is let be. So is a sum
+over an `order by` without `rows`, which counts all the rows that tie.
+
+The SQL [in a contract](contracts.md#sql-in-a-contract) is held to this before a model is written from it.

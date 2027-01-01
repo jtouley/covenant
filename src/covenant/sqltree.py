@@ -1,8 +1,8 @@
 """What a query says, whatever way it is written: the shape of each part of a syntax tree.
 
 Two parts of the same shape give the same thing. Whitespace, case, comments and aliases of tables
-are no part of a shape, nor is the order of what `and` or `or` joins, or the side a value stands on
-in `a = b`. A CTE stands for its own query, whatever it is called.
+are no part of a shape, nor is the order of what `and` or `or` joins and of the values behind `in`,
+or the side a value stands on in `a = b`. A CTE stands for its own query, whatever it is called.
 """
 
 import hashlib
@@ -13,6 +13,7 @@ from functools import cached_property
 from typing import Any
 
 from covenant.sqlread import MACRO, VAR, Rendered
+from covenant.sqltext import plainly
 
 Node = dict[str, Any]
 QUERIES = frozenset({"SELECT_NODE", "SET_OPERATION_NODE", "RECURSIVE_CTE_NODE"})
@@ -148,11 +149,9 @@ class Model:
             return self._ctes.get(name, f"table {name}")
         if kind == "VALUE_CONSTANT" and node["literal"]["kind"] in ("INTEGER", "NUMERIC"):
             # 10, 10.0 and 1e1 are one limit.
-            return f"number {Decimal(node['literal']['text']).normalize()}"
-        if kind == "COMPARE_BETWEEN":
-            return f"CONJUNCTION_AND({' & '.join(sorted(set(self.halves(node))))})"
-        if kind.startswith("CONJUNCTION"):
-            return f"{kind}({' & '.join(sorted(set(self.joined(node))))})"
+            return f"number {plainly(Decimal(node['literal']['text']))}"
+        if unordered := self._in_any_order(kind, node):
+            return unordered
         if kind in _EITHER_WAY:
             return f"{kind}({','.join(sorted((given['left'], given['right'])))})"
         if kind in _TURNED:
@@ -177,6 +176,17 @@ class Model:
         if len(names) == 1 and names[0] in self._ctes:
             return self._ctes[names[0]]
         return f"column {names[-1]}"
+
+    def _in_any_order(self, kind: str, node: Node) -> str | None:
+        """The shape of what holds several parts, where their order says nothing."""
+        if kind == "COMPARE_BETWEEN":
+            return f"CONJUNCTION_AND({' & '.join(sorted(set(self.halves(node))))})"
+        if kind.startswith("CONJUNCTION"):
+            return f"{kind}({' & '.join(sorted(set(self.joined(node))))})"
+        if kind == "COMPARE_IN":
+            asked, *values = (self._shapes[id(part)] for part in node["children"])
+            return f"{kind}({asked} among {', '.join(sorted(set(values)))})"
+        return None
 
     def joined(self, node: Node) -> list[str]:
         """The shapes of what one `and` or `or` joins, with those of the ones inside it."""

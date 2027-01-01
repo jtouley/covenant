@@ -6,19 +6,20 @@ import re
 import shutil
 import subprocess
 import sys
-from datetime import date
+from datetime import UTC, date
 from pathlib import Path
 
 import duckdb
 import msgpack
 import pytest
 import yaml
-from builds import HEADER, KEPT, SERVED, ask, land, pushed, row, served
+from builds import HEADER, KEPT, SERVED, ask, copy_there, land, pushed, row, served
 from conftest import Api, Shop, columns, custom, keyed
 
 from covenant.build import kept, release, run, steps
 from covenant.build.run import BuildFailed, BuildHeld
 from covenant.cli import main
+from covenant.contracts import ContractError
 from covenant.lake import remote, store
 from covenant.lake.huggingface import HuggingFace
 from covenant.lake.remote import AnotherLedger
@@ -71,6 +72,14 @@ def test_each_layer_lands_in_its_schema_with_the_right_numbers(built) -> None:
     assert found == [(entry.dataset_version, entry.raw_sha256, "2026-01")]
 
 
+def test_a_project_in_a_folder_named_as_a_pattern_reads_its_own_files(shop) -> None:
+    """DuckDB takes shop[1] for a pattern, and found no pin there."""
+    there = Shop(shop.root.rename(shop.root.with_name("shop[1]")))
+    land(there, there.sample)
+    run.build(there.project)
+    assert ask(there, "select source, files from raw.pinned_files") == [("shop-orders", 1)]
+
+
 def test_a_source_in_parquet_is_built(shop) -> None:
     def parquet(entry) -> None:
         entry["source"]["format"] = "parquet"
@@ -91,6 +100,9 @@ def test_the_rules_of_a_source_without_a_file_are_no_pass(shop, capsys) -> None:
     given["catalogSource"]["value"] = "members"
     contract["id"] = contract["schema"][0]["name"] = "members"
     contract["schema"][0].pop("physicalName", None)
+    contract["slaProperties"] = [
+        {"property": "latency", "element": "members.ordered_on", "value": 3, "unit": "d"}
+    ]
     shop.write("catalog/members.yaml", yaml.safe_dump(source | {"id": "members"}))
     shop.write("contracts/members.odcs.yaml", yaml.safe_dump(contract))
     shop.sync()
@@ -104,7 +116,7 @@ def test_the_rules_of_a_source_without_a_file_are_no_pass(shop, capsys) -> None:
     assert manifest.quality_for({"members"}) == []
     rules = sum(r.contract == "members" for r in manifest.quality)
     err = capsys.readouterr().err
-    assert f"members: no file in the lake, so {rules} rules judged nothing" in err
+    assert f"members: {rules} rules judged nothing, for want of rows" in err
     (told,) = [line for line in lines(shop.project, date.today()) if "members" in line]
     assert told.startswith("members: not loaded")
 
@@ -129,6 +141,56 @@ def test_a_reserved_name_builds_and_a_limit_holds_whichever_way_it_is_asked(
     land(shop, HEADER + row("Z1", amount="400.00"), "2026-02")
     with pytest.raises(BuildFailed, match="Every order is below 400. 1 breaks this."):
         run.build(shop.project)
+
+
+@pytest.mark.parametrize("tests_per", ["rule", "table"])
+@pytest.mark.parametrize(
+    ("asked_by", "limit"),
+    [
+        # The float next to 2**53 + 3 is one more. As a limit it let itself through, and as a
+        # rule's measure, below a limit of one more, it was refused.
+        ("limit", 2**53 + 3),
+        ("maximum", 2**53 + 4),
+        ("rule", 2**53 + 4),
+        # A float holds these, but not in the fewest digits that say it.
+        ("maximum", 10**16 + 1),
+        ("rule", 1000000000000000128),
+    ],
+)
+def test_a_limit_past_what_a_float_holds_is_exact_in_a_build(
+    shop, tests_per, asked_by, limit
+) -> None:
+    said = {"limit": f"below {limit}", "maximum": f"{limit - 1}", "rule": "Most"}[asked_by]
+
+    def limited(d):
+        amount = columns(d)["amount"]
+        amount["physicalType"] = "DECIMAL(38, 2)"
+        if asked_by == "limit":
+            amount["logicalTypeOptions"] = {"exclusiveMaximum": limit}
+            return
+        if asked_by == "maximum":  # the last that is let in
+            amount["logicalTypeOptions"] = {"maximum": limit - 1}
+            return
+        rule = {
+            "name": "most",
+            "type": "sql",
+            "query": "select coalesce(max({property}), 0) from {object}",
+        }
+        rule |= {"description": "Most.", "dimension": "accuracy", "severity": "error"}
+        amount["quality"] = [rule | {"mustBeLessThan": limit}]
+
+    for name in ("models/int_orders", "models/fct_daily_sales"):
+        (shop.root / f"contracts/{name}.odcs.yaml").unlink()
+    (shop.root / "products/sales.odps.yaml").unlink()
+    shop.edit("contracts/orders.odcs.yaml", limited)
+    shop.edit("covenant.yaml", lambda d: d.update(tests_per=tests_per)).sync()
+    land(shop, HEADER + row("Z1", amount=f"{limit - 1}.00"), "2026-02")
+    good = run.build(shop.project)
+    assert {r.status for r in good.quality} == {"pass"}
+    land(shop, HEADER + row("Z1", amount=f"{limit}.00"), "2026-02")
+    with pytest.raises(BuildFailed, match=said):
+        run.build(shop.project)
+    assert run.latest_build(shop.project.lake())[0].build_id == good.build_id
 
 
 def test_two_rows_equally_late_that_differ_hold_the_build(built) -> None:
@@ -412,6 +474,8 @@ def test_bad_data_is_never_served(built, bad, said) -> None:
     assert (built.project.lake() / f"manifests/shop-orders/{version}.json").is_file()
     (record,) = (built.project.lake() / "builds").glob("*/failure.json")
     assert said in json.dumps(json.loads(record.read_text())["verdict"])
+    keys = record.with_name("broken_rows.json")
+    assert (str(keys) in str(failed.value)) is keys.is_file() is (said != "not kept")
 
 
 @pytest.mark.parametrize("severity", ["warning", "error"])
@@ -428,6 +492,10 @@ def test_a_value_the_enum_does_not_list_warns_or_holds_as_the_project_says(built
     manifest = run.build(built.project)
     assert served(built) == manifest.build_id != before
     assert [(r.status, r.value) for r in manifest.quality_for({"orders"})] == [("warn", 1)]
+    listed = (built.project.lake() / "builds" / manifest.build_id / "broken_rows.json").read_text()
+    held = json.loads(listed)["orders.enum_status"]
+    assert held["rows"] == 1 and [row["order_id"] for row in held["first"]] == ["B1"]
+    assert "B1" not in manifest.model_dump_json()
 
 
 @pytest.mark.parametrize("tests_per", ["rule", "table"])
@@ -526,12 +594,13 @@ def test_one_dbt_test_for_a_table_still_names_each_broken_rule(built) -> None:
     found = {(r.contract, r.rule): (r.status, r.value) for r in manifest.quality}
     assert found["orders", "enum_status"] == ("warn", 1)
     assert {status for status, _ in found.values()} == {"pass", "warn"}
-    # The same promises as the generic tests, and dbt ran one test for the lot.
+    # The same promises as the generic tests. dbt ran one test for the lot, and one for what only
+    # warns, such as the list of a status that int_orders takes over.
     assert found["orders", "unique_key"] == found["orders", "not_null_amount"] == ("pass", 0)
     ran = json.loads(
         (run.latest_build(built.project.lake())[1].parent / "dbt/run_results.json").read_text()
     )
-    assert sum(r["unique_id"].startswith("test.") for r in ran["results"]) == 4
+    assert sum(r["unique_id"].startswith("test.") for r in ran["results"]) == 5
 
     bad = row("B1", amount="-5.00") * 2 + row("") + row("B2", day="03/02/2026")
     land(built, HEADER + bad, "2026-03")
@@ -989,10 +1058,11 @@ def test_push_keeps_the_served_tables_as_the_config_says(built, tmp_path, monkey
     assert main(["--root", str(built.root), "push"]) == 0
     first = f"builds/{served(built)}"
     names = ("LATEST", "serving_log.jsonl", "runs.jsonl")
-    parts = ("manifest.json", "dbt/manifest.json", "served/marts.fct_daily_sales.parquet")
+    parts = ("manifest.json", "dbt/manifest.json")
+    day = run.read_manifest(built.project.lake(), served(built)).built_at.astimezone(UTC).date()
     assert api.repos[KEPT].keys() == {f"builds/{n}" for n in names} | {
         f"{first}/{p}" for p in parts
-    }
+    } | {f"served/marts/fct_daily_sales/build_date={day}/build={served(built)}/data.parquet"}
     assert len(api.commits) == 1
     assert main(["--root", str(built.root), "push"]) == 0 and len(api.commits) == 1
     monkeypatch.setenv("COVENANT_LAKE", str(tmp_path / "empty"))
@@ -1002,16 +1072,6 @@ def test_push_keeps_the_served_tables_as_the_config_says(built, tmp_path, monkey
 
 MORE = b"Z9,2026-01-31,paid,1.00,2026-01-31T10:00:00\n"
 RECORDS, LOGS = "owner/shop-lake-records", Dataset(files=["builds/serving_log.jsonl"])
-
-
-def copy_there(there, tmp_path, sql) -> None:
-    """Change the copy of the served table that a dataset holds."""
-    held = there.api.repos[KEPT]
-    (name,) = (file for file in held if file.endswith("fct_daily_sales.parquet"))
-    old, new = tmp_path / "old.parquet", tmp_path / "new.parquet"
-    old.write_bytes(held[name])
-    duckdb.sql(f"COPY ({sql} from read_parquet('{old}')) TO '{new}' (FORMAT parquet)")
-    held[name] = new.read_bytes()
 
 
 def with_a_mean(shop, sql: str = "avg(amount::double)") -> None:
@@ -1026,9 +1086,9 @@ def with_a_mean(shop, sql: str = "avg(amount::double)") -> None:
 
 def test_a_copy_that_lacks_a_served_table_is_not_taken(built, elsewhere, tmp_path) -> None:
     held = elsewhere.api.repos[KEPT]
-    del held[next(file for file in held if file.endswith("fct_daily_sales.parquet"))]
+    del held[next(file for file in held if "/fct_daily_sales/" in file)]
     lake = tmp_path / "third"
-    not_taken(elsewhere, lake, "lacks builds/.*fct_daily_sales.parquet.*Delete builds/")
+    not_taken(elsewhere, lake, "lacks served/marts/fct_daily_sales/build_date=.*Delete builds/")
 
 
 def test_a_copy_holds_what_the_build_served_whatever_the_contracts_say_now(built, tmp_path) -> None:
@@ -1095,7 +1155,7 @@ def test_a_part_that_is_cut_short_or_another_builds_is_not_taken(
     built, elsewhere, tmp_path, part
 ) -> None:
     held, build_id = elsewhere.api.repos[KEPT], served(built)
-    name = f"builds/{build_id}/{part}"
+    (name,) = kept.names_there(built.project.lake(), [f"builds/{build_id}/{part}"])
     other = json.dumps({"outputs": json.loads(held[f"builds/{build_id}/manifest.json"])["outputs"]})
     for n, body in enumerate((held[name][: len(held[name]) // 2], b"", other.encode())):
         held[name], lake = body, tmp_path / f"third{n}"
@@ -1376,6 +1436,14 @@ def model(dbt, session):
     shop.write("transform/models/marts/mart_orders.py", text)
 
 
+KINDS = {
+    "order_id": "VARCHAR",
+    "ordered_on": "DATE",
+    "status": "VARCHAR",
+    "amount": "DECIMAL(18,2)",
+}
+
+
 @pytest.fixture(params=["rule", "table"])
 def by_hand(shop, request) -> Shop:
     """A mart in Python: its key may lack the status, and two promises of its contract only warn."""
@@ -1388,6 +1456,10 @@ def by_hand(shop, request) -> Shop:
         custom(found["status"], "keyMayBeEmpty", "the shop files some before it knows")
         found["ordered_on"].update(unique=True)
         custom(found["ordered_on"], "promises", {"unique": SOFT, "required": SOFT})
+        # A model by hand takes nothing over, so its contract says it all.
+        for name, kind in KINDS.items():
+            found[name].setdefault("physicalType", kind)
+            found[name].setdefault("description", f"The order's {name}.")
 
     d = yaml.safe_load((shop.root / "contracts/models/int_orders.odcs.yaml").read_text())
     contract(d)
@@ -1432,3 +1504,55 @@ def test_a_required_column_can_be_a_constraint_too(shop) -> None:
     land(shop, HEADER + row("", amount="2"), "2026-02")
     with pytest.raises(BuildFailed, match=r"model\(s\) not built \(stg_orders\)"):
         run.build(shop.project)
+
+
+@pytest.mark.parametrize(("kind", "limit"), [("FLOAT", 1e20), ("HUGEINT", 10**20)])
+def test_a_build_takes_a_limit_past_64_bits(shop, kind, limit) -> None:
+    """dbt can't write its manifest with a whole number as long as these."""
+    logical = "number" if kind == "FLOAT" else "integer"
+
+    def bound(contract) -> None:
+        columns(contract)["amount"].update(
+            physicalType=kind, logicalType=logical, logicalTypeOptions={"maximum": limit}
+        )
+
+    for name in ("contracts/models/int_orders.odcs.yaml", "products/sales.odps.yaml"):
+        (shop.root / name).unlink()
+    (shop.root / "contracts/models/fct_daily_sales.odcs.yaml").unlink()
+    shop.edit("contracts/orders.odcs.yaml", bound)
+    shop.edit("covenant.yaml", lambda doc: doc.update(tests_per="rule")).sync()
+    land(shop, HEADER + row("Z1", amount="5"))
+    run.build(shop.project)
+
+
+@pytest.mark.parametrize("asked", ["enum", "multipleOf"])
+def test_what_a_double_would_take_for_right_is_never_served(shop, asked) -> None:
+    """Both were published: a cent too much, and 999999999999998 as a multiple of 3."""
+    for name in ("models/int_orders.odcs.yaml", "models/fct_daily_sales.odcs.yaml"):
+        (shop.root / "contracts" / name).unlink()
+    (shop.root / "products/sales.odps.yaml").unlink()
+
+    def limited(contract) -> None:
+        amount = columns(contract)["amount"]
+        amount.update(physicalType="DECIMAL(19,2)", logicalType="number", enum=[{"value": 1e16}])
+        if asked == "multipleOf":
+            del amount["enum"]
+            each = {"logicalType": "integer", "logicalTypeOptions": {"multipleOf": 3}}
+            del amount["logicalTypeOptions"]
+            amount.update(physicalType="JSON", logicalType="object")
+            amount["properties"] = [{"name": "n", **each}]
+
+    shop.edit("covenant.yaml", lambda doc: doc.update(enum_severity="error"))
+    shop.edit("contracts/orders.odcs.yaml", limited)
+    if asked == "multipleOf":
+        with pytest.raises(ContractError, match=r"amount\.n: .*multipleOf 3 is asked of whole"):
+            shop.sync()
+        return
+    shop.sync()
+    land(shop, HEADER + row("Z1", amount="10000000000000000.00"))
+    run.build(shop.project)
+    before = served(shop)
+    land(shop, HEADER + row("Z2", amount="10000000000000000.01"), "2026-02")
+    with pytest.raises(BuildFailed, match="orders.enum_amount: .* 1 breaks this"):
+        run.build(shop.project)
+    assert before is not None and served(shop) == before

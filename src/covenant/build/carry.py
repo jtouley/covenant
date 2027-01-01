@@ -40,9 +40,10 @@ from covenant.incremental import (
     Incremental,
     every,
 )
+from covenant.incremental_files import once_run
 from covenant.lake.store import Load
 from covenant.project import Project
-from covenant.sqltext import literal, quote
+from covenant.sqltext import IN_UTC, file_literal, literal, quote
 
 IN_FULL = "covenant build --rebuild works everything out in full"
 
@@ -193,7 +194,7 @@ def lay(
         return
     known: dict[str, list[str]] = {}
     with duckdb.connect(str(directory / kept.WAREHOUSE)) as con:
-        con.execute("SET TimeZone = 'UTC'")
+        con.execute(IN_UTC)
         con.execute(f"SET memory_limit = '{memory_limit}'")
         for one in steps:
             carried = found[one.name]
@@ -253,7 +254,7 @@ def _copied(con: duckdb.DuckDBPyConnection, one: Incremental, build: Path, carri
             if whole:
                 rows = f"before.{_relation(name)}"
             elif (file := kept.incremental_file(build, name)) is not None:
-                rows = f"read_parquet({literal(str(file))})"
+                rows = f"read_parquet({file_literal(file)})"
             else:
                 return f"no copy of {name} came with {build.name}"
             target = _relation(into[name])
@@ -287,9 +288,10 @@ def kept_tables(tables: Tables) -> list[str]:
 
 
 def never_copied(tables: Tables) -> list[str]:
-    """Those of them that a contract keeps on the machine that built them."""
+    """The incremental tables that a contract keeps on the machine that built them, each with what
+    stands beside it: the rows to be worked out and those of a build before are its rows too."""
     held = [one for one in every(tables) if one.table.custom("keepNoCopy") is not None]
-    return [name for one in held for name in one.kept]
+    return [name for one in held for name in one.everywhere]
 
 
 def judged(
@@ -300,9 +302,13 @@ def judged(
     steps = every(tables)
     if not steps:
         return []
-    problems = _read_by_others(steps, target, reported)
+    nodes = _models(target)
+    problems = _read_by_others(steps, nodes, reported)
+    for one in steps:
+        own = next((node for node in nodes if node.get("name") == one.name), {})
+        problems += [f"{one.name} {what}" for what in once_run(one, own, directory.name)]
     with duckdb.connect(str(directory / kept.WAREHOUSE), read_only=True) as con:
-        con.execute("SET TimeZone = 'UTC'")
+        con.execute(IN_UTC)
         for one in steps:
             carried = found[one.name]
             total, made, foreign = _counted(con, one)
@@ -369,13 +375,17 @@ def _tests_a_key(node: Mapping[str, Any]) -> bool:
     return (node.get("test_metadata") or {}).get("name") == "unique_key"
 
 
+def _models(target: Path) -> list[Mapping[str, Any]]:
+    """What dbt wrote down of each model and test, but for the tests of a key."""
+    record = json.loads((target / "manifest.json").read_text(encoding="utf-8"))
+    return [node for node in (record.get("nodes") or {}).values() if not _tests_a_key(node)]
+
+
 def _read_by_others(
-    steps: Iterable[Incremental], target: Path, reported: Collection[str]
+    steps: Iterable[Incremental], nodes: Iterable[Mapping[str, Any]], reported: Collection[str]
 ) -> list[str]:
     """The nodes that read what one build alone holds, by dbt's own record. A table made from it
     would be another one where nothing was carried."""
-    record = json.loads((target / "manifest.json").read_text(encoding="utf-8"))
-    nodes = [node for node in (record.get("nodes") or {}).values() if not _tests_a_key(node)]
     own = {one.name: {f"{one.name}{part}" for part in ("", CHANGES, LOADS)} for one in steps}
     found = []
     for node in nodes:

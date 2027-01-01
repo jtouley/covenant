@@ -17,7 +17,7 @@ SOFT = {"severity": "warning", "reason": "a benchmark"}
 @pytest.fixture
 def export(shop):
     """A copy of the mart, written by other code, with the build it came from."""
-    d = yaml.safe_load((shop.root / MART).read_text())
+    d = copy.deepcopy(shop.full(MART))
     d.update(id="exported", customProperties=[])
     custom(d["schema"][0], "exportOf", "fct_daily_sales")
     d["schema"][0].pop("quality")

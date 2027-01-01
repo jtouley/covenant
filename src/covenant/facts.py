@@ -35,6 +35,8 @@ def _column(column: Column, project: Project) -> dict[str, Any]:
         "required": column.required,
         "unique": column.unique,
         "references": list(column.parents),
+        "enum": column.doc.get("enum") or [],
+        "classification": column.doc.get("classification"),
         "only_warns": _only_warns(column),
         "custom": _custom(column, project),
     }

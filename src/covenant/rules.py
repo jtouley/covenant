@@ -19,6 +19,7 @@ A variable's value is known only to a build. Each stands here for a text with a 
 has to come out as one text of the SQL: then no value can be anything else.
 """
 
+import hashlib
 import re
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
@@ -33,9 +34,9 @@ import jinja2.sandbox
 from covenant import guard, stacked
 from covenant.column_types import canonical
 from covenant.contracts import ContractError, Table, Tables
-from covenant.project import NamedRule, Project
+from covenant.project import NamedRule, Project, read_yaml
 from covenant.settings import Settings, in_jinja
-from covenant.sqlread import Reader, Word, parsed, query_of
+from covenant.sqlread import Reader, Word, macro_files, parsed, query_of
 from covenant.sqltext import APART, uncommented
 from covenant.sqltree import Node, arguments, function, walk
 
@@ -151,6 +152,7 @@ class Rules:
         self.named: Mapping[str, NamedRule] = project.config.rules
         self._texts: dict[tuple[object, ...], str] = {}
         self._writer: _Writer | None = None
+        self._read = ""  # the hash of the files that the writer has read
 
     # ------------------------------------------------------------------- the calls
 
@@ -254,8 +256,16 @@ class Rules:
         env = self.writer.env if self.named else jinja2.sandbox.SandboxedEnvironment()
         self.writer.asked = tuple(v for rule in self.named.values() for v in rule.variables)
         try:
+
+            def setting(_: object, name: str, kind: str) -> str:
+                return f"cast({_some(kind)} as {kind})"
+
             return env.from_string(sql).render(
-                var=str, covenant_setting=lambda _, name, kind: f"cast({_some(kind)} as {kind})"
+                var=lambda _: jinja2.ChainableUndefined(),  # `var("a")["b"]` asks inside one
+                covenant_build_id=lambda: "cast(null as varchar)",
+                covenant_setting=setting,
+                covenant_setting_list=setting,
+                covenant_setting_or_null=setting,
             )
         finally:
             self.writer.asked = ()
@@ -274,8 +284,22 @@ class Rules:
     @property
     def writer(self) -> _Writer:
         if self._writer is None:
+            self._read = self.macros()
             self._writer = _Writer(self.project.dbt_dir, self.project.relative)
         return self._writer
+
+    def macros(self) -> str:
+        """The hash of every file that decides what a macro writes: as they were read, once they
+        have been, and else as they are."""
+        if self._writer is not None:
+            return self._read
+        said = self.project.dbt_dir / "dbt_project.yml"
+        if not said.is_file():
+            return ""
+        found = hashlib.sha256()
+        for path in [said, *macro_files(self.project.dbt_dir, read_yaml(said) or {})]:
+            found.update(f"{path}\0{hashlib.sha256(path.read_bytes()).hexdigest()}\0".encode())
+        return found.hexdigest()
 
     def text(self, name: str, given: Iterable[str], on: bool = True) -> str:
         """What the macro writes for these arguments. `on` is whether a variable holds anything."""
@@ -411,6 +435,14 @@ def _check_name(rules: Rules, name: str) -> None:
         )
 
 
+# A rule is a macro, so it may call covenant's own, which a contract can't.
+_ROUND = (
+    " In place of round(<value>, 2) write {{ covenant_round('<value>', 2) }} in the macro, which "
+    "rounds the number as it is written out and gives a DOUBLE; or round a decimal: "
+    "round(cast(cast(<value> as varchar) as decimal(38, 8)), 2)"
+)
+
+
 def _check_text(rules: Rules, name: str, on: bool) -> None:
     rule = rules.named[name]
     given = dict(zip(stand_ins(rule), rule.arguments, strict=True))
@@ -425,6 +457,8 @@ def _check_text(rules: Rules, name: str, on: bool) -> None:
         why = str(exc)
         for at, called in enumerate(rules.writer.bodies[rule.macro].arguments, 1):
             why = why.replace(f"{_ARGUMENT}{at}", str(called))
+        if why.startswith("it rounds a "):
+            why = why.partition(" Round a decimal")[0] + _ROUND
         raise rules.fault(name, f"a rule computes from its arguments alone ({why})") from exc
     if held != canonical(rule.returns):
         raise rules.fault(name, f"it gives a {held}; write returns: {held}, or cast it there")
@@ -463,14 +497,21 @@ def _misplaced(tree: Node) -> str | None:
 def _unquoted(text: str) -> str:
     """A variable that is no text in quotes, or whose own quote ends one."""
     quoted = [found[0] for found in APART.finditer(text) if "''" not in found[0]]
-    found = re.search(rf"{_VARIABLE} (\w+)", " ".join([*quoted, APART.sub(" ", text)]))
-    return found[1] if found else ""
+    if found := re.search(rf"{_VARIABLE} (\w+)", " ".join([*quoted, APART.sub(" ", text)])):
+        return found[1]
+    # Its quote and the one that closes the text read as one that is doubled, and the text runs on.
+    for name in re.findall(rf"{_VARIABLE} (\w+)'", text):
+        if "error" not in parsed(f"select ({text.replace(f"{_VARIABLE} {name}'", name)})"):
+            return str(name)
+    return ""
 
 
 def _bare_variable(name: str) -> str:
     return (
         f"what the variable {name} holds becomes SQL. Put it in quotes, with each quote in it "
-        "doubled, take a $setting as an argument, or make a list a table, which a contract matches"
+        f"doubled, '{{{{ var('{name}') | replace(\"'\", \"''\") }}}}', or take it as an argument, "
+        f"which a contract gives as a $setting: settings: {{{name}: {{type: DOUBLE}}}}, or "
+        "VARCHAR[] for a list of texts"
     )
 
 

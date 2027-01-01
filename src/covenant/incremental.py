@@ -29,16 +29,19 @@ whose input is gone or another one, dbt's own `incremental` materialization adds
 
 import re
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
+from covenant import joined, transform
 from covenant.build import moved
 from covenant.build.rows import LOOSE
 from covenant.contracts import WAYS, Column, ContractError, Table, Tables, model_named
 from covenant.history import FROM, NEW_LOADS, TO, History, fetched_at, history_of
+from covenant.latest import may_tie, own_names
+from covenant.latest import names as order_names
 from covenant.sqltext import quote
 from covenant.staging import META
-from covenant.words import order_names, reads_elsewhere
+from covenant.words import reads_elsewhere
 
 PENDING, CHANGES, LOADS = "__pending", "__changes", "__loads"
 # What only the build that carries rows holds: the rows it took out, and the loads read before.
@@ -60,6 +63,8 @@ class Incremental:
     key: tuple[tuple[str, str], ...] = ()
     fingerprint: str | None = None
     history: History | None = None
+    # The whole tables that every row depends on too, each a model and the columns read of it.
+    beside_it: tuple[tuple[str, tuple[str, ...]], ...] = ()
 
     @property
     def name(self) -> str:
@@ -81,6 +86,13 @@ class Incremental:
         """Whether it is a history of files that covenant ingested, whose loads the pin names."""
         return self.history is not None and self.history.source.reads_text
 
+    @property
+    def may_call_a_plugin(self) -> bool:
+        """Whether its SQL can call a function that a plugin of dbt-duckdb gave DuckDB. SQL that
+        covenant writes calls only what the project named under `sql_functions`."""
+        named = self.table.hand_written or bool(self.table.project.config.sql_functions)
+        return named and not self.table.is_python
+
     def beside(self, part: str) -> str:
         """One of the relations beside it, as the warehouse names it."""
         return f"{self.table.schema}.{self.name}{part}"
@@ -96,12 +108,19 @@ class Incremental:
         raw = [f"raw.{self.name}{NEW_LOADS}"] if self.from_files else []
         return [*map(self.beside, (PENDING, BEFORE, KNOWN)), *raw]
 
+    @property
+    def everywhere(self) -> list[str]:
+        """The table and each relation beside it, all of which may hold its rows or their input."""
+        return [*map(self.beside, ("", CHANGES, LOADS)), *self.hidden]
+
 
 def incremental_of(table: Table, tables: Tables) -> Incremental | None:
     """What the contract's `incremental` asks for, once it can be carried out."""
     given = table.custom("incremental")
     if given is None:
         return None
+    if table.calls_python:
+        return _of_function(table, tables, given)
     if table.hand_written:
         return _of_rows(table, tables, given)
     if table.custom("latest"):
@@ -149,15 +168,34 @@ def _of_rows(table: Table, tables: Tables, given: object) -> Incremental:
     return Incremental(table, "rows", name, pairs, str(given["fingerprint"]))
 
 
+def _of_function(table: Table, tables: Tables, given: object) -> Incremental:
+    beside = transform.of(table).beside.values()
+    whole = tuple((model_named(tables, model).model_name, columns) for model, columns in beside)
+    return replace(_of_rows(table, tables, given), beside_it=whole)
+
+
 def _of_latest(table: Table, tables: Tables, given: object) -> Incremental:
     if not isinstance(given, dict) or set(given) != {"fingerprint"}:
         raise ContractError("with latest, incremental is {fingerprint: <a column of this table>}")
-    if taken := [*(["matching"] if table.custom("matching") else []), *_from_elsewhere(table)]:
+    words = ["matching"] if table.custom("matching") else []
+    words += ["filter"] if joined.refs(table, table.custom("filter")) else []
+    if taken := [*words, *_from_elsewhere(table)]:
         raise ContractError(
             f"incremental: {', '.join(taken)} reads another model than the source, so a "
             "row could change while its source stays; join it in a model that reads this one"
         )
+    _check_one_row_each(table)
     source = model_named(tables, table.source)
+    if may_tie(table, source):
+        raise ContractError(
+            f"incremental: {source.id} has no primary key that a build enforces, so nothing says "
+            "that a new row wins. Give it one, or take incremental out"
+        )
+    if made := own_names(table, source):
+        raise ContractError(
+            f"incremental: latest goes by {made[0]}, which this table joins or works out, so a row "
+            "could win while its source stays. Order by columns of the source"
+        )
     pairs = []
     for theirs in table.custom("latest")["key"]:
         same = [c.name for c in table.columns if c.source_field == theirs and _as_is(c)]
@@ -183,7 +221,27 @@ def _as_is(column: Column) -> bool:
 
 def _from_elsewhere(table: Table) -> list[str]:
     """The columns that read another model, in part or as a whole."""
-    return [c.name for c in table.columns if c.custom("from") or reads_elsewhere(c)]
+    return [
+        c.name
+        for c in table.columns
+        if c.custom("from") or reads_elsewhere(c) or joined.read_by(table, c)
+    ]
+
+
+def _check_one_row_each(table: Table) -> None:
+    """Refuse SQL that looks beyond its own row: a build that keeps rows reads the source's rows of
+    a few keys alone. The words can't, for `latest` goes with none that does."""
+    from covenant.sqlrowwise import several_rows  # which loads what reads SQL
+
+    asked = [(c.name, c.custom("expression")) for c in table.columns]
+    for name, text in [*asked, ("filter", table.custom("filter"))]:
+        # With the text of each rule of covenant.yaml, which may be a figure of a group.
+        if text and (over := several_rows(table.project.rules.expanded(str(text)))):
+            raise ContractError(
+                f"incremental: {name} has {over}, which looks at several rows, and a build that "
+                "keeps rows reads only those of the keys it works out again. Work it out in the "
+                "model before, or in one that reads this table"
+            )
 
 
 def _check_same_types(
@@ -262,6 +320,9 @@ def _pending(one: Incremental) -> str:
     rows = one.kind == "rows"
     asked = [source, name, str(one.own_key) if rows else pairs, repr(one.fingerprint)]
     asked += [] if rows else [str(_unread(one.table))]
+    if one.beside_it:
+        listed = (f"[ref('{model}'), {[*columns]}]" for model, columns in one.beside_it)
+        asked.append(f"beside=[{', '.join(listed)}]")
     macro = f"covenant_{'rows' if rows else 'keys'}_pending"
     hook = f"{{{{ covenant_make_room({source}, {name}, {pairs}, {str(rows).lower()}) }}}}"
     what = f"rows of {one.source}" if rows else f"keys of {one.source}"
@@ -306,7 +367,7 @@ def _changes(one: Incremental) -> str:
             moved.Side(f"{{{{ covenant_beside('{one.name}{BEFORE}') }}}}", names),
             moved.Side(own, names, worked_out),
             [c.name for c in one.table.key],
-            [c.name for c in rest if c.kind not in LOOSE],
+            {c.name: c.kind for c in rest if c.kind not in LOOSE},
             [c.name for c in rest if c.kind in LOOSE],
         )
     return "\n".join(

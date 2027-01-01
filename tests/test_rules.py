@@ -6,10 +6,11 @@ import jinja2
 import pytest
 from builds import ask, land
 from incremental_shop import ANY, HISTORY, beside_a_plain_one, contract
-from models import ROWS, run, table
+from models import CUPS, ROWS, run, table
 
 from covenant import roads
 from covenant.build.run import build
+from covenant.contracts import ContractError, load_tables
 from covenant.sqlrules import Judge
 
 MACROS = """
@@ -36,6 +37,8 @@ MACROS = """
 
 {% macro without(items, word) %}list_filter({{ items }}, lambda note: note <> {{ word }}){% endmacro %}
 
+{% macro numbered(items) %}list_transform({{ items }}, lambda note, place: note || place){% endmacro %}
+
 {% macro clean(text) %}nullif(trim({{ text }}), ''){% endmacro %}
 
 {% macro half(amount) %}cast({{ amount }} / 2 as decimal(9, 2)){% endmacro %}
@@ -50,6 +53,8 @@ RULES = {
              "description": WHY},
     "without": {"arguments": ["VARCHAR[]", "VARCHAR"], "returns": "VARCHAR[]", "macro": "without",
                 "description": WHY},
+    "numbered": {"arguments": ["VARCHAR[]"], "returns": "VARCHAR[]", "macro": "numbered",
+                 "description": WHY},
     "clean": {"arguments": ["VARCHAR"], "returns": "VARCHAR", "macro": "clean",
               "description": WHY},
     "half": {"arguments": ["DECIMAL(18, 2)"], "returns": "DECIMAL(9, 2)", "macro": "half",
@@ -180,6 +185,27 @@ def test_a_choice_for_each_value_of_a_variable(named) -> None:
         (1, "it's"), (2, "no"), (3, None), (4, "it's")]  # fmt: skip
 
 
+def test_a_macro_that_changed_is_read_again_though_no_contract_did(named) -> None:
+    with_rules(named, "clean")
+    table(named, "int_more", CUPS)
+    fields = {"cup": "INTEGER!", "other": ("INTEGER!", {"from": "more.cup"}),
+              "made": ("VARCHAR", {"expression": "clean(src.grade)"})}  # fmt: skip
+    pairs = {"more": {"model": "int_more", "on": {"shop": "shop"}}}
+    table(named, "int_made", fields, source="int_cups", pairs=pairs)
+    project = named.project
+    assert load_tables(project)  # which has read its macros by now
+    assert named.tables
+    numbered = "{% macro clean(text) %}max({{ text }}) over (){% endmacro %}"
+    named.write("transform/macros/text.sql", numbered)
+    with pytest.raises(ContractError, match="made looks along the rows"):
+        _ = named.tables
+    # A project reads its macros once, and what it gets by them is not taken for what they say now.
+    table(named, "int_other", {"cup": "INTEGER!"})
+    assert "int_other" in load_tables(project)
+    with pytest.raises(ContractError, match="made looks along the rows"):
+        _ = named.tables
+
+
 def test_a_setting_and_any_text_reach_the_macro_as_they_are(named) -> None:
     odd = """in_words(shop || '}} "x" \\d %}', $word)"""
     fields = {**ONE, "kept": ("VARCHAR[]", {"expression": "without(src.notes, $word)"}),
@@ -230,6 +256,13 @@ def test_a_column_named_as_a_value_of_the_macros_own_is_refused(named) -> None:
     assert run(written(named, sql, {}), given) == [(1, ["b"])]
 
 
+def test_a_macro_may_count_the_values_of_a_list(named) -> None:
+    """DuckDB's parse gives the two names of a lambda as a call of `row`, which it is not."""
+    with_rules(named, "numbered")
+    fields = {**ONE, "kept": ("VARCHAR[]", {"expression": "numbered(src.notes)"})}
+    assert rows(named, fields)[0] == (1, ["sour1", "sweet2"])
+
+
 BODY = "lower({{ text }})"
 
 
@@ -254,6 +287,12 @@ BODY = "lower({{ text }})"
          r"asks for the dbt variable steps. Declare it, as variables: \[steps\]"),
         ("lower({{ text }}) || '{{ var('name_steps') }}'", "variable name_steps holds becomes SQL"),
         ("lower({{ text }}) || {{ var('name_steps') }}", "variable name_steps holds becomes SQL"),
+        ("regexp_matches({{ text }}, '^ {{ var('name_steps') }} $')",
+         "variable name_steps holds becomes SQL"),
+        ("case when {{ text }} = 'a {{ var('name_steps') }}' then 'b' end",
+         r"becomes SQL. Put it in quotes, .*, '\{\{ var\('name_steps'\) \| replace"),
+        ("case when {{ text }} = '{{ var('name_steps') | replace(\"'\", \"''\") }}' then 'b' of",
+         "its text is not one expression"),
         ("lower({{ text }}) || {{ var('name_steps') | replace(\"'\", '') | replace(' ', '_') }}",
          "holds becomes SQL"),
         ("lower({{ text }}) || '{{ env_var('HOME') }}'", "the environment variable HOME"),
@@ -267,6 +306,29 @@ def test_a_rule_only_computes_from_its_arguments(named, body, said) -> None:
     with_rules(named, own_rule=given)
     told = refused(named, said, {**ONE, "word": ("VARCHAR", {"expression": "own_rule(grade)"})})
     assert told.startswith("covenant.yaml, rules: own_rule (macro own in transform/macros/own.sql")
+
+
+def test_a_rule_rounds_with_the_macro_that_does_it_alike_on_every_version(named) -> None:
+    body = "round({{ price }} * 0.335, 2)"
+    rule = {"arguments": ["DOUBLE"], "returns": "DOUBLE", "macro": "share", "description": WHY}
+    fields = {**ONE, "third": ("DOUBLE", {"expression": "third(cast(price as double))"})}
+
+    def says(body: str) -> None:
+        named.write(
+            "transform/macros/share.sql", f"{{% macro share(price) %}}{body}{{% endmacro %}}"
+        )
+        with_rules(named, third=rule)
+
+    says(body)
+    told = refused(
+        named, r"rounds a DOUBLE.*covenant_round\('<value>', 2\) }} in the macro", fields
+    )
+    assert "third (macro share in transform/macros/share.sql)" in told
+    says("{{ covenant_round(price ~ ' * 0.335', 2) }}")
+    sql = named.generate()["models/intermediate/int_made.sql"]
+    macro = named.generate()["macros/covenant/round.sql"]
+    found = by_hand(written(named, macro + sql, {}))
+    assert found == [(1, 0.67), (2, 1.01), (3, None), (4, 1.68)]
 
 
 @pytest.mark.parametrize(
@@ -307,6 +369,24 @@ def test_a_quality_rule_and_a_history_call_none(named) -> None:
     refused(named, "orders.odcs.yaml.*a quality rule calls no rule of covenant.yaml, as tidy", ONE)
 
 
+def of_a_group(shop, macro: str, returns: str, expression: str) -> dict:
+    shop.write("transform/macros/own.sql", f"{{% macro own(a, b) %}}{macro}{{% endmacro %}}")
+    asked = {"arguments": ["VARCHAR", "INTEGER"], "returns": returns, "macro": "own",
+             "description": WHY}  # fmt: skip
+    with_rules(shop, own_rule=asked)
+    fields = {"shop": "VARCHAR!", "x": (returns, {"expression": expression})}
+    table(shop, "int_made", fields, source="int_cups", grain=["shop"], filter="shop is not null")
+    return shop.generate()
+
+
+def test_a_rule_leaves_no_ties_where_a_contract_calls_it(named) -> None:
+    """Its text is judged there, for only there is it known which rows it reads."""
+    joined = "string_agg({{ a }}, ', ' order by {{ b }})"
+    of_a_group(named, joined, "VARCHAR", "own_rule(grade, cup)")
+    with pytest.raises(ValueError, match="int_made.x: .*string_agg: its order leaves ties"):
+        of_a_group(named, joined, "VARCHAR", "own_rule(grade, cast(length(grade) as integer))")
+
+
 def test_the_text_of_a_rule_in_an_expression_is_its_name(named) -> None:
     with_rules(named, "is_ours", "tidy_name")
     fields = {
@@ -324,6 +404,22 @@ def test_the_text_of_a_rule_in_an_expression_is_its_name(named) -> None:
     assert roads.found(named.tables) == []
     sql = named.generate()["models/intermediate/int_made.sql"]
     assert """({{ is_ours("shop", "coalesce(grade, 'x')") }})""" in sql
+
+
+def test_a_rule_that_would_not_take_the_value_is_not_put(named) -> None:
+    """An average is a DOUBLE, and generate would refuse half(avg(price))."""
+    with_rules(named, "half")
+    told = {"x": "max(price)", "y": "avg(price)"}
+    fields = {name: ("DECIMAL(9, 2)", {"expression": f"cast({of} / 2 as decimal(9, 2))"})
+              for name, of in told.items()}  # fmt: skip
+    fields["z"] = ("DECIMAL(9, 2)", {"expression": "half(min(price))"})
+    group = {"grain": ["shop"], "filter": "shop is not null"}
+    table(named, "int_made", {"shop": "VARCHAR!", **fields}, source="int_cups", **group)
+    assert [road.instead for road in roads.found(named.tables)] == [
+        {"expression": "half(max(price))"}
+    ]
+    roads.fix(named.root)
+    named.generate()
 
 
 def test_the_gate_finds_the_text_of_a_rule_by_hand(named) -> None:

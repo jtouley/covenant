@@ -100,7 +100,7 @@ def test_a_part_keeps_or_drops_by_a_match_and_takes_a_setting(beans) -> None:
         ({"latest": {}}, "each source of a list is {model"),
         ({"matching": [{"model": "int_shut", "on": {"shop": "shop"}, "rows": "some"}]},
          "source 1, int_cups: matching: rows is keep"),
-        ({"matching": [{"model": "int_shut", "on": {"kind": "shop"}, "rows": "drop"}]},
+        ({"matching": [{"model": "int_shut", "on": {"shop": "kind"}, "rows": "drop"}]},
          "source 1, int_cups: int_cups has no column kind"),
     ],
 )  # fmt: skip
@@ -128,6 +128,21 @@ def test_the_sql_of_a_part_reads_its_own_model_row_by_row(beans, more, said) -> 
     with pytest.raises(ContractSqlRefused, match=said) as refused:
         made(beans, [first | more, second])
     assert "contracts/models/int_made.odcs.yaml" in str(refused.value)
+
+
+def test_the_sql_of_a_part_leaves_no_ties_among_the_rows_of_its_model(beans) -> None:
+    """As that of a table: each part holds the rows of one model, whose contract says the key."""
+    first, second, third = questions()
+
+    def part(order: str) -> dict:
+        said = f"cast(row_number() over (partition by shop order by {order}) as varchar)"
+        return second | {"values": {"kind": "hot", "said": {"expression": said}}}
+
+    with pytest.raises(
+        ContractSqlRefused, match="source 2, int_cups: said: .*row_number: its order leaves ties"
+    ):
+        made(beans, [first, part("day"), third])
+    assert len(made(beans, [first, part("day, cup"), third])) > 0
 
 
 def test_the_gate_reads_the_sql_of_each_part(beans) -> None:

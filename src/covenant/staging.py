@@ -17,28 +17,10 @@ from duckdb.sqltypes import DuckDBPyType
 
 from covenant.contracts import Column, Table
 from covenant.sqltext import literal, quote
+from covenant.written import FINEST, UTC, clock, pattern
 
-# Numbers as a publisher writes them. DuckDB's own casts also read 'nan', 'inf', '1e999' (as
-# infinity) and '1_000', which no publisher means as a number, and round "1.5" to 2 as a whole
-# number.
-_POWER = "([eE][-+]?([0-9]{1,2}|[0-2][0-9]{2}|30[0-8]))?"  # what a DOUBLE holds
-_NUMBER = f"[-+]?([0-9]{{1,40}}([.][0-9]*)?|[.][0-9]+){_POWER}"
-_WHOLE = "[-+]?[0-9]{1,40}([.]0*)?"
 _ISO_DATE = "%Y-%m-%d"
-# Dates and times likewise. DuckDB's casts read 'epoch', '26-01-02' as the year 26, and 10:00 out
-# of '10:00 PM'. A type without a zone also drops the one it is sent, and with it the moment: only
-# UTC, which changes nothing, is let through.
-_DAY, _CLOCK = "[0-9]{4}[-/][0-9]{1,2}[-/][0-9]{1,2}", "[0-9]{1,2}:[0-9]{2}(:[0-9]{2}([.][0-9]*)?)?"
-_UTC = "( ?(Z|UTC|[-+]00(:?00)?))"
-_MOMENT = f"{_DAY}([T ]{_CLOCK}{_UTC}?)?"
 _ZONED = ":[0-9.]+ ?([-+][0-9:]+|[A-Za-z].*)$"
-_WRITTEN = (
-    (re.compile(r"U?(TINY|SMALL|BIG|HUGE)INT|U?INTEGER"), _WHOLE),
-    (re.compile(r"FLOAT|DOUBLE|DECIMAL.*"), _NUMBER),
-    (re.compile(r"TIMESTAMP(_S|_MS|_NS)?"), _MOMENT),
-    (re.compile(r"TIMESTAMP WITH TIME ZONE"), "[0-9]{4}[-/].*"),
-    (re.compile(r"TIME(_NS)?"), _CLOCK),
-)
 # Text these types always read, asked first: a cast to a wide DECIMAL is far slower.
 _PLAIN = {
     "BIGINT": "[0-9]{1,18}",
@@ -61,7 +43,8 @@ _EXPECTED = {
 
 def _text(column: Column) -> str:
     """The publisher's text, trimmed; empty text and the declared missing codes are NULL."""
-    raw = f"NULLIF(trim({quote(column.name)}), '')"
+    own = quote(column.name)
+    raw = f"NULLIF({own if column.kind == 'BLOB' else f'trim({own})'}, '')"  # a blank is a byte
     for code in column.custom("missingCodes") or []:
         raw = f"NULLIF({raw}, {literal(str(code))})"
     return raw
@@ -79,7 +62,20 @@ def typed(column: Column) -> str:
         value = f"TRY_CAST({raw} AS JSON)"
         if kind == "JSON":
             return value
-        return f"CASE WHEN {_fits(value, duckdb.type(kind))} THEN TRY_CAST({value} AS {kind}) END"
+        whole, inside = duckdb.type(kind), _inside(duckdb.type(kind))
+        strict = inside - _NEARLY
+        if strict and inside & _NEARLY:
+            # A list of one, for its name: written out, the text would be read once for each item.
+            # The value goes in too, or a column of the name would be hidden by it.
+            text, other = _rounded(raw, {"varchar"}), _rounded(raw, set())
+            once = f"[{{'json': {value}, 'text': {text}, 'other': {other}}}]"
+            asked = _fits(_of_whole("json"), whole, True)
+            fits = f"list_transform({once}, lambda {_WHOLE}: {asked})[1]"
+        else:
+            fits = _fits(value, whole, False)
+            if strict:
+                fits = f"len({_rounded(raw, inside)}) = 0 AND {fits}"
+        return f"CASE WHEN {fits} THEN TRY_CAST({value} AS {kind}) END"
     read = _scalar(raw, kind, column.type)
     if kind != _WIDE:
         return read
@@ -100,10 +96,13 @@ def _date(raw: str, layout: str) -> str:
     day = f"CAST(try_strptime({raw}, {literal(layout)}) AS DATE)"
     year = f"year({day})"
     written = f"regexp_extract({raw}, {literal(_with_a_whole_year(layout))}, 1)"
+    whole = ""
+    if _runs_together(layout):
+        whole = f" AND regexp_full_match({raw}, {literal(_laid_out(layout))})"
     return (
         f"CASE WHEN {year} BETWEEN 1 AND 9999 "
         f"AND ({year} >= 1000 OR {written} = lpad(CAST({year} AS VARCHAR), 4, '0')) "
-        f"AND {raw} NOT ILIKE 'epoch' THEN {day} END"
+        f"AND {raw} NOT ILIKE 'epoch'{whole} THEN {day} END"
     )
 
 
@@ -111,9 +110,36 @@ def keeps_the_moment(name: str, kind: str) -> str:
     """Whether a value reads as the same moment, or time of day, in a type that holds no zone."""
     sent = f"CAST({name} AS VARCHAR)"
     if kind.startswith("TIMESTAMP"):
-        zoned, utc = literal(_ZONED), literal(f"{_UTC}$")
+        zoned, utc = literal(_ZONED), literal(f"{UTC}$")
         return f"(NOT regexp_matches({sent}, {zoned}) OR regexp_matches({sent}, {utc}))"
-    return f"regexp_full_match({sent}, {literal(f'{_CLOCK}{_UTC}?')})"
+    return f"regexp_full_match({sent}, {literal(f'{clock(kind)}{UTC}?')})"
+
+
+def is_written(name: str, kind: str) -> str | None:
+    """Whether a value that a file holds as text is written as one of the type, if a pattern says
+    that of the type."""
+    said = pattern(kind)
+    return said and f"regexp_full_match(trim(CAST({name} AS VARCHAR)), {literal(said)})"
+
+
+def _runs_together(layout: str) -> bool:
+    """Whether two of its numbers stand side by side, as in %Y%m%d."""
+    return re.search("%[YmydHMSI]%[YmydHMSI]", layout) is not None
+
+
+def _laid_out(layout: str) -> str:
+    """A pattern of text laid out so in which each number that has another right beside it has all
+    of its digits: strptime reads 2026011 by %Y%m%d as the first of January."""
+    parts = [part for part in re.split("(%.)", layout) if part]
+    number = {"%Y": "4", **{f"%{one}": "2" for one in "mydHMSI"}}
+    said = []
+    for at, part in enumerate(parts):
+        beside = {*parts[max(at - 1, 0) : at], *parts[at + 1 : at + 2]} & {*number}
+        most = number.get(part)
+        fixed = most if beside or part == "%Y" else f"1,{most}"
+        other = ".+" if part.startswith("%") else re.escape(part)
+        said.append(f"[0-9]{{{fixed}}}" if most else other)
+    return "".join(said)
 
 
 def _with_a_whole_year(layout: str) -> str:
@@ -129,9 +155,8 @@ def _scalar(raw: str, kind: str, spelled: str = "") -> str:
     """Text as a type DuckDB casts to, where it is written as such a value is."""
     if kind == "VARCHAR":
         return raw
-    written = next((pattern for types, pattern in _WRITTEN if types.fullmatch(kind)), None)
-    if written:
-        raw = f"CASE WHEN regexp_full_match({raw}, {literal(written)}) THEN {raw} END"
+    if said := pattern(kind):
+        raw = f"CASE WHEN regexp_full_match({raw}, {literal(said)}) THEN {raw} END"
     read = f"TRY_CAST({raw} AS {spelled or kind})"
     # 1e39 is a number, and infinity as a FLOAT, as 9e308 is as a DOUBLE.
     finite = kind in ("FLOAT", "DOUBLE")
@@ -141,40 +166,115 @@ def _scalar(raw: str, kind: str, spelled: str = "") -> str:
 _SHAPE = {"list": "ARRAY", "array": "ARRAY", "map": "OBJECT", "struct": "OBJECT"}
 
 
-def _fits(value: str, kind: DuckDBPyType, depth: int = 1) -> str:
+def _fits(value: str, kind: DuckDBPyType, some: bool, depth: int = 1) -> str:
     """Whether a JSON value is one of the type in every part. DuckDB's cast empties an item it
-    cannot read, rounds 1.5 to 2 and drops a field the type does not have."""
+    cannot read, rounds 1.5 to 2 and drops a field the type does not have. `some` of its numbers
+    may be rounded where the type has a DOUBLE beside other parts."""
     if kind.id not in _SHAPE:
-        return _is(value, kind)
+        return _is(value, kind, some)
     named = dict(kind.children)
     of = {name: part for name, part in named.items() if isinstance(part, DuckDBPyType)}
     said = [f"json_type({value}) = '{_SHAPE[kind.id]}'"]
     if kind.id == "struct":
         said.append(f"list_has_all([{', '.join(map(literal, of))}], json_keys({value}))")
         fields = {name: f"json_extract({value}, {literal(f'$.{quote(name)}')})" for name in of}
-        said += [f"({_absent(at)} OR {_fits(at, of[name], depth)})" for name, at in fields.items()]
+        said += [
+            f"({_absent(at)} OR {_fits(at, of[name], some, depth)})" for name, at in fields.items()
+        ]
     else:
-        path, part = ("$.*", of["value"]) if kind.id == "map" else ("$[*]", of["child"])
+        held = [(f"json_extract({value}, '$[*]')", of.get("child"))]
+        if kind.id == "map":
+            held = [
+                (f"json_extract({value}, '$.*')", of["value"]),
+                (_names(value, of["key"]), of["key"]),
+            ]
         one = f"v{depth}"
-        wrong = f"NOT ({_absent(one)} OR {_fits(one, part, depth + 1)})"
-        parts = f"json_extract({value}, '{path}')"
-        said.append(f"len(list_filter({parts}, lambda {one}: {wrong})) = 0")
+        for parts, part in held:
+            if part is None or (part is of.get("key") and part.id == "varchar"):
+                continue
+            wrong = f"NOT ({_absent(one)} OR {_fits(one, part, some, depth + 1)})"
+            said.append(f"len(list_filter({parts}, lambda {one}: {wrong})) = 0")
     if kind.id == "array":
         said.append(f"json_array_length({value}) = {named['size']}")
     return f"({' AND '.join(said)})"
+
+
+def _names(value: str, kind: DuckDBPyType) -> str:
+    """The keys of a map, as JSON. A name is always a text there, also where it is true or false."""
+    said = "to_json(k)"
+    if kind.id == "boolean":
+        said = f"CASE WHEN k IN ('true', 'false') THEN k::JSON ELSE {said} END"
+    return f"list_transform(json_keys({value}), lambda k: {said})"
+
+
+_NEARLY = {"double", "float"}
+_WHOLE = "whole"  # one value of the column, and the numbers in it that may be rounded
+
+
+def _of_whole(part: str) -> str:
+    """One of those. With a point, DuckDB would look for a column of that name first."""
+    return f"struct_extract({_WHOLE}, '{part}')"
+
+
+def _inside(kind: DuckDBPyType) -> set[str]:
+    """The types of the values in a list or an object, but for the names in one."""
+    if kind.id not in _SHAPE:
+        return {kind.id}
+    parts = [part for name, part in kind.children if name != "key" or kind.id != "map"]
+    return {one for part in parts if isinstance(part, DuckDBPyType) for one in _inside(part)}
+
+
+def _rounded(raw: str, inside: set[str]) -> str:
+    """The numbers in JSON text that have more digits than a DOUBLE surely holds, each as DuckDB
+    reads it. It takes every one with a fraction for a DOUBLE, before any cast to a decimal, and
+    keeps nothing of how it was written. Where all that is `inside` stays text, only those that
+    DuckDB writes with other digits are meant."""
+
+    def digits(number: str) -> str:
+        # 1.000 has one digit, and 1000.0 has four.
+        bare = f"split_part(lower({number}), 'e', 1)"
+        said = f"regexp_replace({bare}, {literal(_LAST_NOUGHTS)}, '\\1')"
+        return f"ltrim(replace({said}, '.', ''), '0')"
+
+    long = f"length({digits('n')}) > 15"
+    if inside == {"varchar"}:  # as DuckDB calls a JSON too
+        long += f" AND {digits('n')} <> {digits('CAST(CAST(n AS DOUBLE) AS VARCHAR)')}"
+    found = f"list_filter({_fractions(raw)}, lambda n: {long})"
+    return f"list_transform({found}, lambda n: abs(CAST(n AS DOUBLE)))"
+
+
+def _fractions(text: str) -> str:
+    """The numbers with a fraction or an exponent in JSON text, as they are written."""
+    bare = f"regexp_replace({text}, {literal(_IN_QUOTES)}, '', 'g')"
+    return f"regexp_extract_all({bare}, {literal(_FRACTION)})"
+
+
+_LAST_NOUGHTS = "([.][0-9]*?)0+$"
+_IN_QUOTES = r'"([^"\\]|\\.)*"'
+_FRACTION = "[0-9]+([.][0-9]+([eE][-+]?[0-9]+)?|[eE][-+]?[0-9]+)"
 
 
 def _absent(value: str) -> str:
     return f"coalesce(json_type({value}), 'NULL') = 'NULL'"
 
 
-def _is(value: str, kind: DuckDBPyType) -> str:
+def _is(value: str, kind: DuckDBPyType, some: bool) -> str:
     """Whether a JSON value that is no list or object can be read as the type."""
     if kind.id == "boolean":
         return f"json_type({value}) = 'BOOLEAN'"
+    whole = ""
+    if some and kind.id not in _NEARLY:
+        # Those of a list or an object too, where the type keeps it as JSON or text.
+        held = f"list_transform({_fractions(f'CAST({value} AS VARCHAR)')}, lambda n: n::DOUBLE)"
+        long = _of_whole("text" if kind.id == "varchar" else "other")
+        apart = f"json_type({value}) IN ('DOUBLE', 'ARRAY', 'OBJECT')"  # what may hold one
+        whole = f" AND NOT ({apart} AND coalesce(list_has_any({long}, {held}), false))"
     text = f"json_extract_string({value}, '$')"
     read = _date(text, _ISO_DATE) if kind.id == "date" else _scalar(text, str(kind))
-    return f"({read}) IS NOT NULL"
+    if kind.id == "varchar":
+        return f"({read}) IS NOT NULL{whole}"
+    # The value itself is made of the JSON, by a cast that reads less than one of text does: "007".
+    return f"({read}) IS NOT NULL AND TRY_CAST({value} AS {kind}) IS NOT NULL{whole}"
 
 
 def _problem(column: Column, expected: bool) -> tuple[str, str] | None:
@@ -196,11 +296,20 @@ def _problem(column: Column, expected: bool) -> tuple[str, str] | None:
     return said, f"{sent} AND {empty}"
 
 
+def unreadable(column: Column) -> tuple[str, str] | None:
+    """What a value of the column that can't be read is, and the condition that finds one."""
+    return _problem(column, expected=False)
+
+
 def _expected(column: Column) -> str:
     if column.nested and column.kind != "JSON":
         return f"JSON whose every part fits {column.type}"
     if column.kind.startswith("TIMESTAMP") and "ZONE" not in column.kind:
-        return "a date and time without a zone; a TIMESTAMPTZ column reads one"
+        finest = FINEST.get(column.kind, 6)
+        return (
+            f"a date and time without a zone and with {finest or 'no'} decimals of a second"
+            f"{' at most' if finest else ''}; a TIMESTAMPTZ column reads a zone"
+        )
     if column.kind == "DATE":
         return (
             f"a date written {column.custom('dateFormat') or '%Y-%m-%d, or as its dateFormat says'}"

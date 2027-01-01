@@ -13,12 +13,13 @@ and a digest of every table and served view, and a diff against the build LATEST
 (diff.json). A build that fails writes builds/<id>/failure.json with what was pinned and what
 failed, and LATEST stays where it was, so a reader never sees a warehouse whose tests did not pass.
 
-LATEST moves only through release.serve, which logs every move in builds/serving_log.jsonl. A
-build is held until the owner serves it by its id, with --accept-shrink ID --reason WHY, when more
-than build.shrink_limit of the rows a served table already had are gone, or changed (rows.py) with
-no contract that explains it (lineage.py). Two more wait for `covenant rollback ID`: one that was
-rolled back, or that holds a table again as a rollback took it back, and one that --rebuild gave
-another result for, until it gives the same. One build runs at a time.
+LATEST moves only through release.serve, which logs every move in builds/serving_log.jsonl. A build
+is held until the owner serves it by its id, with --accept-shrink ID --reason WHY, when more than
+build.shrink_limit of the rows a served table already had are gone, or changed (rows.py) with no
+contract that explains it (lineage.py), or when a column lost every value it had. Two more wait for
+`covenant rollback ID`: one that was rolled back, or that holds a table again as a rollback took it
+back, and one that --rebuild gave another result for, until it gives the same. One build runs at a
+time.
 
 From QuantFlux's build.py; its parts name the repositories they came from.
 """
@@ -42,8 +43,21 @@ import duckdb
 import yaml
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError
 
-from covenant import incremental
-from covenant.build import carry, kept, lineage, moved, release, rows, steps
+from covenant import bands, broken_rows, ephemeral, incremental, only_into, pairs, seeds
+from covenant.build import (
+    carry,
+    earlier,
+    kept,
+    lineage,
+    looked,
+    mark,
+    moved,
+    questions,
+    release,
+    rows,
+    steps,
+    timing,
+)
 from covenant.build import manifest as build_manifest
 from covenant.build.manifest import BuildManifestError, DbtProject
 from covenant.build.manifest import sha256_file as file_sha256
@@ -56,16 +70,18 @@ from covenant.build.staged import (
     prepare,
 )
 from covenant.contracts import Table, Tables, load_tables, named_sources
-from covenant.files import append_record, run_url, who
+from covenant.files import append_record, read_records, run_url, who
 from covenant.generate import generate, sync
 from covenant.history import loads_read
 from covenant.lake import store
 from covenant.lake.store import Load
 from covenant.products import load_products
-from covenant.project import Project
+from covenant.project import EARLIER, Project
 from covenant.quality import (
     HELD,
     QualityResult,
+    broken_checks,
+    broken_promises,
     built,
     expected_tests,
     failures,
@@ -73,7 +89,10 @@ from covenant.quality import (
     measure,
     read_run_results,
     results,
+    without_a_past,
+    without_rows,
 )
+from covenant.sqltext import file_literal, literal
 from covenant.versions import git
 
 PINNED_ID = r"build-[0-9a-f]{64}"
@@ -91,6 +110,7 @@ REBUILD = ".rebuild"
 
 # How many new files a refusal names; a first build of a long history has hundreds.
 NEW_FILES_SHOWN = 5
+LISTS = "lists"  # the folder of a build that holds the project's own while dbt runs
 
 
 class BuildFailed(RuntimeError):
@@ -139,6 +159,8 @@ class BuildManifest(BaseModel):
     sources: tuple[str, ...] = ()
     # How each test that `build.servable_if` named ended.
     servable: dict[str, str] = {}
+    # The tests that passed and had nothing to judge, each with how that came (looked.py).
+    not_judged: dict[str, dict[str, str]] = {}
     # How the nodes of `build.report_only` ended (steps.report).
     report: dict[str, Any] | None = None
     # dbt's unit tests, where `build.unit_tests: false` left them out.
@@ -155,6 +177,8 @@ class BuildManifest(BaseModel):
     carried: dict[str, dict[str, Any]] = {}
     # What decided the rows of each of these tables beside its input, with a hash (decided.py).
     decided_by: dict[str, dict[str, str | None]] = {}
+    # Each table of `pairs`: the rows of its source, the pairs, and the most for one row (pairs.py).
+    pairs: dict[str, dict[str, int]] = {}
 
     @property
     def read(self) -> Mapping[str, Sequence[Load | StagedFile]]:
@@ -198,6 +222,21 @@ def _allowed(tables: Tables) -> release.Allowed:
     return {name: table.moves for name, table in served_tables(tables).items()}
 
 
+def _emptied(changes: Mapping[str, Any], tables: Tables, limit: float) -> None:
+    """Judge each column that may be empty in a row by what it held before. Where a rule of the
+    contract says how full it has to be, a fall within that is none to warn of."""
+    for name, table in served_tables(tables).items():
+        optional = {c.name: c.custom("mayEmpty") for c in table.columns if not c.never_empty}
+        ruled = {
+            column.name
+            for column, rule in table.rules()
+            if column and rule.says_how_full and rule.severity == "error"
+        }
+        warns = {column for column, why in optional.items() if not why} - ruled
+        if name in changes["tables"]:
+            release.judge_emptied(changes["tables"][name], limit, warns, optional)
+
+
 def _expected(tables: Tables) -> dict[str, tuple[str, ...]]:
     """The columns of each served table that change with every build."""
     return {name: t.expected_to_change for name, t in served_tables(tables).items()}
@@ -238,6 +277,15 @@ def _check_staged(tables: Tables, staged: Staged) -> None:
         )
     if unknown := staged.files.keys() - raw:
         raise BuildFailed(f"no raw contract is named {', '.join(sorted(unknown))}")
+    raw_layer = next(iter(tables.values())).project.config.raw
+    names = (f"{table}/{name}" for table, files in staged.files.items() for name in files)
+    if raw_layer.macro is None and (
+        other := sorted(n for n in names if not n.endswith(".parquet"))
+    ):
+        raise BuildFailed(
+            f"{', '.join(other)}: covenant reads Parquet, by the ending .parquet. Read another "
+            "kind of file by a macro of your own, under raw.macro"
+        )
     if promised := {t.model_name for t in built(tables)} & {*staged.leave_out}:
         raise BuildFailed(
             f"{', '.join(sorted(promised))} can't be left out: a contract promises each of them"
@@ -250,6 +298,8 @@ def _run_dbt(given: "_Inputs", directory: Path, build_id: str) -> int:
         "COVENANT_WAREHOUSE": str(directory / "warehouse.duckdb"),
         "COVENANT_BUILD_PIN": str(directory / "pin.json"),
         "COVENANT_CARRIED": carry.names(given.carried),
+        "COVENANT_SEEDS": str(directory / LISTS),
+        "COVENANT_SERVED": str(directory / earlier.FOLDER),
         # For a model that writes into its rows which build made them.
         build_manifest.BUILD_ID_ENV: build_id,
         f"DBT_ENV_CUSTOM_ENV_{build_manifest.BUILD_ID_ENV}": build_id,
@@ -257,11 +307,12 @@ def _run_dbt(given: "_Inputs", directory: Path, build_id: str) -> int:
     # Every file is here by now, so nothing that dbt runs needs the key to where they came from.
     for key in STORE_KEYS - set(given.pinned["environment"]):
         env.pop(key, None)
+    seeds.lay_out(given.tables, directory / LISTS, given.pinned["files"])
     if staged is not None:
         staged.lay_out(directory / FOLDER)
-        env["COVENANT_STAGED"] = str(directory / FOLDER)
+        env |= staged.environment(directory / FOLDER)
     try:
-        return steps.run(
+        status = steps.run(
             project,
             directory,
             env,
@@ -269,10 +320,19 @@ def _run_dbt(given: "_Inputs", directory: Path, build_id: str) -> int:
             given=staged.arguments() if staged else (),
             leave_out=sorted(staged.given.leave_out) if staged else (),
             hidden=hides_values(given.tables),
+            wordless=given.key if ephemeral.every(given.tables) else None,
         )
+        unstored = [table.model_name for table in ephemeral.every(given.tables)]
+        targets = [*steps.targets(project, directory), directory / steps.REPORT]
+        limit = project.config.build.memory_limit
+        warehouse = directory / "warehouse.duckdb"
+        given.idle.update(looked.without_rows(targets, warehouse, unstored, limit))
+        return status
     finally:
         # Links into this machine's lake, which say nothing once dbt has read them.
         shutil.rmtree(directory / FOLDER, ignore_errors=True)
+        shutil.rmtree(directory / LISTS, ignore_errors=True)
+        shutil.rmtree(directory / earlier.FOLDER, ignore_errors=True)
 
 
 def _write_json(path: Path, document: Any) -> None:
@@ -296,6 +356,10 @@ class _Inputs:
     in_full: bool = False  # nothing is carried from the build in use
     # What each incremental table holds of the build in use before dbt starts (carry.py).
     carried: carry.Found = field(default_factory=dict)
+    clock: timing.Clock = field(default_factory=timing.Clock)
+    key: str = field(default_factory=mark.new_key, repr=False)
+    # The models that are never stored and gave no row, once dbt has run.
+    idle: set[str] = field(default_factory=set)
 
 
 def _new_files(given: _Inputs, served: str | None) -> list[str]:
@@ -349,6 +413,7 @@ def _pinned(
     pinned = build_manifest.pin(
         project, inputs, code=code, dbt=dbt, staged=ready.pinned if ready else None
     )
+    pinned |= earlier.pin(tables, lake, pinned)
     at = (now or datetime.now(UTC)).astimezone(UTC)
     return _Inputs(project, tables, lake, pinned, dbt, inputs, loads, at, lock, ready)
 
@@ -370,9 +435,12 @@ def _judged(directory: Path, given: _Inputs, build_id: str, status: int) -> rele
         before=before,
         report_only=given.project.config.build.report_only,
         reports=reports,
+        never_stored=[t.model_name for t in ephemeral.every(tables)],
         unit_tests=given.project.config.build.unit_tests,
         asked=given.project.config.build.servable_if,
         hidden=hides_values(tables),
+        key=given.key,
+        asking=looked.Asking(warehouse, given.project.config.build.may_skip),
     )
     if status != 0 and verdict.passed:
         verdict.incomplete.append(f"dbt exited with status {status}")
@@ -398,8 +466,8 @@ def _reading_outside(warehouse: Path, places: Sequence[str]) -> list[str]:
         views = con.execute(
             "SELECT schema_name || '.' || view_name, sql FROM duckdb_views() WHERE NOT internal"
         ).fetchall()
-    # As a text in SQL has it: a quote in the path stands there twice.
-    asked = [place.replace("'", "''") for place in places]
+    # As a text in SQL has it, and as covenant's own macros write it.
+    asked = [text[1:-1] for place in places for text in (literal(place), file_literal(place))]
     return [
         f"{name} is a view of files that are there only while dbt runs, so it could not be read "
         "afterwards. Build it as a table (materialized: table under raw: or on its layer in "
@@ -410,10 +478,11 @@ def _reading_outside(warehouse: Path, places: Sequence[str]) -> list[str]:
 
 
 def _outputs(
-    warehouse: Path, given: _Inputs, build_id: str, verdict: release.Verdict
+    directory: Path, given: _Inputs, build_id: str, verdict: release.Verdict
 ) -> dict[str, Any]:
     """The digest of what a passed run wrote. A served table that is not there holds the build:
     nothing could tell what a later one lost of it."""
+    warehouse = directory / "warehouse.duckdb"
     served = served_tables(given.tables)
     limit = given.project.config.build.memory_limit
     try:
@@ -436,13 +505,35 @@ def _outputs(
     # What a later build may go on from (carry.py).
     kept_on = [name for name in carry.kept_tables(given.tables) if name in outputs["tables"]]
     goes_on = {"incremental": kept_on} if kept_on else {}
+    if verdict.passed:
+        goes_on |= _queries(directory, given, build_id, verdict)
     return outputs | {"served": sorted(served)} | never_copied(given.tables, served) | goes_on
+
+
+def _queries(
+    directory: Path, given: _Inputs, build_id: str, verdict: release.Verdict
+) -> dict[str, Any]:
+    """The digest of each query that this build writes for an app. One that does not give the rows
+    of its table holds the build."""
+    models, *_ = steps.targets(given.project, directory)
+    try:
+        found = questions.write(
+            given.project, given.tables, directory / "warehouse.duckdb", models, directory, build_id
+        )
+    except questions.QueryRefused as exc:
+        verdict.incomplete.append(str(exc))
+        return {}
+    except duckdb.Error as exc:
+        why = "" if hides_values(given.tables) else f": {exc}"
+        verdict.incomplete.append(f"queries: DuckDB refused one ({type(exc).__name__}){why}")
+        return {}
+    return {"queries": found} if found else {}
 
 
 def _refusal(directory: Path, given: _Inputs, verdict: release.Verdict, why: list[str]) -> str:
     served = release.latest_id(directory.parent)
     # Only a rule judges a file. A model that did not build says nothing about one.
-    broken = verdict.rule_failures or verdict.rule_errors
+    broken = verdict.rule_failures or verdict.rule_errors or verdict.not_evaluated
     return "\n  ".join(
         [
             f"{f'{served} is still served' if served else 'nothing is served yet'}.",
@@ -467,6 +558,7 @@ def _failed(
         "build_id": build_manifest.build_id_of(given.pinned),
         "failed_at": given.built_at.isoformat(),
         "pinned": given.pinned,
+        "sources": sorted(named_sources(given.tables)),
         "verdict": verdict.record(),
         "quality": [r.model_dump(mode="json") for r in quality],
         "report": report,
@@ -488,6 +580,9 @@ def _run(directory: Path, given: _Inputs) -> BuildManifest:
         shutil.rmtree(directory)  # what an earlier run that failed left
     directory.mkdir(parents=True)
     _write_json(directory / "pin.json", {"build_id": build_id, **pinned})
+    limit = given.project.config.build.memory_limit
+    earlier.lay(tables, given.lake, pinned, directory / earlier.FOLDER, limit)
+    given = replace(given, clock=timing.Clock())
     found = carry.plan(
         given.project,
         tables,
@@ -497,9 +592,10 @@ def _run(directory: Path, given: _Inputs) -> BuildManifest:
         build_id,
         in_full=given.in_full,
     )
-    carry.lay(found, tables, given.lake, directory, given.project.config.build.memory_limit)
+    carry.lay(found, tables, given.lake, directory, limit)
     try:
-        status = _run_dbt(replace(given, carried=found), directory, build_id)
+        given = replace(given, carried=found)
+        status = _run_dbt(given, directory, build_id)
     except steps.TimedOut as exc:
         late = [f"{exc}, the build.time_limit_s of covenant.yaml"]
         raise _failed(directory, given, release.Verdict(incomplete=late), late) from None
@@ -508,35 +604,40 @@ def _run(directory: Path, given: _Inputs) -> BuildManifest:
     if verdict.passed:
         *_, target = steps.targets(given.project, directory)
         verdict.incomplete += carry.judged(found, tables, directory, target, verdict.reported)
-    outputs = _outputs(warehouse, given, build_id, verdict) if verdict.passed else {}
+    outputs = _outputs(directory, given, build_id, verdict) if verdict.passed else {}
     statuses = {
         name: status
         for target in (steps.REPORT, steps.TARGET)
         for name, status in read_run_results(directory / target / "run_results.json").items()
     }
     unread = [source for source, entries in given.inputs.items() if not entries]
-    quality = results(tables, statuses, measure(warehouse, tables), unread)
+    values = measure(warehouse, tables, statuses)
+    empty = without_rows(warehouse, tables) | without_a_past(warehouse, tables)
+    empty |= {table.id for table in ephemeral.every(tables) if table.model_name in given.idle}
+    quality = results(tables, statuses, values, unread, empty)
     judged = [r for r in quality if not r.reported]
     for said, statuses_held in (
         ("dbt passed rules that the warehouse breaks", HELD),
         ("contract rules never ran", ("not_run", "skipped")),
     ):
-        if verdict.passed and (broken := [r for r in judged if r.status in statuses_held]):
-            named = ", ".join(f"{r.contract}.{r.rule}" for r in broken)
+        if verdict.passed and (unmet := [r for r in judged if r.status in statuses_held]):
+            named = ", ".join(f"{r.contract}.{r.rule}" for r in unmet)
             verdict.incomplete.append(f"{said}: {named}")
-    report = steps.report(directory) if given.project.config.build.report_only else None
+    report = _report(directory, given) if given.project.config.build.report_only else None
     _write_json(directory / "quality.json", [r.model_dump(mode="json") for r in quality])
+    broken = _broken(directory, tables, quality, verdict)
     if not verdict.passed:
         why = [
-            *failures(quality, tables, warehouse),
+            *broken,
+            *_unevaluated(verdict),
             f"dbt: {verdict.reason()}",
-            *(_unsaid(directory, verdict) if hides_values(tables) else []),
+            *(_unsaid(directory, verdict, tables) if hides_values(tables) else []),
         ]
         raise _failed(directory, given, verdict, why, quality, report)
     manifest = BuildManifest(
         build_id=build_id,
         built_at=given.built_at,
-        contracts={t.id: t.version for t in tables.values()},
+        contracts={t.id: t.version for t in tables.values() if not t.is_earlier},
         inputs={} if given.staged else given.loads,
         staged=given.staged.inputs if given.staged else {},
         warehouse_sha256=file_sha256(warehouse),
@@ -548,14 +649,17 @@ def _run(directory: Path, given: _Inputs) -> BuildManifest:
         attached=dict(given.staged.given.attached) if given.staged else {},
         notes=dict(given.notes),
         servable=verdict.asked,
+        not_judged=verdict.not_judged,
         report=report,
         unit_tests_left_out=tuple(verdict.unit_tests_left_out),
         settings=_settings(given.project),
         carried={name: carried.record() for name, carried in found.items()},
         decided_by={name: carried.decided_by for name, carried in found.items()},
+        pairs=pairs.counted(tables, warehouse, {*verdict.reported} - kept.held(warehouse)),
     )
     warehouse.chmod(0o444)
     _log_run(directory, given, verdict)
+    sys.stderr.writelines(f"{line}\n" for line in looked.told(verdict.not_judged))
     # Last and whole: its being there is what says that the build passed.
     store.atomic_write(
         directory / "manifest.json", manifest.model_dump_json(indent=2, exclude_defaults=True)
@@ -563,19 +667,41 @@ def _run(directory: Path, given: _Inputs) -> BuildManifest:
     return manifest
 
 
-def _unsaid(directory: Path, verdict: release.Verdict) -> list[str]:
+def _report(directory: Path, given: _Inputs) -> dict[str, Any]:
+    """How what only reports ended. A test of it that looked at nothing says so in dbt's place."""
+    said = steps.report(directory)
+    asking = looked.Asking(directory / "warehouse.duckdb", given.project.config.build.may_skip)
+    for uid, found in looked.at_nothing(directory / steps.REPORT, asking).items():
+        said["nodes"][uid] = found.outcome
+    return said
+
+
+def _unevaluated(verdict: release.Verdict) -> list[str]:
+    """Each test of the project's own that held a build because it had looked at nothing."""
+    return [
+        f"{item['node']} passed and was not evaluated: {item['message']}. Give it what it needs, "
+        "or name it with the reason under build.may_skip in covenant.yaml, where a build may do "
+        "without it"
+        for item in verdict.not_evaluated
+        if item["node"] in verdict.not_judged
+    ]
+
+
+def _unsaid(directory: Path, verdict: release.Verdict, tables: Tables) -> list[str]:
     """What dbt would have said on the screen of what did not run, less the values."""
     lines = [
         f"{item['node']}: {next(iter(item['message'].splitlines()), item['status'])}"
-        for item in (*verdict.model_errors, *verdict.rule_errors)
+        for item in (*verdict.model_errors, *verdict.rule_errors, *verdict.not_evaluated)
     ]
-    return [*lines, f"dbt's own words, which may repeat a value, are in {directory / 'logs'}"]
+    less = "less what" if ephemeral.every(tables) else "which"
+    return [*lines, f"dbt's own words, {less} may repeat a value, are in {directory / 'logs'}"]
 
 
 def _log_run(directory: Path, given: _Inputs, verdict: release.Verdict) -> None:
     """One line for each run of dbt, passed or not; a failed build's folder is replaced when the
     same inputs run again. Names and numbers only: no value of any row. `rebuild` marks a run
     beside a build that is there or was, by --rebuild or to make a pulled one whole."""
+    banded = verdict.passed and bands.every(given.tables, over_builds=True)
     record = {
         "at": given.built_at.isoformat(timespec="seconds"),
         "who": who(),
@@ -587,12 +713,35 @@ def _log_run(directory: Path, given: _Inputs, verdict: release.Verdict) -> None:
         "tests_passed": verdict.tests_passed,
         "warned": sorted(w["node"] for w in verdict.warnings),
         "commit": given.pinned["code"]["commit"],
+        **({"not_judged": apart} if (apart := looked.outcomes(verdict.not_judged)) else {}),
         **({"unit_tests_left_out": len(units)} if (units := verdict.unit_tests_left_out) else {}),
+        **({"bands": bands.measured(given.tables, directory / kept.WAREHOUSE)} if banded else {}),
         **({"draft": True} if given.draft else {}),
         **({"rebuild": True} if directory.suffix == REBUILD else {}),
         **({"notes": dict(given.notes)} if given.notes else {}),
+        timing.TOOK: _took(directory, given),
     }
-    append_record(directory.parent / release.RUNS, record)
+    log = directory.parent / release.RUNS
+    if verdict.passed and (slow := timing.slower(_took_before(log), record[timing.TOOK])):
+        print(f"WARN {slow}", file=sys.stderr)
+    append_record(log, record)
+
+
+def _took(directory: Path, given: _Inputs) -> dict[str, Any]:
+    """What a run cost. One that goes on from the build in use does other work than a whole one, and
+    so does one that leaves a part out."""
+    parts = ["goes on" if given.carried else "whole"]
+    if given.staged and (out := given.staged.given.leave_out):
+        parts.append(f"without {', '.join(sorted(out))}")
+    return given.clock.took(steps.targets(given.project, directory), ", ".join(parts))
+
+
+def _took_before(log: Path) -> list[dict[str, Any]]:
+    """What the runs before cost that passed, as far as they say."""
+    runs = read_records(log)
+    return [
+        run[timing.TOOK] for run in runs if run.get("outcome") == "passed" and timing.TOOK in run
+    ]
 
 
 def _run_new(directory: Path, given: _Inputs) -> BuildManifest:
@@ -601,6 +750,9 @@ def _run_new(directory: Path, given: _Inputs) -> BuildManifest:
     if release.latest_id(directory.parent) != directory.name:
         return _run(directory, given)
     if kept.only_served(directory):
+        if why := earlier.unrepeatable(given.lake, given.pinned):
+            print(f"{directory.name} is in use, and nothing changed. Here {why}", file=sys.stderr)
+            return read_manifest(given.lake, directory.name)
         return _made_whole(directory, given)
     if directory.exists():
         raise BuildFailed(
@@ -635,6 +787,22 @@ def _kept(lake: Path, build_id: str) -> BuildManifest | None:
             f"nothing was served. Move {directory} elsewhere and build again"
         )
     return manifest
+
+
+def _broken(
+    directory: Path, tables: Tables, quality: list[QualityResult], verdict: release.Verdict
+) -> list[str]:
+    """Each rule and promise that broke, in the contract's words, and the file that says in which
+    rows."""
+    if verdict.passed and not verdict.warnings:
+        return []
+    warehouse = directory / "warehouse.duckdb"
+    # Of a run that passed there are none: dbt asked each, and one that only warns is a check.
+    promises = [] if verdict.passed else broken_promises(tables, warehouse)
+    broken = [*broken_checks(quality, tables), *((table, check) for table, check, _ in promises)]
+    listed = broken_rows.write(directory, tables, broken, warehouse)
+    said = failures(quality, tables, warehouse, promises)
+    return [*said, f"The keys of the first rows that break them: {listed}"] if listed else said
 
 
 def _broken_again(scratch: Path) -> list[str]:
@@ -803,6 +971,8 @@ def _since(
     if current is None or not kept.is_here(builds / current):
         return None
     changes = build_diff(project, tables, lake, current, build_id)
+    for line in release.told_empty(changes):
+        print(f"WARN {line}", file=sys.stderr)
     _write_json(builds / build_id / "diff.json", changes)
     return changes
 
@@ -834,9 +1004,11 @@ def _promote(
         return
     limit, served = project.config.build.shrink_limit, _allowed(tables)
     held, changes, lost = _untested(project, manifest, current), None, ""
+    off: list[bands.Off] = []
     if held is None:
         changes = _since(project, tables, lake, current, build_id)
-        lost = "; ".join(release.shrunk(changes, limit, served)) if changes else ""
+        off = _off(tables, builds, build_id)
+        lost = _lost(changes, limit, served, off)
         held = _taken_back(project, tables, lake, manifest, current, lost)
     if held is None and current and changes is None:
         gone = f"LATEST names {current}, which is gone, so nothing could be compared"
@@ -849,6 +1021,7 @@ def _promote(
     # A draft that lost rows stays one, to be served once that is accepted. For all else the owner
     # names the build to `covenant rollback`, which takes no draft.
     stays = draft is not None and held is None
+    accepted = sorted({one.band for one in off})
     if held is None and lost and accept_shrink is None:
         command = f"{project.config.build.command or 'covenant build'} --accept-shrink {build_id}"
         if draft is not None:
@@ -857,15 +1030,43 @@ def _promote(
             lost,
             f"{build_id} passed its tests, but LATEST stays on {current}: "
             f"{lost}. The limit is {limit:.0%} of a table's rows, or what its contract allows. "
+            f"{_leave(changes)}"
             f"To see the rows: covenant diff {current} {build_id} --rows TABLE. "
             f"If that is right: {command} --reason WHY",
         )
     if held is not None:
         if not stays:
-            release.hold(builds, build_id, held[0])
+            release.hold(builds, build_id, held[0], bands=accepted)
         raise BuildHeld(build_id, held[1])
     action, reason = _how_served(changes, limit, served, (lost, accept_shrink, draft))
-    release.serve(builds, build_id, action=action, reason=reason)
+    release.serve(builds, build_id, action=action, reason=reason, bands=accepted)
+
+
+def _lost(
+    changes: Mapping[str, Any] | None,
+    limit: float,
+    served: release.Allowed,
+    off: Collection[bands.Off],
+) -> str:
+    """Why somebody has to accept a build before it is served; empty if nobody has to."""
+    shrunk = release.shrunk(changes, limit, served) if changes else ()
+    return "; ".join([*shrunk, *(one.line for one in off)])
+
+
+def _off(tables: Tables, builds: Path, build_id: str) -> list[bands.Off]:
+    """What a band over builds holds this one for. What only warns is told here."""
+    found = bands.judged(tables, builds, build_id)
+    held = [one for one in found if one.severity == "error"]
+    sys.stderr.writelines(f"WARN {one.line}\n" for one in found if one.severity != "error")
+    return held
+
+
+def _leave(changes: Mapping[str, Any] | None) -> str:
+    """How a column that lost all it had is let through, now and later."""
+    empty = (change.get("empty", {}) for change in (changes or {"tables": {}})["tables"].values())
+    if not any(None in found.values() for found in empty):
+        return ""
+    return "A column that is to stay empty says why in its contract, under mayEmpty. "
 
 
 # Why a build is not served: for the log, and as the owner is told, with what to do.
@@ -1007,6 +1208,8 @@ def build(
     lake, tables = lake or project.lake(), _checked(project, staged)
     builds = lake / "builds"
     with one_at_a_time(lake) as lock:
+        if elsewhere := only_into.refusal(project, lake):
+            raise BuildFailed(elsewhere)
         if lost := release.lost(builds, alone=draft is not None or not _keeps_builds(project)):
             raise BuildFailed(lost)
         try:
@@ -1174,14 +1377,15 @@ def read_manifest(lake: Path, build_id: str) -> BuildManifest:
 
 
 def latest_build(lake: Path) -> tuple[BuildManifest, Path] | None:
-    """The build LATEST names and its warehouse file, or None before the first build."""
+    """The build LATEST names and the file its tables are read from, or None before the first build:
+    its warehouse, or the copy of what it served where a pull brought it."""
     build_id = release.latest_id(lake / "builds")
     if build_id is None:
         return None
     if not re.fullmatch(BUILD_ID, build_id):
         raise ValueError("builds/LATEST does not name a build")
     manifest = read_manifest(lake, build_id)
-    return manifest, lake / "builds" / build_id / "warehouse.duckdb"
+    return manifest, kept.tables_file(lake / "builds" / build_id)
 
 
 def rollback(
@@ -1324,6 +1528,11 @@ def build_diff(
         for side in sides:
             among = served_tables(tables).keys()
             side["tables"] = {n: found for n, found in side["tables"].items() if n in among}
+    for side in sides:  # what was read of the build before, which differs each time
+        its_own = {
+            n: t for n, t in side["tables"].items() if n.partition(".")[0] != EARLIER.schema_
+        }
+        side["tables"] = its_own
     changes = release.diff(*sides)
     # Of a table that is never copied, only the number of its rows can be compared.
     there = kept.held(files[0]) & kept.held(files[1])
@@ -1333,13 +1542,17 @@ def build_diff(
         {name: table for name, table in served_tables(tables).items() if name in there},
         project.config.build.memory_limit,
     )
+    _emptied(changes, tables, project.config.build.fill_limit)
     models = {t.model_name: t for t in built(tables)}
-    edited = changes["contracts"]["added"].keys() | changes["contracts"]["changed"].keys()
+    # Another list in Git is as much the project's own doing as another contract.
+    lists = seeds.edited(tables, *(_files(lake, build_id) for build_id in (old, new)))
+    edited = {*changes["contracts"]["added"], *changes["contracts"]["changed"], *lists}
     by = lineage.explained(
         builds / old / "dbt",
         builds / new / "dbt",
         models,
         {name: t.id for name, t in models.items() if t.id in edited},
+        refilled={t.model_name for t in models.values() if t.id in lists},
         settings_too=_other_settings(lake, old, new),
     )
     for name, contracts in by.items():
@@ -1388,6 +1601,10 @@ def _settings(project: Project) -> str:
     text = (project.dbt_dir / "dbt_project.yml").read_text(encoding="utf-8")
     said = {part: (yaml.safe_load(text) or {}).get(part) for part in ("vars", "models", "seeds")}
     return hashlib.sha256(json.dumps(said, sort_keys=True, default=str).encode()).hexdigest()
+
+
+def _files(lake: Path, build_id: str) -> dict[str, str]:
+    return dict((read_manifest(lake, build_id).pinned or {}).get("files") or {})
 
 
 def _other_settings(lake: Path, old: str, new: str) -> bool:

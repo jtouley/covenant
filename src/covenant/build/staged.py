@@ -7,8 +7,10 @@ looked at again when it is done: a file that changed meanwhile holds the build.
 
     <COVENANT_STAGED>/<table>/<name>    a link to each file; the folder is there without any
 
-So the macro named under raw.macro reads that folder and nothing else of the lake. Everything given
-here is part of the build id. A folder of this machine is not, but what is in it is.
+How many files each table has is in $COVENANT_STAGED_FILES, as JSON, so that covenant's own macro
+stops where it finds another number. A macro named under raw.macro reads the folder too, and
+nothing else of the lake. Everything given here is part of the build id. A folder of this machine is
+not, but what is in it is.
 
 From wine-registry's warehouse.py, which stages its own lines and runs dbt on them, and
 coffee-data-tracker's `coffeedata build`, whose dbt variables decide what a release is.
@@ -24,7 +26,9 @@ from typing import Any
 import yaml
 from pydantic import BaseModel, ConfigDict, Field
 
+from covenant import parquet
 from covenant.build.manifest import BuildManifestError, sha256_file
+from covenant.sqltext import UnsupportedPrecision
 
 FOLDER = "staged"
 
@@ -159,13 +163,19 @@ class Prepared:
                 (folder / table / name).parent.mkdir(parents=True, exist_ok=True)
                 (folder / table / name).symlink_to(path.resolve())
 
+    def environment(self, folder: Path) -> dict[str, str]:
+        """What dbt is told of the folder: where it is, and how many files of each table to find."""
+        counts = {table: len(files) for table, files in self.given.files.items()}
+        return {"COVENANT_STAGED": str(folder), "COVENANT_STAGED_FILES": json.dumps(counts)}
+
     def arguments(self) -> list[str]:
         """What dbt is told beside its project."""
         return ["--vars", _as_yaml({**self.pinned["vars"], **self.places()})]
 
 
 def prepare(given: Staged) -> Prepared:
-    """Hash everything given. A file that is not there is refused by name."""
+    """Hash everything given. A file that is not there is refused by name, and so is one that
+    DuckDB would not read as it is."""
     if twice := given.vars.keys() & given.paths.keys():
         raise BuildManifestError(f"{', '.join(sorted(twice))}: given under vars and under paths")
     stamps: dict[Path, Stamp] = {}
@@ -185,6 +195,10 @@ def prepare(given: Staged) -> Prepared:
             return hashed(path)
         return {name: hashed(file) for name, file in _under(path).items()}
 
+    def named(name: str, path: Path) -> dict[Path, str]:
+        beside = _under(path) if path.is_dir() else {"": path}
+        return {file: f"{name}, {inside or file.name}" for inside, file in beside.items()}
+
     inputs = {
         table: [
             StagedFile(name=_named(table, name), sha256=hashed(path))
@@ -198,4 +212,11 @@ def prepare(given: Staged) -> Prepared:
         "paths": {name: held(path) for name, path in given.paths.items()},
         "leave_out": sorted(given.leave_out),
     }
+    try:  # whatever its name, and whichever macro reads it: no cast could tell afterwards
+        for table, files in given.files.items():
+            parquet.check_whole({path: f"{table}, {name}" for name, path in files.items()})
+        for name, path in given.paths.items():
+            parquet.check_whole(named(name, path))
+    except UnsupportedPrecision as exc:
+        raise BuildManifestError(str(exc)) from None
     return Prepared(given, inputs, pinned, stamps)

@@ -86,6 +86,74 @@ def test_a_source_is_joined_to_itself_by_another_key(cups) -> None:
     assert sorted(found) == [(1, "a", "b"), (2, "b", None), (3, None, None)]
 
 
+def test_a_table_is_never_joined_to_itself_row_by_row(cups) -> None:
+    """Each row would find itself, also where a column points at another row of the table."""
+    pointer = ("INTEGER", {"to": "int_cups.cup"})
+    table(cups, "int_cups", {**CUPS, "next_cup": pointer})
+    taken = {"cup": "INTEGER!", "next_cup": pointer, "then": ("VARCHAR", {"from": "int_cups.shop"})}
+    table(cups, "int_made", taken, source="int_cups")
+    with pytest.raises(ContractError, match=r"joined to itself.*say which with joins"):
+        built(cups, "int_made")
+    asked = {"then": ("VARCHAR", {"from": "same.shop"})}
+    joins = {"same": {"model": "int_cups", "on": {"cup": "cup"}}}
+    table(cups, "int_made", {**taken, **asked}, source="int_cups", joins=joins)
+    with pytest.raises(ContractError, match="same: each row of int_cups would be joined to"):
+        built(cups, "int_made")
+
+
+def test_a_foreign_key_counts_where_the_table_itself_declares_it(cups) -> None:
+    table(cups, "int_shops", {"id": "VARCHAR!", "town": "VARCHAR"})
+    key = ("VARCHAR", {"sourceField": "shop", "to": "int_shops.id"})
+    town = {"town": ("VARCHAR", {"from": "int_shops.town"})}
+    table(cups, "int_made", {"cup": "INTEGER!", "of_shop": key, **town}, source="int_cups")
+    shops = {**ROWS, "int_shops": "('a', 'Oslo')) t(id, town)"}
+    found = sorted(run(built(cups, "int_made"), shops))
+    assert found[0] == (1, "a", "Oslo") and found[-1] == (4, "b", None)
+    # Of two, via says which, by the name of either contract.
+    other = {"at_grade": ("VARCHAR", {"sourceField": "grade", "to": "int_shops.id"})}
+    fields = {"cup": "INTEGER!", "of_shop": key, **other}
+    table(cups, "int_made", {**fields, **town}, source="int_cups")
+    with pytest.raises(ContractError, match="via"):
+        built(cups, "int_made")
+    for via in ("of_shop", "shop"):
+        by = {"town": ("VARCHAR", {"from": "int_shops.town", "via": via})}
+        table(cups, "int_made", {**fields, **by}, source="int_cups")
+        assert sorted(run(built(cups, "int_made"), shops))[0][-1] == "Oslo"
+    # One that the table works out is no column of the source.
+    made_up = ("VARCHAR", {"expression": "lower(shop)", "to": "int_shops.id"})
+    table(cups, "int_made", {"cup": "INTEGER!", "of_shop": made_up, **town}, source="int_cups")
+    with pytest.raises(ContractError, match="of_shop is the foreign key to int_shops, and this"):
+        built(cups, "int_made")
+
+
+def _warned(shop, name: str) -> None:
+    soft = {"property": "promises", "value": {
+        "primaryKey": {"severity": "warning", "reason": "the shop sends some twice"}}}  # fmt: skip
+    path = f"contracts/models/{name}.odcs.yaml"
+    shop.edit(path, lambda d: d["schema"][0].setdefault("customProperties", []).append(soft))
+
+
+def test_a_key_that_only_warns_is_joined_where_the_table_is_made_to_hold_it_once(cups) -> None:
+    fields = {"cup": "INTEGER!", "last": ("VARCHAR", {"from": "of_shop.grade"})}
+    joins = {"of_shop": {"model": "int_last", "on": {"shop": "shop"}}}
+    last = {"shop": "VARCHAR!", "grade": "VARCHAR"}
+    table(cups, "int_made", fields, source="int_cups", joins=joins)
+    for asked in ({}, {"latest": {"key": ["shop", "day"], "order": ["cup desc"]}}):
+        table(cups, "int_last", last, source="int_cups", **asked)
+        _warned(cups, "int_last")
+        with pytest.raises(ContractError, match="int_last promises its primary key as a warning"):
+            built(cups, "int_made")
+    table(
+        cups, "int_last", last, source="int_cups", latest={"key": ["shop"], "order": ["cup desc"]}
+    )
+    _warned(cups, "int_last")
+    assert "from {{ ref('int_last') }}" in built(cups, "int_made")
+    counted = {"shop": "VARCHAR!", "grade": ("VARCHAR", {"measure": {"max": "grade"}})}
+    table(cups, "int_last", counted, source="int_cups", grain=["shop"])
+    _warned(cups, "int_last")
+    assert "from {{ ref('int_last') }}" in built(cups, "int_made")
+
+
 def test_the_rows_that_are_kept_and_the_latest_of_them_know_the_join(styles) -> None:
     fields = {
         "shop": "VARCHAR!",
@@ -161,7 +229,9 @@ def test_a_key_that_a_contract_declares_is_said_there(cups) -> None:
 
 def test_a_group_and_several_sources_leave_the_join_to_another_model(styles) -> None:
     fields = {"shop": "VARCHAR!", "body": ("VARCHAR", {"from": "of_shop.body"})}
-    with pytest.raises(ContractError, match="joins and grain: a row is joined before rows are gro"):
+    with pytest.raises(
+        ContractError, match="body: a row is joined before rows are grouped, so in a"
+    ):
         made(styles, fields, {"of_shop": OF_SHOP}, grain=["shop"])
     both = [{"model": "int_cups"}, {"model": "int_cups"}]
     with pytest.raises(ContractError, match="joins: a table of several sources only"):

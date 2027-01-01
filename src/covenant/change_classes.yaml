@@ -34,9 +34,10 @@ classes:
     bumps: [minor, major]
     compatible: false
     description: >-
-      What is computed or checked from the same raw rows: quality rules (query, metric, threshold, severity) and
-      how a model derives its rows and columns (layer, source, filter, matching, keep, elements, grain, latest, history, incremental, asofJoin, joins, derivedOutput, from,
-      expression, measure, previous, next, mapped, default), which columns the release gate expects to change (expectedToChange), which part of a key may be
+      What is computed or checked from the same raw rows: quality rules (query, metric, threshold, severity), how old a table may
+      be and the other levels of service, and
+      how a model derives its rows and columns (layer, source, filter, matching, keep, elements, grain, latest, history, incremental, transform, asofJoin, joins, pairs, derivedOutput, from,
+      expression, measure, previous, next, mapped, default, rounded), which columns the release gate expects to change (expectedToChange), which part of a key may be
       empty, why a promise only warns, whether a table only reports, and which model a table is a copy of. The raw
       layer is unchanged, but the
       models and tests are not, so it needs a new build.
@@ -106,7 +107,9 @@ rules:
       - "schema[*].properties[*].businessName"
       - "**customProperties[mayLose].**"
       - "**customProperties[mayChange].**"
+      - "schema[*].properties[*].customProperties[mayEmpty].**"
       - "**customProperties[keepNoCopy].**"
+      - "**customProperties[noKey].**"
       - "**.enum[*].label"
       - "**.enum[*].description"
       - "**.customProperties[*].description"
@@ -114,9 +117,12 @@ rules:
       - "**.quality[*].dimension"
       - "**.quality[*].businessImpact"
       - "**.authoritativeDefinitions[*].**"
+      # Which columns of the source nobody takes: a check of the contract, and no part of any model.
+      - "**customProperties[leavesOut].**"
   - class: rules
     paths:
       - "**.quality[*].**"
+      - "slaProperties[*].**"
       - "**customProperties[layer].**"
       - "**customProperties[source].**"
       - "**customProperties[filter].**"
@@ -127,9 +133,11 @@ rules:
       - "**customProperties[elements].**"
       - "**customProperties[history].**"
       - "**customProperties[incremental].**"
+      - "**customProperties[transform].**"
       - "**customProperties[latestBy].**"
       - "**customProperties[asofJoin].**"
       - "**customProperties[joins].**"
+      - "**customProperties[pairs].**"
       - "**customProperties[derivedOutput].**"
       - "schema[*].properties[*].customProperties[from].**"
       - "schema[*].properties[*].customProperties[via].**"
@@ -139,6 +147,7 @@ rules:
       - "schema[*].properties[*].customProperties[next].**"
       - "schema[*].properties[*].customProperties[mapped].**"
       - "schema[*].properties[*].customProperties[default].**"
+      - "schema[*].properties[*].customProperties[rounded].**"
       - "schema[*].properties[*].customProperties[expectedToChange].**"
       - "schema[*].properties[*].customProperties[keyMayBeEmpty].**"
       - "schema[*].properties[*].customProperties[notInModel].**"
@@ -154,6 +163,7 @@ rules:
       - "kind"
       - "id"
       - "**customProperties[member].**"
+      - "**customProperties[seed].**"
       - "schema[*].properties[*].customProperties[sourceField].**"
       - "schema[*].properties[*].customProperties[dateFormat].**"
       - "schema[*].properties[*].customProperties[booleanValues].**"

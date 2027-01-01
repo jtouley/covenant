@@ -16,8 +16,8 @@ import itertools
 import json
 import re
 from collections import defaultdict
-from collections.abc import Callable, Iterator
-from dataclasses import dataclass
+from collections.abc import Callable, Iterator, Mapping
+from dataclasses import dataclass, replace
 from functools import cache
 from pathlib import Path
 from types import SimpleNamespace
@@ -333,6 +333,12 @@ def _with_sql(tokens: list[tuple[int, str, str]]) -> Iterator[int]:
         before = before if kind == "whitespace" else kind
 
 
+def macro_files(dbt_dir: Path, said: Mapping[str, Any]) -> list[Path]:
+    """The project's macros, where its dbt_project.yml, which says `said`, has them."""
+    folders = said.get("macro-paths") or ["macros"]
+    return sorted({p for folder in folders for p in (dbt_dir / folder).rglob("*.sql")})
+
+
 class Reader:
     """Renders the templates of one project. `name` says what a file is called."""
 
@@ -359,12 +365,7 @@ class Reader:
             keep_trailing_newline=True,
         )
         self.env.globals.update(self._context())
-        folders = said.get("macro-paths") or ["macros"]
-        made = [
-            template
-            for path in sorted({p for folder in folders for p in (dbt_dir / folder).rglob("*.sql")})
-            for template in self._load(path)
-        ]
+        made = [t for path in macro_files(dbt_dir, said) for t in self._load(path)]
         # A template takes the names around it once, so each is made again when all are known.
         for template in made:
             self.bodies |= _macros(template.make_module())
@@ -575,9 +576,16 @@ class Reader:
         finally:
             self.state.on = True
         if isinstance(got, Rendered):
-            return got
+            return got if got.marks else replace(got, marks=(self._begins(name),))
         self.failed[name] = got
         return None
+
+    def _begins(self, name: str) -> tuple[int, int, int]:
+        """Where a macro begins, for one whose `return` puts its text together from pieces."""
+        path = self.written_in[name]
+        head = re.compile(rf"{{%-?\s*macro\s+{re.escape(name)}\b")
+        before = head.split(path.read_text(encoding="utf-8"), maxsplit=1)[0]
+        return 0, self.files.index(self.name(path)), before.count("\n") + 1
 
     def unseen(self) -> dict[str, list[int]]:
         """The lines of each file read whose SQL stands in no reading of a model or a macro."""
