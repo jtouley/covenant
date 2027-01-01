@@ -163,9 +163,7 @@ def _check_taken(
         for name in sorted(taken.of_any_kind(column.name) & reasons.keys()):
             missed = [one for one in reasons[name] if one not in there]
             if missed and not column.custom("measure"):
-                of = f"{taken.of.id}.{name}"
-                out = "" if table.custom("history") else taken.before + missed[0]
-                raise ContractError(_lost(column, of, missed[0], worked_out, out))
+                raise ContractError(_lost(table, column, taken, name, missed[0], worked_out))
 
 
 def _check_values(column: Column, taken: _Taken, reasons: dict[str, list[str]]) -> None:
@@ -177,16 +175,36 @@ def _check_values(column: Column, taken: _Taken, reasons: dict[str, list[str]]) 
         _check_no_default(column, is_whole, of)
 
 
-def _lost(column: Column, of: str, reason: str, worked_out: bool, out: str) -> str:
-    """The ways to keep the reason. `out` is its name under leavesOut, where that is one."""
-    said = f"{column.name} is made from {of}, and {reason} there says why one is missing. "
+def _lost(
+    table: Table, column: Column, taken: _Taken, name: str, reason: str, worked_out: bool
+) -> str:
+    """The ways to keep the reason for `name`, a value that the column reads."""
+    it, value, why = column.name, taken.before + name, taken.before + reason
+    said = f"{it} is made from {taken.of.id}.{name}, and {reason} there says why one is missing. "
     if worked_out and column.never_empty:
-        said += f"Take {reason} too: {column.name} is required, so nothing more is asked of it"
+        said += f"Take {reason} too: {it} is required, so nothing more is asked of it"
     else:
-        said += f"Take {reason} too, with {column.name} under its {WORD}"
+        said += f"Take {reason} too, with {it} under its {WORD}"
         if worked_out:
-            said += f", or say required: true on {column.name} if it is never missing"
-    return said + (f", or name {out} under leavesOut" if out else "")
+            said += f", or say required: true on {it} if it is never missing"
+    said += "" if table.custom("history") else f", or name {why} under leavesOut"
+    if worked_out and not column.never_empty:
+        said += (
+            f". Where only some withheld values leave {it} missing, as with `and`, `or` and "
+            f"`coalesce`, give it a reason of its own, `case when {it} is null then {why} end` "
+            f"under {WORD}: {it}, or leave it missing with each of them, `case when {value} is "
+            f"not null then ... end`, under {WORD}"
+        )
+    if _asked_in_where(table, value):
+        said += f". A measure asks for {value} in its where: say [{value}, has {value}] there"
+    return said
+
+
+def _asked_in_where(table: Table, value: str) -> bool:
+    """Whether the `where` of a measure asks what a value is, and not only whether there is one."""
+    asked = (rule for c in table.columns for rule in rules(c.custom("measure") or {}))
+    found = {how for how, name in asked if name.lower() == value}
+    return bool(found) and HAS not in found
 
 
 def _check_known_only(column: Column, name: str, of: str) -> None:

@@ -323,6 +323,10 @@ def test_a_table_takes_a_value_with_its_reason(shop, fields, customs) -> None:
         (PART | {"counted": ("BIGINT", {"measure": {"count": "cases"}}),
                  "n": ("HUGEINT", {"expression": "counted + sum(cases)"})}, {"grain": ["place"]},
          "n is made from"),
+        # The two ways for a column that only some withheld values leave missing.
+        (ID | {"n": ("BOOLEAN", {"expression": "cases > 3 and people > 1"}),
+               "cases_why": "VARCHAR"}, {},
+         "`case when n is null then cases_why end` under reasonFor: n.*`case when cases is not"),
     ],
 )  # fmt: skip
 def test_a_table_that_loses_a_reason_is_refused(shop, fields, customs, said) -> None:
@@ -393,6 +397,25 @@ def test_without_the_word_the_feature_changes_nothing(shop, monkeypatch) -> None
     monkeypatch.setattr(reasons, "in_one_cell", list)
     monkeypatch.setattr(handed_on._Reader, "reason_for", lambda *_: ())
     assert shop.generate() == with_it
+
+
+def test_a_flag_that_may_be_withheld_chooses_rows_by_has(shop) -> None:
+    """The reason beside a figure is no way for a table with a grain, and `has` is."""
+    shop.edit("covenant.yaml", lambda d: d.update(handwritten="allow"))
+    flags = {"place": "VARCHAR!", "people": "BIGINT", "ok": "BOOLEAN"}
+    flags["ok_why"] = ("VARCHAR", {"reasonFor": "ok"})
+    table(shop, "int_flags", flags, source=None)
+    shop.write("transform/models/intermediate/int_flags.sql", "select 1")
+
+    def made(*where):
+        figure = ("HUGEINT", {"measure": {"sum": "people", "where": list(where)}})
+        fields = PART | {"n": figure, "twice": ("HUGEINT", {"expression": "n * 2"})}
+        table(shop, "int_made", fields, source="int_flags", grain=["place"])
+        return shop.generate()
+
+    with pytest.raises(ContractError, match=r"say \[ok, has ok\] there"):
+        made("ok")
+    assert made("ok", "has ok")
 
 
 def test_the_word_goes_along_under_the_new_name(shop) -> None:
@@ -524,3 +547,39 @@ def test_reasons_may_all_go_only_where_no_value_is_missing(shop, then, held) -> 
         return
     with pytest.raises(BuildHeld, match="fct_all.why holds nothing in 24 rows"):
         send(then)
+
+
+BIG = "amount > 3 and status = 'shipped'"
+
+
+@pytest.mark.usefixtures("no_pause")
+@pytest.mark.parametrize(
+    ("fields", "built"),
+    [
+        # A reason of its own, where only some withheld values leave it missing.
+        ({"big": ("BOOLEAN", {"expression": BIG}),
+          "big_why": ("VARCHAR", {"expression": "case when big is null then why end",
+                                  "reasonFor": "big"}),
+          "why": "VARCHAR"},
+         [(False, None, "S"), (False, None, None), (None, "S", "S")]),
+        # Missing with each withheld value.
+        ({"big": ("BOOLEAN", {"expression": f"case when amount is not null then {BIG} end"}),
+          "why": ("VARCHAR", {"reasonFor": ["amount", "big"]})},
+         [(None, "S"), (False, None), (None, "S")]),
+    ],
+)  # fmt: skip
+def test_a_column_that_is_sometimes_missing_with_a_value_can_be_built(shop, fields, built) -> None:
+    shop.edit("covenant.yaml", lambda d: d.pop("products"))
+    keeping_reasons(shop)
+    fields = {"order_id": "VARCHAR!", "amount": "DECIMAL(18, 2)"} | fields
+    table(shop, "fct_big", fields, source="int_orders", layer="marts")
+    shop.sync()
+    sent = [
+        row("A1", amount="S"),
+        row("A2", amount="5.00"),
+        row("A3", status="shipped", amount="S"),
+    ]
+    land(shop, b"".join([HEADER, *sent]))
+    run.build(shop.project)
+    asked = ", ".join(name for name in fields if name not in ("order_id", "amount"))
+    assert ask(shop, f"select {asked} from marts.fct_big order by order_id") == built
