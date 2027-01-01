@@ -214,6 +214,8 @@ def test_hand_written_sql_over_public_tables_shows(two, sql) -> None:
         "{% if true %} " + PUBLIC + " {% endif %}",
         "{{ config(post_hook='x') }} " + PUBLIC,
         "not a query",
+        "select main.value_of(order_id) as order_id from {{ ref('stg_orders') }}",
+        "select 1 as order_id; select * from read_csv('private.csv')",
         "with recursive stg_secrets as (select * from stg_secrets union all " + PUBLIC + ") "
         "select order_id from stg_secrets",
     ],

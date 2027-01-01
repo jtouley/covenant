@@ -306,6 +306,21 @@ def test_what_can_not_be_known_runs_each_time_with_all_that_is_made_from_it(tmp_
         ("select * from t tablesample 10%", set(), True),
         ("select getvariable('x')", set(), True),
         ("", set(), True),
+        ("select * from rows_of()", set(), True),
+        ("select k, main.value_of(k) from t", set(), True),
+        (
+            "select 5!, -k, k like 'a%', k || 'a', coalesce(k, 1), count(*) over () from t",
+            set(),
+            False,
+        ),
+        # Deeper than Python calls itself.
+        ("select " + " || ".join(["k"] * 300) + " from t", set(), False),
+        ("select " + "abs(" * 300 + "k" + ")" * 300 + " from t", set(), False),
+        (
+            "select " + "case when k = 0 then 0 else " * 500 + "1" + " end" * 500 + " from t",
+            set(),
+            False,
+        ),
     ],
 )
 def test_what_a_query_says_that_it_reads(tmp_path: Path, sql: str, reads: set[str], always: bool):
@@ -323,6 +338,11 @@ def test_what_a_query_says_that_it_reads(tmp_path: Path, sql: str, reads: set[st
         "select v from small.Main.A",
         "with a as (select v from a) select v from a",  # a CTE does not read itself
         "with a as (select 1 as n) select v from main.a",
+        # Before `union` a CTE of the same name is the table.
+        "with recursive a as (select k, v from a union all select k, v from a where v < 0) "
+        "select v from a",
+        "with recursive a as (select v from a union all select v + 1 from a where v < 0) "
+        "select v from a",
     ],
 )
 def test_a_model_that_reads_a_table_by_name_runs_when_that_table_changes(tmp_path: Path, sql: str):
@@ -339,6 +359,11 @@ def test_a_model_that_reads_a_table_by_name_runs_when_that_table_changes(tmp_pat
     assert small.rebuild() == {"a": "success", "b": "success"}, small.said
     assert small.asked("select * from a order by all") == [("x", 9), ("y", 8)]
     assert small.asked("select * from b order by all") == [(8,), (9,)]
+
+
+def test_taking_a_query_apart_leaves_duckdbs_shared_connection_free():
+    unchanged._taken_apart("select v from a")
+    assert duckdb.sql("select 1").fetchall() == [(1,)]
 
 
 def test_a_model_that_reads_another_database_runs_when_that_table_changes(tmp_path: Path):

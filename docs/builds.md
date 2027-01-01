@@ -273,8 +273,9 @@ run.remember(target)  # dbt's target folder
   failed or was stopped, where a file changed while dbt ran, and when the warehouse is not the file that the last run left. So a new
   contract or macro is always seen.
 - **What can't be known always runs**, with all that is made from it: SQL that asks for the time, for chance or for a file that you
-  did not name, a query while dbt compiles, a source, a snapshot, a Python model, and a test that warned. DuckDB says which of
-  its functions those are, so one that a later version brings counts too.
+  did not name, a table that no model makes, a function that is none of DuckDB's own (a macro that a hook made may read any table),
+  a query while dbt compiles, a source, a snapshot, a Python model, and a test that warned. DuckDB says which functions are its own
+  and which depend on the moment, so one that a later version brings counts too.
 - A plugin, `module_paths` or `attach` in `profiles.yml` reads what lies outside the project. Give those files as `code`, or it refuses.
 
 `covenant build` has no use for this: each of its builds is a new file, so that the same inputs can be shown to give the same tables.
@@ -413,7 +414,8 @@ A table shows its values only where covenant can tell that no private source rea
 - the table reads [what was served before](models.md#a-table-as-people-read-it-now), as those rows are of another build;
 - a raw table names no source of the catalog, or a macro of yours reads its files (`raw.macro`);
 - its SQL is written by hand and holds jinja beside `ref('name')`, `source('raw', 'name')` and a `config()` of `materialized`,
-  `tags`, `schema` or `alias`, names a table that neither wrote, or reads through a function that gives rows, such as `read_csv`.
+  `tags`, `schema` or `alias`, names a table that neither wrote, calls a function that is none of DuckDB's own, such as a
+  macro, or reads through a function that gives rows, such as `read_csv`.
   `range`, `generate_series` and `unnest` are fine;
 - it is a model in Python written by hand, or a `ref` names what this project has no file of, such as a model of another package.
 

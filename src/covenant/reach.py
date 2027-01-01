@@ -23,7 +23,7 @@ from functools import cache
 from pathlib import Path
 from typing import Any
 
-from covenant.build.unchanged import _tables
+from covenant.build.unchanged import _own_functions, _taken_apart
 from covenant.contracts import Table, Tables
 from covenant.generate import is_generated
 from covenant.history import NEW_LOADS
@@ -212,17 +212,23 @@ def _read_by(text: str) -> Above:
 
 def _reads_only(sql: str, marked: int) -> bool:
     """Whether every table that the query reads is one that a ref() or source() wrote."""
-    tables = _tables(sql)
-    if tables is None:
+    taken = _taken_apart(sql)
+    if taken is None:
         return False
+    tables, calls = taken
     written = {("", "", f"{_MARKER}{at}") for at in range(marked)}
-    if tables - written:
+    if tables - written or calls - _own_functions():  # a macro may read any table
         return False
-    return all(map(_reads_nothing, _dicts(parsed(sql))))
+    try:
+        tree = parsed(sql)
+    except RecursionError:
+        return False
+    # "error": more than one statement, whose parts would not be looked at
+    return "error" not in tree and all(map(_reads_nothing, _dicts(tree)))
 
 
 def _reads_nothing(node: dict[str, Any]) -> bool:
-    # A recursive part may hide a table of its own name from the names that `_tables` gives.
+    # A recursive part may hide a table of its own name from the names that `_taken_apart` gives.
     if node.get("type") in ("SHOW_REF", "RECURSIVE_CTE_NODE"):
         return False
     if node.get("type") != "TABLE_FUNCTION":
