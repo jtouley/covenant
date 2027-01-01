@@ -421,7 +421,10 @@ customProperties:
 - **A name that still has a row in the table was not taken out**, so all its rows that went are lost. So they are where a name is
   nowhere in the list, where more than `names` names went, where the table is empty now, and where the list isn't in the build.
 - **`names` is a number, or a setting,** as here: [`settings`](models.md#settings) has its type and the build gives its value, so it can
-  change without a new contract. Work it out from the requests you have on record. Where it is no whole number, nothing is excused.
+  change without a new contract. Work it out from the requests you have on record. It is read as dbt's `var()` reads it: what the build
+  was given (`Staged(vars=...)`) goes before `vars:` under the project's name, and that before `vars:` for all. The build writes the
+  value down, and it is judged by that one also later, as a draft that is served or in `covenant diff`. Where there is none, or it is no
+  whole number of 0 or more that the setting's type holds, nothing is excused. A text such as `"5"` is no number here.
 - **The build tells it**: the rows, how many names and the reason, in its log, on the screen and as `past: taken` in `diff.json`. It
   never tells which names.
 - The table needs a primary key. The list and the table are read as the new build holds them.

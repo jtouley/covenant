@@ -3,7 +3,6 @@ what it still counts, and what a contract may say of it."""
 
 import json
 from pathlib import Path
-from types import SimpleNamespace
 
 import duckdb
 import pytest
@@ -14,7 +13,8 @@ from models import table
 
 from covenant import taken_out
 from covenant.build import release, rows, run
-from covenant.build.run import BuildHeld, build
+from covenant.build.run import BuildHeld, build, build_diff, serve
+from covenant.build.staged import Staged
 from covenant.contracts import ContractError
 
 BEANS = "marts.fct_beans"
@@ -64,7 +64,7 @@ def judged(shop, tmp_path, new: str, listed: str | None, old: str = OLD, **varia
         first,
         second,
         {BEANS: tables["fct_beans"]},
-        left_out=taken_out.of(tables, variables),
+        left_out=taken_out.of(tables, taken_out.counts(tables, variables)),
     )
     allowed = run._allowed(tables)
     return (
@@ -223,9 +223,14 @@ def test_what_a_contract_lets_it_lose_is_counted_without_those_taken_out(roasted
 @pytest.mark.parametrize(
     ("held_by", "said"),
     [(1, None), (0, "where its contract excuses 0 names at most"), (2.0, "no whole number"),
-     (True, "no whole number"), ("many", "no whole number"), (None, "no whole number")],
+     (True, "no whole number"), ("many", "no whole number"), (None, "no whole number"),
+     (-1, "the setting may_leave is below 0"),
+     (2**31 - 1, None), (2**31, "too large for its type, INTEGER"),
+     (10**30, "too large for its type, INTEGER")],
 )  # fmt: skip
-def test_each_build_can_be_given_how_many_may_go(roasted, tmp_path, held_by, said) -> None:
+def test_only_a_whole_number_of_its_type_says_how_many_may_go(
+    roasted, tmp_path, held_by, said
+) -> None:
     roasted.edit("covenant.yaml", lambda d: d.update(
         settings={"may_leave": {"type": "INTEGER", "var": "asked.names"}}))  # fmt: skip
     path = roasted.root / MODEL
@@ -237,14 +242,142 @@ def test_each_build_can_be_given_how_many_may_go(roasted, tmp_path, held_by, sai
     assert said is None or said in held[0]
 
 
-def test_a_value_that_a_build_was_given_goes_before_the_projects_own(shop, monkeypatch) -> None:
-    def given(pinned) -> dict:
-        monkeypatch.setattr(run, "read_manifest", lambda *_: SimpleNamespace(pinned=pinned))
-        return run._variables(shop.project, shop.project.lake(), "one")
+def test_a_build_that_wrote_down_no_value_excuses_nothing(roasted) -> None:
+    roasted.edit("covenant.yaml", lambda d: d.update(settings={"may_leave": {"type": "INTEGER"}}))
+    path = roasted.root / MODEL
+    path.write_text(path.read_text().replace("names: 2", "names: $may_leave"))
+    (given,) = taken_out.of(roasted.tables, {}).values()
+    assert given.names is None and "wrote down no value" in str(given.unsaid)
 
-    shop.edit("transform/dbt_project.yml", lambda d: d.update(vars={"may_leave": 1, "day": "x"}))
-    assert given(None) == given({}) == {"may_leave": 1, "day": "x"}
-    assert given({"vars": {"may_leave": 3}}) == {"may_leave": 3, "day": "x"}
+
+# ------------------------------------- the whole way, for a project that stages its own files
+
+# 60 orders of `big` and 140 of `b`; then those of `big` are gone, and one more of it says why.
+BEFORE = [f"{maker}-{n}" for maker, many in (("big", 60), ("b", 140)) for n in range(many)]
+AFTER = [*BEFORE[60:], "big-left"]
+LEFT_ONE = "1 name in int_left"
+
+
+def staged(shop, ids: list[str], **given: object) -> Staged:
+    """What the project's own job wrote, and the dbt variables it gives the build."""
+    folder = shop.root / f"lake-of-{len(ids)}"
+    if not folder.is_dir():
+        listed = ", ".join(f"'{one}'" for one in ids)
+        duckdb.sql(
+            f"COPY (SELECT unnest([{listed}]) AS order_id, DATE '2026-02-03' AS ordered_on, "
+            "'placed' AS status, 5.00::DECIMAL(18, 2) AS amount, "
+            "TIMESTAMP '2026-02-03 10:00:00' AS updated_at, '2026-02-03' AS day) "
+            f"TO '{folder}' (FORMAT parquet, PARTITION_BY day)"
+        )
+    found = {p.relative_to(folder).as_posix(): p for p in folder.rglob("*.parquet")}
+    return Staged({"orders": found}, vars=dict(given))
+
+
+@pytest.fixture
+def leaving(typed):
+    maker = ("VARCHAR*", {"expression": "split_part(order_id, '-', 1)"})
+    table(typed, "int_made", {"order_id": "VARCHAR!", "maker": maker}, source="int_orders")
+    table(typed, "int_left", {"maker": "VARCHAR!"}, source="int_made", grain=["maker"],
+          filter="order_id like '%-left'")  # fmt: skip
+    table(typed, "fct_made", {"order_id": "VARCHAR!", "maker": "VARCHAR*"}, source="int_made",
+          layer="marts", takenOut=GIVEN | {"on": {"maker": "maker"}, "names": "$may_leave"},
+          matching=[{"model": "int_left", "on": {"maker": "maker"}, "rows": "drop"}])  # fmt: skip
+    typed.edit("covenant.yaml", lambda d: d.update(settings={"may_leave": {"type": "INTEGER"}}))
+    day = "contracts/models/fct_daily_sales.odcs.yaml"
+    typed.edit(day, lambda d: custom(d, "mayChange", {"limit": "not judged", "reason": "one day"}))
+    typed.sync()
+    return typed
+
+
+def project_says(shop, value: object, scoped: object = None) -> None:
+    """The `vars:` of dbt_project.yml: for all, and under the project's own name."""
+
+    def change(d) -> None:
+        d["vars"] = {} if value is None else {"may_leave": value}
+        if scoped is not None:
+            d["vars"][d["name"]] = {"may_leave": scoped}
+
+    shop.edit("transform/dbt_project.yml", change)
+
+
+@pytest.mark.parametrize(
+    ("project", "scoped", "given", "said"),
+    [
+        (5, None, 0, "where its contract excuses 0 names"),
+        (0, None, 1, None),
+        (1, None, None, None),
+        (None, None, None, "the setting may_leave holds no whole number"),
+        (5, None, "1", "the setting may_leave holds no whole number"),
+        (5, 0, None, "where its contract excuses 0 names"),
+        (0, 1, None, None),
+        (None, 0, 1, None),
+    ],
+    ids=[
+        "the-build-says-fewer", "the-build-says-more", "the-build-says-nothing", "nobody-says",
+        "the-build-says-a-text", "the-project-scope-says-fewer", "the-project-scope-says-more",
+        "the-build-goes-before-the-scope",
+    ],
+)  # fmt: skip
+def test_a_staged_build_is_judged_by_the_value_it_was_given(
+    leaving, project, scoped, given, said
+) -> None:
+    project_says(leaving, project, scoped)
+    build(leaving.project, staged=staged(leaving, BEFORE))
+    first = served(leaving)
+    again = staged(leaving, AFTER, **({} if given is None else {"may_leave": given}))
+    if said is None:
+        made = build(leaving.project, staged=again)
+        assert served(leaving) == made.build_id
+        assert f"60 of 200 rows were taken out: {LEFT_ONE}" in log(leaving)[-1]["reason"]
+        return
+    with pytest.raises(BuildHeld) as held:
+        build(leaving.project, staged=again)
+    assert said in str(held.value) and served(leaving) == first
+
+
+def test_what_is_written_down_is_what_dbt_fills_in(leaving) -> None:
+    """A model that names the setting holds what var() gave it."""
+    asked = ("INTEGER", {"expression": "$may_leave"})
+    table(leaving, "int_asked", {"order_id": "VARCHAR!", "asked": asked}, source="int_orders")
+    leaving.sync()
+    builds = leaving.project.lake() / "builds"
+
+    def both(expected: int, **given: object) -> None:
+        made = build(leaving.project, staged=staged(leaving, BEFORE, **given), draft="to look at")
+        with duckdb.connect(str(builds / made.build_id / "warehouse.duckdb"), read_only=True) as c:
+            held = c.execute("select distinct asked from intermediate.int_asked").fetchall()
+        assert (held, made.may_take) == ([(expected,)], {"may_leave": expected})
+
+    project_says(leaving, 5)
+    both(5)
+    project_says(leaving, 5, 2)
+    both(2)
+    both(3, may_leave=3)
+    leaving.edit("transform/dbt_project.yml", lambda d: d.pop("vars"))
+    leaving.write("transform/vars.yml", "vars:\n  may_leave: 7\n")
+    both(7)
+
+
+def test_a_stored_draft_is_judged_by_the_value_it_was_built_with(leaving) -> None:
+    project_says(leaving, 1)
+    build(leaving.project, staged=staged(leaving, BEFORE))
+    first = served(leaving)
+    lake = leaving.project.lake()
+
+    def drafted(project: int, later: int) -> str:
+        project_says(leaving, project)
+        made = build(leaving.project, staged=staged(leaving, AFTER), draft="to look at")
+        project_says(leaving, later)
+        changes = build_diff(leaving.project, leaving.tables, lake, first, made.build_id)
+        assert changes["tables"]["marts.fct_made"]["past"]["taken"]["most"] == project
+        return made.build_id
+
+    with pytest.raises(BuildHeld, match="where its contract excuses 0 names"):
+        serve(leaving.project, drafted(0, later=5), "looked at")
+    assert served(leaving) == first
+    kept = drafted(2, later=0)
+    serve(leaving.project, kept, "looked at")
+    assert served(leaving) == kept
 
 
 def without_key(d) -> None:

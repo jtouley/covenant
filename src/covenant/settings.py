@@ -18,11 +18,12 @@ use it (build/decided.py), and stops where it has no value, or one that the type
 import json
 import re
 from collections.abc import Callable, Mapping
+from pathlib import Path
 from typing import Any
 
 from covenant.column_types import holds_every
 from covenant.contracts import ContractError
-from covenant.project import Setting
+from covenant.project import Setting, read_yaml
 from covenant.sqltext import APART
 
 Settings = Mapping[str, Setting]
@@ -32,6 +33,7 @@ _NAMED = re.compile(r"\$([A-Za-z_]\w*)")
 _EITHER = re.compile(rf"(?:\{{\{{.*?\}}\}}|{APART.pattern})|{_NAMED.pattern}", re.DOTALL)
 
 _CLOSES = re.compile(r"(?<=\})(?=\})")
+_BITS = {"TINYINT": 8, "SMALLINT": 16, "INTEGER": 32, "BIGINT": 64}
 
 
 def named(value: Any) -> str | None:
@@ -83,6 +85,38 @@ def value(name: str | None, settings: Settings, variables: Mapping[str, Any]) ->
     held: Any = variables
     for part in (settings[name].var or name).split("."):
         held = held.get(part) if isinstance(held, Mapping) else None
+    return held
+
+
+def variables(dbt_dir: Path, staged: Mapping[str, Any]) -> dict[str, Any]:
+    """The dbt variables of a build as var() gives them to a model of the project: those of
+    vars.yml or dbt_project.yml, over them those scoped to the project's name, and over both what
+    the build was given. `staged` is what the build pinned of it (build/staged.py)."""
+    said = read_yaml(dbt_dir / "dbt_project.yml") or {}
+    file = dbt_dir / "vars.yml"  # dbt refuses variables in both
+    kept = (read_yaml(file) or {} if file.is_file() else {}).get("vars") or said.get("vars") or {}
+    scoped = kept.get(said.get("name"))
+    # Of a file or folder that was given, dbt gets where it is on this machine, which is no number.
+    places = dict.fromkeys(staged.get("paths") or {})
+    return {
+        **kept,
+        **(scoped if isinstance(scoped, Mapping) else {}),
+        **(staged.get("vars") or {}),
+        **places,
+    }
+
+
+def count(name: str, settings: Settings, among: Mapping[str, Any]) -> int | str:
+    """How many a setting says there may be: a whole number of 0 or more that its type holds.
+    Otherwise why it says none."""
+    held = value(name, settings, among)
+    if type(held) is not int:
+        return f"the setting {name} holds no whole number"
+    if held < 0:
+        return f"the setting {name} is below 0"
+    kind = settings[name].type
+    if held >= 2 ** (_BITS[kind] - 1):
+        return f"the setting {name} holds a number too large for its type, {kind}"
     return held
 
 

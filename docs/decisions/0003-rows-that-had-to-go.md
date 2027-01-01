@@ -40,8 +40,10 @@ customProperties:
 5. The new table isn't empty.
 
 **How many may go is a number or a [setting](../models.md#settings).** A setting gets its value from the program that makes the build, so
-the owner can change it, or have it worked out from the requests on record, without a new contract. Where it holds no whole number,
-nothing is excused.
+the owner can change it, or have it worked out from the requests on record, without a new contract. It is the value that dbt's `var()`
+gives a model of the project, whether or not a model asks for it. The build writes it into its manifest and is judged by that, since
+the project's files may say something else by the time a draft is served. Where the build wrote down no whole number of 0 or more that
+the setting's type holds, nothing is excused.
 
 **The limit stays as it is, for the rows that are left to judge.** With 1,000 rows, 300 of them taken out and 8 others lost, the build
 is judged as if the table had held 700: 8 of 700 is 1.1%, so it is held. Measured against 1,000 it would be 0.8%, and a large

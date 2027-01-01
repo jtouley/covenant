@@ -5,7 +5,8 @@
 `list` is a model that names who was taken out; `on` its column, and this table's. A row that is
 gone, and whose name is there, does not count towards what the table may lose. All else does. More
 than `names` of them in one build excuse nothing, since a fault can put everybody on a list. It is
-a number, or a setting such as `$opt_outs_a_week`, whose value each build is given (settings.py).
+a number, or a setting such as `$opt_outs_a_week`, whose value each build is given (settings.py)
+and writes down in its manifest, by which it is judged from then on.
 
 The build side is build/rows.py, which counts, and build/release.py, which judges. Why it is as it
 is: docs/decisions/0003-rows-that-had-to-go.md.
@@ -26,7 +27,7 @@ _PARTS = {"list", "on", "names", "reason"}
 class TakenOut:
     """What a served table says of it. `model` is the list's, and `relation` where it stands in
     the warehouse; `theirs` is its column, and `own` that of the table. `names` is None where it is
-    a setting that holds no whole number in this build, and `setting` is its name."""
+    a setting that says no number in this build, and `unsaid` is why."""
 
     model: str
     relation: str
@@ -34,12 +35,24 @@ class TakenOut:
     own: str
     names: int | None
     reason: str
-    setting: str | None = None
+    unsaid: str | None = None
 
 
-def of(tables: "Tables", variables: Mapping[str, Any] | None = None) -> dict[str, TakenOut]:
-    """What each table says that has the word, by its place in the warehouse. `variables` are the
-    dbt variables of the build that is judged."""
+def counts(tables: "Tables", variables: Mapping[str, Any]) -> dict[str, int | str]:
+    """What each setting that a table names says among the dbt variables of a build: how many, or
+    why none. The build writes it down."""
+    from covenant import settings  # which needs contracts.py, and that this one
+
+    return {
+        name: settings.count(name, table.project.config.settings, variables)
+        for table in tables.values()
+        if WORD in table.customs and (name := settings.named(table.custom(WORD)["names"]))
+    }
+
+
+def of(tables: "Tables", recorded: Mapping[str, int | str] | None = None) -> dict[str, TakenOut]:
+    """What each table says that has the word, by its place in the warehouse. `recorded` is what
+    the build that is judged wrote down of the settings (`counts`)."""
     from covenant import settings  # which needs contracts.py, and that this one
 
     models = {table.model_name: table for table in tables.values()}
@@ -50,15 +63,18 @@ def of(tables: "Tables", variables: Mapping[str, Any] | None = None) -> dict[str
         ((theirs, own),) = given["on"].items()
         there = models[given["list"]]
         setting = settings.named(given["names"])
-        most = settings.value(setting, table.project.config.settings, variables or {})
+        most = given["names"]
+        if setting:
+            none = f"this build wrote down no value of the setting {setting}"
+            most = (recorded or {}).get(setting, none)
         found[f"{table.schema}.{table.model_name}"] = TakenOut(
             there.model_name,
             f"{there.schema}.{there.model_name}",
             theirs,
             own,
-            (most if type(most) is int else None) if setting else given["names"],
+            most if isinstance(most, int) else None,
             given["reason"].strip(),
-            setting,
+            None if isinstance(most, int) else most,
         )
     return found
 

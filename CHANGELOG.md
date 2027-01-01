@@ -20,7 +20,7 @@ Faults of v0.5.0, and one new word for the sake of privacy. Raise the tag, then 
   `<hidden>` has to be written again, unless the name looked like a password.
 - A served table can name the list of those who were to be left out: `takenOut`. Their rows no longer count as lost, so a build that
   only left out a large shop is served, and its record tells how many rows of how many names went. Every other lost row counts as
-  before. How many names may go in one build is a number or a setting, which the build can be given ([#118](https://github.com/jtouley/covenant/issues/118), [the decision](docs/decisions/0003-rows-that-had-to-go.md),
+  before. How many names may go in one build is a number or a setting, which the build can be given and writes down ([#118](https://github.com/jtouley/covenant/issues/118), [the decision](docs/decisions/0003-rows-that-had-to-go.md),
   [how to use it](docs/builds.md#rows-that-had-to-go)).
 
 ## v0.5.0

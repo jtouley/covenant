@@ -10,7 +10,7 @@ import pyarrow
 import pyarrow.parquet
 import pytest
 import yaml
-from conftest import Edit, Shop, columns, custom
+from conftest import Edit, Shop
 from incremental_shop import KEY, MARK, contract, keep_latest
 
 from covenant.build import part, release, run, steps
@@ -19,11 +19,6 @@ from covenant.build.run import BuildFailed, BuildHeld, build
 from covenant.build.staged import Prepared, Staged, prepare
 from covenant.cli import main
 
-MACRO = """
-{% macro lake(table) %}
-read_parquet('{{ env_var("COVENANT_STAGED") }}/' || '{{ table }}' || '/**/*.parquet')
-{% endmacro %}
-"""
 RATES = """
 select ordered_on, {{ covenant_round(var('rate') ~ '.005::double', 2) }} as rate
 from {{ ref('int_orders') }}
@@ -40,40 +35,6 @@ def raw(*without: str, **given: object) -> Edit:
         d["raw"] = {name: v for name, v in (d["raw"] | given).items() if name not in without}
 
     return change
-
-
-@pytest.fixture
-def typed(shop: Shop) -> Shop:
-    """The shop, whose own job writes typed Parquet, one file a day."""
-
-    def config(d):
-        d["raw"] = {"dir": "base", "schema": "base", "prefix": "base_", "read": "typed",
-                    "macro": "lake", "materialized": "table"}  # fmt: skip
-        d["handwritten"] = "allow"
-        del d["catalog"], d["products"]
-
-    def orders(d):
-        d["customProperties"] = []
-        custom(d, "latestBy", "updated_at")
-        for column in columns(d).values():
-            column.pop("customProperties", None)
-
-    def profile(d):
-        ((_, given),) = d.items()
-        del given["outputs"]["local"]["plugins"]
-
-    shop.edit("covenant.yaml", config).edit("contracts/orders.odcs.yaml", orders)
-    shop.edit("transform/dbt_project.yml", lambda d: d.pop("on-run-start"))
-    shop.edit("transform/profiles.yml", profile)
-    shop.edit(
-        "contracts/models/int_orders.odcs.yaml",
-        lambda d: d["customProperties"][1].update(value="base_orders"),
-    )
-    shop.write("transform/macros/lake.sql", MACRO)
-    for old in (shop.root / "transform/models").rglob("*.*"):
-        old.unlink()
-    shop.sync()
-    return shop
 
 
 def files(shop: Shop, *without: str) -> dict[str, dict[str, Path]]:

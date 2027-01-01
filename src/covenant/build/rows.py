@@ -194,8 +194,7 @@ def taken(
     `unknown`, why that can't be told. A name that the new table still holds was not taken out."""
     found: dict[str, Any] = {"list": given.model, "most": given.names or 0, "reason": given.reason}
     if given.names is None:
-        said = f"the setting {given.setting} holds no whole number for how many may go"
-        return found | {"rows": 0, "names": 0, "unknown": said}
+        return found | {"rows": 0, "names": 0, "unknown": given.unsaid}
     if why := _untold(connection, table, key, rows, given):
         return found | {"rows": 0, "names": 0, "unknown": why}
     place, listed = (".".join(map(quote, name.split(".", 1))) for name in (table, given.relation))
