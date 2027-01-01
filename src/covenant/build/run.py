@@ -76,6 +76,7 @@ from covenant.build.staged import (
     Prepared,
     Staged,
     StagedFile,
+    as_vars,
     document_hash,
     prepare,
 )
@@ -321,13 +322,14 @@ def _run_dbt(given: "_Inputs", directory: Path, build_id: str) -> int:
     if staged is not None:
         staged.lay_out(directory / FOLDER)
         env |= staged.environment(directory / FOLDER)
+    published = (given.pinned.get("published") or {}).get("vars") or {}
     try:
         status = steps.run(
             project,
             directory,
             env,
             lock=given.lock,
-            given=staged.arguments() if staged else (),
+            given=staged.arguments(published) if staged else as_vars(published),
             leave_out=sorted(staged.given.leave_out) if staged else (),
             hidden=hides_values(given.tables),
             wordless=given.key if ephemeral.every(given.tables) else None,
@@ -398,6 +400,19 @@ def _new_files(given: _Inputs, served: str | None) -> list[str]:
     return [*lines, f"New: {more} more file(s)"] if more else lines
 
 
+def _published(project: Project, pinned: Mapping[str, Any]) -> dict[str, Any]:
+    """What the build id holds of the opened settings: the value that dbt is given of each."""
+    staged = (pinned.get("staged") or {}).get("vars") or {}
+    own = (yaml.safe_load((project.dbt_dir / "dbt_project.yml").read_text("utf-8")) or {}).get(
+        "vars"
+    )
+    try:
+        given = limits.given_to_dbt(project, {**(own or {}), **staged})
+    except ValueError as exc:
+        raise BuildFailed(str(exc)) from None
+    return {"published": {"vars": given}} if given else {}
+
+
 def _pinned(
     project: Project,
     tables: Tables,
@@ -423,6 +438,7 @@ def _pinned(
     pinned = build_manifest.pin(
         project, inputs, code=code, dbt=dbt, staged=ready.pinned if ready else None
     )
+    pinned |= _published(project, pinned)
     pinned |= earlier.pin(tables, lake, pinned)
     at = (now or datetime.now(UTC)).astimezone(UTC)
     return _Inputs(project, tables, lake, pinned, dbt, inputs, loads, at, lock, ready)
@@ -1648,8 +1664,13 @@ def _settings(project: Project) -> str:
 def _variables(project: Project, lake: Path, build_id: str) -> dict[str, Any]:
     """The dbt variables of a build: dbt_project.yml's, and over them those it was given."""
     text = (project.dbt_dir / "dbt_project.yml").read_text(encoding="utf-8")
-    given = (read_manifest(lake, build_id).pinned or {}).get("vars")
-    return {**((yaml.safe_load(text) or {}).get("vars") or {}), **(given or {})}
+    pinned = read_manifest(lake, build_id).pinned or {}
+    published = (pinned.get("published") or {}).get("vars")
+    return {
+        **((yaml.safe_load(text) or {}).get("vars") or {}),
+        **(pinned.get("vars") or {}),
+        **(published or {}),
+    }
 
 
 def _files(lake: Path, build_id: str) -> dict[str, str]:

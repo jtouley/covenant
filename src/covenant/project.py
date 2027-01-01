@@ -695,7 +695,7 @@ class Config(Strict):
     def limits_hold(self) -> "Config":
         from covenant.limits import check_opened
 
-        check_opened(self.limits, self.build)
+        check_opened(self)
         return self
 
     @model_validator(mode="after")

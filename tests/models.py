@@ -113,3 +113,13 @@ def rule(name: str, query: str, **more) -> dict:
     """A rule in SQL that has to count nothing."""
     return {"name": name, "type": "sql", "description": "d", "dimension": "accuracy",
             "severity": "error", "mustBe": 0, "query": query} | more  # fmt: skip
+
+
+def made_and_left(shop) -> None:
+    """`int_made`, whose `maker` starts each order's id, and `int_left`, who asked to be left
+    out: the makers of the orders whose id ends in -left."""
+    maker = ("VARCHAR*", {"expression": "split_part(order_id, '-', 1)"})
+    table(shop, "int_made", {"order_id": "VARCHAR!", "maker": maker}, source="int_orders",
+          filter="status <> 'cancelled'")  # fmt: skip
+    table(shop, "int_left", {"maker": "VARCHAR!"}, source="int_made", grain=["maker"],
+          filter="order_id like '%-left'")  # fmt: skip

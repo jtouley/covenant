@@ -13,6 +13,28 @@ limits:
 `from` and `to` are the values that may be published, both ends included. `build.shrink_limit`, `build.fill_limit` and
 `build.time_limit_s` can be opened. A project's own limit has a name without a dot and may give a `default:`.
 
+### A setting that a contract reads
+
+A [setting](models.md#settings) can be opened by its name, such as how many names a `takenOut` may excuse:
+
+```yaml
+settings:
+  opt_outs_a_build: {type: INTEGER}
+limits:
+  opt_outs_a_build: {unit: names, from: 1, to: 60, default: 25, evidence: "why these"}
+```
+
+It has to be a number, with a `default:`. The build gives the value to dbt as the setting's variable, so take that variable out of
+`dbt_project.yml` and out of what the build is given: a setting has one value only. Another value is another build, and dbt runs
+again. Its cases give an `amount`, such as the names that a list gone wrong would hold:
+
+```yaml
+schema: 1
+cases:
+  - {limit: opt_outs_a_build, name: a-busy-week, expect: passes, amount: 20, from: "constructed"}
+  - {limit: opt_outs_a_build, name: a-list-gone-wrong, expect: held, amount: 500, from: "constructed"}
+```
+
 ## Publishing a value
 
 A revision is a file that the project keeps wherever it likes:
@@ -27,8 +49,8 @@ limits:
   - {key: build.shrink_limit, value: 0.02, unit: share, evidence: "why this value"}
 ```
 
-`covenant build --limits FILE` takes it whole or not at all. A value is no part of the build id: a held build is judged again under
-the next revision without another dbt run.
+`covenant build --limits FILE` takes it whole or not at all. A value that covenant alone reads is no part of the build id: a held
+build is judged again under the next revision without another dbt run.
 
 ## Cases: what a value has to get right
 

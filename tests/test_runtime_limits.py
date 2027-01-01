@@ -2,14 +2,16 @@
 as before."""
 
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
-from builds import OPENED, land, log, opened, revision
-from conftest import Shop
+from builds import HEADER, OPENED, land, log, opened, revision, row
+from conftest import Shop, custom
+from models import made_and_left, table
 
 from covenant import limits
-from covenant.build import release, run
-from covenant.build.run import BuildHeld, build
+from covenant.build import decided, release, run
+from covenant.build.run import BuildFailed, BuildHeld, build
 from covenant.files import read_records
 from covenant.project import Build, Ingest
 
@@ -151,3 +153,101 @@ def test_a_draft_is_judged_by_the_values_of_its_own_entry(built: Shop, tmp_path:
     run.serve(built.project, draft, "looks right")
     assert log(built)[-1]["limits"]["values"]["build.shrink_limit"] == 0.4
     assert log(built)[-1]["to"] == draft
+
+
+MAY_LEAVE = {"unit": "names", "from": 1, "to": 100, "default": 1, "evidence": "why these"}
+MAY_LEAVE_CASES = """
+  - {limit: may_leave, name: a-list-gone-wrong, expect: held, amount: 50, from: test}
+  - {limit: may_leave, name: one-request, expect: passes, amount: 1, from: test}
+"""
+
+
+def taken_out_shop(shop: Shop) -> list[bytes]:
+    """A served table that excuses the rows of whoever asked to be left out, as many as a setting
+    says; and the orders of two makers, each of whom may be the one who asks."""
+    made_and_left(shop)
+    given = {"list": "int_left", "on": {"maker": "maker"}, "names": "$may_leave", "reason": "asked"}
+    table(shop, "fct_made", {"order_id": "VARCHAR!", "maker": "VARCHAR*"}, source="int_made",
+          layer="marts", takenOut=given,
+          matching=[{"model": "int_left", "on": {"maker": "maker"}, "rows": "drop"}])  # fmt: skip
+    shop.edit("covenant.yaml", lambda d: d.update(
+        settings={"may_leave": {"type": "INTEGER"}}, limits={"may_leave": MAY_LEAVE}))  # fmt: skip
+    (shop.root / "limits_cases.yaml").write_text("schema: 1\ncases:" + MAY_LEAVE_CASES)
+    day = "contracts/models/fct_daily_sales.odcs.yaml"
+    shop.edit(day, lambda d: custom(d, "mayChange", {"limit": "not judged", "reason": "one day"}))
+    port = {"name": "fct_made", "version": "1.0.0", "contractId": "fct_made"}
+    shop.edit("products/sales.odps.yaml", lambda d: d["outputPorts"].append(port))
+    shop.sync()
+    return [row(f"{m}-{n}") for m, many in (("big", 60), ("b", 140)) for n in range(many)]
+
+
+def may_leave(folder: Path, n: int, value: float) -> Path:
+    entry = {"key": "may_leave", "value": value, "unit": "names", "evidence": "a test"}
+    return revision(folder, n, limits=[entry])
+
+
+def test_a_revision_gives_a_build_the_setting_that_takenout_reads(
+    shop: Shop, tmp_path: Path
+) -> None:
+    orders = taken_out_shop(shop)
+    land(shop, HEADER + b"".join([*orders, row("c-1")]))
+    build(shop.project)
+    # Two makers ask to be left out, so both lose their rows, and one may be excused.
+    land(shop, HEADER + b"".join([*orders[60:], row("big-left"), row("c-left")]))
+    with pytest.raises(BuildHeld):
+        build(shop.project)
+    held = log(shop)[-1]
+    assert (held["limits"]["values"]["may_leave"], held["limits"]["from"]["may_leave"]) == (
+        1,
+        "default",
+    )
+    manifest = build(shop.project, limits_file=may_leave(tmp_path, 1, 2))
+    served = log(shop)[-1]
+    assert served["to"] == manifest.build_id != held["build_id"]  # dbt was given another value
+    assert (served["limits"]["values"]["may_leave"], served["limits"]["from"]["may_leave"]) == (
+        2,
+        "revision",
+    )
+    assert manifest.pinned["published"] == {"vars": {"may_leave": 2}}
+    build(shop.project, limits_file=may_leave(tmp_path, 2, 60))  # lets 50 through: 2 stays
+    assert log(shop)[-1]["limits"]["values"]["may_leave"] == 2
+
+
+def test_a_setting_that_is_opened_has_one_value_only(shop: Shop) -> None:
+    taken_out_shop(shop)
+    land(shop, HEADER + b"".join([row("big-1")]))
+    shop.edit("transform/dbt_project.yml", lambda d: d.update(vars={"may_leave": 3}))
+    with pytest.raises(BuildFailed, match="may_leave: its value is published"):
+        build(shop.project)
+
+
+@pytest.mark.parametrize(
+    ("kind", "opened_as", "said"),
+    [
+        ("DATE", MAY_LEAVE, "holds no number"),
+        ("INTEGER", {k: v for k, v in MAY_LEAVE.items() if k != "default"}, "needs a default"),
+        ("INTEGER", MAY_LEAVE | {"default": 1.5}, "a whole number"),
+    ],
+)
+def test_a_setting_that_cannot_be_opened(shop: Shop, kind: str, opened_as: dict, said: str) -> None:
+    shop.edit("covenant.yaml", lambda d: d.update(
+        settings={"may_leave": {"type": kind}}, limits={"may_leave": opened_as}))  # fmt: skip
+    with pytest.raises(ValueError, match=said):
+        _ = shop.project
+
+
+def test_a_published_setting_has_to_be_whole(shop: Shop, tmp_path: Path) -> None:
+    taken_out_shop(shop)
+    with pytest.raises(ValueError, match="a whole number"):
+        limits.read_revision(shop.project, may_leave(tmp_path, 1, 1.5), None)
+
+
+def test_an_incremental_table_counts_a_published_setting() -> None:
+    deciding = decided.Deciding.__new__(decided.Deciding)
+    deciding.vars = {}
+    asks = [SimpleNamespace(any_variable=False, variables={("n",)}, environment=set())]
+    found = []
+    for n in (2, 3):
+        deciding.pinned = {"environment": {}, "published": {"vars": {"n": n}}}
+        found.append(deciding._variables(asks))
+    assert found[0] != found[1] and [len(one) for one in found] == [1, 1]

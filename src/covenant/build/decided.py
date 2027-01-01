@@ -166,7 +166,8 @@ class Deciding:
 
     def _variables(self, said: Sequence[_Said]) -> dict[str, str | None]:
         staged = self.pinned.get("staged") or {}
-        given = {**self.vars, **staged.get("vars", {}), **staged.get("paths", {})}
+        published = (self.pinned.get("published") or {}).get("vars", {})
+        given = {**self.vars, **staged.get("vars", {}), **staged.get("paths", {}), **published}
         asked: set[tuple[str, ...]] = set()
         if any(text.any_variable for text in said):
             asked = {(name,) for name in given}

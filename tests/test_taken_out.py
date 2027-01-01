@@ -10,7 +10,7 @@ import pytest
 import yaml
 from builds import HEADER, ask, land, log, row, served
 from conftest import custom
-from models import table
+from models import made_and_left, table
 
 from covenant import taken_out
 from covenant.build import release, rows, run
@@ -310,11 +310,7 @@ def test_the_word_is_for_a_served_table(roasted) -> None:
 
 def test_a_build_takes_a_shop_out_and_still_holds_what_was_lost(shop) -> None:
     """The whole way, with dbt: the request and the orders come in as data."""
-    maker = ("VARCHAR*", {"expression": "split_part(order_id, '-', 1)"})
-    table(shop, "int_made", {"order_id": "VARCHAR!", "maker": maker}, source="int_orders",
-          filter="status <> 'cancelled'")  # fmt: skip
-    table(shop, "int_left", {"maker": "VARCHAR!"}, source="int_made", grain=["maker"],
-          filter="order_id like '%-left'")  # fmt: skip
+    made_and_left(shop)
     table(shop, "fct_made", {"order_id": "VARCHAR!", "maker": "VARCHAR*"}, source="int_made",
           layer="marts", takenOut=GIVEN | {"on": {"maker": "maker"}, "names": "$may_leave"},
           matching=[{"model": "int_left", "on": {"maker": "maker"}, "rows": "drop"}])  # fmt: skip

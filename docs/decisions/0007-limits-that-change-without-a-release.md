@@ -25,7 +25,8 @@ may save, and [coffee-data-tracker#425](https://github.com/jtouley/coffee-data-t
 
 **A project opens a limit by giving it a range**, under `limits:` in `covenant.yaml`. The range is in the repository. The value is
 not: it comes from a **revision**, one file that the repository keeps wherever it likes. [Limits](../limits.md) shows both. A limit
-that no project opens works as today. A setting that a contract reads can't be opened yet.
+that no project opens works as today. A setting that a contract reads is opened by its name, and its value is what dbt gets, so it
+is part of the build id.
 
 ### Who does what
 
@@ -40,7 +41,7 @@ covenant reads a file it is handed and talks to no store.
 
 ### What a build uses and writes down
 
-An opened limit is read by covenant alone, so it is no part of the build id. The guard already judges a build each time it is
+A limit that covenant alone reads is no part of the build id. The guard already judges a build each time it is
 about to serve it, also one that it kept: a held build is judged again under the next revision without running dbt.
 
 A kept build writes no new `manifest.json` or line of `builds/runs.jsonl`. So each entry of the serving log that serves, holds or
@@ -167,7 +168,7 @@ contracts marks them with `expectedToChange` today, which a project would have t
 
 - **A default still stands in** for a limit that nobody published a value for.
 - **Two places to look.** The range is in the repository and the value is not.
-- **A setting that a contract reads** can't be opened yet.
+- **A setting that a contract reads** makes another build when it changes.
 
 ## What else was considered
 

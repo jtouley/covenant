@@ -19,8 +19,18 @@ from typing import Any, Literal
 from pydantic import Field, ValidationError, model_validator
 
 from covenant import limit_cases
+from covenant.column_types import holds_every
 from covenant.files import read_records
-from covenant.project import Build, Opened, Project, Strict, _said, read_yaml
+from covenant.project import (
+    Build,
+    Config,
+    Opened,
+    Project,
+    Setting,
+    Strict,
+    _said,
+    read_yaml,
+)
 
 SHIPPED = Path(__file__).with_name("limits.yaml")
 # covenant's limits that a project can open. Each is a key of `build:`.
@@ -72,15 +82,55 @@ def default(key: str) -> float | None:
     return read_defaults(SHIPPED)[key].value
 
 
-def check_opened(opened: Mapping[str, Opened], build: Build) -> None:
+def check_opened(config: Config) -> None:
     """What `limits:` of covenant.yaml may open, and how wide."""
-    for key, one in opened.items():
+    for key, one in config.limits.items():
         if one.from_ > one.to:
             raise ValueError(f"limits: {key}: from {one.from_:g} is over to {one.to:g}")
         if "." in key:
-            _check_covenants(key, one, build)
+            _check_covenants(key, one, config.build)
         elif one.default is not None and not one.from_ <= one.default <= one.to:
             raise ValueError(f"limits: {key}: the default {one.default:g} is outside its range")
+        elif key in config.settings:
+            _check_setting(key, one, config.settings[key])
+
+
+def _whole(setting: Setting) -> bool:
+    return holds_every(setting.type, "BIGINT")
+
+
+def _check_setting(key: str, one: Opened, setting: Setting) -> None:
+    """A setting that is opened: its value is what dbt gets, so it has to be a number."""
+    if not holds_every(setting.type, "DOUBLE") and not _whole(setting):
+        raise ValueError(f"limits: {key}: the setting is a {setting.type}, which holds no number")
+    if "." in (setting.var or key):
+        raise ValueError(f"limits: {key}: an opened setting has a dbt variable of its own")
+    if one.default is None:
+        raise ValueError(f"limits: {key} is a setting, so it needs a default:")
+    if _whole(setting) and not one.default.is_integer():
+        raise ValueError(f"limits: {key}: the setting takes a whole number")
+
+
+def _number(config: Config, key: str, value: float) -> int | float:
+    return int(value) if key in config.settings and _whole(config.settings[key]) else value
+
+
+def given_to_dbt(project: Project, already: Mapping[str, Any]) -> dict[str, int | float]:
+    """The dbt variables of the opened settings, which a build is given. `already` are the
+    variables that the project or the build itself gives: a setting has one value only."""
+    if project.used_limits is None:
+        return {}
+    found = {}
+    for key, value in project.used_limits.values.items():
+        if key not in project.config.settings or value is None:
+            continue
+        var = project.config.settings[key].var or key
+        if var in already:
+            raise ValueError(
+                f"{key}: its value is published (limits:), so take {var} out of the dbt variables"
+            )
+        found[var] = _number(project.config, key, value)
+    return found
 
 
 def _check_covenants(key: str, one: Opened, build: Build) -> None:
@@ -216,6 +266,8 @@ def read_revision(project: Project, path: Path, last: Mapping[str, Any] | None) 
     except OSError as exc:
         raise ValueError(f"{path.name} can't be read: {exc.strerror}") from None
     _follows(held, sha256, last, project.config.limits)
+    for one in held.limits:
+        _fits_setting(path.name, one, project.config)
     opened, base = project.config.limits, declared(project)
     values, origin = dict(base.values), dict(base.origin)
     for one in held.limits:
@@ -277,6 +329,12 @@ def _fits(file: str, one: Entry, opened: Mapping[str, Opened]) -> None:
         raise ValueError(f"{file}: {one.key} is in {opened[one.key].unit}, not {one.unit}")
     if why := _outside(opened, one.key, one.value):
         raise ValueError(f"{file}: {why}")
+
+
+def _fits_setting(file: str, one: Entry, config: Config) -> None:
+    setting = config.settings.get(one.key)
+    if setting and _whole(setting) and one.value is not None and not one.value.is_integer():
+        raise ValueError(f"{file}: {one.key} takes a whole number, not {one.value:g}")
 
 
 def resolve(project: Project, builds: Path, file: Path | None = None) -> tuple[Used, str]:

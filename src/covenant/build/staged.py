@@ -168,9 +168,15 @@ class Prepared:
         counts = {table: len(files) for table, files in self.given.files.items()}
         return {"COVENANT_STAGED": str(folder), "COVENANT_STAGED_FILES": json.dumps(counts)}
 
-    def arguments(self) -> list[str]:
-        """What dbt is told beside its project."""
-        return ["--vars", _as_yaml({**self.pinned["vars"], **self.places()})]
+    def arguments(self, published: Mapping[str, Any] | None = None) -> list[str]:
+        """What dbt is told beside its project. `published` are the variables of the settings
+        whose values are published (limits.py)."""
+        return as_vars({**self.pinned["vars"], **self.places(), **(published or {})})
+
+
+def as_vars(given: Mapping[str, Any]) -> list[str]:
+    """How dbt is given these variables."""
+    return ["--vars", _as_yaml(given)] if given else []
 
 
 def prepare(given: Staged) -> Prepared:

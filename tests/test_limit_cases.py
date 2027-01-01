@@ -103,7 +103,7 @@ def test_a_limit_of_the_projects_own_holds_on_its_side(
 
 def test_covenants_own_defaults_get_the_examples_of_the_docs_right(shop: Shop) -> None:
     page = (Path(__file__).parents[1] / "docs/limits.md").read_text()
-    (example,) = [b for b in re.findall(r"```yaml\n(.*?)```", page, re.S) if "cases:" in b]
+    *_, example = [b for b in re.findall(r"```yaml\n(.*?)```", page, re.S) if "cases:" in b]
     (shop.root / limit_cases.FILE).write_text(example)
     found = limit_cases.load(shop.project)
     values = {"build.shrink_limit": 0.01, "build.fill_limit": 0.25, "build.time_limit_s": 7200.0}
