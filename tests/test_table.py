@@ -81,6 +81,25 @@ def test_it_leaves_what_dbts_own_leaves_anew_and_over_what_is_there(pair: tuple[
     assert any("What it is" in row for row in ours.asked(WAREHOUSE[0]))
 
 
+def test_a_table_that_reads_itself_is_made_anew(tmp_path: Path):
+    sql = """\
+{% set old = load_relation(this) %}
+{% if old %}
+select count(*)+1 as n from {{ this }}
+{% else %}
+select 1 as n
+{% endif %}
+"""
+    ours = built(tmp_path / "ours", {"macros/table.sql": OURS, "models/main_model.sql": sql})
+    dbts = built(tmp_path / "dbts", {"models/main_model.sql": sql})
+    first = ours.asked("select * from main_model")
+    assert first == dbts.asked("select * from main_model") == [(1,)]
+    assert ours.build() == {"main_model": "success"}, ours.said
+    assert dbts.build() == {"main_model": "success"}, dbts.said
+    second = ours.asked("select * from main_model")
+    assert second == dbts.asked("select * from main_model") == [(2,)]
+
+
 def test_an_index_is_made_anew_with_its_table(pair: tuple[Plain, Plain]):
     """dbt's own fails here from the second run on: it looks for the index of the old table."""
     _, ours = pair

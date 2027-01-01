@@ -223,8 +223,8 @@ class Unchanged:
         }
         nodes, macros = read["manifest"]["nodes"], read["manifest"]["macros"]
         ended = {one["unique_id"]: one["status"] for one in read["run_results"]["results"]}
-        looking = _Looking(self._project, macros, self._now["files"].keys())
         nodes = {uid: node for uid, node in nodes.items() if node["resource_type"] in _NODES}
+        looking = _Looking(self._project, macros, self._now["files"].keys(), nodes)
         self._nothing_missed(nodes, ended)
         known = {
             uid: {
@@ -261,8 +261,19 @@ class Unchanged:
 class _Looking:
     """What dbt's record of a run says that its nodes read."""
 
-    def __init__(self, project: Path, macros: Mapping[str, Any], files: Iterable[str]) -> None:
+    def __init__(
+        self,
+        project: Path,
+        macros: Mapping[str, Any],
+        files: Iterable[str],
+        nodes: Mapping[str, Any] | None = None,
+    ) -> None:
         self._project, self._macros, self._files = project, macros, frozenset(files)
+        self._nodes = {
+            uid: one
+            for uid, one in (nodes or {}).items()
+            if one.get("resource_type") in ("model", "seed", "snapshot")
+        }
         # A project's macro in the place of one of dbt's own, which no node names.
         own = {uid for uid, macro in macros.items() if macro["package_name"] in _OF_DBT}
         names = {tail for uid in own for tail in _tails(macros[uid]["name"])}
@@ -297,6 +308,7 @@ class _Looking:
             reads.always = why
         elif kind != "seed":
             self._in_sql(node, reads)
+            self._named(node, reads)
         return reads
 
     def _called(self, macros: Iterable[str]) -> Iterator[str]:
@@ -333,6 +345,34 @@ class _Looking:
             reads.always = f"its SQL has {min(bare)}"
         if not sql:
             reads.always = "dbt kept no SQL of it"
+
+    def _named(self, node: Mapping[str, Any], reads: _Reads) -> None:
+        """A table named in the SQL, which dbt may not have put in depends_on."""
+        if reads.always:
+            return
+        found = _tables_in(str(node.get("compiled_code") or ""))
+        if found is None:
+            reads.always = "its SQL could not be read as tables"
+            return
+        own = node.get("unique_id")
+        for catalog, schema, name in found:
+            uid = self._node_named(catalog, schema, name)
+            if uid is None:
+                reads.always = f"its SQL reads {name}"
+                return
+            if uid != own:
+                reads.after.add(uid)
+
+    def _node_named(self, catalog: str, schema: str, name: str) -> str | None:
+        """The one node of that table, if the project has exactly one."""
+        found = [
+            uid
+            for uid, one in self._nodes.items()
+            if name in {str(one.get("alias") or "").lower(), str(one.get("name") or "").lower()}
+            and (not schema or str(one.get("schema") or "").lower() == schema)
+            and (not catalog or str(one.get("database") or "").lower() == catalog)
+        ]
+        return found[0] if len(found) == 1 else None
 
 
 def _whatever_it_says(
@@ -459,6 +499,51 @@ def _hash(value: Any) -> str:
 def _file(path: Path) -> str:
     with path.open("rb") as handle:
         return hashlib.file_digest(handle, "sha256").hexdigest()
+
+
+def _parsed(sql: str) -> Any:
+    """DuckDB's tree of the SQL, or None if it cannot parse it."""
+    try:
+        with duckdb.connect() as con:
+            row = con.execute("select json_serialize_sql(?::varchar)", [sql]).fetchone()
+            tree = json.loads(row[0] if row else "null")
+    except duckdb.Error:
+        return None
+    return None if tree.get("error") else tree
+
+
+def _walk(node: Any) -> Iterator[Any]:
+    yield node
+    if isinstance(node, dict):
+        for value in node.values():
+            yield from _walk(value)
+    elif isinstance(node, list):
+        for value in node:
+            yield from _walk(value)
+
+
+def _tables_in(sql: str) -> list[tuple[str, str, str]] | None:
+    """Each table the SQL reads, as catalog, schema and name. None if DuckDB cannot parse it."""
+    tree = _parsed(sql)
+    if tree is None:
+        return None
+    parts = [node for node in _walk(tree) if isinstance(node, dict)]
+    ctes = {
+        str(item.get("key") or "").lower()
+        for node in parts
+        for item in (node.get("cte_map") or {}).get("map") or ()
+    }
+    return [
+        (
+            str(node.get("catalog_name") or "").lower(),
+            str(node.get("schema_name") or "").lower(),
+            name,
+        )
+        for node in parts
+        if node.get("type") == "BASE_TABLE"
+        and (name := str(node.get("table_name") or "").lower())
+        and name not in ctes
+    ]
 
 
 def _stamp(warehouse: Path) -> list[list[int]]:
