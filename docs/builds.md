@@ -414,15 +414,21 @@ A table shows its values only where covenant can tell that no private source rea
 - the table reads [what was served before](models.md#a-table-as-people-read-it-now), as those rows are of another build;
 - a raw table names no source of the catalog, or a macro of yours reads its files (`raw.macro`);
 - its SQL is written by hand and holds jinja beside `ref('name')`, `source('raw', 'name')` and a `config()` of `materialized`,
-  `tags`, `schema` or `alias`, names a table that neither wrote, calls a function that is none of DuckDB's own, such as a
+  `tags` or `schema`, names a table that neither wrote, calls a function that is none of DuckDB's own, such as a
   macro, or reads through a function that gives rows, such as `read_csv`.
   `range`, `generate_series` and `unnest` are fine;
-- it is a model in Python written by hand, or a `ref` names what this project has no file of, such as a model of another package.
+- a `ref` can't be traced to a model of this project for certain, such as one to a model of another package.
 
 Some things can write into a table that they are not the model of. With one of them every table hides: a hook other than
 covenant's own and `create schema if not exists`, `run_query` or `statement` in a file of yours, a macro of your own for
 `ref`, `source`, `config`, a materialization or a `default__` or `duckdb__` name, `external_location`, `attach` or a plugin
-in `profiles.yml` beside covenant's, and a `packages.yml` or `dependencies.yml`.
+in `profiles.yml` beside covenant's, a `packages.yml` or `dependencies.yml`, a model in Python that is written by hand, a
+model that is given an `alias`, `database` or `versions`, or the schema of the raw tables, a `generate_..._name` macro other than covenant's, and a file among these that can't be read.
+
+A source of the catalog that no contract names hides nothing where every table can be told. Where one can't, such as one
+whose SQL reads a file, it may read that source's files, and hides.
+
+The rows of an incremental table that a private source reached are worked out anew in the first build in which none does.
 
 What a function of [`transform`](models.md#rows-that-a-function-of-yours-gives) reads is taken to be what its contract names.
 

@@ -5,7 +5,8 @@ came by them. So this decides, before dbt starts, which incremental tables may b
 
     the build in use is here, passed, and never gave another result when it was built again;
     all that decides a row beside its input is as it was in that build, whose manifest names it
-    (decided.py);
+    (decided.py),
+    and a private source that reached it then (reach.py) still does;
     for a history of ingested files, every load it was made from is still read, and each new one
     is later than those of its period;
     the copy has the digest that the build's manifest gives.
@@ -82,8 +83,12 @@ def plan(
     steps = every(tables)
     if not steps:
         return {}
-    deciding = Deciding(project, pinned)
-    found = {one.name: Carried(decided_by=deciding.of(one)) for one in steps}
+    from covenant import reach  # which reads modules that call this one
+
+    deciding, hides = Deciding(project, pinned), reach.hiding(tables)
+    found = {
+        one.name: Carried(decided_by=deciding.of(one) | _shown(hides(one.name))) for one in steps
+    }
     source, why = (None, IN_FULL) if in_full else _source(lake, build_id)
     for one in steps:
         carried = found[one.name]
@@ -99,6 +104,12 @@ def plan(
         )
         carried.source = None if carried.why else current
     return found
+
+
+def _shown(hidden: bool) -> dict[str, str]:
+    """A table whose values are not shown says so, so that its rows are worked out anew once they
+    are: a history keeps the rows of what was above it before."""
+    return {"a private source above it": "yes"} if hidden else {}
 
 
 def _source(lake: Path, build_id: str) -> tuple[tuple[str, Any] | None, str]:

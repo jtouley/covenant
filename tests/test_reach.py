@@ -1,7 +1,7 @@
 """A private source hides the tables that it reaches (reach.py), along every way that a table is
 made from another, and where the way cannot be told."""
 
-import shutil
+from types import SimpleNamespace
 
 import pytest
 import yaml
@@ -9,6 +9,8 @@ from conftest import Shop, columns, custom
 from models import rule, table
 
 from covenant import broken_rows
+from covenant.build import carry
+from covenant.build import manifest as build_manifest
 from covenant.quality import built, checks, hides_values, hiding, late, results
 
 KEY = {"order_id": "VARCHAR!"}
@@ -208,6 +210,9 @@ def test_hand_written_sql_over_public_tables_shows(two, sql) -> None:
         "select * from read_csv('private.csv')",
         "select * from query_table('stg_secrets')",
         "select order_id from {{ ref('nothing_here') }}",
+        "select order_id from {{ ref('orders') }}",
+        "select order_id from {{ ref('STG_ORDERS') }}",
+        "select order_id from {{ source('raw', 'stg_orders') }}",
         "select order_id from {{ ref('other_project', 'stg_orders') }}",
         "select order_id from {{ source('other', 'orders') }}",
         "select order_id from {{ read_private() }}",
@@ -232,37 +237,128 @@ def test_a_model_without_a_contract_is_followed_by_its_file(two, from_) -> None:
     assert private(two, "int_made") == {"int_made": from_ == "stg_secrets"}
 
 
-def test_a_list_of_dbts_own_is_public_and_a_model_in_python_by_hand_is_not_told(two) -> None:
+def test_a_list_of_dbts_own_is_public(two) -> None:
     two.write("transform/seeds/days.csv", "order_id\na\n")
     by_hand(two, "select order_id from {{ ref('days') }}")
+    assert private(two, "int_made") == {"int_made": False}
+
+
+@pytest.mark.parametrize("contracted", [True, False])
+def test_a_model_in_python_by_hand_hides_every_table(two, contracted) -> None:
     two.write("transform/models/intermediate/int_py.py", "def model(dbt, session): ...\n")
-    table(two, "int_py", KEY)
-    assert private(two, "int_made", "int_py") == {"int_made": False, "int_py": True}
+    if contracted:
+        table(two, "int_py", KEY)
+    assert private(two, "int_orders") == {"int_orders": True}
+
+
+def test_a_name_that_cannot_be_traced_for_certain_hides(two) -> None:
+    two.write(SQL.format("orders"), "select order_id from {{ ref('stg_secrets') }}")
+    by_hand(two, "select order_id from {{ ref('orders') }}")
+    assert private(two, "int_made", "orders") == {"int_made": True, "orders": True}
+
+
+PROFILE = "transform/profiles.yml"
+
+
+def plugins_on_one_line(shop: Shop, plugins: str) -> None:
+    said = yaml.safe_load((shop.root / PROFILE).read_text())
+    said["shop"]["outputs"]["local"]["plugins"] = "HERE"
+    shop.write(PROFILE, yaml.safe_dump(said).replace("HERE", plugins))
+
+
+OURS = "{module: covenant.dbt_plugin}"
 
 
 @pytest.mark.parametrize(
-    "what",
-    ["a hook of the run", "a hook of a model", "a query in a macro", "a plugin", "a package"],
+    ("plugins", "hidden"),
+    [
+        (f"[{OURS}]", False),
+        (f"[{OURS}, {{module: mine}}]", True),
+        ("[{'module': mine}]", True),
+        ("\"{{ env_var('PLUGINS') }}\"", True),
+        ("[", True),
+    ],
 )
-def test_what_can_write_into_another_table_hides_every_table(two, what) -> None:
-    assert private(two, "int_orders") == {"int_orders": False}
-    if what == "a hook of the run":
-        hook = "insert into a select * from b"
-        two.edit("transform/dbt_project.yml", lambda d: d["on-run-start"].append(hook))
-    elif what == "a hook of a model":
-        two.edit("transform/dbt_project.yml", lambda d: d["models"].update({"+post-hook": "x"}))
-    elif what == "a query in a macro":
-        two.write(
-            "transform/macros/fill.sql", "{% macro fill() %}{{ run_query('x') }}{% endmacro %}"
-        )
-    elif what == "a plugin":
-        two.edit(
-            "transform/profiles.yml",
-            lambda d: d["shop"]["outputs"]["local"]["plugins"].append({"module": "mine"}),
-        )
-    else:
-        shutil.copy(two.root / "uv.lock", two.root / "transform/packages.yml")
+def test_the_profile_is_read_as_yaml(two, plugins, hidden) -> None:
+    plugins_on_one_line(two, plugins)
+    assert private(two, "int_orders") == {"int_orders": hidden}
+
+
+@pytest.mark.parametrize(
+    ("file", "text"),
+    [
+        (SQL.format("int_x"), "{{ config(alias='orders') }} select 1 as n"),
+        (SQL.format("int_x"), "{{ config({'schema': 'raw'}) }} select 1 as n"),
+        ("transform/models/by.yml", "models:\n- name: int_x\n  config: {schema: raw}\n"),
+        ("transform/models/by.yml", "models:\n- name: int_x\n  config: {alias: orders}\n"),
+        ("transform/models/by.yml", "models:\n- name: int_x\n  versions: [{v: 1}]\n"),
+        ("transform/macros/by.sql", "{% macro generate_alias_name(a, b) %}x{% endmacro %}"),
+        ("transform/models/by.yml", "models: [\n"),
+    ],
+    ids=["alias", "schema", "schema in yaml", "alias in yaml", "versions", "naming", "unread"],
+)
+def test_what_gives_a_model_another_name_or_place_hides_every_table(two, file, text) -> None:
+    two.write(file, text)
     assert private(two, "int_orders") == {"int_orders": True}
+
+
+@pytest.mark.parametrize(
+    ("file", "text"),
+    [
+        (SQL.format("int_x"), "{{ config(schema='marts') }} select 1 as n"),
+        ("transform/models/by.yml", "models:\n- name: int_x\n  config: {schema: marts}\n"),
+        ("transform/models/by.yml", "seeds:\n- name: days\n  config: {schema: calendar}\n"),
+        (
+            "transform/macros/generate_schema_name.sql",
+            "{# Said in other words. #}\n"
+            "{% macro generate_schema_name(custom_schema_name, node) -%}\n"
+            "    {{ custom_schema_name if custom_schema_name is not none else target.schema }}\n"
+            "{%- endmacro %}\n",
+        ),
+    ],
+)
+def test_a_schema_that_is_not_that_of_the_raw_tables_hides_nothing(two, file, text) -> None:
+    two.write(file, text)
+    assert private(two, "int_orders") == {"int_orders": False}
+
+
+# What is carried from the build in use --------------------------------------------
+
+
+@pytest.mark.parametrize("now", ["stg_secrets", "stg_orders"])
+def test_rows_of_a_table_that_was_hidden_are_not_carried_into_a_public_one(
+    two, monkeypatch, now
+) -> None:
+    """Neither the table's contract nor a file of its own changes, only what is above it."""
+    change = {"change": "VARCHAR*", "ending": "VARCHAR", "valid_to": "DATE"}
+    fields = KEY | {"valid_from": "DATE!"} | change
+    two.edit("covenant.yaml", lambda d: d.pop("products"))
+    table(two, "int_between", KEY | {"ordered_on": "DATE!"}, source="stg_secrets")
+    history = {"from": "snapshots", "seen": "ordered_on"}
+    table(two, "int_history", fields, source="int_between", history=history, incremental=True)
+    two.sync()
+
+    def planned() -> carry.Carried:
+        tables = two.tables
+        project = next(iter(tables.values())).project
+        code = dict.fromkeys(("package_sha256", "adapters_sha256", "uv_lock_sha256"), "0")
+        pinned = build_manifest.pin(project, {}, code=code)
+        found = carry.plan(project, tables, project.lake(), pinned, {}, "build-1")
+        return found["int_history"]
+
+    before = SimpleNamespace(
+        outputs={"incremental": ["intermediate.int_history", "intermediate.int_history__loads"]},
+        decided_by={"int_history": planned().decided_by},
+        inputs={},
+    )
+    monkeypatch.setattr(carry, "_source", lambda *_: (("build-0", before), ""))
+    assert planned().source == "build-0"
+    two.edit(
+        "contracts/models/int_between.odcs.yaml",
+        lambda d: d["customProperties"][1].update(value=now),
+    )
+    two.sync()
+    assert planned().source == ("build-0" if now == "stg_secrets" else None)
 
 
 # What a record and a screen say ------------------------------------------------------
@@ -337,8 +433,9 @@ def test_the_rows_of_a_public_table_are_listed_and_of_a_hidden_one_not(two, tmp_
     assert "int_made" not in held
 
 
-@pytest.mark.parametrize("once", [True, False])
-def test_how_old_a_table_is_is_told_of_a_public_one_alone(two, tmp_path, once) -> None:
+@pytest.mark.parametrize("hidden", ["latency_ordered_on", "own"])
+def test_how_old_a_table_is_is_told_of_a_public_one_alone(two, tmp_path, hidden) -> None:
+    """What the build hid of another rule does not count, what it hid of the age itself does."""
     import duckdb
 
     sla = {"property": "latency", "element": "int_orders.ordered_on", "value": 1, "unit": "d"}
@@ -349,12 +446,26 @@ def test_how_old_a_table_is_is_told_of_a_public_one_alone(two, tmp_path, once) -
         con.execute(
             "create table intermediate.int_orders as select date '2000-01-01' as ordered_on"
         )
-    held = ["int_orders"] if once else []
-    ((_, said),) = late(warehouse, two.tables, held)
-    assert said.endswith("It is older.") is once
+    record = [SimpleNamespace(contract="int_orders", rule=hidden, value_hidden=True)]
+    ((_, said),) = late(warehouse, two.tables, record)
+    assert said.endswith("It is older.") is hidden.startswith("latency_")
     two.edit(
         "contracts/models/int_orders.odcs.yaml",
         lambda d: d["customProperties"][1].update(value="stg_secrets"),
     )
     ((_, said),) = late(warehouse, two.tables)
     assert said.endswith("It is older.")
+
+
+@pytest.mark.parametrize("reads_a_file", [False, True])
+def test_a_private_source_that_no_contract_names_hides_where_a_model_may_read_it(
+    two, reads_a_file
+) -> None:
+    (two.root / "contracts/secrets.odcs.yaml").unlink()
+    sql = "select * from read_csv('x.csv')" if reads_a_file else PUBLIC
+    by_hand(two, sql)
+    assert private(two, "int_made", "int_orders") == {
+        "int_made": reads_a_file,
+        "int_orders": False,
+    }
+    assert hides_values(two.tables) is reads_a_file

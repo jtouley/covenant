@@ -681,19 +681,22 @@ def _band_checks(table: Table) -> list[Check]:
     ]
 
 
-def late(warehouse: Path, tables: Tables, once: Collection[str] = ()) -> list[tuple[Severity, str]]:
+def late(
+    warehouse: Path, tables: Tables, record: Iterable["QualityResult"] = ()
+) -> list[tuple[Severity, str]]:
     """What is older by now than a contract allows, in tables that were built before, and how much
-    each counts. `once` names the tables whose values the build of that warehouse did not show,
-    whatever the contracts say now."""
+    each counts. `record` is what the build of that warehouse wrote of its rules: an age that it
+    did not show stays so, whatever the contracts say now."""
     asked = [(table, check) for table in built(tables) for check in _latency_checks(table)]
     values, hides = _measured(warehouse, tables, asked), hiding(tables)
+    once = {(r.contract, r.rule) for r in record if r.value_hidden}
     return [
         (
             table.weighed(check.severity),
             f"{table.id}: {check.description} It is "
             + (
                 "older."
-                if table.id in once or hides(table.model_name)
+                if (table.id, check.name) in once or hides(table.model_name)
                 else f"{shown(value)} by now."
             ),
         )
