@@ -361,7 +361,7 @@ def test_a_new_projects_first_test_passes_the_gates_and_ci_runs_it(shop, capsys)
 
 
 def uses(path: Path) -> list[str]:
-    return re.findall(r"uses: (\S+)", path.read_text())
+    return re.findall(r"\buses: (\S+)", path.read_text())
 
 
 def test_every_action_is_pinned_to_a_commit() -> None:
