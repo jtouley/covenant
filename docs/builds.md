@@ -349,6 +349,7 @@ build:
   pinned: [semantic]            # other folders that decide what a build is
   command: shop-build           # what builds here, if not covenant build
   memory_limit: 6GB
+  threads: 2                    # models and tests at once; without it, what profiles.yml says
   time_limit_s: 3600            # dbt is stopped after this; without it, never
   tests: after                  # all models first, then the tests; with, the default, stops at the first bad table
   report_only: reporting        # models with this tag run last, and no failure of theirs holds a build
@@ -369,6 +370,9 @@ build:
   or where a contract without `reportOnly` promises something about a table that reads one. A `band` over builds and a
   `latency` of such a table are told, and decide neither whether the build is served nor how a command ends, also with severity
   `error`. How its rules ended is in `report` and, marked `reported`, in `quality.json` and the manifest; `covenant status` names those that are broken.
+- **`threads`** is how many models and tests run at once. They share `memory_limit` and the disk, so a few heavy ones at the same
+  moment can fill either, though each fits alone. Unset, it is the number in `profiles.yml`. A build that fails for that says what
+  ran out (the disk, the memory or DuckDB's `max_temp_directory_size`), how much there was, and which models or tests needed more.
 - **`unit_tests: false`** is for a project whose CI runs dbt's unit tests, which judge the SQL over rows written by hand and say
   nothing of a build's data. No step runs them then, and the manifest names each under `unit_tests_left_out`.
 - **`servable_if`** names tests that may warn. The build passes, and `LATEST` stays. To serve one all the same:

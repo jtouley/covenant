@@ -51,6 +51,26 @@ AT_COLUMN = re.compile(
 IN_UTC = "SET TimeZone = 'UTC'"
 
 
+# How DuckDB says that it ran out of room, and what is told of it. It puts what does not fit in
+# memory on the disk, up to max_temp_directory_size, and calls it out of memory where that is
+# reached. Unset, the limit is 90% of the free disk, and the words are the same.
+DISK_FULL, MEMORY_FULL = "the disk is full", "the memory is full"
+SPILL_FULL = "DuckDB's max_temp_directory_size was reached"
+_NO_ROOM = (
+    (re.compile(r"\bOut of Memory Error: failed to offload data block\b"), SPILL_FULL),
+    (re.compile(r"\bIO Error: .*\bNo space left on device\b"), DISK_FULL),
+    (re.compile(r"\bOut of Memory Error\b"), MEMORY_FULL),
+)
+
+
+def no_room(message: str) -> str | None:
+    """What was full, if a statement failed for that. It reads its own words again too."""
+    told = (DISK_FULL, MEMORY_FULL, SPILL_FULL)
+    if own := next((full for full in told if f"Error: {full}" in message), None):
+        return own
+    return next((full for said, full in _NO_ROOM if said.search(message)), None)
+
+
 def without_values(message: str) -> str:
     """What dbt or DuckDB says of a node, without any value of a row: the kind of error and the
     column. What speaks of the SQL alone stays whole."""
@@ -65,6 +85,8 @@ def without_values(message: str) -> str:
     kind = kind if kind in DUCKDBS_KINDS else None
     columns = [next(filter(None, found)) for found in AT_COLUMN.findall(message)]
     said = f"{kind or next(iter(kinds), 'Unknown')} Error"
+    if kind in ("IO", "Out of Memory") and (full := no_room(message)):
+        return f"{said}: {full}"
     return f"{said} in the column {columns[-1]}" if columns else said
 
 

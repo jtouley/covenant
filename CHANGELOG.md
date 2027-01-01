@@ -24,6 +24,13 @@ stays as it is.
   lost every value.
 - In a project that shows no values, a value that can't be read is named by its column, the count and the first period again
   ([#110](https://github.com/jtouley/covenant/issues/110)).
+- `threads` under `build:` says how many models and tests run at once. A build that ran out of disk or memory, or reached
+  DuckDB's `max_temp_directory_size`, says which ([#115](https://github.com/jtouley/covenant/issues/115)).
+- A view asks no `enum` again that a table below it asks, and `quality.json` names that table
+  ([#114](https://github.com/jtouley/covenant/issues/114)). On large tables each such check worked the view out once more. This
+  is a view of a layer that `covenant.yaml` makes `materialized: view`, with each row of the table once and the column as it
+  is. One that may leave a row out, as by `filter` or `latest`, keeps its check, and so does one whose test `servable_if` or
+  `may_skip` names. `covenant generate` takes the other tests out. A view that only `dbt_project.yml` makes keeps them.
 - The look for keys before a push reads text of two bytes to a letter whatever stands beside a key. A file whose name looks like
   a key has a mark of its own in the message, `<hidden 3f2a>`, and an excuse under `remote: not_secret:` names that. One that says
   `<hidden>` has to be written again, unless the name looked like a password.

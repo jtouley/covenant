@@ -248,9 +248,14 @@ The rest, each with what it is when you don't name it:
 | `history` | no load ends more of the rows held than `mayEnd` allows, and over files, `loads_are_read`: each value of the older ones was read |
 
 Each of these holds the build. A value outside a column's `enum` only warns, because publishers add codes; `enum_severity: error`
-makes it hold too. Rules of your own go under `quality:`. Those of type `text` and `custom` are counted by `covenant generate` and
-never run. A rule that measures nothing (no row, NULL or NaN) was
-[not evaluated](builds.md#a-test-that-passed-without-looking), which is never a pass.
+makes it hold too. A view doesn't ask again what a table below it asks, as that would work the view out once more. That is a view
+that `covenant.yaml` makes one (`materialized: view` on its layer), which holds each row of that table once and takes the column
+as it is, with the same list. Its line in `quality.json` is then how the check ended there, and its `condition` names that table.
+A view that may leave a row out or give one twice (`filter`, `latest`, `matching`, `keep`, `grain` and the like) asks for itself,
+as does one whose test `servable_if` or `may_skip` names.
+Rules of your own go under `quality:`. Those of type `text` and `custom` are counted by `covenant generate` and never run. A
+rule that measures nothing (no row, NULL or NaN) was [not evaluated](builds.md#a-test-that-passed-without-looking), which is
+never a pass.
 
 ### A table without a key
 
