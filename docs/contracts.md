@@ -122,7 +122,8 @@ Six things, each with its reason in writing:
   names is not there. That is a file, pytest's `file::test` or `file::Class::test`, or a dbt test in a YAML file as
   `{file, model, columns, test}`, of which `columns` and `test` may be left out.
 
-How much of a served table a new build may lose or restate (`mayLose`, `mayChange`), and that one is never copied to a dataset
+How much of a served table a new build may lose or restate (`mayLose`, `mayChange`), which rows went because whoever they are of was to
+be left out (`takenOut`), and that one is never copied to a dataset
 (`keepNoCopy`), stands in its contract too, and so does that a table only reports and never holds a build back (`reportOnly`): see
 [builds](builds.md).
 

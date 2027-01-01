@@ -4,12 +4,13 @@ What each release asks of a repository on covenant. [Releases](docs/repositories
 
 ## v0.5.1
 
-Faults of v0.5.0, and hardening of covenant's boundaries with its upstream dependencies. Contracts stay the same.
+Faults of v0.5.0, guards where covenant meets DuckDB and dbt, and one new word for the sake of privacy. A contract that works today
+stays as it is.
 
 **To take it**
 
 1. Raise the tag, then `uv lock` and `uv sync`.
-2. `covenant generate`.
+2. `covenant generate`, and `covenant skills --write` where the repository keeps covenant's skills.
 
 **Mended**
 
@@ -29,6 +30,10 @@ Faults of v0.5.0, and hardening of covenant's boundaries with its upstream depen
 - `covenant check` now parses requirement pins with `packaging.requirements` instead of a regex, so pinned tools with extras (such as `sqlfluff[rs]`) are enforced and non-matching environment markers are respected.
 - The `dbt-duckdb` plugin now verifies `DuckDBConnectionManager.env()` and `env.load_source`'s attribute and arity before wrapping it, failing loudly with the installed `dbt-duckdb` version if an upstream release changes the internal hook.
 - Clarified the DuckDB exact-hold comment and pinned `sqlglot` in covenant's own dev group.
+- A served table can name the list of those who were to be left out: `takenOut`. Their rows no longer count as lost, so a build that
+  only left out a large shop is served, and its record tells how many rows of how many names went. Every other lost row counts as
+  before. How many names may go in one build is a number or a setting, which the build can be given and writes down ([#118](https://github.com/jtouley/covenant/issues/118), [the decision](docs/decisions/0003-rows-that-had-to-go.md),
+  [how to use it](docs/builds.md#rows-that-had-to-go)).
 
 ## v0.5.0
 

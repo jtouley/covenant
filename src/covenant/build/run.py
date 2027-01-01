@@ -43,7 +43,17 @@ import duckdb
 import yaml
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError
 
-from covenant import bands, broken_rows, ephemeral, incremental, only_into, pairs, seeds
+from covenant import (
+    bands,
+    broken_rows,
+    ephemeral,
+    incremental,
+    only_into,
+    pairs,
+    seeds,
+    settings,
+    taken_out,
+)
 from covenant.build import (
     carry,
     earlier,
@@ -179,6 +189,9 @@ class BuildManifest(BaseModel):
     decided_by: dict[str, dict[str, str | None]] = {}
     # Each table of `pairs`: the rows of its source, the pairs, and the most for one row (pairs.py).
     pairs: dict[str, dict[str, int]] = {}
+    # Each setting that a `takenOut` names: how many names this build may lose, or why none
+    # (taken_out.py).
+    may_take: dict[str, int | str] = {}
 
     @property
     def read(self) -> Mapping[str, Sequence[Load | StagedFile]]:
@@ -571,6 +584,14 @@ def _failed(
     return BuildFailed(_refusal(directory, given, verdict, why))
 
 
+def _may_take(given: _Inputs) -> dict[str, int | str]:
+    """How many names each setting of a `takenOut` says this build may lose (taken_out.py)."""
+    if not taken_out.settings_named(given.tables):  # else the project's variables are not ours
+        return {}
+    staged = given.pinned.get("staged") or {}
+    return taken_out.counts(given.tables, settings.variables(given.project.dbt_dir, staged))
+
+
 def _run(directory: Path, given: _Inputs) -> BuildManifest:
     """Run dbt in `directory` and judge it. A pass writes manifest.json; a
     failure writes failure.json and raises BuildFailed."""
@@ -593,6 +614,7 @@ def _run(directory: Path, given: _Inputs) -> BuildManifest:
         in_full=given.in_full,
     )
     carry.lay(found, tables, given.lake, directory, limit)
+    may_take = _may_take(given)  # before dbt: not what the project says once it is done
     try:
         given = replace(given, carried=found)
         status = _run_dbt(given, directory, build_id)
@@ -656,6 +678,7 @@ def _run(directory: Path, given: _Inputs) -> BuildManifest:
         carried={name: carried.record() for name, carried in found.items()},
         decided_by={name: carried.decided_by for name, carried in found.items()},
         pairs=pairs.counted(tables, warehouse, {*verdict.reported} - kept.held(warehouse)),
+        may_take=may_take,
     )
     warehouse.chmod(0o444)
     _log_run(directory, given, verdict)
@@ -1541,6 +1564,7 @@ def build_diff(
         *files,
         {name: table for name, table in served_tables(tables).items() if name in there},
         project.config.build.memory_limit,
+        taken_out.of(tables, read_manifest(lake, new).may_take),
     )
     _emptied(changes, tables, project.config.build.fill_limit)
     models = {t.model_name: t for t in built(tables)}
