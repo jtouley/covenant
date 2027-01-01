@@ -259,8 +259,10 @@ UNKNOWN = {
     "models/x11.sql": "select k as n from read_csv('data/../data/a.csv')",
     "models/x12.sql": "select '{{ env_var(\"HOME\") }}' as n",
     "models/x13.sql": "select '{{ run_started_at }}' as n",
+    "models/x13b.sql": "select '{{ modules.datetime.datetime.now() }}' as n",
     "models/x14.sql": "{% set n = run_query('select 1').rows[0][0] if execute else 0 %}"
     "select {{ n }} as n",
+    "models/known.sql": "select {{ modules.re.sub('[^0-9]', '', 'a1') }} as n",
     "models/x15.sql": "select (select count(*) from duckdb_tables()) as n",
     "models/x16.sql": "{{ config(materialized='ephemeral') }}select now() as n",
     "models/x17.sql": "select * from {{ ref('x16') }}",
@@ -283,7 +285,7 @@ def test_what_can_not_be_known_runs_each_time_with_all_that_is_made_from_it(tmp_
     first = odd.rebuild()
     assert first["warns"] == "warn", odd.said
     again = odd.rebuild()
-    unknown = {Path(name).stem for name in UNKNOWN} - {"warned", "x16"} | {"x20"}
+    unknown = {Path(name).stem for name in UNKNOWN} - {"warned", "x16", "known"} | {"x20"}
     assert again.keys() == unknown, odd.said
 
 
@@ -294,6 +296,9 @@ def test_what_can_not_be_known_runs_each_time_with_all_that_is_made_from_it(tmp_
         ("select * from READ_CSV ( 'a.parquet' , header = true)", {"a.parquet"}, False),
         ("select 'read_csv(''x'')', \"from\" from t -- glob('x')", set(), False),
         ("select date_trunc('month', d), year(d) from t, unnest([1]), range(3)", set(), False),
+        ("from outside.t", set(), True),
+        ("with u as (select 1 as n) select * from u, t", set(), False),
+        ("select * from (pivot t on k using sum(v))", set(), True),
         ("select * from read_xlsx('b.xlsx')", set(), True),
         ("select * from st_read('b.shp')", set(), True),
         ("select * from postgres_scan('dbname=x', 'public', 't')", set(), True),
@@ -305,8 +310,53 @@ def test_what_can_not_be_known_runs_each_time_with_all_that_is_made_from_it(tmp_
 )
 def test_what_a_query_says_that_it_reads(tmp_path: Path, sql: str, reads: set[str], always: bool):
     node = {"resource_type": "model", "depends_on": {}, "compiled_code": sql}
-    found = unchanged._Looking(tmp_path, {}, ["a.parquet"]).at(node, "success")
+    made = {"t": {"resource_type": "model", "name": "t", "schema": "main"}}
+    node["unique_id"] = "own"
+    found = unchanged._Looking(tmp_path, {}, ["a.parquet"], made).at(node, "success")
     assert (found.files & {"a.parquet"}, bool(found.always)) == (reads, always), found.always
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "select v from a",
+        "select v from small.Main.A",
+        "with a as (select v from a) select v from a",  # a CTE does not read itself
+        "with a as (select 1 as n) select v from main.a",
+    ],
+)
+def test_a_model_that_reads_a_table_by_name_runs_when_that_table_changes(tmp_path: Path, sql: str):
+    files = {
+        "profiles.yml": PROFILE.replace("threads: 4", "threads: 1"),
+        "models/a.sql": "select * from read_csv('data/a.csv')",
+        "models/b.sql": sql,
+    }
+    small = Kept(tmp_path / "by-name", files)
+    assert small.rebuild() == {"a": "success", "b": "success"}, small.said
+    small.load("a", "x,9\ny,8")
+    run = small.look()
+    assert "model.small.b" not in run.left_out
+    assert small.rebuild() == {"a": "success", "b": "success"}, small.said
+    assert small.asked("select * from a order by all") == [("x", 9), ("y", 8)]
+    assert small.asked("select * from b order by all") == [(8,), (9,)]
+
+
+def test_a_model_that_reads_another_database_runs_when_that_table_changes(tmp_path: Path):
+    other = tmp_path / "other.duckdb"
+    with duckdb.connect(str(other)) as con:
+        con.execute("create table t as select 1 as n")
+    files = {
+        "models/a.sql": "{{ config(pre_hook=\"attach if not exists '"
+        + str(other)
+        + "' as other\") }}\nselect n from other.t",
+    }
+    small = Kept(tmp_path / "attach", files)
+    assert small.rebuild() == {"a": "success"}, small.said
+    with duckdb.connect(str(other)) as con:
+        con.execute("update t set n = 9")
+    assert small.look().flags() == []
+    assert small.rebuild() == {"a": "success"}, small.said
+    assert small.asked("select * from a") == [(9,)]
 
 
 def test_a_variable_of_a_macro_that_dbt_calls_by_itself_counts_for_every_model(tmp_path: Path):

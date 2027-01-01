@@ -324,8 +324,11 @@ _Step = tuple[str, Doc, str, bool, str]
 
 
 def there(value: str, kind: str) -> str:
-    """A column's value, where a `null` that a JSON holds is no value at all."""
-    return f"NULLIF({value}, 'null')" if kind == "JSON" else value
+    """A column's value, where a `null` that a JSON holds is no value at all, also with blanks
+    beside it, which DuckDB keeps."""
+    if kind != "JSON":
+        return value
+    return f"CASE WHEN json_type({value}) = 'NULL' THEN NULL ELSE {value} END"
 
 
 def _field(value: str, name: str, kind: str) -> str:
