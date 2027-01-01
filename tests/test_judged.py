@@ -356,12 +356,15 @@ def test_generated_options(n, text):
 
 
 @GENERATE
-@given(st.integers(39, 76), st.sampled_from(BOUNDS), st.sampled_from([-1, 1]))
-def test_a_whole_limit_beyond_38_digits_is_refused(digits, option, sign):
+@given(st.integers(38, 76), st.sampled_from(BOUNDS), st.sampled_from([-1, 1]))
+def test_a_whole_limit_is_refused_only_when_the_judge_cannot_take_it(digits, option, sign):
     given = sign * 10 ** (digits - 1)
     doc = {"logicalType": "integer", "logicalTypeOptions": {option: given}}
-    with pytest.raises(ValueError, match=f"takes {digits} digits"):
-        promises.limits(doc, "x", "HUGEINT")
+    if judge.supported(doc, "HUGEINT"):
+        assert promises.limits(doc, "x", "HUGEINT")
+    else:
+        with pytest.raises(ValueError, match=f"takes {digits} digits"):
+            promises.limits(doc, "x", "HUGEINT")
 
 
 @pytest.mark.parametrize("place", PLACES)
@@ -489,13 +492,13 @@ def test_generated_nested_json(shop):
 
 
 @pytest.mark.parametrize("logical", ["integer", "number", "object", "array", "string"])
-def test_json_uniqueness_needs_text_items(logical):
+def test_json_uniqueness_follows_the_judge(logical):
     doc = {
         "logicalType": "array",
         "logicalTypeOptions": {"uniqueItems": True},
         "items": {"logicalType": logical},
     }
-    if logical == "string":
+    if judge.supported(doc, "JSON"):
         assert promises.limits(doc, "v", "JSON")
     else:
         with pytest.raises(ValueError, match="uniqueItems"):
@@ -504,10 +507,14 @@ def test_json_uniqueness_needs_text_items(logical):
 
 @pytest.mark.parametrize("kind", [k for k in MOMENTS if k.startswith("TIMESTAMP")])
 @pytest.mark.parametrize("option", BOUNDS)
-def test_a_calendar_day_cannot_bound_an_instant(kind, option):
-    doc = {"logicalType": "date", "logicalTypeOptions": {option: "2026-01-01"}}
+def test_a_timestamp_bound_follows_the_judge(kind, option):
+    day = {"logicalType": "date", "logicalTypeOptions": {option: "2026-01-01"}}
+    timed = {"logicalType": "timestamp", "logicalTypeOptions": {option: "2026-01-01T00:00:00"}}
+    assert not judge.supported(day, kind)
     with pytest.raises(ValueError, match="midnight"):
-        promises.limits(doc, "v", kind)
+        promises.limits(day, "v", kind)
+    assert judge.supported(timed, kind)
+    assert promises.limits(timed, "v", kind)
 
 
 @pytest.mark.parametrize("digits", [6, 15, 16, 18, 19, 37, 38, 39, 76])
