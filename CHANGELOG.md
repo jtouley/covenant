@@ -4,7 +4,14 @@ What each release asks of a repository on covenant. [Releases](docs/repositories
 
 ## v0.5.1
 
-Faults of v0.5.0. Raise the tag, then `uv lock`, `uv sync` and `covenant generate`.
+Faults of v0.5.0, and hardening of covenant's boundaries with its upstream dependencies. Contracts stay the same.
+
+**To take it**
+
+1. Raise the tag, then `uv lock` and `uv sync`.
+2. `covenant generate`.
+
+**Mended**
 
 - A build leaves out what did not change also where a contract uses a `$setting`. v0.5.0 made each such table anew every time, with all
   that is made from it. The rows were right, only late.
@@ -24,6 +31,9 @@ Faults of v0.5.0. Raise the tag, then `uv lock`, `uv sync` and `covenant generat
   the screen, in `quality.json` and in `failure.json`, lists the keys of the rows that break it and may hold a band over builds.
   Where covenant can't tell what a table is made from, it hides: [what a private source hides](docs/builds.md#what-a-private-source-hides). `private: true`,
   `keepNoCopy` and a model that is never stored hide every table, as before.
+- `covenant check` now parses requirement pins with `packaging.requirements` instead of a regex, so pinned tools with extras (such as `sqlfluff[rs]`) are enforced and non-matching environment markers are respected.
+- The `dbt-duckdb` plugin now verifies `DuckDBConnectionManager.env()` and `env.load_source`'s attribute and arity before wrapping it, failing loudly with the installed `dbt-duckdb` version if an upstream release changes the internal hook.
+- Clarified the DuckDB exact-hold comment and pinned `sqlglot` in covenant's own dev group.
 
 ## v0.5.0
 
