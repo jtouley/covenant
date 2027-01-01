@@ -148,8 +148,11 @@ def warehouses(
         ):
             con.execute("SET enable_external_access = false")
             before, after = (_catalog(con, side) for side in ("a_db", "b_db"))
+            names = before.keys() | after.keys()
+            if not names:
+                raise ValueError("there is no table or view to compare")
             tables = []
-            for name in _included(before.keys() | after.keys(), exclude or {}):
+            for name in _included(names, exclude or {}):
                 if name not in before or name not in after:
                     diff = {"same": False, "missing_from": "old" if name not in before else "new"}
                 elif list(before[name].items()) != list(after[name].items()):

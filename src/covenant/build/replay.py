@@ -78,13 +78,22 @@ def _draft(root: Path, python: Path, lake: Path) -> tuple[Path, run.BuildManifes
     return warehouse, made
 
 
-def _verified(
-    project: Project, expected: dict[str, Any], made: run.BuildManifest
-) -> compare.Report:
+def _folders(pin: dict[str, Any]) -> list[str]:
+    folders = pin.get("folders")
+    if (
+        not isinstance(folders, list)
+        or not folders
+        or not all(isinstance(folder, str) and folder for folder in folders)
+    ):
+        raise ValueError("the pin does not name its input folders")
+    return folders
+
+
+def _verified(expected: dict[str, Any], made: run.BuildManifest) -> compare.Report:
     pin = _pin(made)
     if any(pin[key] != expected[key] for key in ("inputs", "environment")):
         raise ValueError("the draft read different inputs or environment settings")
-    folders = [project.config.seeds.files, *project.config.build.pinned]
+    folders = _folders(expected)
 
     def under(record: dict[str, Any], folder: str) -> dict[str, str]:
         return {n: h for n, h in record["files"].items() if Path(n).is_relative_to(folder)}
@@ -105,6 +114,7 @@ def against(project: Project, tables: Tables, other: Path, build_id: str | None)
         raise ValueError("comparison requires covenant.yaml at the project root")
     build = run.read_manifest(source, anchor)
     expected = _pin(build)
+    _folders(expected)
     catalog = load_catalog(project)
     if not build.inputs.keys() <= catalog.keys():
         raise ValueError("a pinned source is missing from the catalog")
@@ -124,7 +134,7 @@ def against(project: Project, tables: Tables, other: Path, build_id: str | None)
             try:
                 _copy(source, lake, build)
                 warehouse, made = _draft(root, executable, lake)
-                drafts[side] = _verified(project, expected, made)
+                drafts[side] = _verified(expected, made)
                 pair.append(warehouse)
             except ValueError as exc:
                 raise ValueError(f"{side} checkout: {exc}") from None

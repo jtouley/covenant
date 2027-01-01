@@ -215,9 +215,10 @@ Both must support `covenant build --draft` with the default project config.
 
 The input is the current served build's pin unless you name one. Each checkout gets a new
 temporary lake containing just the pinned loads. The command checks their hashes, builds two
-drafts, verifies their input manifests, environment hashes, seeds and configured pinned folders,
-then compares their warehouses as below. The report includes the original pin, both draft ids
-and engine versions. Neither draft is served. Allow space for both copies and builds.
+drafts, verifies their input manifests, environment hashes, and the seed and pinned folders
+named in the pin, then compares their warehouses as below. The report includes the original pin,
+both draft ids and engine versions. Neither draft is served. Allow space for both copies and
+builds. A pin that does not name those folders is refused.
 
 Use this with ordinary catalog loads. A build that needs staged inputs, a previous warehouse,
 or a project's own build command cannot be replayed this way. Use the two-file comparison for
@@ -233,8 +234,9 @@ Use two trusted local files built from the same inputs. You supply both files an
 The command opens both read-only, serves neither and reports every table and view, including those
 without contracts. Views run on the current engine. A view that needs external files stops the comparison.
 
-The JSON gives table names, counts and changed column names, with no row values. A missing table
-or a change of column names, order or types counts as a difference and skips that table's rows.
+The JSON gives table names, counts and changed column names, with no row values. Two files with
+no table or view are refused. A missing table or a change of column names, order or types counts
+as a difference and skips that table's rows.
 With a unique key from this project's contracts, each changed row counts once and each column has
 its own count. For a decimal, `"each_by": "0.01"` means every difference in that column was one cent
 at scale two. Rounding may explain it. It still counts. Without a usable key the report counts rows
