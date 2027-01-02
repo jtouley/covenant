@@ -38,6 +38,7 @@ from covenant.lake.reading import PinnedLoadRefused, batches, schema
 from covenant.lake.sources import load_catalog
 from covenant.lake.store import Load, manifests, newest_per_period
 from covenant.project import Project
+from covenant.yaml_json import register
 
 _POSITIONAL = (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
 _WRAP_LOCK = Lock()
@@ -155,6 +156,7 @@ class Plugin(BasePlugin):
 
     def configure_connection(self, conn: duckdb.DuckDBPyConnection) -> None:
         conn.execute("CREATE SCHEMA IF NOT EXISTS raw")
+        register(conn)
         get_env = getattr(DuckDBConnectionManager, "env", None)
         if not callable(get_env):
             raise RuntimeError(

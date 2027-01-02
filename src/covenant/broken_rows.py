@@ -24,6 +24,7 @@ from covenant.contracts import Table, Tables
 from covenant.lake.store import atomic_write
 from covenant.quality import TABLE, Check, hiding, relation, relations
 from covenant.sqltext import IN_UTC, quote
+from covenant.yaml_json import register
 
 FILE = "broken_rows.json"
 MOST = 20
@@ -47,6 +48,7 @@ def write(
     found = {}
     with duckdb.connect(str(warehouse), read_only=True) as connection:
         connection.execute(IN_UTC)
+        register(connection)  # a check of `read: yaml` calls it
         for table, check in asked:
             rows = check.rows_sql({**known, TABLE: relation(table)})
             names = [column.name for column in table.key]
