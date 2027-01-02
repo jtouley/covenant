@@ -16,6 +16,7 @@ From QuantFlux's landing.py, itself ported from health-data-registry's.
 
 import json
 import os
+import re
 from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
@@ -77,6 +78,15 @@ def landings(lake: Path, source_id: str) -> Iterator[tuple[str, dict[str, Any]]]
         yield path.stem, json.loads(path.read_text(encoding="utf-8"))
 
 
+# The problem of a load of which nothing came, as ingest.py and fetch.py write it: a run that was
+# cut off, among them a request that failed and may pass, and a publisher's answer other than 200.
+_NOTHING_CAME = re.compile(r"\Ainterrupted: |\A\S+ answered \d{3} for ")
+
+
+def _nothing_came(doc: dict[str, Any]) -> bool:
+    return doc["problem"] is None or bool(_NOTHING_CAME.match(doc["problem"]))
+
+
 @dataclass(frozen=True)
 class Refused:
     """One thing asked for whose newest load has no manifest."""
@@ -88,15 +98,15 @@ class Refused:
 
 
 def refused(lake: Path, source_id: str, *, arrived: bool = False) -> list[Refused]:
-    """Each thing asked for whose newest load was not accepted, and why. With `arrived`, only the
-    loads that got all they asked for count: a file that is not there yet, or a fetch that was cut
-    off, is no file that was refused."""
+    """Each thing asked for whose newest load was not accepted, and why. With `arrived`, a load of
+    which nothing came does not count: a file that is not there yet, or a fetch that was cut off,
+    is no file that was refused."""
     newest: dict[str, Refused | None] = {}
     for name, doc in landings(lake, source_id):
         scope = doc["scope"]
         if "list" in scope:  # the publisher's index, fetched to be read
             continue
-        if arrived and doc["manifest"] is None and not doc["fetched_all"]:
+        if arrived and doc["manifest"] is None and _nothing_came(doc):
             continue
         # An item asked for over another range, given in another file, or taken after all with
         # --accept-drop, is the same to load.

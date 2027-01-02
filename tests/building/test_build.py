@@ -338,11 +338,26 @@ NOON = datetime(2026, 2, 2, tzinfo=UTC)
         ([(FEB, False, "example.com answered 404 for /x.csv", None)], False, [], []),
         ([(FEB, False, "interrupted: TimeUp", None)], False, [], []),
         (
-            [(FEB, True, "holds no rows", None), (FEB, False, "answered 404", None)],
+            [
+                (FEB, True, "holds no rows", None),
+                (FEB, False, "example.com answered 404 for /x.csv", None),
+            ],
             False,
             ["refused since", "holds no rows"],
             ["answered"],
         ),
+        *(
+            ([(FEB, False, why, None)], False, ["refused since", why], [])
+            for why in (
+                "Response exceeded the size limit",
+                "Response exceeded the download deadline",
+                "example.com sent an unexpected content encoding",
+                "the page is not JSON",
+                "more than max_pages (2) pages",
+            )
+        ),
+        ([(FEB, False, None, None)], False, [], []),
+        ([(FEB, True, None, None)], False, [], []),
         (
             [(FEB, True, "row of Ann Example is wrong", None)],
             True,
@@ -356,6 +371,13 @@ NOON = datetime(2026, 2, 2, tzinfo=UTC)
         "a file that is not there yet",
         "a fetch that was cut off",
         "refused, and then not there",
+        "over max_bytes",
+        "too slow to come",
+        "in an encoding that is not read",
+        "a page that is not JSON",
+        "more pages than are read",
+        "never finished",
+        "being checked",
         "a source that is not public",
     ],
 )  # fmt: skip
