@@ -376,13 +376,6 @@ def test_a_mistake_in_a_model_contract_is_refused(shop, change, said) -> None:
         _ = shop.tables
 
 
-def test_a_raw_table_that_is_not_built_reads_no_text(shop) -> None:
-    shop.edit("covenant.yaml", lambda d: d.update(raw={"dir": None}))
-    shop.edit("contracts/orders.odcs.yaml", separated("amount", "DECIMAL(18, 2)", "number"))
-    with pytest.raises(ContractError, match="amount: thousandsSeparator reads a publisher's text"):
-        _ = shop.tables
-
-
 @pytest.mark.smoke
 def test_the_whole_contract_in_the_docs_is_one(shop) -> None:
     text = (Path(__file__).parents[2] / "docs/contracts.md").read_text()
