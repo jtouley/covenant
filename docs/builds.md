@@ -383,7 +383,7 @@ However it is asked, and in the build too, a query that holds anything else is r
 
 Through `files`, a column of one of these types is refused, as a Parquet file does not give it back as DuckDB wrote it:
 `HUGEINT`, `UHUGEINT`, `INTERVAL` (microseconds are lost), `TIME WITH TIME ZONE` (the zone is lost), `TIMESTAMP_S`,
-`TIMESTAMP_MS`, `BIT` and `BIGNUM`, also inside a list, a struct or a map. Ask those with `con`.
+`TIMESTAMP_MS`, `BIT`, `BIGNUM`, `UNION` and `GEOMETRY`, also inside a list, a struct or a map. Ask those with `con`.
 
 ### What a question may take
 

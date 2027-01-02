@@ -461,6 +461,8 @@ def one_column(held: Path, kind: str) -> Query:
         *((kind, kind) for kind in ("HUGEINT", "UHUGEINT", "INTERVAL", "TIME WITH TIME ZONE")),
         *((kind, kind) for kind in ("TIMESTAMP_S", "TIMESTAMP_MS", "BIT", "BIGNUM")),
         ("HUGEINT[]", "HUGEINT"),
+        ("GEOMETRY", "GEOMETRY"),
+        ("UNION(a INTEGER, b VARCHAR)", "UNION"),
         ("STRUCT(a INTERVAL)", "INTERVAL"),
     ],
 )

@@ -59,9 +59,11 @@ from covenant.sqltext import IN_UTC, literal, quote
 FOLDER = "queries"
 _ALL_IN_UTC = "SET GLOBAL TimeZone = 'UTC'"
 # What DuckDB reads back from a Parquet file as another type, or as other values than it wrote: an
-# INTERVAL without its microseconds, a TIME WITH TIME ZONE without its zone.
+# INTERVAL without its microseconds, a TIME WITH TIME ZONE without its zone, a UNION as a struct
+# and a GEOMETRY as one with a coordinate system.
 _NOT_IN_PARQUET = re.compile(
-    r'(?<![\w"])(U?HUGEINT|INTERVAL|TIME WITH TIME ZONE|TIMESTAMP_M?S|BIT|BIGNUM)(?=$|[,)\[])'
+    r'(?<![\w"])(?:(U?HUGEINT|INTERVAL|TIME WITH TIME ZONE|TIMESTAMP_M?S|BIT|BIGNUM|GEOMETRY)'
+    r"(?=$|[,)\[])|(UNION)(?=\())"
 )
 # The digests of the queries that the checks passed, so that each text is checked once.
 _PASSED: set[str] = set()
@@ -323,7 +325,7 @@ class Query:
                 if found := _NOT_IN_PARQUET.search(kind):
                     raise AskError(
                         f"{self.name}: {one.source}.{column} is {kind}, and a Parquet file does "
-                        f"not keep {found[1]} as it was. Ask with con"
+                        f"not keep {found[1] or found[2]} as it was. Ask with con"
                     )
 
     def _check_readable(self, own: duckdb.DuckDBPyConnection, relations: Mapping[str, str]) -> None:
