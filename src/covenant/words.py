@@ -351,8 +351,9 @@ def value(column: Column, source: Table, table: Table | None = None) -> str | No
             return text(column)
     for word, judged in (("carry", _check_carry), ("span", _check_span)):
         if column.custom(word) is not None:
+            held = text(column)  # refuses a shape that the judge could not read
             judged(column, source)
-            return text(column)
+            return held
     if table is not None and (read := _read(column, source, table)):
         return read
     return _mapped(column, source, table) if column.custom("mapped") is not None else None
