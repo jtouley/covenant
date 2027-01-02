@@ -81,7 +81,8 @@ A comma in a number is refused, unless the column says that the publisher groups
 behind one to three digits of which the first isn't 0: `1,00`, `12,34`, `0,005`, `01,005` and `1.005,5` are refused, as `1,005%`
 and `<1,000` are. `1,5` is refused too, but `1,500` is read as fifteen hundred, so say it only where the comma is no decimal point.
 `missingCodes` are compared first, with the text as sent. `","` is its only value, on a number column that reads the publisher's
-text ([why](decisions/0006-a-number-written-with-separators.md)).
+text ([why](decisions/0006-a-number-written-with-separators.md)). With `raw: {dir: null}`, where covenant reads no source, the
+word loads all the same and changes nothing; `read: typed` refuses it.
 
 Where the publisher says why it gives no value, a text column beside it keeps that, with `reasonFor`:
 
@@ -348,8 +349,8 @@ Until a day, this can be a warning, in `covenant.yaml`: `sql: {levels: {untested
 
 For a contract of ODCS v3.2.0 or newer, `covenant check` asks three things of its `synonyms`:
 
-- a table with a `context`, its own or its contract's, and a column with `semanticType: measure` or `dimension` have the field.
-  `synonyms: []` says that someone asked and there are none;
+- a table in a served layer or with a `context`, its own or its contract's, and a column with `semanticType: measure` or
+  `dimension` have the field. `synonyms: []` says that someone asked and there are none;
 - one name is not given to two tables, or to two columns of one table, whether it is their own `name` or a synonym;
 - a synonym is not the thing's own name, nor listed twice for one `locale`.
 
@@ -358,6 +359,9 @@ is new or says something else than where the branch started, and a warning in th
 branch is the one that the gates compare with; `COVENANT_BASE` names another. Where it can't be read, as in a checkout one commit
 deep, the check fails and says so. For one level everywhere, in `covenant.yaml`: `sql: {levels: {synonyms: error}}`, or `warn`,
 or `{warn_until: <date>}`.
+
+A column without `semanticType` is not asked, and `covenant check` says how many served columns have none. A change of synonyms
+alone is `metadata`: a patch version, and nothing to build again.
 
 It does not judge whether a synonym is a good one, and does not look at `businessName`, `physicalName`, export contracts or the
 tables of `exclude_tables`.

@@ -2,8 +2,9 @@
 
 For contracts of ODCS v3.2.0 or newer, where `synonyms` is a field:
 
-- a table with a `context`, its own or its contract's, and a column with semanticType `measure`
-  or `dimension` need the field. `synonyms: []` says that someone asked and there are none;
+- a table that is served or has a `context`, its own or its contract's, and a column with
+  semanticType `measure` or `dimension` need the field. `synonyms: []` says that someone asked and
+  there are none;
 - one name is not given to two tables, or to two columns of one table;
 - a synonym says something that the thing's own name does not.
 
@@ -49,6 +50,8 @@ def _without_the_field(thing: Thing) -> str | None:
     if thing.column:
         semantic = thing.doc.get("semanticType")
         return f"a {semantic} without a" if semantic in ("measure", "dimension") else None
+    if thing.table.is_served:
+        return "a served table and no"
     asked = "context" in thing.doc or "context" in thing.table.contract
     return "a table with a context and no" if asked else None
 
@@ -94,6 +97,33 @@ def _clashing(listed: Iterable[Thing]) -> Iterator[Found]:
                 f"{where}: one name for two {'columns' if among else 'tables'}. Keep it on one",
                 frozenset(thing.table.path for thing, _ in claims),
             )
+
+
+def not_looked_at(tables: Tables) -> str | None:
+    """What of the served tables this check asks nothing of, so that a pass is not taken for
+    more than it is."""
+    served = [t for t in tables.values() if t.is_served and not t.is_earlier]
+    older = [t for t in served if not _has_the_field(Thing(t, t.doc))]
+    columns = [
+        thing
+        for thing in things(tables)
+        if thing.table.is_served
+        and thing.column == str(thing.doc.get("name"))
+        and _has_the_field(thing)
+    ]
+    unmarked = [c for c in columns if "semanticType" not in c.doc]
+    said = []
+    if unmarked:
+        said.append(
+            f"{len(unmarked)} of {len(columns)} served columns of contracts from ODCS v3.2.0 have "
+            "no semanticType, so they are not asked for synonyms"
+        )
+    if older:
+        said.append(
+            f"{len(older)} of {len(served)} served tables are of a contract older than ODCS "
+            "v3.2.0, which has no synonyms"
+        )
+    return f"Synonyms: {'; '.join(said)}" if said else None
 
 
 def found(tables: Tables) -> list[Found]:
