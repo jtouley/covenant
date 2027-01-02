@@ -21,7 +21,7 @@ from pathlib import Path
 
 import yaml
 
-from covenant import rules
+from covenant import byhand, rules
 from covenant.contracts import ContractError, Table, Tables, load_tables
 from covenant.generate import is_generated
 from covenant.incremental import PENDING
@@ -323,7 +323,8 @@ class Judge:
                     )
                     yield Finding("by_hand", name, text, each.what)
                 return
-        yield Finding("by_hand", name, f"{where} is written by hand: {_SAY_IT}")
+        if name not in {path.stem for path in byhand.recorded(self.project)}:
+            yield Finding("by_hand", name, f"{where} is written by hand: {_SAY_IT}")
 
     def _algorithms(self, models: list[Model]) -> set[str]:
         """Which reasons a model's SQL, or that of a macro it calls, can bear. Whether a contract

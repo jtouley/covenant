@@ -307,7 +307,8 @@ The rest, each with what it is when you don't name it:
 | Setting | For |
 | --- | --- |
 | `lake: lake`, `lake_env:` | the folder of the lake, and an environment variable of your own that holds the full path of another. `COVENANT_LAKE` does so in every project, and wins |
-| `handwritten: refuse` | whether a model by hand may stand in a folder that covenant generates into: `allow` |
+| `handwritten: refuse` | where a model by hand may stand; `allow`: in a layer's folder too. Neither lets code pass [unapproved](#code-written-by-hand) |
+| `answering: []` | your packages that answer readers, where SQL text counts as [code by hand](#code-written-by-hand) |
 | `one_table_per_contract: false` | with `true`, a contract holds one table, and the file, the contract and the table share a name |
 | `layering: enforce` | `off` for a project on its way in: no model is held to the layers |
 | `uncontracted_sources: {}` | a catalog entry that no contract reads yet, with the reason. Refused once one does |
@@ -371,6 +372,43 @@ alone is `metadata`: a patch version, and nothing to build again.
 
 It does not judge whether a synonym is a good one, and does not look at `businessName`, `physicalName`, export contracts or the
 tables of `exclude_tables`.
+
+### Code written by hand
+
+Tables come from contracts, and covenant writes their code. `covenant check` refuses what a person wrote unless `by-hand.yaml`,
+beside covenant.yaml, names it as it now is. It counts, by kind:
+
+| Kind | What |
+| --- | --- |
+| `model`, `seed`, `snapshot`, `macro`, `test`, `analysis`, `function` | each file in every folder that `dbt_project.yml` names for the kind, or in dbt's usual one, and in local dbt packages too. Not what covenant generated, a seed that a contract declares, or the files of `covenant init`. Endings count in any case |
+| `hook` | `on-run-start`, `on-run-end`, `pre-hook`, `post-hook` and `sql_header` |
+| `package` | each dbt package that is not a folder of the project |
+| `rule`, `function` | each macro under `rules:` and function under `transforms:` |
+| `query` | each Python file of a package under `answering:` with a text that DuckDB reads as a query |
+
+```yaml
+approved:
+- kind: macro
+  name: transform/macros/tidy.sql
+  fingerprint: sha256:...        # covenant check prints it
+  reason: The publisher pads its codes, and no contract word trims them.
+  approved_by: the owner's name
+  on: 2030-01-01
+older: []                        # what was there when the repository took this up
+```
+
+- **The fingerprint** is of the code and of the macros and Python files of the repository that it calls, so a change to any of
+  them ends the approval.
+- **`older:`** is written once, by `covenant check --accept-new`, and only shrinks: an entry that the base branch lacks is refused,
+  as is one whose code is gone or changed. Where the base can't be read, the check fails and says so.
+- **Who approves:** `CODEOWNERS` has to name an owner for `by-hand.yaml`. Turn on "require review from code owners" for the main
+  branch, and let agents push as an account that is no owner: covenant reads files and Git, and can't tell who wrote a line.
+- **Refused outright:** a folder that is worked out, outside the project, a link, or spelled in another case on disk, a dbt
+  package without one exact version or commit, installed packages kept in Git, and a function that is no module of the repository.
+
+**Not covered:** what an installed dbt package holds (its version is what is approved); Python outside `transforms:` and
+`answering:`; in those, SQL put together from parts, and files read or written without SQL; SQL in `vars`, and a
+`profiles.yml`; anything that runs outside this repository.
 
 ### How fresh a table has to be
 

@@ -43,6 +43,19 @@ def reached(model: Path, packages: Mapping[str, Path]) -> set[Path]:
         return {file for at in packages.values() for file in _python_of(at)}
 
 
+def reached_by(module: str, packages: Mapping[str, Path]) -> set[Path]:
+    """The files of a module of `packages` and all that it can reach; none where there is no such
+    module."""
+    search = _Search(packages)
+    parts = tuple(module.split("."))
+    if search._at(parts) is None:
+        return set()
+    try:
+        return search.of(parts)
+    except (_Unclear, SyntaxError, ValueError):
+        return {file for at in packages.values() for file in _python_of(at)}
+
+
 def _python_of(at: Path) -> Iterator[Path]:
     yield from at.rglob("*.py", recurse_symlinks=True) if at.is_dir() else [at]
 
@@ -54,6 +67,15 @@ class _Search:
 
     def run(self, model: Path) -> set[Path]:
         self._read(_File(ast.parse(model.read_bytes()), ()))
+        return self._follow()
+
+    def of(self, module: Parts) -> set[Path]:
+        if not self._take(module):
+            raise ValueError(f"no module {'.'.join(module)}")
+        return self._follow()
+
+    def _follow(self) -> set[Path]:
+        """What the files taken so far import, and so on from there."""
         done: set[Path] = set()
         while todo := self.found.keys() - done:
             for path in todo:

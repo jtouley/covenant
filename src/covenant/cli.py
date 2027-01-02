@@ -98,6 +98,7 @@ def _generate(args: argparse.Namespace) -> int:
 def _check(args: argparse.Namespace) -> int:
     from covenant import (
         arrow,
+        byhand,
         enforcers,
         environment,
         roads,
@@ -116,9 +117,21 @@ def _check(args: argparse.Namespace) -> int:
 
     project = _project(args)
     tables = load_tables(project)
-    drift = sync(project, tables, generate(project, tables), write=False)
+    files = generate(project, tables)
+    # A seed that a contract declares is rows, not code.
+    generated = {project.dbt_dir / name for name in files} | {
+        project.root / project.config.seeds.files / str(table.custom("seed"))
+        for table in tables.values()
+        if table.is_seed
+    }
+    if args.accept_new:
+        print(byhand.accept_new(project, generated))
+    refused, counted = byhand.told(project, generated)
+    drift = sync(project, tables, files, write=False, by_hand=False)
     products = load_products(project, tables)
-    problems = [f"{name} is out of date; run covenant generate" for name in drift]
+    problems = [f"{name} is out of date; run covenant generate" for name in drift] + refused
+    if counted:
+        print(counted)
     problems += environment.problems(project.root) + enforcers.problems(project)
     warned = []
     for judge in (roads, untested, synonyms):
@@ -514,7 +527,12 @@ def parser() -> argparse.ArgumentParser:
     c.add_argument(
         "--adopt", action="store_true", help="replace files an earlier generator left in place"
     )
-    add("check", _check, "Check contracts, layers, products, generated files and skills")
+    c = add("check", _check, "Check contracts, layers, products, generated files and skills")
+    c.add_argument(
+        "--accept-new",
+        action="store_true",
+        help="first write by-hand.yaml: the code by hand that was there when this was taken up",
+    )
     c = add("versions", _versions, "Check that every changed contract has the bump it needs")
     c.add_argument("--base", required=True, help="the git ref to compare with")
     c = add("skills", _skills, "Compare .claude/skills with the packaged ones")

@@ -25,6 +25,7 @@ import yaml
 
 from covenant import (
     bands,
+    byhand,
     ephemeral,
     facts,
     incremental,
@@ -826,7 +827,9 @@ def _missing_sql(project: Project, table: Table, paths: list[Path]) -> list[str]
     ]
 
 
-def _hand_written_problems(project: Project, tables: Tables, files: dict[str, str]) -> list[str]:
+def _hand_written_problems(
+    project: Project, tables: Tables, files: dict[str, str], by_hand: bool
+) -> list[str]:
     """Hand-written SQL that is missing, and hand-written files where none may be."""
     found: list[str] = incremental_files.problems(project, tables)
     expected: set[Path] = set()
@@ -842,7 +845,9 @@ def _hand_written_problems(project: Project, tables: Tables, files: dict[str, st
             found += _missing_sql(project, table, paths)
     # What covenant itself writes, or would write over, is judged by sync. A model named under
     # `references` is the project's own word that something else keeps it.
-    known = expected | {project.dbt_dir / name for name in files}
+    if not by_hand:
+        return found
+    known = expected | {project.dbt_dir / name for name in files} | byhand.recorded(project)
     named = {reference.model for reference in project.config.references.values()}
     if anywhere := project.config.handwritten == "refuse":
         why = "handwritten: refuse in covenant.yaml allows none"
@@ -876,13 +881,19 @@ def _only_generated(project: Project, path: Path) -> bool:
 
 
 def sync(
-    project: Project, tables: Tables, files: dict[str, str], write: bool, adopt: bool = False
+    project: Project,
+    tables: Tables,
+    files: dict[str, str],
+    write: bool,
+    adopt: bool = False,
+    by_hand: bool = True,
 ) -> list[str]:
     """Paths that differ from the contracts. With write, make them match. Only files that carry
     the generated mark are ever overwritten or removed; `adopt` also takes over a file that
-    stands where a generated one goes, as an earlier tool left it."""
+    stands where a generated one goes, as an earlier tool left it. Without `by_hand`, files that
+    stand where they may not are left to the caller (byhand.py)."""
     root = project.dbt_dir
-    if problems := _hand_written_problems(project, tables, files):
+    if problems := _hand_written_problems(project, tables, files, by_hand):
         raise ContractError("; ".join(problems))
     written = facts.files(project)
     for path in (*(root / name for name in files), *(project.root / name for name in written)):

@@ -75,6 +75,21 @@ class Shop:
     def generate(self) -> dict[str, str]:
         return generate(self.project, self.tables)
 
+    def let_in(self) -> None:
+        """The owner approves the code by hand as it is now (byhand.py)."""
+        from covenant import byhand
+        from covenant.generate import is_generated
+
+        root = self.project.dbt_dir
+        written = {p for p in root.rglob("*") if p.is_file() and is_generated(p)}
+        why = {"reason": "a test of another thing", "approved_by": "Owner", "on": "2030-01-01"}
+        entries = [
+            {"kind": i.kind, "name": i.name, "fingerprint": i.fingerprint, **why}
+            for i in byhand._Code(self.project, written).items()
+        ]
+        self.write("by-hand.yaml", yaml.safe_dump({"approved": entries}))
+        self.write("CODEOWNERS", "/by-hand.yaml @owner\n")
+
     def sync(self) -> list[str]:
         project = self.project
         tables = load_tables(project)
