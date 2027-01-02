@@ -49,6 +49,19 @@ def separated(name, type_, logical, mark=","):
     return change
 
 
+@pytest.mark.parametrize("folder", [None, "staging"], ids=["unread", "read"])
+def test_a_word_about_the_publishers_text_loads_whether_or_not_covenant_reads_it(
+    shop, folder
+) -> None:
+    """The tests of the word all have covenant read the file; v0.6.0 refused it where covenant
+    reads none, and no test had such a project."""
+    shop.edit("covenant.yaml", lambda d: d.update(raw={"dir": folder}, layering="off"))
+    shop.edit("contracts/orders.odcs.yaml", separated("amount", "BIGINT", "integer"))
+    table = shop.tables["orders"]
+    assert table.column("amount").custom("thousandsSeparator") == ","
+    assert table.reads_text is (folder is not None)
+
+
 NO_SEPARATOR = [
     (separated(name, type_, logical, mark), f'{name}: thousandsSeparator is ",", on a number')
     for name, type_, logical, mark in (
@@ -360,13 +373,6 @@ BROKEN_MODEL = [
 def test_a_mistake_in_a_model_contract_is_refused(shop, change, said) -> None:
     shop.edit("contracts/models/fct_daily_sales.odcs.yaml", change)
     with pytest.raises(ContractError, match=re.escape(said)):
-        _ = shop.tables
-
-
-def test_a_raw_table_that_is_not_built_reads_no_text(shop) -> None:
-    shop.edit("covenant.yaml", lambda d: d.update(raw={"dir": None}))
-    shop.edit("contracts/orders.odcs.yaml", separated("amount", "DECIMAL(18, 2)", "number"))
-    with pytest.raises(ContractError, match="amount: thousandsSeparator reads a publisher's text"):
         _ = shop.tables
 
 

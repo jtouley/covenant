@@ -41,7 +41,8 @@ three digits, then decimals or none. Its commas are taken out, and it is read as
 | `reasonFor` | A grouped number is a value, so it gives no reason. `1,00` has a digit and stops the load, as any other form does. |
 | `tolerateUnreadable` | As today: what is refused is kept as missing and warned of |
 | `minimum`, `maximum`, rules | Judge the number |
-| `DATE`, text, true or false, JSON, a table that doesn't read the publisher's text | The word is refused |
+| `DATE`, text, true or false, JSON, a model's column, a seed, `raw: {read: typed}` | The word is refused |
+| A raw table that covenant doesn't read (`raw: {dir: null}`) | It loads. The word says how the publisher writes the number, and changes nothing that covenant does |
 
 ## Does it meet the freeze
 
