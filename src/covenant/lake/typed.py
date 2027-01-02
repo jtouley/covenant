@@ -26,8 +26,9 @@ from covenant.lake.accept import wanted
 from covenant.lake.reading import batches, dated, schema, undated
 from covenant.lake.sources import Context
 from covenant.lake.store import Load, manifests
+from covenant.placed import relation
 from covenant.project import Project, Reference, read_yaml
-from covenant.quality import TABLE, Check, answered, checks, relation, relations
+from covenant.quality import TABLE, Check, answered, checks, relations
 from covenant.sqltext import IN_UTC, file_literal, literal, quote
 from covenant.staging import raw_relation
 
@@ -35,7 +36,7 @@ from covenant.staging import raw_relation
 @contextmanager
 def typed(context: Context, entry: Load) -> Iterator[duckdb.DuckDBPyConnection]:
     """A database in memory with each table the contracts read from the load, typed, under the
-    name covenant.quality.relation gives it."""
+    name covenant.placed.relation gives it."""
     if not context.tables:
         raise ValueError(f"no raw contract reads {context.source.id}")
     with (

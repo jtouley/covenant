@@ -62,6 +62,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 from covenant.build import release
 from covenant.contracts import ContractError, Rule, Severity, Table, Tables
 from covenant.files import read_records
+from covenant.placed import relation
 from covenant.sqltext import (
     DIGITS,
     IN_UTC,
@@ -402,7 +403,7 @@ def measured(tables: Tables, warehouse: Path) -> dict[str, dict[str, Any]]:
     with duckdb.connect(str(warehouse), read_only=True) as con:
         con.execute(IN_UTC)
         for one in asked:
-            at = f"{one.table.schema}.{quote(one.table.model_name)}"
+            at = relation(one.table)
             try:
                 rows = con.execute(one.band.points().replace("{object}", at)).fetchall()
             except duckdb.CatalogException:

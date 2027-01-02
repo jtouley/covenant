@@ -39,7 +39,18 @@ GROUPS = {
 }
 # What an inner field says of itself. Its own promises are checks of the table it stands in.
 _INNER = (*TYPE, "name", "description", "enum", "classification")
-_MAKES = ("expression", "measure", "previous", "next", "mapped", "matching", "default", "rounded")
+_MAKES = (
+    "expression",
+    "measure",
+    "previous",
+    "next",
+    "mapped",
+    "matching",
+    "default",
+    "rounded",
+    "capture",
+    "found",
+)
 
 
 def _mappings(listed: Any) -> list[Doc]:

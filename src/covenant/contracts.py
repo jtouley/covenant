@@ -95,6 +95,9 @@ Columns:
                             where: {column: the one value it has}
     previous, next          {column, per: [columns], by: [columns], steps}: of the row before, after
     mapped                  {map: {value: value}, otherwise: value or null}
+    capture                 {of: a text column, pattern, group}: what that pattern of covenant.yaml
+                            finds first, as a whole or in the group, or empty
+    found                   {of: a text column, pattern}: whether the pattern finds anything
     matching                {model, on: {its column: own}}: whether that model has such a row
     default                 what stands where there is no value: a value, {column: ...}, {from: ...}
                             or a list of these
@@ -199,7 +202,17 @@ DERIVES = (
 # What decides how many rows there are: one of them for a table.
 _ROWS = ("elements", "pairs", "latest", "grain")
 # What says which value a column holds, where it does not take the source's: one of them (words.py).
-WAYS = ("from", "expression", "measure", "previous", "next", "mapped", "matching")
+WAYS = (
+    "from",
+    "expression",
+    "measure",
+    "previous",
+    "next",
+    "mapped",
+    "matching",
+    "capture",
+    "found",
+)
 # What may be done to that value then.
 AFTER = ("default", "rounded")
 MOST_PLACES = 12  # of `rounded`: 20 digits are left before the point
@@ -791,7 +804,7 @@ class Column:
             raise ContractError(
                 f"{self.name}: {' and '.join(ways)} each say what it holds; a column has one"
             )
-        idle = {*ways} & {"measure", "previous", "next", "matching"}
+        idle = {*ways} & {"measure", "previous", "next", "matching", "capture", "found"}
         if idle and self.custom("sourceField") is not None:
             raise ContractError(f"{self.name}: {ways[0]} names what it reads, not sourceField")
 
@@ -945,6 +958,8 @@ class Table:
     path: Path
     relative_path: str
     project: Project
+    # Where dbt built it, where that is not where covenant.yaml puts it (placed.py).
+    built_at: tuple[str | None, str, str] | None = None
 
     @property
     def id(self) -> str:
@@ -1096,7 +1111,12 @@ class Table:
 
     @property
     def schema(self) -> str:
-        return self.named_schema or "main"
+        return self.built_at[1] if self.built_at else self.named_schema or "main"
+
+    @property
+    def relation_name(self) -> str:
+        """Its name in the warehouse."""
+        return self.built_at[2] if self.built_at else self.model_name
 
     @property
     def materialized(self) -> str | None:

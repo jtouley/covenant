@@ -23,6 +23,7 @@ from covenant import queries
 from covenant.ask import EMPTY, FOLDER, GIVEN, AskError, Input, Query, described, digest, step
 from covenant.contracts import Table, Tables
 from covenant.lake.store import atomic_write
+from covenant.placed import relation
 from covenant.project import Project, ServedRows
 from covenant.sqltext import IN_UTC, literal, quote
 
@@ -87,8 +88,8 @@ def _query(
                 f"queries: {name}: dbt did not compile {table.model_name} in this run. Run dbt "
                 f"compile --select +{asked.model}"
             )
-        for relation, own in called.items():
-            text = text.replace(relation, own)
+        for theirs, own in called.items():
+            text = text.replace(theirs, own)
         sql[table.model_name] = text.strip()
     inputs = {}
     for model, source in asked.inputs.items():
@@ -155,12 +156,12 @@ def _check_same(
         con.execute(f"SET memory_limit = {literal(limit)}")
         relations = {table: ".".join(map(quote, table.split(".", 1))) for table in query.reads}
         own = {
-            name: _relation(models[name])
+            name: relation(models[name])
             for name, one in query.inputs.items()
             if one.source in (GIVEN, EMPTY)
         }
         chosen = ", ".join(map(quote, query.gives))
-        there = f"select {chosen} from {_relation(models[model])}"
+        there = f"select {chosen} from {relation(models[model])}"
         found = con.execute(
             f"with answered as materialized ({query.sql(relations, own)}), made as ({there}) "
             "select (select count(*) from (from answered except all from made)), "
@@ -173,7 +174,3 @@ def _check_same(
             f"that {model} has not, and lacks {less} that it has. Does a served table that it "
             "reads hold other rows than the model it stands for?"
         )
-
-
-def _relation(table: Table) -> str:
-    return f"{quote(table.schema)}.{quote(table.model_name)}"
