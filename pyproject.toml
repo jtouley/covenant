@@ -60,7 +60,7 @@ Repository = "https://github.com/jtouley/covenant"
 covenant = "covenant.cli:entry"
 
 [dependency-groups]
-dev = ["odcs-covenant[dev,huggingface]", "sqlglot==30.41.0"]
+dev = ["odcs-covenant[dev,huggingface]", "pytest-picked==0.5.1", "sqlglot==30.41.0"] # pytest-picked: see .pre-commit-config.yaml
 mutation = ["mutmut==3.10.0"] # .github/workflows/mutation.yml alone
 
 [tool.uv]

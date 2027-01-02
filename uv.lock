@@ -1029,6 +1029,7 @@ huggingface = [
 [package.dev-dependencies]
 dev = [
     { name = "odcs-covenant", extra = ["dev", "huggingface"] },
+    { name = "pytest-picked" },
     { name = "sqlglot" },
 ]
 mutation = [
@@ -1069,6 +1070,7 @@ provides-extras = ["huggingface", "dev"]
 [package.metadata.requires-dev]
 dev = [
     { name = "odcs-covenant", extras = ["dev", "huggingface"], editable = "." },
+    { name = "pytest-picked", specifier = "==0.5.1" },
     { name = "sqlglot", specifier = "==30.41.0" },
 ]
 mutation = [{ name = "mutmut", specifier = "==3.10.0" }]
@@ -1278,6 +1280,18 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/82/af/d478265f52a394058dba271d019d872c82c3f67dc91ade3c64d4823339ed/pytest_deadfixtures-4.0.1.tar.gz", hash = "sha256:d7fb08efae2d51c03d188e5da318f9aaff1d4763b3f41589f32dbdd6e1d3ce52", size = 16421, upload-time = "2026-12-14T13:55:08.986Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/f7/33/0008c27d7c1a266d79ef67f9d76cb90587b6b48976c10f61525a946cd517/pytest_deadfixtures-4.0.1-py3-none-any.whl", hash = "sha256:7dac1a0d4ea2afae2eddffe840bd91021e3b7add8eacb5c2a00cf6e61814ed9f", size = 11037, upload-time = "2026-12-14T13:55:07.946Z" },
+]
+
+[[package]]
+name = "pytest-picked"
+version = "0.5.1"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "pytest" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/ba/e4/51a54dd6638fd4a7c45bb20a737235fd92cbb4d24b5ff681d64ace5d02e9/pytest_picked-0.5.1.tar.gz", hash = "sha256:6634c4356a560a5dc3dba35471865e6eb06bbd356b56b69c540593e9d5620ded", size = 8401, upload-time = "2024-11-06T23:19:52.538Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/c6/81/450c017746caab376c4b6700439de9f1cc7d8e1f22dec3c1eb235cd9ad3e/pytest_picked-0.5.1-py3-none-any.whl", hash = "sha256:af65c4763b51dc095ae4bc5073a962406902422ad9629c26d8b01122b677d998", size = 6608, upload-time = "2024-11-06T23:19:51.284Z" },
 ]
 
 [[package]]
