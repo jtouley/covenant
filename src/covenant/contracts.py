@@ -240,7 +240,8 @@ _NOT_IN_A_SEED = COLUMN_PROPERTIES - {"promises", "dateFormat", "booleanValues",
 # What a column of an export may promise only where its model's column does: nothing checks a copy.
 _COPIED = ("primaryKey", "required", "unique", "relationships", "enum", "logicalTypeOptions")
 # strptime's year, month, day and time of day only, with plain separators between them.
-_DATE_LAYOUT = re.compile(r"(%[YmbdByHMSpI]|[-/., :T])+")
+# A fraction of a second stands behind its %S and a point: %f, %g or noughts.
+_DATE_LAYOUT = re.compile(r"(%S[.](%f|%g|0+)|%[YmbdByHMSpI]|[-/., :T])+")
 ORDER = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)( (asc|desc))?( nulls (first|last))?")
 # The figures a derived output may give, each over the column it pools.
 _ONE = r"((?:src[.])?(?:[A-Za-z_][A-Za-z0-9_]*|\"[^\"]+\"))"
@@ -479,6 +480,9 @@ class Rule:
     def check(self) -> None:
         if not re.fullmatch(r"[a-z][a-z0-9_]{0,80}", self.name):
             raise ContractError(f"quality rule {self.name!r}: give a snake_case name or id")
+        said = str(self.doc.get("engine"))
+        if self.kind == "custom" and said != "covenant" and said.strip().lower() == "covenant":
+            raise ContractError(f"{self.name}: engine is written covenant, not {said!r}")
         if not self.runs_here:
             return
         given = [op for op in OPERATORS if self.doc.get(op) is not None]
@@ -884,7 +888,7 @@ class Column:
             raise ContractError(
                 f"{self.name}: dateFormat applies to DATE columns: a year (%Y, %y), %m, %b or %B "
                 "and %d, each once, with plain separators between them, and a time of day if one "
-                "is sent. %M are minutes"
+                "is sent, with a fraction as %S.%f, %S.%g or %S.000. %M are minutes"
             )
 
     def _check_boolean_values(self) -> None:
@@ -1406,6 +1410,11 @@ class Table:
         if len({rule.name for _, rule in rules}) != len(rules):
             raise ContractError("quality rule names repeat")
         for column, rule in rules:
+            if column is not None and rule.is_covenants:
+                raise ContractError(
+                    f"{column.name}: {rule.name}: engine covenant runs a band of the table, and "
+                    f"nothing would run it here: put it on the table, with `of: {column.name}`"
+                )
             if rule.kind != "library":
                 continue
             if column is None:
@@ -1433,7 +1442,7 @@ class Table:
                 idle.remove(f"{column.name}.notInModel")
                 if not _reason(why):
                     raise ContractError(f"{column.name}: notInModel gives a written reason")
-        idle += [rule.name for _, rule in self.rules() if rule.runs_here]
+        idle += [rule.name for _, rule in self.rules() if rule.runs_here or rule.is_covenants]
         if idle:
             raise ContractError(
                 f"{', '.join(idle)}: nothing here builds or measures an export; say it in the "
@@ -1976,13 +1985,25 @@ def raw_sources(tables: Tables) -> list[str]:
     return sorted({t.custom("catalogSource") for t in tables.values() if t.reads_text})
 
 
-def not_run(tables: Tables) -> list[str]:
+def not_run(tables: Iterable[Table]) -> list[str]:
     """Rules a contract holds that this library does not run (types custom and text)."""
     return [
         f"{table.id}.{rule.name}"
-        for table in tables.values()
+        for table in tables
         for _, rule in table.rules()
         if not (rule.runs_here or rule.is_covenants)
+    ]
+
+
+def unbuilt(tables: Iterable[Table]) -> list[str]:
+    """Rules that would run, on a table that dbt builds nothing for (`dir: null`). Nothing asks
+    them: a load is asked only the rules of tables that dbt builds."""
+    return [
+        f"{table.id}.{rule.name}"
+        for table in tables
+        if table.folder is None and not table.is_export
+        for _, rule in table.rules()
+        if rule.runs_here or rule.is_covenants
     ]
 
 
