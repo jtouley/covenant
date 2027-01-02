@@ -90,6 +90,8 @@ rule is worked out once, in a true or false column with a name.
 - **`last` gives what the last row holds**, empty or not, and `first` that of the first. For the newest value that is there, write
   `{last: price, by: [day], where: [has price]}`. Where two rows tie in `by`, `last` takes the greatest of their values and `first`
   the smallest, and an empty one counts as greater than any.
+- **Columns with one order come from one row.** Those with the same `last` or `first` and `by` don't break a tie each by itself:
+  where the rows that tie leave open which values go together, [the build stops](#rows-that-tie-for-last-or-first).
 
 - **One model does one step.** Two that both decide the rows, such as `elements` and `grain`, are two models, and so is a value
   that is worked out before rows are grouped by it.
@@ -260,6 +262,30 @@ record of decisions, may hold two rows that are equally late:
 
 `order` may name a column that this table joins or works out, though not by a window. Such a table can't be `incremental`. A `filter`
 acts before the choice: to drop what was deleted last, choose first and filter in a model after.
+
+## Rows that tie for `last` or `first`
+
+With `status: {last: status, by: [updated_at]}` beside `amount: {last: amount, by: [updated_at]}`, two orders of one day that
+changed at the same time, one `shipped` for 10.00 and one `placed` for 20.00, would give `shipped, 20.00`, which no order has. The
+build stops instead, and names the columns and what to add to `by`. Columns of one table with the same `last` or `first` and `by`
+are asked together:
+
+| The columns | The rows that tie pass | and stop the build |
+| --- | --- | --- |
+| have one `where`, or none | if they hold the same in what is taken. An empty value is a value, and differs from any other | if they differ, in one column or more |
+| have another `where` each, as `has` of itself | if one of them holds every value that is taken, or they fill each other's gaps: one has a name, another a city | if the values that would be taken stand in no row, as where two rows differ in both |
+
+- A row that a `where` leaves out holds nothing for that column, which is a gap.
+- With two columns the second line is exact. With three or more it can stop rows whose gaps another order would have filled.
+- An order that holds the source's whole primary key, by `by` and the `grain`, can't tie. Nothing is asked and the SQL is the same.
+- The message names columns and no value of a row, as a log may be read by others.
+- A served table that would be a view is stored where it asks this, so that every group is asked in the build.
+
+**To go on**, finish `by` with what says which row is later, such as the source's key. Which of two rows is taken is then said,
+for all columns alike, and the key says nothing of which is newer: where that matters, take a column that does. Or keep the
+rows of one key and time apart in the model before.
+
+An `arg_max` or `last` in an `expression` or a model by hand is not asked.
 
 ## A join by a key that no contract declares
 

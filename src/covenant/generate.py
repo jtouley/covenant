@@ -40,6 +40,7 @@ from covenant import (
     reasons,
     roads,
     rules,
+    same_row,
     seeds,
     served,
     stacked,
@@ -352,7 +353,11 @@ def _query(table: Table, resolver: Resolver, kept: bool = True) -> Query:
     if conditions := words.conditions(filtered, matching, row, resolver.model, more=asked["where"]):
         lines.append(f"where {' and '.join(conditions)}")
     together = latest.may_tie(table, source)
-    behind = [*lines, *_rows(table, source, selects, asked)]
+    tied = [
+        joined.put(table, case, lambda name: joins.take(name, None))
+        for case in same_row.cases(table, source)
+    ]
+    behind = [*lines, *_rows(table, source, selects, asked, tied)]
     return Query(selects, behind, together, tuple(beside.made.values()), beside.of, joins.keys())
 
 
@@ -375,7 +380,11 @@ def _grouped_by(column: Column, source: Table, made: str) -> str:
 
 
 def _rows(
-    table: Table, source: Table, selects: dict[str, str], kept: dict[str, list[str]]
+    table: Table,
+    source: Table,
+    selects: dict[str, str],
+    kept: dict[str, list[str]],
+    tied: list[str],
 ) -> list[str]:
     """What decides how many rows there are: a grain, or the latest row per key, and what `keep`
     asks of the rows as they are worked out."""
@@ -384,15 +393,25 @@ def _rows(
         own = [c for c in table.columns if c.name in grain]
         by = [_grouped_by(column, source, selects[column.name]) for column in own]
         lines += ["group by", ",\n".join(f"  {one}" for one in by)]
-    having = kept["having"]
-    if derived := table.custom("derivedOutput"):
-        # A group of fewer rows is left out; _value does the same for a figure of fewer values.
-        having = [f"count(*) >= {int(derived['minimumRows'])}", *having]
-    lines += [f"having {' and '.join(having)}"] if having else []
+    lines += _having(table, kept["having"], tied)
     lines += [f"qualify {' and '.join(kept['qualify'])}"] if kept["qualify"] else []
     if table.custom("latest"):
         lines.append(latest.sql(table, source))
     return lines
+
+
+def _having(table: Table, kept: list[str], tied: list[str]) -> list[str]:
+    derived = table.custom("derivedOutput")
+    # A group of fewer rows is left out; _value does the same for a figure of fewer values.
+    fewer = f"count(*) < {int(derived['minimumRows'])}" if derived else ""
+    if tied:
+        # In one `case`: of conditions joined by `and`, DuckDB may leave one unasked.
+        asked = [f"when {fewer} then false"] if fewer else []
+        cases = "\n    ".join([*asked, *tied])
+        return [f"having case\n    {cases}\n    else {' and '.join(kept) or 'true'}\n  end"]
+    if derived:
+        kept = [f"count(*) >= {int(derived['minimumRows'])}", *kept]
+    return [f"having {' and '.join(kept)}"] if kept else []
 
 
 # --------------------------------------------------------------------- schemas
@@ -516,7 +535,7 @@ def _key_test(table: Table) -> list[dict[str, Any]]:
     return [{"unique_key": {"arguments": arguments}}]
 
 
-def _model_config(table: Table) -> dict[str, Any]:
+def _model_config(table: Table, asks_for_ties: bool) -> dict[str, Any]:
     config: dict[str, Any] = {} if table.is_python else {"contract": {"enforced": True}}
     if table.materialized:
         # Without a schema of its own a model stays in the target's: naming that one here would have
@@ -525,7 +544,9 @@ def _model_config(table: Table) -> dict[str, Any]:
             config["schema"] = table.named_schema
         config["materialized"] = table.materialized
     grouped = table.custom("grain") is not None or table.custom("history")
-    if (grouped and not table.is_served) or (table.is_python and table.materialized):
+    # A view would ask whether rows tie only of the rows that are read, after its build.
+    again = (grouped and not table.is_served) or asks_for_ties
+    if again or (table.is_python and table.materialized):
         # A view would group its rows again for every test and every reader, and dbt makes no view
         # of a model in Python.
         config["materialized"] = "table"
@@ -547,6 +568,11 @@ def _never_stored(table: Table) -> dict[str, Any]:
     return named | {"materialized": EPHEMERAL}
 
 
+def _asks_for_ties(table: Table, resolver: Resolver) -> bool:
+    grouped = table.custom("grain") is not None and table.source and not table.hand_written
+    return bool(grouped) and same_row.asks(table, resolver.model(str(table.source)))
+
+
 def schema_yaml(table: Table, resolver: Resolver) -> str:
     columns = [_column(table, column, resolver) for column in table.columns]
     if table.reads_text:
@@ -557,7 +583,9 @@ def schema_yaml(table: Table, resolver: Resolver) -> str:
     model: dict[str, Any] = {
         "name": table.model_name,
         "description": table.description,
-        "config": _never_stored(table) if table.is_ephemeral else _model_config(table),
+        "config": _never_stored(table)
+        if table.is_ephemeral
+        else _model_config(table, _asks_for_ties(table, resolver)),
         "meta": {"contract": table.id, "contract_version": table.version}
         # For whoever follows a row back: which code made it, as dbt's own record holds it.
         | ({"callable": transform.of(table).function} if table.calls_python else {}),
@@ -656,7 +684,7 @@ def _table_files(table: Table, tables: Tables, resolver: Resolver) -> dict[str, 
         return {}
     ephemeral.check(table, tables, refs(table) if table.hand_written else reads(table))
     base = f"models/{table.folder}/{table.model_name}"
-    files = {f"{base}.yml": schema_yaml(table, resolver)}
+    files = dict[str, str]()
     if table.is_raw:
         files[f"{base}.sql"] = raw_sql(table)
     elif table.is_seed:
@@ -673,6 +701,8 @@ def _table_files(table: Table, tables: Tables, resolver: Resolver) -> dict[str, 
         settings = table.project.config.settings
         files[f"{base}.sql"] = asked_of_dbt(model_sql(table, resolver), settings)
         taken.check(table, resolver)
+    # After the SQL: it says whether the model is stored, and is read only once it is checked.
+    files[f"{base}.yml"] = schema_yaml(table, resolver)
     if one := incremental_of(table, tables):
         header = HEADER.format(path=table.relative_path)
         beside = incremental.files(one, header)
