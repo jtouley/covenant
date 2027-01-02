@@ -35,13 +35,13 @@ _OTHER_ROWS = {
 
 @dataclass(frozen=True)
 class Result:
-    """What was found of one table. `differs` holds the build. `skipped` is what these checks have
-    no way to judge, which is told and holds nothing."""
+    """Differences and errors hold the build. Skipped checks are reported separately."""
 
     table: str
     differs: tuple[str, ...] = ()
     skipped: tuple[str, ...] = ()
     judged: bool = True
+    error: str | None = None
 
 
 @dataclass(frozen=True)
@@ -75,7 +75,7 @@ def compare(tables: Tables, warehouse: Path) -> list[Result]:
 def differences(results: list[Result]) -> list[str]:
     return [
         f"{r.table} differs from its source: {'; '.join(r.differs)}" for r in results if r.differs
-    ]
+    ] + [f"{r.table}: the comparison could not run ({r.error})" for r in results if r.error]
 
 
 def told(results: list[Result]) -> list[str]:
@@ -109,12 +109,20 @@ def _count(con: duckdb.DuckDBPyConnection, sql: str) -> int:
 def _binds(con: duckdb.DuckDBPyConnection, sql: str) -> bool:
     try:
         con.execute(f"explain {sql}")
-    except duckdb.Error:
+    except (duckdb.BinderException, duckdb.CatalogException):
         return False
     return True
 
 
 def _table(con: duckdb.DuckDBPyConnection, table: Table, tables: Tables) -> Result:
+    try:
+        return _check_table(con, table, tables)
+    except duckdb.Error as exc:
+        # Planning can fail too. DuckDB messages can contain private values and paths.
+        return Result(table.id, judged=False, error=type(exc).__name__)
+
+
+def _check_table(con: duckdb.DuckDBPyConnection, table: Table, tables: Tables) -> Result:
     name = table.id
     if why := next((why for word, why in _OTHER_ROWS.items() if table.custom(word)), None):
         return Result(name, skipped=(why,), judged=False)
@@ -133,14 +141,10 @@ def _table(con: duckdb.DuckDBPyConnection, table: Table, tables: Tables) -> Resu
         rows.append(_rows(con, table, source, tables, part, skipped))
     # A column is compared where every part takes it as it is.
     copied = [c for c in table.columns if all(c.name in one.copied for one in rows)]
-    try:
-        if table.custom("latest") is not None or table.custom("grain") is not None:
-            differs = _per_key(con, table, rows[0], copied, skipped)
-        else:
-            differs = _per_row(con, table, rows, copied, skipped)
-    except duckdb.Error as exc:
-        # Not a word that can't be judged but a check that failed to run, which is no pass.
-        return Result(name, (f"the comparison could not run ({type(exc).__name__})",), judged=False)
+    if table.custom("latest") is not None or table.custom("grain") is not None:
+        differs = _per_key(con, table, rows[0], copied, skipped)
+    else:
+        differs = _per_row(con, table, rows, copied, skipped)
     return Result(name, tuple(differs), tuple(dict.fromkeys(skipped)))
 
 

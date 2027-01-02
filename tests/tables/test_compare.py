@@ -7,6 +7,7 @@ from pathlib import Path
 
 import duckdb
 import pytest
+from builds import served
 from models import ROWS, built, table
 
 from covenant import compare
@@ -119,3 +120,18 @@ def test_a_build_writes_what_it_compared_and_a_difference_holds_it(built, monkey
     monkeypatch.setattr(compare, "compare", lambda tables, warehouse: [wrong])
     with pytest.raises(run.BuildFailed, match="int_orders differs from its source"):
         run.build(built.project, rebuild=True)
+
+
+def test_a_planning_error_holds_the_build_without_showing_data(built, monkeypatch) -> None:
+    class Broken:
+        def execute(self, sql):
+            raise duckdb.IOException("private path")
+
+    before = served(built)
+    assert before
+    binds = compare._binds
+    monkeypatch.setattr(compare, "_binds", lambda con, sql: binds(Broken(), sql))
+    with pytest.raises(run.BuildFailed, match="comparison could not run .*IOException") as held:
+        run.build(built.project, rebuild=True)
+    assert "private path" not in str(held.value)
+    assert served(built) == before
