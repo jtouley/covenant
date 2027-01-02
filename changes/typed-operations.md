@@ -1,0 +1,1 @@
+- A typed tree of operations in `covenant.operations`, with a strict reader and a writer of DuckDB SQL (ADR 0008). Nothing calls it yet: no syntax and no behaviour changes.
