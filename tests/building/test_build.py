@@ -6,8 +6,9 @@ import re
 import shutil
 import subprocess
 import sys
-from datetime import UTC, date
+from datetime import UTC, date, datetime
 from pathlib import Path
+from types import SimpleNamespace
 
 import duckdb
 import msgpack
@@ -17,7 +18,7 @@ from builds import HEADER, KEPT, SERVED, ask, copy_there, land, pushed, row, ser
 from conftest import Api, Shop, columns, custom, keyed
 from models import table
 
-from covenant.build import kept, release, run, steps
+from covenant.build import kept, old_sources, release, run, steps
 from covenant.build.run import BuildFailed, BuildHeld
 from covenant.cli import main
 from covenant.contracts import ContractError
@@ -277,6 +278,129 @@ def test_what_dbt_reads_otherwise_than_the_id_says_holds_the_build(built, monkey
     assert f"{both} changed while the build ran" in said
     assert "dbt read the environment variable SHOP_RATE" in said
     assert served(built) == before and "--reject" not in said
+
+
+def test_a_build_says_that_it_read_an_old_file_where_a_newer_one_was_refused(built, capsys) -> None:
+    lake = built.project.lake()
+    warned = ["--root", str(built.root), "build"]
+
+    def said() -> list[str]:
+        capsys.readouterr()
+        assert main(warned) == 0
+        return [x for x in capsys.readouterr().err.splitlines() if x.startswith("WARN shop-orders")]
+
+    def refused(content: bytes) -> None:
+        with pytest.raises(ValueError, match="."):
+            land(built, content, "2026-02")
+
+    kept_row = row("C1", day="2026-02-01")
+    land(built, HEADER + kept_row, "2026-02")
+    taken = sorted((lake / "landing/shop-orders").glob("*.json"))[-1]
+    taken.rename(taken.with_name(f"20260101T000000.000000Z-{taken.name.partition('Z-')[2]}"))
+    assert said() == []
+    refused(HEADER)  # no rows
+    first = sorted((lake / "landing/shop-orders").glob("*.json"))[-1]
+    first.rename(first.with_name(f"20260105T000000.000000Z-{first.name.partition('Z-')[2]}"))
+    (line,) = said()
+    assert "shop-orders 2026-02: old since 2026-01-05" in line
+    assert "read the load " in line and " of 2026-02, fetched " in line and "days ago" in line
+    assert "marts.fct_daily_sales" in line and "holds no rows" in line
+    kept = lake / "builds" / str(served(built)) / "old_sources.json"
+    assert json.loads(kept.read_text()) == [line.removeprefix("WARN ")]
+    refused(b"order_id,status\nA1,placed\n")  # a contracted column is missing
+    (line,) = said()
+    assert "old since 2026-01-05" in line and "holds no rows" not in line
+    land(built, HEADER + kept_row + row("C2", day="2026-02-02"), "2026-02")
+    assert said() == []
+    assert not (lake / "builds" / str(served(built)) / "old_sources.json").exists()
+
+
+FEB = {"period": "2026-02"}
+NOON = datetime(2026, 2, 2, tzinfo=UTC)
+
+
+@pytest.mark.parametrize(
+    ("asked", "private", "says", "never"),
+    [
+        (
+            [(FEB, True, "2026-02 holds 1 rows", None),
+             (FEB | {"accept_drop": "it closed"}, True, None, "v2")],
+            False,
+            [],
+            [],
+        ),
+        (
+            [({"period": "2026-03"}, True, "holds no rows", None)],
+            False,
+            ["2026-03: refused since ", "has no file of it", "holds no rows"],
+            ["old since", "of 2026-01"],
+        ),
+        ([(FEB, False, "example.com answered 404 for /x.csv", None)], False, [], []),
+        ([(FEB, False, "interrupted: TimeUp", None)], False, [], []),
+        (
+            [
+                (FEB, True, "holds no rows", None),
+                (FEB, False, "example.com answered 404 for /x.csv", None),
+            ],
+            False,
+            ["refused since", "holds no rows"],
+            ["answered"],
+        ),
+        *(
+            ([(FEB, False, why, None)], False, ["refused since", why], [])
+            for why in (
+                "Response exceeded the size limit",
+                "Response exceeded the download deadline",
+                "example.com sent an unexpected content encoding",
+                "the page is not JSON",
+                "more than max_pages (2) pages",
+            )
+        ),
+        ([(FEB, False, None, None)], False, [], []),
+        ([(FEB, True, None, None)], False, [], []),
+        (
+            [(FEB, True, "row of Ann Example is wrong", None)],
+            True,
+            ["refused by a check of the load", "landing/shop-orders/"],
+            ["Ann Example"],
+        ),
+    ],
+    ids=[
+        "taken after all with --accept-drop",
+        "a period without an accepted load",
+        "a file that is not there yet",
+        "a fetch that was cut off",
+        "refused, and then not there",
+        "over max_bytes",
+        "too slow to come",
+        "in an encoding that is not read",
+        "a page that is not JSON",
+        "more pages than are read",
+        "never finished",
+        "being checked",
+        "a source that is not public",
+    ],
+)  # fmt: skip
+def test_what_a_build_says_of_a_load_without_a_manifest(
+    tmp_path, asked, private, says, never
+) -> None:
+    for at, (scope, fetched_all, problem, manifest) in enumerate(asked):
+        doc = {"scope": scope, "fetched_all": fetched_all, "problem": problem, "manifest": manifest}
+        file = tmp_path / f"landing/shop-orders/20260{at + 1}01T000000.000000Z-1.json"
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(json.dumps(doc))
+    read = SimpleNamespace(period="2026-01", dataset_version="v1", retrieved_at=NOON)
+    found = old_sources.lines(
+        tmp_path,
+        tmp_path,
+        {"shop-orders": [read]},
+        set(),
+        NOON,
+        {"shop-orders"} if private else set(),
+    )
+    assert len(found) == bool(says)
+    assert all(word in found[0] for word in says)
+    assert not any(word in line for word in never for line in found)
 
 
 def lay_out_otherwise(left) -> None:

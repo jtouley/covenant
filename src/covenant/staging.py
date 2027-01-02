@@ -117,6 +117,8 @@ def _date(raw: str, layout: str) -> str:
     whole = ""
     if _runs_together(layout):
         whole = f" AND regexp_full_match({raw}, {literal(_laid_out(layout))})"
+    if _says_a_time(layout):  # a day holds no time: any but midnight would be cut off
+        whole += f" AND try_strptime({raw}, {literal(layout)}) = {day}"
     return (
         f"CASE WHEN {year} BETWEEN 1 AND 9999 "
         f"AND ({year} >= 1000 OR {written} = lpad(CAST({year} AS VARCHAR), 4, '0')) "
@@ -138,6 +140,24 @@ def is_written(name: str, kind: str) -> str | None:
     that of the type."""
     said = pattern(kind)
     return said and f"regexp_full_match(trim(CAST({name} AS VARCHAR)), {literal(said)})"
+
+
+# What a TIMESTAMP reads as it is (written.py): the year first, and a clock of 24 hours.
+_AS_A_TIMESTAMP = re.compile(r"%Y([-/])%m\1%d[ T]%H:%M(:%S([.](%f|%g|0+))?)?")
+
+
+def _keeps_the_time(layout: str) -> str:
+    """What to write in a contract for a day that is sent with a time, which a DATE refuses."""
+    if _AS_A_TIMESTAMP.fullmatch(layout):
+        return "make the column a TIMESTAMP without a dateFormat"
+    return (
+        "make the column a VARCHAR without a dateFormat, and read its day in the next table, as "
+        "docs/contracts.md shows under 'A day that is sent with a time'"
+    )
+
+
+def _says_a_time(layout: str) -> bool:
+    return re.search("%[HIMSp]", layout) is not None
 
 
 def _runs_together(layout: str) -> bool:
@@ -333,9 +353,11 @@ def _expected(column: Column) -> str:
             f"{' at most' if finest else ''}; a TIMESTAMPTZ column reads a zone"
         )
     if column.kind == "DATE":
-        return (
-            f"a date written {column.custom('dateFormat') or '%Y-%m-%d, or as its dateFormat says'}"
-        )
+        layout = column.custom("dateFormat")
+        if layout and _says_a_time(layout):
+            said = f"a date written {layout}, at midnight: a DATE holds no other time of day"
+            return f"{said}. Where one is sent, {_keeps_the_time(layout)}"
+        return f"a date written {layout or '%Y-%m-%d, or as its dateFormat says'}"
     return _EXPECTED.get(column.logical, f"a {column.type}")
 
 

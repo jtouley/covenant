@@ -56,7 +56,9 @@ schema:
 How the publisher's text is read is said per column: `dateFormat`, `booleanValues`, `missingCodes` (codes that mean
 "nothing", each as the publisher spells it: `-999` is not `-999.0`) and `mayBeAbsent`. With `tolerateUnreadable` and a
 reason, a value that can't be read, or a part of it that breaks its promise, only warns. A `dateFormat` has a year, a month and a day,
-each once. A year of `%Y` has four digits:
+each once. It may have a time of day, and a fraction of a second as
+`%S.%f` (six digits at most), `%S.%g` (three) or `%S.000`. A `DATE` holds no time, so only midnight is read: any other time
+can't be read, and is never cut off ([a day that is sent with a time](#a-day-that-is-sent-with-a-time)). A year of `%Y` has four digits:
 `26` can't be read, and `0024`, a slip of whoever wrote it, is the year 24, for a rule to judge. Where two numbers run together, as in `%Y%m%d`,
 each has all of its digits. A `sourceField` may
 also be a fact about the file: `file:last_modified` or `file:retrieved_at`. A number with more decimals than its column
@@ -107,6 +109,37 @@ under [a value that may be withheld](models.md#a-value-that-may-be-withheld).
 A contract for a later table names its `layer` and the `source` it is built from, and says what a row is and what each column
 holds, in [the words of a model](models.md). From those covenant writes the dbt model, its enforced types, its tests and its documentation. Leave
 out `source` and you write the SQL yourself, with the contract still enforced on it.
+
+### A day that is sent with a time
+
+A `DATE` holds midnight only. Where the text has the year first (`2026-01-02 13:45:00`), make the column a `TIMESTAMP`.
+Otherwise make it a `VARCHAR`, and read its day in the next table. Neither takes a `dateFormat`.
+
+For `02/01/2026 13:45` in a column `paid`, `covenant.yaml` allows the function that reads it:
+
+```yaml
+sql_functions: [strptime]
+```
+
+and the next table's contract has the day:
+
+```yaml
+- name: paid_on
+  physicalType: DATE
+  logicalType: date
+  required: true
+  description: The day it was paid.
+  customProperties:
+  - property: expression
+    value: >-
+      case when regexp_full_match(paid, '[0-9]{2}/[0-9]{2}/[0-9]{4} [0-9]{2}:[0-9]{2}')
+      then cast(strptime(paid, '%d/%m/%Y %H:%M') as date) end
+```
+
+The pattern says what the text has to look like, digit for digit, and goes with the layout: `strptime` alone reads
+`02/01/26` as a day of the year 26, and `epoch` as 1970-01-01. The column is `required`, so a text of another shape stops
+the build, and so does an empty one. That makes this the way for a day that every row has; where it may be absent, keep
+the text.
 
 ### A small list of your own
 
@@ -338,7 +371,8 @@ other entries of `slaProperties`, which no check holds.
 ### A number held against its own past
 
 Some numbers have no fixed limit: a week has about as many events as the weeks before it, a file about as many rows as the others.
-Such a rule is of type `custom` with the engine `covenant`, the standard's place for what one tool runs:
+Such a rule is of type `custom` with the engine `covenant`, the standard's place for what one tool runs. It stands on
+the table, and names its column under `of`; on a column it is refused:
 
 ```yaml
 quality:

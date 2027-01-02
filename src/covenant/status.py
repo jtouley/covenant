@@ -17,7 +17,7 @@ from covenant.build.run import BuildManifest, latest_build
 from covenant.contracts import Tables, load_tables, stale
 from covenant.history import loads_read
 from covenant.lake import store
-from covenant.lake.landing import landings
+from covenant.lake.landing import refused
 from covenant.lake.sources import Source, adapter_type, barred, context, load_catalog
 from covenant.project import Project
 from covenant.quality import late
@@ -27,19 +27,9 @@ SHOWN = 5
 
 def load_problems(lake: Path, source: Source) -> list[str]:
     """Each thing asked for whose newest load has no manifest, and why."""
-    newest: dict[str, dict[str, Any]] = {}
-    for name, doc in landings(lake, source.id):
-        if "list" in doc["scope"]:  # the publisher's index, fetched to be read
-            continue
-        # An item asked for over another range, or given in another file, is the same to load.
-        same = ("start", "end", "by_hand")
-        asked = {k: v for k, v in doc["scope"].items() if k not in same}
-        newest[json.dumps(asked, sort_keys=True)] = {**doc, "load": name}
     return [
-        f"{' '.join(doc['scope'].values())}: {doc['problem'] or 'never finished'} "
-        f"(load {doc['load']})"
-        for doc in newest.values()
-        if doc["manifest"] is None
+        f"{' '.join(one.scope.values())}: {one.problem} (load {one.load})"
+        for one in refused(lake, source.id)
     ]
 
 

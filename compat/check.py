@@ -84,7 +84,7 @@ def check(repo: str, checkouts: Path) -> tuple[str, list[str]]:
     except ValueError as exc:
         return f"{repo}: not read", str(exc).splitlines()
     said, found = CHECKS[repo](project, tables, files)
-    skipped = len(not_run(tables))
+    skipped = len(not_run(tables.values()))
     return f"{repo}: {len(tables)} tables; {said}; {skipped} custom or text rules not run", found
 
 
