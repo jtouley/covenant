@@ -10,6 +10,7 @@ from covenant import cli, contracts
 from covenant.lake.sources import Source
 from covenant.project import Config
 
+pytestmark = pytest.mark.smoke  # a pull request of docs alone runs no other test of them
 ROOT = Path(__file__).parents[2]
 PAGES = [ROOT / "README.md", ROOT / "CHANGELOG.md", ROOT / "SECURITY.md", ROOT / "CONTRIBUTING.md"]
 PAGES += sorted((ROOT / "docs").rglob("*.md"))
