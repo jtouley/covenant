@@ -5,6 +5,7 @@ import re
 import time
 from collections.abc import Callable
 from decimal import Decimal
+from pathlib import Path
 
 import duckdb
 import pytest
@@ -13,7 +14,8 @@ from conftest import columns, custom
 
 from covenant.build import run
 from covenant.build.run import BuildFailed
-from covenant.staging import problem_select, typed
+from covenant.project import parse_yaml
+from covenant.staging import _keeps_the_time, problem_select, typed
 
 GROUPED = {"thousandsSeparator": ","}
 _BOTH = [("1,005", 1005), ("1,000,000", 1000000), ("-1,005", -1005), ("+1,005", 1005),
@@ -345,7 +347,44 @@ def test_what_a_refused_time_of_day_says_to_do_leads_to_a_build(shop, layout, se
     shop.write("contracts/orders.odcs.yaml", original)
     shop.edit("contracts/orders.odcs.yaml", sent_at(told, None)).sync()
     run.build(shop.project)
-    day = "CAST(paid AS DATE)"
-    if told == "VARCHAR":
-        day = re.search(r"CAST\(strptime\(.*?\) AS DATE\)", said).group()
-    assert ask(shop, f"select {day} from staging.stg_orders") == [(dt.date(2026, 1, 2),)]
+    kept = sent if told == "VARCHAR" else dt.datetime(2026, 1, 2, 13, 45)
+    assert ask(shop, "select paid from staging.stg_orders") == [(kept,)]
+
+
+def documented(heading: str) -> list:
+    """The YAML blocks under a heading of docs/contracts.md."""
+    text = (Path(__file__).parents[2] / "docs/contracts.md").read_text()
+    part = text.split(f"\n### {heading}\n", 1)[1].split("\n### ", 1)[0]
+    return [
+        parse_yaml(block, "docs/contracts.md")
+        for block in re.findall(r"(?s)```yaml\n(.*?)```", part)
+    ]
+
+
+@pytest.mark.parametrize(
+    ("sent", "day"),
+    [
+        ("02/01/2026 13:45", dt.date(2026, 1, 2)),
+        ("02/01/26 13:45", None),
+        ("epoch", None),
+        ("", None),
+        ("31/02/2026 13:45", None),
+    ],
+    ids=["a good one", "a year of two digits", "a word", "empty", "a day that does not exist"],
+)
+def test_the_documented_day_of_a_time_is_the_day_or_no_build(shop, sent, day) -> None:
+    heading = "A day that is sent with a time"
+    assert f"docs/contracts.md shows under '{heading}'" in _keeps_the_time("%d/%m/%Y %H:%M")
+    allowed, columns_of_the_next = documented(heading)
+    header = HEADER.replace(b"\n", b",paid\n")
+    land(shop, header + row("A1").replace(b"\n", f",{sent}\n".encode()))
+    shop.edit("covenant.yaml", lambda d: d.update(allowed))
+    shop.edit("contracts/orders.odcs.yaml", sent_at("VARCHAR", None))
+    next_table = "contracts/models/int_orders.odcs.yaml"
+    shop.edit(next_table, lambda d: d["schema"][0]["properties"].extend(columns_of_the_next)).sync()
+    if day is None:
+        with pytest.raises(BuildFailed):
+            run.build(shop.project)
+    else:
+        run.build(shop.project)
+        assert ask(shop, "select paid_on from intermediate.int_orders") == [(day,)]
