@@ -516,6 +516,15 @@ def _key_test(table: Table) -> list[dict[str, Any]]:
     return [{"unique_key": {"arguments": arguments}}]
 
 
+def _never_a_view(table: Table) -> bool:
+    """A view would group its rows again for every test and every reader, and would call covenant's
+    own function in whoever reads it, who has none. dbt makes no view of a model in Python."""
+    grouped = table.custom("grain") is not None or table.custom("history")
+    if (table.custom("elements") or {}).get("read") == "yaml":
+        return True
+    return bool((grouped and not table.is_served) or (table.is_python and table.materialized))
+
+
 def _model_config(table: Table) -> dict[str, Any]:
     config: dict[str, Any] = {} if table.is_python else {"contract": {"enforced": True}}
     if table.materialized:
@@ -524,10 +533,7 @@ def _model_config(table: Table) -> dict[str, Any]:
         if table.named_schema:
             config["schema"] = table.named_schema
         config["materialized"] = table.materialized
-    grouped = table.custom("grain") is not None or table.custom("history")
-    if (grouped and not table.is_served) or (table.is_python and table.materialized):
-        # A view would group its rows again for every test and every reader, and dbt makes no view
-        # of a model in Python.
+    if _never_a_view(table):
         config["materialized"] = "table"
     if table.custom("incremental") is not None:
         # dbt asks this of a table whose columns it holds to a contract. One in Python has no

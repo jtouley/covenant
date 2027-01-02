@@ -37,6 +37,7 @@ Each word is the only way to say its thing. **What a row is**, on the table:
 | `keep: [is_sound, not is_partial]` | rows stay by true or false columns that this table works out. Each has to hold, and an empty one holds for neither. The rows are worked out first, so one that goes still counts in a `measure` and as a neighbour; with `latest`, only those that stay compete. The first row of each key is `latest` itself, and a lone `row_number() = 1` here is refused |
 | `elements: {of, element, position}` | each element of the list `of` is a row. `element` and `position` (from 1) name the columns that hold it, both or one of them: `position` alone is enough to read `variants[place].price`. An empty list gives none |
 | `elements: {of, read: lines, element, position}` | each line of the text `of` is a row, cut at LF: a CR stays in its line, an empty text has one line and a missing one none |
+| `elements: {of, read: json, at, element, position, key}` | each item of the list, or value of the mapping, that `at` names in a text is a row: `repos[*].hooks[*]`, `jobs.*` with `key` for the name, or `**` for every key and item, with `path` and `type`. `read: yaml` is the same for YAML ([text that cannot be read](#text-that-cannot-be-read)) |
 | `elements: {of, read: matches, pattern, group, element, position}` | each match of a [pattern](#patterns) in the text is a row, left to right, or what `group` of it holds. A text without a match gives none |
 | `pairs: {<name>: {model, on: {<its column>: <own>}}}` | each [match with another model](#every-match-of-two-models) is a row |
 | `grain: [columns]` | several rows are rolled up to one. The columns are the source's own, taken whole. `grain: []` rolls up all of them, and is one row when there is none, so each other column is a figure over all rows or a fixed value |
@@ -139,6 +140,21 @@ settings:
 - **A quality rule names none, and neither does the `filter` of a `history`.** Both are refused. For a rule, compare with the setting
   in the `expression` of a true or false column, and have the rule judge that column. For a history, put the condition in the
   `filter` of a model that reads it.
+
+## Text that cannot be read
+
+A text that is not JSON or YAML gives no row, so a check of the table, `texts_are_read`, counts such texts and holds the build.
+It counts the texts that the table reads: those that its `filter` takes. So that it can, the `filter` of such a table names
+columns of its source and no setting, and `matching`, `keep`, `latest` and `unmatched: drop` are refused: put them in the model
+before, and a condition on the items in the model after.
+Where people write the files and one may be broken, `tolerateUnreadable: <why>` inside `elements` makes it a warning.
+
+`element` is the item as JSON text. A column takes what it holds with `key: {of: item, at: name}`, or without `at` the item itself
+as plain text. Where a key is said twice, `**` and `jobs.*` give both and `key` takes the first.
+
+YAML is read by a function that covenant gives DuckDB through its dbt plugin, so the project's profile has to name
+`covenant.dbt_plugin`, and such a model is always a table. A layer that is never stored (`ephemeral`) refuses it. Bare words are those of YAML 1.2: only `true` and `false` are truths,
+and `012` is twelve. A text over 2 MB, nested over 100 deep or whose aliases make over a million values or 20 MB cannot be read.
 
 ## Patterns
 

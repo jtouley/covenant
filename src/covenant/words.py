@@ -10,6 +10,8 @@ says in two steps is two models, so nothing written here selects from a query of
     found: {of, pattern}                      whether it finds anything
     elements: {of, read: lines, ...}          or for each line of a text; read: matches, with
                                               pattern and group, for each match of a named pattern
+    elements: {of, read: json or yaml, at}    or for each item that `at` names; ** for every one
+    key: {of, at}                             what a column of JSON holds under a name, as text
     latest: {key, order}                      one row for each key (latest.py)
     measure                                   one figure of a group
     previous, next                            the value of the row before or after
@@ -35,8 +37,10 @@ from covenant.column_types import is_number, places
 from covenant.contracts import Column, ContractError, Table, one_row_per_key
 from covenant.joined import every as read_of_joins
 from covenant.settings import Settings, as_type, named
+from covenant.sqlread import parsed
 from covenant.sqltext import DIGITS, UnsupportedPrecision, check_digits, literal, number, quote
 from covenant.written import is_a_moment
+from covenant.yaml_json import NAME as YAML_JSON
 
 PLAIN = ("count_distinct", "sum", "min", "max", "average", "median", "any", "every")
 FIGURES = ("count", *PLAIN, "quantile", "last", "first")
@@ -135,7 +139,7 @@ def text(column: Column) -> str | None:
     for word, call in (("previous", "lag"), ("next", "lead")):
         if (given := column.custom(word)) is not None:
             return _neighbour(f"{column.name}: {word}", given, call)
-    if given := column.custom("capture") or column.custom("found"):
+    if given := column.custom("capture") or column.custom("found") or column.custom("key"):
         # Which column it reads, and no more: the pattern is covenant.yaml's, which `value` has.
         return f"regexp_matches({src(str(given['of']))}, '')"
     return None
@@ -143,6 +147,8 @@ def text(column: Column) -> str | None:
 
 def _read(column: Column, source: Table, table: Table) -> str | None:
     """The SQL of `capture` or `found`, or None if the column has neither."""
+    if column.custom("key") is not None:
+        return _held(column, source)
     word = next((w for w in ("capture", "found") if column.custom(w) is not None), None)
     if word is None:
         return None
@@ -163,6 +169,19 @@ def _read(column: Column, source: Table, table: Table) -> str | None:
     # regexp_extract gives '' where nothing matches, and for a group that the match leaves out; the
     # list of all matches holds nothing for both.
     return f"regexp_extract_all({src(of.name)}, {found}, {group})[1]"
+
+
+def _held(column: Column, source: Table) -> str:
+    """What a column of JSON text holds under `key`, as a text: its own value without `at`."""
+    given = column.custom("key")
+    if not _shape(given, {"of"}, {"at"}) or not _STEP_NAME.fullmatch(str(given.get("at", "a"))):
+        raise ContractError(f"{column.name}: key is {{of: <a column of JSON>, at: <a name>}}")
+    of = source.column(str(given["of"]))
+    if of.kind != "VARCHAR" or column.kind != "VARCHAR":
+        raise ContractError(f"{column.name}: key reads a text (VARCHAR) and gives one")
+    path = "$" + "".join(f'."{given["at"]}"' if "at" in given else "")
+    doc = document(src(of.name), "json")
+    return f"json_extract_string({doc}, {literal(path)})"
 
 
 def _measure(name: str, given: Any) -> str:
@@ -675,54 +694,232 @@ def _matching(given: Any, row: Row, model: Model) -> list[str]:
 ELEMENT, PLACE = "__element", "__place"
 
 
+# What `read` may bring with it, and the names under which a node of a text is taken.
+TOLERATE = "tolerateUnreadable"
+_READ_WITH = ("pattern", "group", "at", "key", "path", "type", TOLERATE)
+KEY, PATH, TYPE_OF = "__key", "__path", "__type"
+_STEP = re.compile(r"(?:(?P<name>[^.'\"\\\[\]*]+)|(?P<all>\*))?(?P<items>\[\*\])?")
+_STEP_NAME = re.compile(r"[^.'\"\\\[\]*]+")
+
+
 def elements(table: Table, source: Table) -> tuple[list[str], dict[str, str]]:
     """The join that gives a row for each element, and the columns that it gives."""
     given = table.custom("elements")
     if given is None:
         return [], {}
-    shaped = _shape(given, {"of"}, {"element", "position", "read", "pattern", "group"})
+    shaped = _shape(given, {"of"}, {"element", "position", "read", *_READ_WITH})
     if not shaped or not given.keys() & {"element", "position"}:
         raise ContractError(
             "elements is {of: <a list column of the source>}, with element: <a column of this "
             "table>, position: <a column of this table>, its place from 1, or both. "
-            "Of a text, read: lines, or read: matches with pattern: <name>"
+            "Of a text, read: lines, matches, json or yaml"
         )
-    of, made = source.column(str(given["of"])), {}
+    _check_read_with(table, source, given)
+    of = source.column(str(given["of"]))
+    made: dict[str, str] = {}
+    if given.get("read") in ("json", "yaml") and given.get("at") == "**":
+        return _nodes(table, source, of, given)
     items, listed = _items(table, source, of, given)
+    if "element" not in given and not listed.endswith("[]"):
+        raise ContractError(f"elements: {source.id}.{of.name} is {of.kind}, which is no list")
+    _element_and_position(table, source, of, listed, given, made)
+    of_item = [
+        f"select unnest({items}) AS {ELEMENT}",
+        f"generate_subscripts({items}, 1) AS {PLACE}",
+    ]
+    if "key" in given:
+        made[_named_by(table, given, "key", made)] = f"item.{KEY}"
+        of_item.append(f"unnest({_keys(of, given)}) AS {KEY}")
+    _check_filled(table, made)
+    # No WITH ORDINALITY: dbt takes that WITH for the model's own, and puts what a unit test or an
+    # ephemeral model brings behind it. This is also the faster of the two.
+    return [f"cross join ({', '.join(of_item)}) AS item"], made
+
+
+def _element_and_position(
+    table: Table,
+    source: Table,
+    of: Column,
+    listed: str,
+    given: Mapping[str, Any],
+    made: dict[str, str],
+) -> None:
+    """The columns that `element` and `position` name, of a list of the type `listed`."""
     if "element" in given:
         element = table.column(str(given["element"]))
         _check_element(of, listed, element, source)
         made[element.name] = f"item.{ELEMENT}"
-    elif not listed.endswith("[]"):
-        raise ContractError(f"elements: {source.id}.{of.name} is {of.kind}, which is no list")
     if "position" in given:
         position = table.column(str(given["position"]))
         if not is_number(position.kind) or position.name in made:
             raise ContractError("elements: position is a column of its own, of whole numbers")
         made[position.name] = f"item.{PLACE}"
+
+
+def _check_read_with(table: Table, source: Table, given: Mapping[str, Any]) -> None:
+    """The words that go with one way of reading and no other."""
+    read = given.get("read")
+    if read != "matches" and given.keys() & {"pattern", "group"}:
+        raise ContractError("elements: pattern and group go with read: matches")
+    if read == "yaml" and table.is_ephemeral:
+        # dbt would write the call of covenant's function into each view that reads it.
+        raise ContractError(
+            f"{table.id}: read: yaml calls a function that only covenant has, and a view over a "
+            "model that is never stored would carry the call. Put it in a layer that is stored"
+        )
+    if read in ("json", "yaml"):
+        texts_kept(table, source)
+    elif given.keys() & {"at", "key", "path", "type", TOLERATE}:
+        raise ContractError(
+            f"elements: at, key, path, type and {TOLERATE} go with read: json or yaml"
+        )
+
+
+def texts_kept(table: Table, source: Table) -> str:
+    """Which rows of the source have their text read by `read: json` or `yaml`: the `filter`, or
+    empty for all. The check of unreadable texts counts over the same rows as the model reads, so
+    nothing else of the table may leave a row of the source out."""
+    joins = [table.custom("asofJoin"), *(table.custom("joins") or {}).values()]
+    dropped = any(one and one.get("unmatched") == "drop" for one in joins)
+    words_of = [word for word in ("matching", "keep", "latest") if table.custom(word) is not None]
+    if words_of or dropped:
+        said = words_of[0] if words_of else "unmatched: drop"
+        raise ContractError(
+            f"{table.id}: {said} leaves out texts that the check of read: json or yaml would "
+            "still count. Do that in the model before"
+        )
+    if not (kept := str(table.custom("filter") or "")):
+        return ""
+    refused = ContractError(
+        f"{table.id}: the filter of a table that reads json or yaml says which texts are read: it "
+        f"names columns of {source.id} and no setting. Filter the items in the model after"
+    )
+    rules = table.project.rules
+    written = rules.expanded(kept)
+    if rules.asked_of_dbt(written) != written:
+        raise refused
+    # Parsed, and nothing more: guard() has not judged this SQL yet, so none of it may run here.
+    tree = parsed(f"select {written}")
+    own = {c.name.lower() for c in source.columns} | {"current_date"}
+    if "error" in tree or not _names_only(tree["select_list"], own):
+        raise refused
+    return written
+
+
+def _names_only(tree: Any, own: set[str]) -> bool:
+    """Whether a parsed condition names nothing but `own`, as they are or of `src`, and holds no
+    query of its own."""
+    if isinstance(tree, list):
+        return all(_names_only(part, own) for part in tree)
+    if not isinstance(tree, dict):
+        return True
+    if tree.get("class") == "SUBQUERY":
+        return False
+    if tree.get("class") == "COLUMN_REF":
+        named = [part.lower() for part in tree["column_names"]]
+        return named[1 if named[0] == "src" and len(named) > 1 else 0] in own
+    # `a -> 'b'` parses as a lambda too, and DuckDB reads it as a JSON field: only the word
+    # `lambda` names something of its own.
+    if tree.get("class") == "LAMBDA" and tree.get("syntax_type") == "LAMBDA_KEYWORD":
+        held = tree["lhs"].get("column_names") or [
+            name for child in tree["lhs"].get("children", []) for name in child["column_names"]
+        ]
+        own = own | {name.lower() for name in held}
+    return all(_names_only(part, own) for part in tree.values())
+
+
+def _check_filled(table: Table, made: Mapping[str, str]) -> None:
     if said := [name for name in made if table.column(name).says]:
         raise ContractError(f"elements fills {said[0]}, so no other property says what it holds")
-    # No WITH ORDINALITY: dbt takes that WITH for the model's own, and puts what a unit test or an
-    # ephemeral model brings behind it. This is also the faster of the two.
-    one = f"select unnest({items}) AS {ELEMENT}, "
-    place = f"generate_subscripts({items}, 1) AS {PLACE}"
-    return [f"cross join ({one}{place}) AS item"], made
+
+
+def _named_by(table: Table, given: Mapping[str, Any], word: str, made: Collection[str]) -> str:
+    """The column of text that `key`, `path` or `type` names."""
+    column = table.column(str(given[word]))
+    if column.kind != "VARCHAR" or column.name in made:
+        raise ContractError(f"elements: {word} is a column of its own, of text (VARCHAR)")
+    return column.name
+
+
+def document(of: str, read: str) -> str:
+    """The JSON that a text holds, in SQL: empty where it cannot be read."""
+    if read == "yaml":
+        return f"{YAML_JSON}({of})"
+    return f"CASE WHEN json_valid({of}) THEN {of} END"
+
+
+def _path(at: str) -> str:
+    """`at` as DuckDB's path: names with dots between them, each a list's items with [*] or, as `*`,
+    every value of a mapping."""
+    steps = []
+    for place, step in enumerate(str(at).split(".")):
+        found = _STEP.fullmatch(step)
+        if not found or not (found["name"] or found["all"] or (place == 0 and found["items"])):
+            break
+        steps.append(
+            (f'."{found["name"]}"' if found["name"] else ".*" if found["all"] else "")
+            + (found["items"] or "")
+        )
+    else:
+        if steps[-1].endswith(("[*]", ".*")):
+            return "$" + "".join(steps)
+    raise ContractError(
+        f"elements: at ends in [*] or .*, such as repos[*].hooks[*] or jobs.*, or is **: not {at}"
+    )
+
+
+def _keys(of: Column, given: Mapping[str, Any]) -> str:
+    """The keys of the mapping whose values `at` gives, in their order."""
+    path = _path(given["at"])
+    if not path.endswith(".*") or "*" in path[:-2]:
+        raise ContractError("elements: key goes with at: ** or names that end in one .*")
+    return f"json_keys({document(src(of.name), given['read'])}, {literal(path[:-2])})"
+
+
+def _nodes(
+    table: Table, source: Table, of: Column, given: Mapping[str, Any]
+) -> tuple[list[str], dict[str, str]]:
+    """A row for each key and item of the whole text, in its order."""
+    _check_text(source, of)
+    made: dict[str, str] = {}
+    _element_and_position(table, source, of, "VARCHAR[]", given, made)
+    for word, name in (("path", PATH), ("key", KEY), ("type", TYPE_OF)):
+        if word in given:
+            made[_named_by(table, given, word, made)] = f"item.{name}"
+    _check_filled(table, made)
+    taken = (
+        f"select CAST(node.value AS VARCHAR) AS {ELEMENT}, "
+        f"row_number() OVER (ORDER BY node.id) AS {PLACE}, "
+        f"node.fullkey AS {PATH}, node.key AS {KEY}, node.type AS {TYPE_OF} "
+        f"from json_tree({document(src(of.name), given['read'])}) as node "
+        "where node.parent is not null"
+    )
+    return [f"cross join ({taken}) AS item"], made
+
+
+def _check_text(source: Table, of: Column) -> None:
+    if of.kind != "VARCHAR":
+        raise ContractError(
+            f"elements: {source.id}.{of.name} is {of.kind}, and read takes a text (VARCHAR)"
+        )
 
 
 def _items(table: Table, source: Table, of: Column, given: Mapping[str, Any]) -> tuple[str, str]:
     """The list that is spread, in SQL, and its type: the column itself, or what `read` makes of a
     text."""
     read = given.get("read")
-    if read != "matches" and given.keys() & {"pattern", "group"}:
-        raise ContractError("elements: pattern and group go with read: matches")
     if read is None:
         return src(of.name), of.kind
-    if read not in ("lines", "matches"):
-        raise ContractError("elements: read is lines or matches")
-    if of.kind != "VARCHAR":
-        raise ContractError(
-            f"elements: {source.id}.{of.name} is {of.kind}, and read takes a text (VARCHAR)"
-        )
+    if read not in ("lines", "matches", "json", "yaml"):
+        raise ContractError("elements: read is lines, matches, json or yaml")
+    _check_text(source, of)
+    if read in ("json", "yaml"):
+        if "at" not in given:
+            raise ContractError(f"elements: read: {read} takes at: <where the items are>, or **")
+        if given.keys() & {"path", "type"}:
+            raise ContractError("elements: path and type go with at: **")
+        taken = f"json_extract({document(src(of.name), read)}, {literal(_path(given['at']))})"
+        return f"CAST({taken} AS VARCHAR[])", "VARCHAR[]"
     if read == "lines":
         return f"string_split({src(of.name)}, chr(10))", "VARCHAR[]"
     if "pattern" not in given:

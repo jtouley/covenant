@@ -27,6 +27,8 @@ dependencies = [
     "jsonschema>=4.23,<5",
     # Pinned: tests/contracts/test_standards.py holds it to accept nothing that jsonschema refuses.
     "jsonschema-rs==0.68.0",
+    # DuckDB asks it of any function in Python, which `read: yaml` adds (yaml_json.py).
+    "numpy==2.6.0",
     "packaging>=24,<27",
     "pyarrow==27.0.0",
     "pydantic>=2.12,<3",

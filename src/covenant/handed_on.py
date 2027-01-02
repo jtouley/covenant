@@ -50,6 +50,7 @@ _MAKES = (
     "rounded",
     "capture",
     "found",
+    "key",
 )
 
 

@@ -46,7 +46,7 @@ from typing import TYPE_CHECKING, Annotated, Any, Literal, get_args
 
 from pydantic import BaseModel, BeforeValidator, ConfigDict
 
-from covenant import bands, latency
+from covenant import bands, latency, words
 from covenant.build.manifest import node_name
 from covenant.column_types import differences, hashed, is_number
 from covenant.contracts import (
@@ -70,6 +70,7 @@ from covenant.promises import among, fault_of, there
 from covenant.sqltext import APART, IN_UTC, NO_VALUE, exact, literal, number, quote, recorded, shown
 from covenant.staging import problem_select, raw_relation, typed
 from covenant.written import pattern
+from covenant.yaml_json import register
 
 if TYPE_CHECKING:
     import duckdb
@@ -106,7 +107,7 @@ Kind = Literal[
     "has_rows", "rows_raw_to_staging", "columns_have_values", "values_are_read", "shape", "latest",
     "rows_ended_at_once", "loads_are_read", "one_row", "one_row_per_grain", "latency", "band",
     "not_null", "unique_key", "unique", "between", "reference", "enum", "limit", "inside",
-    "either", "rule",
+    "either", "rule", "texts_are_read",
 ]  # fmt: skip
 
 
@@ -1000,6 +1001,33 @@ def _history_check(table: Table, tables: Tables) -> list[Check]:
     return found
 
 
+def _text_checks(table: Table, tables: Tables) -> list[Check]:
+    """A text that `read: json` or `yaml` cannot read gives no row, so each one is counted."""
+    given = table.custom("elements")
+    if not isinstance(given, dict) or given.get("read") not in ("json", "yaml"):
+        return []
+    reason = given.get(words.TOLERATE)
+    if reason is not None and (not isinstance(reason, str) or len(reason.strip()) < 10):
+        raise ContractError(f"{table.id}: {words.TOLERATE} is the reason, in words")
+    source = model_named(tables, str(table.source))
+    of = source.column(str(given["of"]))
+    held = f"src.{quote(of.name)}"
+    kept = words.texts_kept(table, source)
+    taken = f" and ({kept}\n)" if kept else ""
+    check = _none(
+        table,
+        "texts_are_read",
+        f"select count(*) from {{texts}} as src where {held} is not null and "
+        f"({words.document(held, str(given['read']))}) is null{taken}",
+        "conformity",
+        f"Every text of {of.name} is {str(given['read']).upper()} that can be read. Counts those "
+        "that are not, which give no row.",
+        kind="texts_are_read",
+        severity="warning" if reason else "error",
+    )
+    return [replace(check, reads={"{texts}": str(table.source)})]
+
+
 def checks(table: Table, tables: Tables, promises: bool | None = None) -> list[Check]:
     """The generated checks and the contract's own rules, names unique. The promises of the
     columns are among them unless dbt's own tests ask for them (tests_per: rule). One that only
@@ -1009,6 +1037,7 @@ def checks(table: Table, tables: Tables, promises: bool | None = None) -> list[C
     found += _latest_check(table)
     found += _history_check(table, tables)
     found += _grain_check(table)
+    found += _text_checks(table, tables)
     found += _latency_checks(table)
     found += _band_checks(table)
     every = not table.one_test_per_rule if promises is None else promises
@@ -1278,6 +1307,7 @@ def _measured(warehouse: Path, tables: Tables, asked: Iterable[tuple[Table, Chec
     known = relations(tables)
     with duckdb.connect(str(warehouse), read_only=True) as connection:
         connection.execute(IN_UTC)
+        register(connection)  # a check of `read: yaml` calls it
         for table, check in asked:
             try:
                 sql = check.sql({**known, TABLE: relation(table)})

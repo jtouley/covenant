@@ -36,6 +36,7 @@ from dbt_common.clients.jinja import (
 
 from covenant.project import dbt_variables
 from covenant.sqltext import APART, uncommented
+from covenant.yaml_json import register
 
 REF, SOURCE, VAR, MACRO = "ref__", "source__", "var__", "macro__"
 _MARK = re.compile(rb"/\*@(\d+):(\d+)\*/")
@@ -100,7 +101,9 @@ def written(sql: str) -> str:
 
 @cache
 def _connection() -> duckdb.DuckDBPyConnection:
-    return duckdb.connect(config={"enable_external_access": "false"})
+    con = duckdb.connect(config={"enable_external_access": "false"})
+    register(con)  # which the SQL of `read: yaml` calls
+    return con
 
 
 def cursor() -> duckdb.DuckDBPyConnection:

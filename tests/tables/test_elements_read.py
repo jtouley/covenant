@@ -93,7 +93,7 @@ def test_a_quote_in_a_pattern_stays_part_of_it(bodies) -> None:
     ("spread", "said"),
     [
         ({**LINES, "of": "n"}, "is INTEGER, and read takes a text"),
-        ({**LINES, "read": "words"}, "read is lines or matches"),
+        ({**LINES, "read": "words"}, "read is lines, matches, json or yaml"),
         ({**LINES, "pattern": "ticket"}, "pattern and group go with read: matches"),
         ({k: v for k, v in TICKETS.items() if k != "pattern"}, "read: matches takes pattern"),
         (TICKETS, "covenant.yaml declares no pattern ticket"),
