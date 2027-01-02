@@ -31,10 +31,12 @@ Use the first form that fully expresses the intent.
    resolve every reference, check types and accept only known operations. Refuse an unknown function,
    ambiguous column or unsupported syntax with its location and a remedy. Never pass unparsed text
    through to SQL.
-5. **Keep handwritten project SQL only where these forms fail.** Isolate the smallest step. Record
-   the unsupported behaviour, alternatives tried, tests and owner approval for that exception.
-   Revisit approval when the step or a helper it relies on changes. Length and rarity alone do not
-   justify an exception. The existing [SQL gates](../sql.md) still apply.
+5. **Keep handwritten project SQL only where these forms fail and the exception is permitted.**
+   After the freeze, decision 5 of [ADR 0001](0001-contract-language.md) still limits exceptions to
+   recursion or a call to the project’s own Python package. Refuse other unsupported calculations
+   and raise the gap with covenant. For a permitted exception, isolate the smallest step and record
+   the unsupported behaviour, alternatives tried, tests and owner approval. Revisit approval when
+   the step or a helper it relies on changes. The existing [SQL gates](../sql.md) still apply.
 
 ### One meaning for each operation
 
