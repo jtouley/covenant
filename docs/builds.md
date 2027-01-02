@@ -31,6 +31,11 @@ How a build gets to other machines, and what a server does with it, is in [copie
   those of a shop that asked to be left out, are told and don't count.
 - **No column goes empty unseen.** The rows may all be there while a publisher's renamed field leaves one column empty. A build is
   [held](#a-column-that-empties) when a column lost all it had, and warns when it lost a quarter.
+- **An old file is told.** Where `covenant ingest` refused a source's newest file, the build reads the one before and is
+  judged and served as any other. It warns for each: which load it read, since when newer files have been refused, why the
+  last one was, and which served tables rest on the source. The lines are kept in `old_sources.json` beside the build, until
+  a file is accepted. Where nothing came (a 404 or another failed request, a run cut off or never finished), no file
+  was refused and none is warned of. Of a source that is not public, the line says only that a check refused it and which landing file says why.
 - **Every move is logged.** `covenant rollback BUILD --reason` serves an earlier build. [What it took
   back](#after-a-rollback) does not return by itself. The log is `builds/serving_log.jsonl`.
 
