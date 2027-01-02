@@ -6,6 +6,10 @@ says in two steps is two models, so nothing written here selects from a query of
     source: [{model, columns, values}, ...]   rows of several models (stacked.py)
     matching: [{model, on, rows}]             rows kept or dropped by whether a row matches
     elements: {of, element, position}         one row for each element of a list
+    capture: {of, pattern, group}             what a named pattern finds in a text, or empty
+    found: {of, pattern}                      whether it finds anything
+    elements: {of, read: lines, ...}          or for each line of a text; read: matches, with
+                                              pattern and group, for each match of a named pattern
     latest: {key, order}                      one row for each key (latest.py)
     measure                                   one figure of a group
     previous, next                            the value of the row before or after
@@ -131,7 +135,33 @@ def text(column: Column) -> str | None:
     for word, call in (("previous", "lag"), ("next", "lead")):
         if (given := column.custom(word)) is not None:
             return _neighbour(f"{column.name}: {word}", given, call)
+    if given := column.custom("capture") or column.custom("found"):
+        # Which column it reads, and no more: the pattern is covenant.yaml's, which `value` has.
+        return f"regexp_matches({src(str(given['of']))}, '')"
     return None
+
+
+def _read(column: Column, source: Table, table: Table) -> str | None:
+    """The SQL of `capture` or `found`, or None if the column has neither."""
+    word = next((w for w in ("capture", "found") if column.custom(w) is not None), None)
+    if word is None:
+        return None
+    given, capture = column.custom(word), word == "capture"
+    if not _shape(given, {"of", "pattern"}, {"group"} if capture else ()):
+        more = ", group" if capture else ""
+        raise ContractError(f"{column.name}: {word} is {{of: <a column>, pattern: <name>{more}}}")
+    of = source.column(str(given["of"]))
+    if of.kind != "VARCHAR":
+        raise ContractError(
+            f"{column.name}: {word}: {source.id}.{of.name} is {of.kind}, and {word} reads a text"
+        )
+    if column.kind != (kind := "VARCHAR" if capture else "BOOLEAN"):
+        raise ContractError(f"{column.name}: {word} gives a {kind}, not a {column.kind}")
+    found, group = pattern(table, str(given["pattern"]), given.get("group", 0))
+    matches = f"regexp_matches({src(of.name)}, {found})"
+    if not capture:
+        return matches
+    return f"CASE WHEN {matches} THEN regexp_extract({src(of.name)}, {found}, {group}) END"
 
 
 def _measure(name: str, given: Any) -> str:
@@ -254,6 +284,8 @@ def value(column: Column, source: Table, table: Table | None = None) -> str | No
         if (given := column.custom(word)) is not None:
             _check_neighbour(column, word, source)
             return text(column)
+    if table is not None and (read := _read(column, source, table)):
+        return read
     return _mapped(column, source, table) if column.custom("mapped") is not None else None
 
 
@@ -647,17 +679,20 @@ def elements(table: Table, source: Table) -> tuple[list[str], dict[str, str]]:
     given = table.custom("elements")
     if given is None:
         return [], {}
-    if not _shape(given, {"of"}, {"element", "position"}) or len(given) == 1:
+    shaped = _shape(given, {"of"}, {"element", "position", "read", "pattern", "group"})
+    if not shaped or not given.keys() & {"element", "position"}:
         raise ContractError(
             "elements is {of: <a list column of the source>}, with element: <a column of this "
-            "table>, position: <a column of this table> for the place in the list, from 1, or both"
+            "table>, position: <a column of this table>, its place from 1, or both. "
+            "Of a text, read: lines, or read: matches with pattern: <name>"
         )
     of, made = source.column(str(given["of"])), {}
+    items, listed = _items(table, source, of, given)
     if "element" in given:
         element = table.column(str(given["element"]))
-        _check_element(of, element, source)
+        _check_element(of, listed, element, source)
         made[element.name] = f"item.{ELEMENT}"
-    elif not of.kind.endswith("[]"):
+    elif not listed.endswith("[]"):
         raise ContractError(f"elements: {source.id}.{of.name} is {of.kind}, which is no list")
     if "position" in given:
         position = table.column(str(given["position"]))
@@ -668,13 +703,60 @@ def elements(table: Table, source: Table) -> tuple[list[str], dict[str, str]]:
         raise ContractError(f"elements fills {said[0]}, so no other property says what it holds")
     # No WITH ORDINALITY: dbt takes that WITH for the model's own, and puts what a unit test or an
     # ephemeral model brings behind it. This is also the faster of the two.
-    one = f"select unnest({src(of.name)}) AS {ELEMENT}, "
-    place = f"generate_subscripts({src(of.name)}, 1) AS {PLACE}"
+    one = f"select unnest({items}) AS {ELEMENT}, "
+    place = f"generate_subscripts({items}, 1) AS {PLACE}"
     return [f"cross join ({one}{place}) AS item"], made
 
 
-def _check_element(of: Column, element: Column, source: Table) -> None:
-    if of.kind != f"{element.kind}[]":
+def _items(table: Table, source: Table, of: Column, given: Mapping[str, Any]) -> tuple[str, str]:
+    """The list that is spread, in SQL, and its type: the column itself, or what `read` makes of a
+    text."""
+    read = given.get("read")
+    if read != "matches" and given.keys() & {"pattern", "group"}:
+        raise ContractError("elements: pattern and group go with read: matches")
+    if read is None:
+        return src(of.name), of.kind
+    if read not in ("lines", "matches"):
+        raise ContractError("elements: read is lines or matches")
+    if of.kind != "VARCHAR":
+        raise ContractError(
+            f"elements: {source.id}.{of.name} is {of.kind}, and read takes a text (VARCHAR)"
+        )
+    if read == "lines":
+        return f"string_split({src(of.name)}, chr(10))", "VARCHAR[]"
+    if "pattern" not in given:
+        raise ContractError("elements: read: matches takes pattern: <a name of patterns>")
+    found, group = pattern(table, str(given["pattern"]), given.get("group", 0))
+    part = f", {group}" if group else ""
+    return f"regexp_extract_all({src(of.name)}, {found}{part})", "VARCHAR[]"
+
+
+# In RE2 a group opens with ( or (?P< or (?<name>, outside a class and not after a backslash.
+_NOT_A_GROUP = re.compile(r"\\.|\[\^?\]?(?:\\.|\[:\w+:\]|[^\]])*\]")
+_GROUP = re.compile(r"\((?!\?)|\(\?P?<")
+
+
+def pattern(table: Table, name: str, group: Any = 0) -> tuple[str, int]:
+    """The SQL text of a pattern that covenant.yaml names, once DuckDB has taken it, and the number
+    of the group that is asked of it: 0 is the whole match."""
+    text = table.project.config.patterns.get(name)
+    if text is None:
+        raise ContractError(f"covenant.yaml declares no pattern {name} under patterns")
+    if any(opens in text for opens in ("{{", "{%", "{#")):
+        raise ContractError(f"pattern {name}: dbt would read {{{{, {{% or {{# as its own")
+    if not isinstance(group, int) or isinstance(group, bool) or group < 0:
+        raise ContractError(f"pattern {name}: group is a whole number from 0")
+    try:
+        duckdb.execute("SELECT regexp_extract('', ?, ?)", [text, group]).fetchone()
+    except duckdb.Error as error:
+        raise ContractError(f"pattern {name}: DuckDB cannot take it: {error}") from error
+    if group > len(_GROUP.findall(_NOT_A_GROUP.sub("", text))):
+        raise ContractError(f"pattern {name} has no group {group}")
+    return literal(text), group
+
+
+def _check_element(of: Column, listed: str, element: Column, source: Table) -> None:
+    if listed != f"{element.kind}[]":
         raise ContractError(
             f"elements: {element.name} is {element.kind}, and an element of {source.id}.{of.name}, "
             f"which is {of.kind}, is not"

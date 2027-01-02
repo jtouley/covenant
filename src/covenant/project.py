@@ -627,6 +627,11 @@ class Config(Strict):
     references: dict[str, Reference] = {}
     # More DuckDB functions contract SQL may call. None may read a file, a URL or the catalog.
     sql_functions: list[str] = []
+    # Regular expressions that contracts name, as `elements` with `read: matches`, `capture` and
+    # `found` do. One longer than this hides a parser: read the text in two steps.
+    patterns: dict[
+        Annotated[str, Field(pattern=NAME)], Annotated[str, Field(min_length=1, max_length=200)]
+    ] = {}
     # Severity of the generated check that a column holds only its enum's values.
     enum_severity: Literal["error", "warning"] = "warning"
     # One dbt test per rule, or one that runs all of a table's rules in one query: dbt spends far
