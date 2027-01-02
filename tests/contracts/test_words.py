@@ -2,7 +2,9 @@
 
 from datetime import date
 
+import duckdb
 import pytest
+import yaml
 from models import CUPS, ROWS, built, made, run, table
 
 from covenant.contracts import ContractError
@@ -533,3 +535,120 @@ def test_a_derived_output_is_not_followed_through_several_sources(cups) -> None:
           layer="marts")  # fmt: skip
     with pytest.raises(ValueError, match="not followed through int_both"):
         cups.generate()
+
+
+# ------------------------------------------------- columns that take a row by one order
+
+# Two orders of one day, changed at the same time, as rows of int_placed.
+PLACED, SHIPPED = "('A1', 1, 'placed', 20.00, 17)", "('B1', 1, 'shipped', 10.00, 17)"
+ORDERS = {"id": "VARCHAR!", "day": "INTEGER*", "status": "VARCHAR", "amount": "DOUBLE"}
+ORDERS |= {"seen": "INTEGER*", "is_paid": "BOOLEAN"}
+
+
+def rolled(shop, figures: dict, rows: list[str], **customs) -> list[tuple]:
+    """A row of each day of int_placed, whose columns are `figures`."""
+    table(shop, "int_placed", ORDERS)
+    fields = {"day": "INTEGER!"}
+    for name, given in figures.items():
+        fields[name] = (ORDERS.get(given[next(iter(given))], "VARCHAR"), {"measure": given})
+    listed = ", ".join(row[:-1] + ", NULL)" if row.count(",") == 4 else row for row in rows)
+    values = {"int_placed": f"{listed}) t(id, day, status, amount, seen, is_paid)"}
+    return made(shop, fields, values, **({"source": "int_placed", "grain": ["day"]} | customs))
+
+
+def both(figure: str, by: list[str] | None = None, **more) -> dict:
+    """status and amount, taken by one order."""
+    by = by or ["seen"]
+    return {n: {figure: n, "by": by, **more} for n in ("status", "amount")}
+
+
+@pytest.mark.parametrize("rows", [[PLACED, SHIPPED], [SHIPPED, PLACED]])
+@pytest.mark.parametrize("figure", ["last", "first"])
+def test_rows_that_tie_and_differ_give_no_row(cups, figure, rows) -> None:
+    said = (
+        rf"int_made: status and amount take the {figure} row by seen\. Rows of int_placed of one "
+        rf"day tie there and differ in status, amount, .* which is {figure}, such as id\."
+    )
+    with pytest.raises(duckdb.Error, match=said):
+        rolled(cups, both(figure), rows)
+
+
+# An empty value is a value: the row that holds it is another than the one that holds none.
+@pytest.mark.parametrize("figure", ["last", "first"])
+@pytest.mark.parametrize(
+    ("other", "agrees"),
+    [
+        ("('B1', 1, 'placed', 20.00, 17)", True),
+        ("('B1', 1, 'placed', NULL, 17)", False),
+        ("('B1', 1, NULL, 20.00, 17)", False),
+    ],
+)
+def test_rows_that_tie_and_agree_are_one_answer(cups, figure, other, agrees) -> None:
+    if not agrees:
+        with pytest.raises(duckdb.Error, match="differ in status, amount"):
+            rolled(cups, both(figure), [PLACED, other])
+        return
+    assert rolled(cups, both(figure), [PLACED, other]) == [(1, "placed", 20.0)]
+    empty = ["('A1', 1, NULL, 20.00, 17)", "('B1', 1, NULL, 20.00, 17)"]
+    assert rolled(cups, both(figure), empty) == [(1, None, 20.0)]
+
+
+def test_where_says_which_rows_have_to_agree(cups) -> None:
+    paid = ["('A1', 1, 'placed', 20.00, 17, true)", "('B1', 1, 'shipped', 10.00, 17, false)"]
+    # The rows that `where` leaves out tie with none.
+    assert rolled(cups, both("last", where=["is_paid"]), paid) == [(1, "placed", 20.0)]
+    unpaid = [row.replace("false", "true") for row in paid]
+    for where in (["is_paid"], {"day": 1}):
+        with pytest.raises(duckdb.Error, match="differ in status, amount"):
+            rolled(cups, both("last", where=where), unpaid)
+    # With another `where` each is of other rows, and may come from another one.
+    own = {
+        "status": {"last": "status", "by": ["seen"], "where": ["has status"]},
+        "amount": {"last": "amount", "by": ["seen"], "where": ["has amount"]},
+    }
+    assert rolled(cups, own, [PLACED, SHIPPED]) == [(1, "shipped", 20.0)]
+
+
+@pytest.mark.parametrize(
+    "figures",
+    [
+        # The whole key of int_placed is in the order.
+        both("last", ["seen", "id"]),
+        # One column alone, or beside the column that the order goes by.
+        {"status": {"last": "status", "by": ["seen"]}, "seen": {"last": "seen", "by": ["seen"]}},
+        # Other orders, and the other end of one.
+        {
+            "status": {"last": "status", "by": ["seen"]},
+            "amount": {"first": "amount", "by": ["seen"]},
+        },
+        {"status": {"last": "status", "by": ["seen"]}, "amount": {"last": "amount", "by": ["day"]}},
+    ],
+)
+def test_an_order_that_asks_nothing_leaves_the_sql_as_it_was(cups, figures) -> None:
+    rolled(cups, figures, [PLACED, SHIPPED])
+    sql = built(cups, "int_made")
+    assert "having" not in sql and "error(" not in sql
+
+
+def test_a_key_that_the_grain_holds_a_part_of_can_not_tie(cups) -> None:
+    table(cups, "int_cups", {**CUPS, "cup": "INTEGER!", "shop": "VARCHAR!"})
+    figures = {n: ("VARCHAR", {"measure": {"last": n, "by": ["cup"]}}) for n in ("grade", "day")}
+    figures["day"] = ("DATE", figures["day"][1])
+    made(cups, {"shop": "VARCHAR!", **figures}, grain=["shop"])
+    assert "having" not in built(cups, "int_made")
+
+
+def test_a_served_view_that_asks_for_ties_is_stored(shop) -> None:
+    """A view is asked only of the rows that are read, which may be after its build."""
+    shop.edit("covenant.yaml", lambda d: d["layers"]["marts"].update(materialized="view"))
+    fields = {"ordered_on": "DATE!", "status": ("VARCHAR", {"measure": LAST_STATUS})}
+    figure = {"last": "amount", "by": ["updated_at"]}
+    fields["amount"] = ("DECIMAL(18, 2)", {"measure": figure})
+    told = {"source": "stg_orders", "grain": ["ordered_on"], "layer": "marts"}
+    table(shop, "fct_last", fields, **told)
+    shop.sync()
+    (written,) = shop.root.rglob("fct_last.yml")
+    assert yaml.safe_load(written.read_text())["models"][0]["config"]["materialized"] == "table"
+
+
+LAST_STATUS = {"last": "status", "by": ["updated_at"]}

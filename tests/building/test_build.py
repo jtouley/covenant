@@ -627,6 +627,33 @@ def test_a_value_that_is_not_shown_is_named_by_its_column_and_period(built, hidd
     assert "n/a" not in str(failed.value)
 
 
+@pytest.mark.parametrize("order", [1, -1], ids=["as sent", "turned round"])
+@pytest.mark.parametrize("figure", ["last", "first"])
+def test_two_columns_never_take_their_values_from_two_rows(built, capfd, figure, order) -> None:
+    """Two orders of one day that changed at the same time: every check passed, and the row held
+    the status of one and the amount of the other."""
+    fields = {"ordered_on": "DATE!"}
+    for name, kind in (("status", "VARCHAR"), ("amount", "DECIMAL(18, 2)")):
+        measure = {figure: name, "by": ["updated_at"]}
+        fields[name] = (kind, {"measure": measure})
+    table(built, "int_ends", fields, source="stg_orders", grain=["ordered_on"])
+    built.sync()
+    before = served(built)
+    tied = [row("A1", amount="20.00"), row("B1", status="shipped", amount="10.00")]
+    land(built, HEADER + b"".join(tied[::order]), "2026-02")
+    capfd.readouterr()
+    with pytest.raises(BuildFailed, match=r"1 model\(s\) not built \(int_ends\)"):
+        run.build(built.project)
+    said = capfd.readouterr().out
+    assert f"int_ends: status and amount take the {figure} row by updated_at. Rows of" in said
+    assert "differ in status, amount" in said and "such as order_id." in said
+    assert served(built) == before
+    # Two that agree give one answer.
+    land(built, HEADER + row("A1") + row("B1"), "2026-02")
+    assert run.build(built.project).build_id == served(built) != before
+    assert ("placed", 5) in ask(built, "select status, amount::int from intermediate.int_ends")
+
+
 @pytest.mark.parametrize(
     ("bad", "said"),
     [

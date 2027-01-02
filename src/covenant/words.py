@@ -159,7 +159,8 @@ def _figure(figure: str, of: str, given: Mapping[str, Any], taken: str) -> str:
     if figure in ("last", "first"):
         # The value of that row, empty or not, where arg_max passes over an empty one. DuckDB works
         # it out as arg_max_null, over a key that costs a third less than a struct. Where `by` ties
-        # the value itself decides, an empty one as the greatest, so there is one answer.
+        # the value itself decides, an empty one as the greatest, so there is one answer. Where two
+        # columns of one order could so take from two rows, the build stops (same_row.py).
         by = ", ".join(f"{src(name)} asc" for name in [*given["by"], of])
         return f"{figure}({src(of)} order by {by})"
     if figure == "quantile":
@@ -194,9 +195,13 @@ def _only(name: str, given: Mapping[str, Any]) -> str:
             f"{name}: measure: where lists columns, [is_ok, not is_partial, has price], or gives "
             "each its value, {kind: small}"
         )
+    return f" filter (where {' and '.join(asked_where(name, given))})"
+
+
+def asked_where(name: str, given: Mapping[str, Any]) -> list[str]:
+    """What the `where` of a measure asks of a row, each as SQL."""
     asked = [_asked(how, _rule(of)) for how, of in rules(given)]
-    asked += [f"{_rule(of)} = {_one(name, of, held)}" for of, held in equal.items()]
-    return f" filter (where {' and '.join(asked)})"
+    return asked + [f"{_rule(of)} = {_one(name, of, held)}" for of, held in equals(given).items()]
 
 
 def _one(name: str, of: str, held: Any) -> str:
