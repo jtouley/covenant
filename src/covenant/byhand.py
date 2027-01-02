@@ -315,7 +315,11 @@ class _Code:
 
     def _of_hooks(self) -> Iterator[Item]:
         for path in self.yamls:
-            self._read_hooks(path, self._mapping(path))
+            # Read for hooks alone, so a number that covenant would refuse is dbt's to judge.
+            try:
+                self._read_hooks(path, yaml.safe_load(_text(path)))
+            except yaml.YAMLError as exc:
+                self.unresolved.append(f"{self.name(path)} can't be read for hooks: {exc}")
         for path, hooks in self.hooks:
             said = "\n".join(hooks)
             yield Item("hook", self.name(path), self.fingerprint(self.calls(said), said))

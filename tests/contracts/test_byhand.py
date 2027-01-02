@@ -303,3 +303,10 @@ def test_an_approved_model_stands_where_generate_allowed_none(shop) -> None:
     shop.let_in()
     assert main(["--root", str(shop.root), "check"]) == 0
     shop.sync()
+
+
+def test_a_unit_test_with_a_long_number_is_dbts_to_judge(shop) -> None:
+    """covenant reads no number out of it, and a real repository has such files."""
+    shop.sync()
+    shop.write("transform/models/marts/unit.yml", "unit_tests:\n- given: 628.79999999999995\n")
+    assert items(shop)[1] == []
