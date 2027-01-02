@@ -79,7 +79,7 @@ def of(tables: "Tables", recorded: Mapping[str, int | str] | None = None) -> dic
             most = (recorded or {}).get(setting, none)
         found[f"{table.schema}.{table.model_name}"] = TakenOut(
             there.model_name,
-            f"{there.schema}.{there.model_name}",
+            f"{there.schema}.{there.relation_name}",
             theirs,
             own,
             most if isinstance(most, int) else None,
