@@ -28,3 +28,6 @@ where it is named there; `tests/project/test_layout.py` checks that each name th
     uv run covenant lint sprawl            # placement, dead code and the rest of sprawl
     uv run pytest -n auto tests/lint/      # one folder's tests
     uv run pre-commit run --all-files      # what a push is checked with, as in CLAUDE.md
+
+Run the test files of what you work on. CI runs every test on each push to a pull request, so a full run on your machine is
+not asked for.
