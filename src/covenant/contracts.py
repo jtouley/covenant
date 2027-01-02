@@ -120,7 +120,7 @@ types and hand-written marts, and coffee-data-tracker's contracts of several tab
 import hashlib
 import math
 import re
-from collections.abc import Hashable, Iterable, Iterator, Mapping
+from collections.abc import Collection, Hashable, Iterable, Iterator, Mapping
 from copy import deepcopy
 from dataclasses import dataclass
 from decimal import Decimal
@@ -479,6 +479,9 @@ class Rule:
     def check(self) -> None:
         if not re.fullmatch(r"[a-z][a-z0-9_]{0,80}", self.name):
             raise ContractError(f"quality rule {self.name!r}: give a snake_case name or id")
+        said = str(self.doc.get("engine"))
+        if self.kind == "custom" and said != "covenant" and said.strip().lower() == "covenant":
+            raise ContractError(f"{self.name}: engine is written covenant, not {said!r}")
         if not self.runs_here:
             return
         given = [op for op in OPERATORS if self.doc.get(op) is not None]
@@ -1988,6 +1991,21 @@ def not_run(tables: Iterable[Table]) -> list[str]:
         for table in tables
         for _, rule in table.rules()
         if not (rule.runs_here or rule.is_covenants)
+    ]
+
+
+def unbuilt(tables: Iterable[Table], judged: Collection[str]) -> list[str]:
+    """Rules that would run, on a table that dbt builds nothing for (`dir: null`). Nothing asks
+    them, but for the error rules of a `judged` source's raw tables (lake/typed.py)."""
+    return [
+        f"{table.id}.{rule.name}"
+        for table in tables
+        if table.folder is None and not table.is_export
+        for _, rule in table.rules()
+        if (rule.runs_here or rule.is_covenants)
+        and not (
+            table.is_raw and table.custom("catalogSource") in judged and rule.severity == "error"
+        )
     ]
 
 

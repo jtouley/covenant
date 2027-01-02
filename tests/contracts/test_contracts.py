@@ -12,7 +12,7 @@ from models import table
 from covenant import bands, quality, standards
 from covenant.cli import main
 from covenant.column_types import canonical, duckdb_type
-from covenant.contracts import ContractError, Table, load_tables, not_run
+from covenant.contracts import ContractError, Table, load_tables, not_run, unbuilt
 from covenant.project import parse_yaml
 
 
@@ -719,6 +719,31 @@ def placed(d, place, rule):
 
 
 RUN, COUNTED, INSIDE = "run", "counted", "quality is checked on a column, not inside one"
+UNBUILT, SPELLED = "unbuilt", "probe: engine is written covenant"
+OWN = KINDS["covenant's own"]
+KINDS |= {"covenant, misspelled": {**OWN, "engine": " Covenant"}}
+
+
+def not_built(shop) -> None:
+    """The raw table as one that dbt builds nothing for: a model reads its typed files itself."""
+
+    def typed(d) -> None:
+        d.setdefault("raw", {}).update(dir=None, read="typed")
+        layers = d.setdefault("layers", {})
+        layers["intermediate"] = {
+            "dir": "intermediate",
+            "schema": "intermediate",
+            "reads_lake": True,
+        }
+        layers.setdefault("marts", {"dir": "marts", "schema": "marts"})
+
+    shop.edit("covenant.yaml", typed)
+
+    def typed_files(d) -> None:  # which carry their own names, so no column has another's
+        for column in columns(d).values():
+            column.pop("customProperties", None)
+
+    shop.edit("contracts/orders.odcs.yaml", typed_files)
 
 
 @pytest.mark.parametrize(
@@ -736,18 +761,44 @@ RUN, COUNTED, INSIDE = "run", "counted", "quality is checked on a column, not in
         ("another engine's", "column", COUNTED),
         ("text", "table", COUNTED),
         ("text", "column", COUNTED),
-        *((kind, "inside a column", INSIDE) for kind in KINDS),
+        ("covenant, misspelled", "table", SPELLED),
+        ("covenant, misspelled", "column", SPELLED),
+        *((kind, "inside a column", INSIDE) for kind in KINDS if kind != "covenant, misspelled"),
+        ("library", "column, not built", UNBUILT),
+        ("library of rows", "table, not built", UNBUILT),
+        ("sql", "table, not built", UNBUILT),
+        ("sql", "column, not built", UNBUILT),
+        ("covenant's own", "table, not built", UNBUILT),
+        ("another engine's", "table, not built", COUNTED),
+        ("text", "column, not built", COUNTED),
     ],
 )
 def test_every_rule_is_run_counted_or_refused(shop, kind, place, then) -> None:
     rule = {"name": "probe", "description": "d", **KINDS[kind]}
+    place, not_here, _ = place.partition(", not built")
+    if not_here:
+        not_built(shop)
     shop.edit("contracts/orders.odcs.yaml", lambda d: placed(d, place, rule))
-    if then not in (RUN, COUNTED):
+    if then not in (RUN, COUNTED, UNBUILT):
         with pytest.raises(ContractError, match=f"orders.odcs.yaml, orders: .*{then}"):
             _ = shop.tables
         return
-    tables = shop.tables
-    ran = [c.name for c in quality.checks(tables["orders"], tables)]
-    ran += [one.name for one in bands.every(tables, over_builds=True)]
+    tables, ran = shop.tables, []
+    if not not_here:  # covenant writes checks for the tables that dbt builds, and asks no other
+        ran = [c.name for c in quality.checks(tables["orders"], tables)]
+        ran += [one.name for one in bands.every(tables, over_builds=True)]
     assert any(name.endswith("probe") for name in ran) == (then == RUN)
     assert ("orders.probe" in not_run(tables.values())) == (then == COUNTED)
+    assert ("orders.probe" in unbuilt(tables.values(), judged=())) == (then == UNBUILT)
+
+
+def test_generate_names_the_rules_that_stand_on_a_table_that_is_not_built(shop, capsys) -> None:
+    rule = {"name": "probe", "description": "d", **KINDS["sql"]}
+    not_built(shop)
+    shop.edit("contracts/orders.odcs.yaml", lambda d: placed(d, "table", rule))
+    assert main(["--root", str(shop.root), "generate"]) == 0
+    said = capsys.readouterr()
+    assert "1 rules stand on a table that dbt builds nothing for, and are not run" in said.out
+    assert "orders.probe" in said.err
+    # A judged source's error rules are asked of each load as it is taken in (lake/typed.py).
+    assert unbuilt(shop.tables.values(), judged={"shop-orders"}) == []
