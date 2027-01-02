@@ -51,6 +51,8 @@ _MAKES = (
     "capture",
     "found",
     "key",
+    "carry",
+    "span",
 )
 
 

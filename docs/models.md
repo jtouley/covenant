@@ -141,6 +141,17 @@ settings:
   in the `expression` of a true or false column, and have the rule judge that column. For a history, put the condition in the
   `filter` of a model that reads it.
 
+## Rows read from a text, in their order
+
+These look along the rows, as `previous` does: `by`, or `position` with `per`, has to hold the source's key, so that no two rows tie.
+
+- `carry: {column: heading, by: [line], per: [file]}` gives the column's last value at this row or above it in its `per`. An empty
+  text is a value and is carried; a missing one is not. Before the first value it is empty.
+- `span: {level: level, position: line, per: [file]}` gives a heading the position just before the next row of its `per` whose level
+  is as high or higher (a smaller number), and the last position where there is none. Levels are 1 to 6; any other row is empty.
+- With `read: matches`, `line: column` and `lastLine: column` give the lines on which each match starts and ends, from 1, cut at
+  LF. No match gives no row, several give one each, and a pattern that matches an empty text is refused.
+
 ## Text that cannot be read
 
 A text that is not JSON or YAML gives no row, so a check of the table, `texts_are_read`, counts such texts and holds the build.

@@ -54,8 +54,8 @@ A column takes `capture: {of: line, pattern: ticket, group: 1}` (empty where not
 
 ### 3. A heading owns the lines under it
 
-`span: {level: level, position: number, by: [file]}`, a column word, gives each heading the number of its last line: the one before the next
-heading of the same or a higher level. Six windows over the rows of one file; no join.
+`span: {level: level, position: number, per: [file]}`, a column word, gives each heading the number of its last line: the one before
+the next heading of the same or a higher level. Six windows over the rows of one file; no join.
 
 ## YAML
 
@@ -77,15 +77,19 @@ two. If a case does, it is two models, or the owner's yes first.
 
 ### 4. What parsers need beyond that
 
+Only what gives rows, or a fact of a row's place, is a word. What works out a value from values it already has is a formula of a
+contract, not a word.
+
 | Word | Example | SQL covenant writes |
 | --- | --- | --- |
 | `line`, `lastLine` on `matches`: where a match starts and ends | `{read: matches, pattern: statement, element: text, line: first}` | `1 +` the line ends in what `string_split_regex` and the matches before leave in front of it |
-| `read: cells`: a row for each cell of a Markdown table, with its column's header and its row's first cell | `{read: cells, element: cell, header: column, row: label}` | two models: lines that start with `\|`, numbered by block with a window; then cells, the block's first row as the header |
 | `carry`: the last value above that is there | `{column: heading_date, by: [line], per: [file]}` | `last_value(heading_date ignore nulls) over (partition by file order by line rows between unbounded preceding and current row)` |
-| `names`: a text names a file, by its path, its name or a glob | `pairs: {script: {model: int_scripts, names: {text: body, path: path}}}` | `exists(... regexp_full_match(path, replace(regexp_escape(glob), '\*', '.*')))` over the globs that `regexp_extract_all` finds |
+
+A Markdown table's cells and a text that names files by a glob are read by parsers too. Their words are decided when the
+formulas those parsers need are.
 
 ## In what order
 
 1. `read: lines` and `read: matches` with `group`, `patterns`, `capture`, `found`.
 2. `read: json` and `read: yaml`, `at`, `key`.
-3. `span` and part 4.
+3. `span`, `carry`, `line` and `lastLine`.

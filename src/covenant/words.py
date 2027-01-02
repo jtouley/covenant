@@ -139,6 +139,10 @@ def text(column: Column) -> str | None:
     for word, call in (("previous", "lag"), ("next", "lead")):
         if (given := column.custom(word)) is not None:
             return _neighbour(f"{column.name}: {word}", given, call)
+    if (given := column.custom("carry")) is not None:
+        return _carry(column.name, given)
+    if (given := column.custom("span")) is not None:
+        return _span(column.name, given)
     if given := column.custom("capture") or column.custom("found") or column.custom("key"):
         # Which column it reads, and no more: the pattern is covenant.yaml's, which `value` has.
         return f"regexp_matches({src(str(given['of']))}, '')"
@@ -293,6 +297,47 @@ def _neighbour(where: str, given: Any, call: str) -> str:
     return f"{call}({src(given['column'])}{far}) over ({per}order by {by})"
 
 
+def _carry(name: str, given: Any) -> str:
+    if (
+        not _shape(given, {"column", "by"}, {"per"})
+        or not isinstance(given["column"], str)
+        or not all(_names(given[part]) for part in ("by", "per") if part in given)
+    ):
+        raise ContractError(
+            f"{name}: carry is {{column: <the source's column>, per: [columns], by: [columns]}}"
+        )
+    per = f"partition by {', '.join(map(src, given['per']))} " if "per" in given else ""
+    by = ", ".join(f"{src(column)} asc" for column in given["by"])
+    return (
+        f"last_value({src(given['column'])} ignore nulls) over ({per}order by {by} "
+        "rows between unbounded preceding and current row)"
+    )
+
+
+# A heading's level: the six of Markdown and of HTML.
+_LEVELS = range(1, 7)
+
+
+def _span(name: str, given: Any) -> str:
+    if (
+        not _shape(given, {"level", "position"}, {"per"})
+        or not all(isinstance(given[part], str) for part in ("level", "position"))
+        or not ("per" not in given or _names(given["per"]))
+    ):
+        raise ContractError(
+            f"{name}: span is {{level: <a column>, position: <a column>, per: [columns]}}"
+        )
+    level, at = src(given["level"]), src(given["position"])
+    per = f"partition by {', '.join(map(src, given['per']))}" if "per" in given else ""
+    after = f"over ({per} order by {at} rows between 1 following and unbounded following)"
+    cases = " ".join(
+        f"when {n} then min(case when {level} <= {n} then {at} end) {after}" for n in _LEVELS
+    )
+    last = f"max({at}) over ({per})"
+    held = f"{level} between {_LEVELS[0]} and {_LEVELS[-1]}"
+    return f"case when {held} then coalesce(case {level} {cases} end - 1, {last}) end"
+
+
 def value(column: Column, source: Table, table: Table | None = None) -> str | None:
     """The checked SQL of a word that needs nothing but the row, or None if the column has none
     of them. `table` is the column's own."""
@@ -303,6 +348,10 @@ def value(column: Column, source: Table, table: Table | None = None) -> str | No
     for word in ("previous", "next"):
         if (given := column.custom(word)) is not None:
             _check_neighbour(column, word, source)
+            return text(column)
+    for word, judged in (("carry", _check_carry), ("span", _check_span)):
+        if column.custom(word) is not None:
+            judged(column, source)
             return text(column)
     if table is not None and (read := _read(column, source, table)):
         return read
@@ -449,6 +498,28 @@ def _check_neighbour(column: Column, word: str, source: Table) -> None:
     if len(set(named)) != len(named):
         raise ContractError(f"{where}: per and by name a column twice")
     decides(where, "by", named, source)
+
+
+def _check_carry(column: Column, source: Table) -> None:
+    given = column.custom("carry")
+    where, named = f"{column.name}: carry", [*given.get("per", []), *given["by"]]
+    of = source.column(given["column"])
+    for name in named:
+        source.column(name)
+    if column.kind != of.kind:
+        raise ContractError(f"{where} gives a {of.kind}, not a {column.kind}")
+    decides(where, "by", named, source)
+
+
+def _check_span(column: Column, source: Table) -> None:
+    given = column.custom("span")
+    where, per = f"{column.name}: span", given.get("per", [])
+    level, at = source.column(given["level"]), source.column(given["position"])
+    if not all(is_number(c.kind) for c in (level, at)) or column.kind != at.kind:
+        raise ContractError(
+            f"{where}: level and position are whole numbers, and it gives the type of position"
+        )
+    decides(where, "per", [*(source.column(name).name for name in per), at.name], source)
 
 
 def decides(where: str, into: str, named: Collection[str], source: Table) -> None:
@@ -696,8 +767,9 @@ ELEMENT, PLACE = "__element", "__place"
 
 # What `read` may bring with it, and the names under which a node of a text is taken.
 TOLERATE = "tolerateUnreadable"
-_READ_WITH = ("pattern", "group", "at", "key", "path", "type", TOLERATE)
+_READ_WITH = ("pattern", "group", "line", "lastLine", "at", "key", "path", "type", TOLERATE)
 KEY, PATH, TYPE_OF = "__key", "__path", "__type"
+LINE, LAST_LINE = "__line", "__last_line"
 _STEP = re.compile(r"(?:(?P<name>[^.'\"\\\[\]*]+)|(?P<all>\*))?(?P<items>\[\*\])?")
 _STEP_NAME = re.compile(r"[^.'\"\\\[\]*]+")
 
@@ -730,6 +802,13 @@ def elements(table: Table, source: Table) -> tuple[list[str], dict[str, str]]:
     if "key" in given:
         made[_named_by(table, given, "key", made)] = f"item.{KEY}"
         of_item.append(f"unnest({_keys(of, given)}) AS {KEY}")
+    for word, name in (("line", LINE), ("lastLine", LAST_LINE)):
+        if word in given:
+            column = table.column(str(given[word]))
+            if not is_number(column.kind) or column.name in made:
+                raise ContractError(f"elements: {word} is a column of its own, of whole numbers")
+            made[column.name] = f"item.{name}"
+            of_item.append(f"unnest({_lines(table, of, given, word)}) AS {name}")
     _check_filled(table, made)
     # No WITH ORDINALITY: dbt takes that WITH for the model's own, and puts what a unit test or an
     # ephemeral model brings behind it. This is also the faster of the two.
@@ -759,8 +838,8 @@ def _element_and_position(
 def _check_read_with(table: Table, source: Table, given: Mapping[str, Any]) -> None:
     """The words that go with one way of reading and no other."""
     read = given.get("read")
-    if read != "matches" and given.keys() & {"pattern", "group"}:
-        raise ContractError("elements: pattern and group go with read: matches")
+    if read != "matches" and given.keys() & {"pattern", "group", "line", "lastLine"}:
+        raise ContractError("elements: pattern, group, line and lastLine go with read: matches")
     if read in ("json", "yaml"):
         texts_kept(table, source)
     elif given.keys() & {"at", "key", "path", "type", TOLERATE}:
@@ -818,6 +897,31 @@ def _names_only(tree: Any, own: set[str]) -> bool:
         ]
         own = own | {name.lower() for name in held}
     return all(_names_only(part, own) for part in tree.values())
+
+
+def _lines(table: Table, of: Column, given: Mapping[str, Any], word: str) -> str:
+    """For each match, the number of the line on which it starts (`line`) or ends (`lastLine`):
+    one more than the line ends before that place."""
+    found, _ = pattern(table, str(given["pattern"]))
+    if duckdb.execute(
+        "SELECT regexp_matches('', ?)", [table.project.config.patterns[str(given["pattern"])]]
+    ).fetchone() == (True,):
+        raise ContractError(
+            f"elements: {word}: pattern {given['pattern']} matches an empty text, which no place "
+            "can be told of"
+        )
+    # The text cut at the matches: before the i-th lie the first i pieces and i - 1 matches.
+    pieces = f"string_split_regex({src(of.name)}, {found})"
+    matches = f"regexp_extract_all({src(of.name)}, {found})"
+    breaks = "len(x) - len(replace(x, chr(10), ''))"
+
+    def ends(part: str) -> str:
+        return f"coalesce(list_sum(list_transform({part}, lambda x: {breaks})), 0)"
+
+    number = f"1 + {ends(f'{pieces}[1:i]')} + {ends(f'{matches}[1:i - 1]')}"
+    if word == "lastLine":
+        number += f" + {ends(f'[{matches}[i]]')}"
+    return f"list_transform(generate_series(1, len({matches})), lambda i: {number})"
 
 
 def _check_filled(table: Table, made: Mapping[str, str]) -> None:
