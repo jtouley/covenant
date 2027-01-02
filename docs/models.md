@@ -416,10 +416,12 @@ Its primary key is the key of a row and `valid_from`. covenant fills these colum
 - **An older file is read by today's contract.** A column that it lacks is empty there. A value that can't be read holds the
   build, as in the newest file, and the message names the load: set it aside, or give the contract the older form too.
 - **The rules of the source's contract judge every load that it takes in.** Staging judges the newest file of a period. A file
-  that a newer one of its period has replaced, and that the build in use did not judge, is judged as the newest would be, with
+  that a newer one of its period has replaced, and that the build in use did not judge, is asked what the newest is asked, with
   the other periods as staging has them. One that breaks a rule of severity `error` holds the build, and the message names it
-  with the command that sets it aside. A column without any value in that file is not asked about, as an older file may not
-  have had it. Nor is a file's age, nor a band over earlier builds.
+  with the command that sets it aside. Two things are not asked, as they look at more than the load: the age of the newest value
+  (`latency`), and a band over builds. A column that is `required` has a value in every load: one that lacks it, empty or not
+  there at all, is set aside, or the column is not `required`. Of a column that a file does not have, as an older one may not,
+  no other rule is asked, and the build says so with the load and the column.
 
 It is worked out from the dated files in every build, so a rebuild loses nothing and gives the same rows. `covenant diff --rows`
 is the other half: what differs between two builds, a change in your own SQL included.

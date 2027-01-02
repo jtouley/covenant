@@ -2,6 +2,7 @@
 
 import random
 import re
+from typing import get_args
 
 import duckdb
 import pytest
@@ -11,11 +12,11 @@ from builds import row as order
 from conftest import columns, custom, keyed
 
 from covenant.build import run
-from covenant.contracts import ContractError
+from covenant.contracts import METRICS, ContractError
 from covenant.generate import model_sql
 from covenant.joins import Resolver
 from covenant.lake import store
-from covenant.quality import checks
+from covenant.quality import Kind, checks
 from covenant.status import build_problems
 
 ORDERS = "contracts/orders.odcs.yaml"
@@ -318,7 +319,6 @@ def test_a_file_from_before_a_column_was_there_is_a_load_all_the_same(shop) -> N
         more = {"name": "till", "physicalType": "VARCHAR", "logicalType": "string"}
         read = {"name": "fetched", "physicalType": "TIMESTAMP", "logicalType": "timestamp"}
         custom(read, "sourceField", "file:retrieved_at")
-        more["required"] = True
         d["schema"][0]["properties"] += [column | {"description": "d"} for column in (more, read)]
 
     shop.edit(ORDERS, gains)
@@ -403,6 +403,217 @@ def test_a_load_that_was_refused_is_judged_before_a_history_takes_it_in(shop, ca
     sent("53.00")
     build()
     assert ask(shop, amounts) == [(50,), (52,), (53,)]
+
+
+ERRORS = [kind for kind in get_args(Kind) if kind != "rule"]
+ERRORS += [f"rule {metric}" for metric in (*METRICS, "sql")]
+# Those that no load of a source can break by itself, and why.
+NOT_OF_ONE_LOAD = {
+    "has_rows": "ingest takes no load without a row",
+    "rows_raw_to_staging": "the staging SQL that covenant writes drops no row",
+    "shape": "of a model in Python, and a source's table is none",
+    "latest": "a history is refused over a source that keeps the latest row per key",
+    "either": "a source reads a value and its reason from one cell, which holds one of them",
+    "rows_ended_at_once": "of the history, which asks every load itself",
+    "one_row": "of a model that rolls rows up",
+    "one_row_per_grain": "of a model that rolls rows up",
+    "latency": "the age of a file, which every older one has",
+}
+
+
+def said(name: str, **rule) -> dict:
+    return {"name": name, "description": f"Broke {name}.", "severity": "error"} | rule
+
+
+def ruled(column: str | None, rule: dict, **also):
+    def change(d) -> None:
+        holder = columns(d)[column] if column else d["schema"][0]
+        holder["quality"] = [rule]
+        if column:
+            holder.update(also)
+
+    return change
+
+
+def library(column: str | None, metric: str, bad: list, rule: dict, **also) -> tuple:
+    """A row of BROKEN for a rule of that metric."""
+    name = f"my_{metric.lower()}"
+    rule = said(name, type="library", metric=metric, **rule)
+    return ruled(column, rule, **also), [{}], bad, name, f"Broke {name}"
+
+
+def declared(column: str, **given):
+    return lambda d: columns(d)[column].update(given)
+
+
+def added(name: str, kind: str, **given):
+    column = {"name": name, "physicalType": kind, "description": "d", **given}
+    column.setdefault("logicalType", "array" if kind == "VARCHAR[]" else "string")
+    return lambda d: d["schema"][0]["properties"].append(column)
+
+
+def sent_rows(*rows: dict, without: str = "", also: tuple[str, ...] = ()) -> bytes:
+    """A file of orders, each row as it differs from a good one."""
+    names = [*HEADER.decode().strip().split(","), *also]
+    names = [name for name in names if name != without]
+    good = {"order_date": "2026-02-03", "status": "placed", "amount": "10.00"}
+    lines = [",".join(names)]
+    for number, given in enumerate(rows):
+        values = {"order_id": f"A{number}", "updated_at": "2026-02-03 10:00:00", **good, **given}
+        lines.append(",".join(str(values[name]) for name in names))
+    return "\n".join([*lines, ""]).encode()
+
+
+DAYS = [{"order_date": f"2026-02-0{day}"} for day in (1, 2, 3)]
+TAGS = {"logicalType": "string", "logicalTypeOptions": {"maxLength": 2}}
+BAND = {"of": "amount", "over": "ordered_on", "times": 3, "last": 5, "atLeast": 2}
+# The kind: what changes the contract, a good file, one that breaks it, and what is said of it as
+# the newest and once another has taken its place.
+BROKEN = {
+    "columns_have_values": (
+        declared("status", required=False),
+        [{}] * 20,
+        [{"status": ""}] * 20,
+        "columns_have_values",
+        "wholly empty",
+    ),
+    "values_are_read": (None, [{}], [{"order_date": "soon"}], "ordered_on", "could read every"),
+    "loads_are_read": (None, [{}], [{"amount": "some"}], "amount", "loads_are_read"),
+    "not_null": (None, [{}], [{"amount": ""}], "not_null_amount", "don't call amount required"),
+    "unique_key": (None, [{}], [{"order_id": "A1"}] * 2, "unique_key", "One row per"),
+    "unique": (
+        declared("amount", unique=True),
+        [{}],
+        [{}, {}],
+        "unique_amount",
+        "No two rows share",
+    ),
+    "between": (None, [{}], [{"amount": "-1.00"}], "between_amount", "at least 0"),
+    "reference": (
+        [
+            lambda d: columns(d)["status"].pop("enum"),
+            declared("status", relationships=[{"to": "orders.order_id"}]),
+        ],
+        [{"status": "A0"}],
+        [{"status": "Z9"}],
+        "status_in_orders",
+        "is a order_id of orders",
+    ),
+    "enum": (None, [{}], [{"status": "lost"}], "enum_status", "one the contract lists"),
+    "limit": (
+        declared("status", logicalTypeOptions={"maxLength": 9}),
+        [{}],
+        [{"status": "misdelivered"}],
+        "max_length_status",
+        "Every status",
+    ),
+    "inside": (
+        added("tags", "VARCHAR[]", items=TAGS),
+        [{"tags": '["ab"]'}],
+        [{"tags": '["abc"]'}],
+        "inside_tags",
+        "Every tags",
+    ),
+    "band": (
+        ruled(
+            None, said("in_band", type="custom", engine="covenant", implementation={"band": BAND})
+        ),
+        DAYS,
+        [*DAYS[:2], {**DAYS[2], "amount": "5000.00"}],
+        "in_band",
+        "Broke in_band",
+    ),
+    "rule nullValues": library(
+        "amount", "nullValues", [{"amount": ""}], {"mustBe": 0}, required=False
+    ),
+    "rule missingValues": library(
+        "status",
+        "missingValues",
+        [{"status": "?"}],
+        {"mustBe": 0, "arguments": {"missingValues": ["?"]}},
+    ),
+    "rule invalidValues": library(
+        "status",
+        "invalidValues",
+        [{"status": "shipped"}],
+        {"mustBe": 0, "arguments": {"validValues": ["placed"]}},
+    ),
+    "rule duplicateValues": library(
+        None,
+        "duplicateValues",
+        [{"order_id": "A1"}, {"order_id": "A1", "updated_at": "2026-02-04 10:00:00"}],
+        {"mustBe": 0, "arguments": {"properties": ["order_id"]}},
+    ),
+    "rule rowCount": library(None, "rowCount", [{}] * 2, {"mustBeLessThan": 2}),
+    "rule sql": (
+        ruled(
+            None,
+            said(
+                "small",
+                type="sql",
+                query="select count(*) from {object} where amount > 99",
+                mustBe=0,
+            ),
+        ),
+        [{}],
+        [{"amount": "100.00"}],
+        "orders.small",
+        "Broke small",
+    ),
+}
+
+
+def test_every_kind_of_error_has_a_load_that_breaks_it_or_a_reason() -> None:
+    assert sorted([*BROKEN, *NOT_OF_ONE_LOAD]) == sorted(ERRORS)
+
+
+@pytest.mark.parametrize("kind", [kind for kind in ERRORS if kind not in NOT_OF_ONE_LOAD])
+def test_a_load_refused_as_the_newest_is_refused_once_another_took_its_place(shop, kind) -> None:
+    changes, good, bad, newest, past = BROKEN[kind]
+    changes = changes if isinstance(changes, list) else [changes] if changes else []
+    ends = {"limit": "not judged", "reason": "each file holds other rows"}
+    history(shop, {"from": "snapshots", "mayEnd": ends}, LOADED)
+    shop.edit("covenant.yaml", lambda d: d.update(enum_severity="error"))
+    for change in changes:
+        shop.edit(ORDERS, change)
+    shop.sync()
+    also = ("tags",) if "tags" in good[0] else ()
+
+    def sent(rows, day: str):
+        return land(
+            shop, sent_rows(*({"updated_at": f"{day} 10:00:00", **r} for r in rows), also=also)
+        )
+
+    sent(good, "2026-02-03")
+    run.build(shop.project)
+    version = sent(bad, "2026-02-04").dataset_version
+    with pytest.raises(run.BuildFailed, match=re.escape(newest)):
+        run.build(shop.project)
+    sent(good, "2026-02-05")
+    with pytest.raises(run.BuildFailed) as failed:
+        run.build(shop.project)
+    assert f"the load {version} of 2026-01" in str(failed.value) and past in str(failed.value)
+    assert str(failed.value).count("which it takes in and") == 1
+
+
+def test_a_file_without_a_column_is_asked_only_whether_it_is_required(shop, capsys) -> None:
+    history(shop, {"from": "snapshots"}, LOADED)
+    absent = [{"property": "mayBeAbsent", "value": True}]
+    may = declared("status", required=False, customProperties=absent)
+    shop.edit(ORDERS, ruled("status", library("nullValues", mustBe=0))).edit(ORDERS, may).sync()
+    old = land(shop, sent_rows({}, without="status"))
+    land(shop, sent_rows({"amount": "11.00"}))
+    said = f"the load {old.dataset_version} of 2026-01"
+    # The contract calls the column required only after the file came.
+    shop.edit(ORDERS, declared("status", required=True, customProperties=[])).sync()
+    with pytest.raises(run.BuildFailed) as failed:
+        run.build(shop.project)
+    assert "don't call status required" in str(failed.value) and said in str(failed.value)
+    assert "Broke my_nullvalues" not in str(failed.value)
+    assert f"{said} has no column status" in capsys.readouterr().err
+    shop.edit(ORDERS, declared("status", required=False)).sync()
+    run.build(shop.project)
+    assert f"{said} has no column status" in capsys.readouterr().err
 
 
 def test_a_part_of_one_period_is_refused_however_many_the_others_have(shop) -> None:

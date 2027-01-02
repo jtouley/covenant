@@ -738,7 +738,12 @@ def _past_loads(given: _Inputs, warehouse: Path, quality: Sequence[QualityResult
                 for name in before.loads_judged
                 if name in given.tables
             }
-    return past_loads.refused(given.tables, warehouse, given.loads, judged, asked)
+    catalog = load_catalog(given.project)
+    refused, said = past_loads.refused(
+        given.tables, warehouse, given.loads, judged, asked, given.lake, catalog
+    )
+    sys.stderr.writelines(f"WARN {line}\n" for line in said)
+    return refused
 
 
 def _report(directory: Path, given: _Inputs) -> dict[str, Any]:
