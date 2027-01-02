@@ -528,3 +528,49 @@ def test_a_view_over_a_view_is_answered_by_the_table_that_asks(shop) -> None:
     table(shop, "int_seen", fields, source="int_mid")
     (found,) = [c for c in checks(shop.tables["int_seen"], shop.tables) if c.name == "enum_status"]
     assert found.judged_by == "odcs__orders__enum_status"
+
+
+# Both settings of tests_per say the same -------------------------------------
+
+
+def refused(shop: Shop, tests_per: str) -> list[str]:
+    """The rules that a build names as broken, one test for each or one for each table."""
+    shop.edit("covenant.yaml", lambda d: d.update(tests_per=tests_per)).sync()
+    with pytest.raises(BuildFailed) as failed:
+        run.build(shop.project, rebuild=True)
+    lines = str(failed.value).splitlines()
+    return sorted(line.strip() for line in lines if line.startswith("  int_orders."))
+
+
+def test_both_settings_name_the_same_broken_rules(shop) -> None:
+    def rules(d) -> None:
+        columns(d)["order_id"]["quality"] = [
+            {"name": "short_id", "type": "library", "metric": "invalidValues", "mustBe": 0,
+             "arguments": {"pattern": "^x$"}, "description": "Every id is x."}]  # fmt: skip
+        d["schema"][0]["quality"] = [
+            {"name": "none_at_all", "type": "library", "metric": "rowCount", "mustBe": 0,
+             "description": "No order."},
+            {"name": "barely_any", "type": "library", "metric": "rowCount", "mustBe": 0,
+             "severity": "warning", "description": "Warns."},
+        ]  # fmt: skip
+
+    land(shop, HEADER + row("A1"))
+    shop.edit("contracts/models/int_orders.odcs.yaml", rules)
+    each = refused(shop, "rule")
+    assert [line.split(":")[0] for line in each] == [
+        "int_orders.none_at_all",
+        "int_orders.short_id",
+    ]
+    assert refused(shop, "table") == each
+
+
+@pytest.mark.parametrize("tests_per", ["rule", "table"])
+def test_a_table_that_is_not_where_covenant_looks_is_refused(shop, tests_per) -> None:
+    """Without covenant's generate_schema_name, dbt builds staging as main_staging, and no rule
+    could be asked of it again: a build passed that way, and a broken rule was told as one that
+    could not run."""
+    land(shop, HEADER + row("A1"))
+    (shop.root / "transform/macros/generate_schema_name.sql").unlink()
+    shop.edit("covenant.yaml", lambda d: d.update(tests_per=tests_per)).sync()
+    with pytest.raises(BuildFailed, match="main_staging.*macros/generate_schema_name.sql"):
+        run.build(shop.project)

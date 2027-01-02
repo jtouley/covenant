@@ -1104,6 +1104,27 @@ def built(tables: Tables) -> list[Table]:
     return [t for t in tables.values() if t.folder is not None]
 
 
+def misplaced(manifest: Path, tables: Tables) -> list[str]:
+    """The tables that dbt builds under another name than covenant asks the warehouse for, by
+    dbt's manifest. No rule could be asked of one again, nor its rows compared."""
+    if not manifest.exists():
+        return []
+    nodes = json.loads(manifest.read_text())["nodes"].values()
+    models = {n["name"]: n for n in nodes if n["resource_type"] in ("model", "seed")}
+    found = []
+    for table in built(tables):
+        if table.is_ephemeral or (node := models.get(table.model_name)) is None:
+            continue
+        there = f"{node['schema']}.{quote(node['alias'])}"
+        if there.lower() != relation(table).lower():
+            found.append(
+                f"{table.id}: dbt builds {there}, and covenant looks for {relation(table)}, so "
+                "no rule could be asked of it there. A schema that covenant.yaml names needs "
+                "the macro of macros/generate_schema_name.sql, as `covenant init` writes it"
+            )
+    return found
+
+
 def measure(warehouse: Path, tables: Tables, statuses: Mapping[str, Status]) -> Measured:
     """Each check's value on a built warehouse, None where its model is missing. What dbt's
     `statuses` tell of a check that only warns is not asked again."""

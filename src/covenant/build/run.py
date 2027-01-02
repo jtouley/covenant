@@ -97,6 +97,7 @@ from covenant.quality import (
     failures,
     hides_values,
     measure,
+    misplaced,
     read_run_results,
     results,
     without_a_past,
@@ -640,6 +641,7 @@ def _run(directory: Path, given: _Inputs) -> BuildManifest:
         raise _failed(directory, given, release.Verdict(incomplete=late), late) from None
     verdict = _judged(directory, given, build_id, status)
     warehouse = directory / "warehouse.duckdb"
+    verdict.incomplete += misplaced(directory / steps.TARGET / "manifest.json", tables)
     if verdict.passed:
         *_, target = steps.targets(given.project, directory)
         verdict.incomplete += carry.judged(found, tables, directory, target, verdict.reported)

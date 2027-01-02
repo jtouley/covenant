@@ -238,6 +238,10 @@ no model reads a later layer, only the first reads the lake (`reads_lake: true` 
 layer's folder. SQL reads another table with `ref()`, never by its schema. An exception goes under `layer_exceptions:` with its
 reason, and is refused once it excuses nothing.
 
+A `schema` that a layer or the seeds name is the schema in the warehouse. `covenant init` writes the macro that does this,
+`macros/generate_schema_name.sql`; without it dbt builds `main_<schema>`, and a build is refused, since no rule could be asked
+of those tables.
+
 `materialized` is `table`, `view`, or `ephemeral` for a layer of [models that are never stored](builds.md#models-that-are-never-stored).
 
 Settings that are off until you name them:
