@@ -172,6 +172,11 @@ def test_what_every_word_writes_passes_the_sql_gate(cups, capsys) -> None:
         "oldest": ("VARCHAR", {"measure": {"first": "grade", "by": ["day"]}}),
         # Beside `oldest` by one order, so the model asks whether rows tie (same_row.py).
         "paid_first": (money, {"measure": {"first": "price", "by": ["day"]}}),
+        # And of another `where`, which the model asks about in another way.
+        "first_paid": (
+            money,
+            {"measure": {"first": "price", "by": ["day"], "where": ["has price"]}},
+        ),
         "hot": ("BOOLEAN", {"measure": {"any": "is_hot"}}),
         "all_hot": ("BOOLEAN", {"measure": {"every": "is_hot"}}),
         "least": (money, {"measure": {"min": "price"}}),

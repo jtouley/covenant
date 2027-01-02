@@ -601,12 +601,57 @@ def test_where_says_which_rows_have_to_agree(cups) -> None:
     for where in (["is_paid"], {"day": 1}):
         with pytest.raises(duckdb.Error, match="differ in status, amount"):
             rolled(cups, both("last", where=where), unpaid)
-    # With another `where` each is of other rows, and may come from another one.
-    own = {
-        "status": {"last": "status", "by": ["seen"], "where": ["has status"]},
-        "amount": {"last": "amount", "by": ["seen"], "where": ["has amount"]},
-    }
-    assert rolled(cups, own, [PLACED, SHIPPED]) == [(1, "shipped", 20.0)]
+
+
+def _own(figure: str, **columns: str) -> dict:
+    """Each column by `seen`, of the rows where it is not empty."""
+    return {n: {figure: of, "by": ["seen"], "where": [f"has {of}"]} for n, of in columns.items()}
+
+
+def held_as(number: int, seen: int, status: str, amount: str) -> str:
+    return f"('{number}', 1, {status}, {amount}, {seen})"
+
+
+# What two rows of one day hold as status and amount, and when each was seen.
+TIES = {
+    "both differ": ([("'b'", "10.00", 17), ("'a'", "20.00", 17)], None, None),
+    "one differs": ([("'b'", "10.00", 17), ("'a'", "10.00", 17)], ("b", 10.0), ("a", 10.0)),
+    "one row holds both": ([("'b'", "20.00", 17), ("'a'", "10.00", 17)], ("b", 20.0), ("a", 10.0)),
+    "gaps filled": ([("'a'", "NULL", 17), ("NULL", "20.00", 17)], ("a", 20.0), ("a", 20.0)),
+    "a gap and a row": ([("'b'", "NULL", 17), ("'a'", "10.00", 17)], ("b", 10.0), ("a", 10.0)),
+    "other places": ([("'b'", "10.00", 16), ("'a'", "20.00", 17)], ("a", 20.0), ("b", 10.0)),
+}
+
+
+@pytest.mark.parametrize("turned", [1, -1], ids=["as sent", "turned round"])
+@pytest.mark.parametrize("figure", ["last", "first"])
+@pytest.mark.parametrize("case", TIES)
+def test_columns_that_skip_their_own_empty_values_make_no_row_of_two(
+    cups, case, figure, turned
+) -> None:
+    sent, last, first = TIES[case]
+    rows = [held_as(n, seen, status, amount) for n, (status, amount, seen) in enumerate(sent)]
+    rows = rows[::turned]
+    figures = _own(figure, status="status", amount="amount")
+    if case == "both differ":
+        said = rf"status and amount take the {figure} row by seen\. .* tie there, and no one"
+        with pytest.raises(duckdb.Error, match=said):
+            rolled(cups, figures, rows)
+        return
+    assert rolled(cups, figures, rows) == [(1, *(last if figure == "last" else first))]
+
+
+@pytest.mark.parametrize("turned", [1, -1], ids=["as sent", "turned round"])
+def test_three_columns_whose_gaps_hide_two_rows_that_differ_are_held(cups, turned) -> None:
+    """Each two of the rows fill each other's gaps, and no order of all three gives the taken."""
+    rows = [
+        "('x', 1, 'b', 1.00, 17, NULL)",
+        "('y', 1, NULL, 2.00, 17, false)",
+        "('z', 1, 'a', NULL, 17, true)",
+    ][::turned]
+    figures = _own("last", status="status", amount="amount", is_paid="is_paid")
+    with pytest.raises(duckdb.Error, match="status and amount and is_paid take the last row"):
+        rolled(cups, figures, rows)
 
 
 @pytest.mark.parametrize(
