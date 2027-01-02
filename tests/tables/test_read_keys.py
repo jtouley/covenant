@@ -218,13 +218,22 @@ def test_what_it_cannot_say_is_refused(files, spread, said) -> None:
 BODY = "case when status = 'placed' then 'a: [x, y]' else 'b: 1' end"
 
 
-def with_texts(shop, body: str, filter: str | None = None, **more) -> None:
+def layered(d: dict) -> None:
+    """A layer of tables, one that is never stored, and then views."""
+    prep = {"dir": "prep", "schema": "prep", "materialized": "table"}
+    passing = {"dir": "passing", "schema": "passing", "materialized": "ephemeral"}
+    d["layers"]["intermediate"]["materialized"] = "view"
+    d["layers"] = {"prep": prep, "passing": passing} | d["layers"]
+
+
+def with_texts(shop, body: str, filter: str | None = None, read: str = "yaml", **more) -> None:
     land(shop, shop.sample)
     rows_repeat = "the sample sends an order again when its status changes"
     body_ = ("VARCHAR", {"expression": body})
     texts = {"order_id": "VARCHAR", "status": "VARCHAR", "body": body_}
-    table(shop, "int_texts", texts, source="stg_orders", noKey=rows_repeat)
-    given = {"of": "body", "read": "yaml", "at": "a[*]", "element": "item", "position": "place"}
+    table(shop, "int_texts", texts, source="stg_orders", layer=more.pop("before", "intermediate"),
+          noKey=rows_repeat)  # fmt: skip
+    given = {"of": "body", "read": read, "at": "a[*]", "element": "item", "position": "place"}
     columns = {"order_id": "VARCHAR", "place": "BIGINT", "item": "VARCHAR"}
     if tolerated := more.pop("tolerateUnreadable", None):
         given["tolerateUnreadable"] = tolerated
@@ -251,6 +260,31 @@ def test_a_text_that_cannot_be_read_holds_the_build(shop) -> None:
     with_texts(shop, BROKEN)
     with pytest.raises(building.BuildFailed, match="texts_are_read"):
         building.build(shop.project)
+
+
+def test_a_json_text_that_cannot_be_read_holds_the_build(shop) -> None:
+    body = """case when status = 'placed' then '{"a": [' else '{"a": [1]}' end"""
+    with_texts(shop, body, read="json")
+    with pytest.raises(building.BuildFailed, match="texts_are_read"):
+        building.build(shop.project)
+
+
+def test_yaml_that_is_never_stored_is_refused(shop) -> None:
+    """A view over it would call covenant's function, which only covenant has."""
+    shop.edit("covenant.yaml", layered)
+    with pytest.raises(ContractError, match="int_items: read: yaml .*a layer that is stored"):
+        with_texts(shop, BODY, before="prep", layer="passing")
+
+
+def test_a_view_over_yaml_is_read_without_covenant(shop) -> None:
+    """Where the layer says views, the model that reads the text is a table all the same."""
+    shop.edit("covenant.yaml", layered)
+    with_texts(shop, BODY, before="prep")
+    table(shop, "int_read", {"order_id": "VARCHAR", "item": "VARCHAR"}, source="int_items",
+          noKey="the items as they are")  # fmt: skip
+    shop.sync()
+    building.build(shop.project)
+    assert ask(shop, "select count(*) from intermediate.int_read")[0][0] > 0
 
 
 def test_one_that_is_tolerated_for_a_reason_only_warns(shop) -> None:
@@ -284,6 +318,7 @@ MATCHING = [{"model": "int_texts", "on": {"order_id": "order_id"}, "rows": "keep
     [
         ({"filter": "item <> 'x'"}, "filter of a table that reads json or yaml"),
         ({"matching": MATCHING}, "leaves out texts"),
+        ({"filter": "item -> 'id' is not null"}, "filter of a table that reads json or yaml"),
     ],
 )
 def test_what_would_leave_out_a_text_unseen_by_the_check_is_refused(shop, more, said) -> None:

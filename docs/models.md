@@ -153,7 +153,7 @@ Where people write the files and one may be broken, `tolerateUnreadable: <why>` 
 as plain text. Where a key is said twice, `**` and `jobs.*` give both and `key` takes the first.
 
 YAML is read by a function that covenant gives DuckDB through its dbt plugin, so the project's profile has to name
-`covenant.dbt_plugin`, and such a model is always a table. Bare words are those of YAML 1.2: only `true` and `false` are truths,
+`covenant.dbt_plugin`, and such a model is always a table. A layer that is never stored (`ephemeral`) refuses it. Bare words are those of YAML 1.2: only `true` and `false` are truths,
 and `012` is twelve. A text over 2 MB, nested over 100 deep or whose aliases make over a million values or 20 MB cannot be read.
 
 ## Patterns
