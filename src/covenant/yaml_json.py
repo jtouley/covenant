@@ -13,6 +13,7 @@ of it.
 import json
 import re
 from collections.abc import Iterator
+from typing import Any
 
 import duckdb
 import yaml
@@ -31,18 +32,37 @@ _FLOAT = re.compile(r"[-+]?(\.[0-9]+|[0-9]+(\.[0-9]*)?)([eE][-+]?[0-9]+)?")
 _SPECIAL = {".inf": '"Infinity"', "+.inf": '"Infinity"', "-.inf": '"-Infinity"', ".nan": '"NaN"'}
 
 
+_TAGS = "tag:yaml.org,2002:"
+_PLAIN = "plain"  # a bare word with no tag of its own
+_CORE = (_PLAIN, f"{_TAGS}int", f"{_TAGS}float", f"{_TAGS}bool", f"{_TAGS}null")
+
+
 class _Unreadable(ValueError):
     pass
 
 
+class _Loader(yaml.SafeLoader):  # type: ignore[misc]  # PyYAML has no types
+    """PyYAML's, which says of a bare word only that it is one: what it is, this module says."""
+
+    def resolve(self, kind: type[yaml.Node], value: str | None, implicit: Any) -> str:
+        if kind is yaml.ScalarNode and implicit[0]:
+            return _PLAIN
+        return str(super().resolve(kind, value, implicit))
+
+
 def _text(value: str) -> str:
-    return json.dumps(value, ensure_ascii=False)
+    # JSON writes a character beyond the first plane as a pair of surrogates, and PyYAML keeps
+    # them two. A half that has no other is no character, and decoding refuses it (a ValueError).
+    whole = value.encode("utf-16", "surrogatepass").decode("utf-16")
+    return json.dumps(whole, ensure_ascii=False)
 
 
 def _scalar(node: yaml.ScalarNode) -> str:
-    """A quoted or block scalar is a text; a plain one is what the core schema says it is."""
+    """A quoted or block scalar is a text, and so is one tagged !!str; a plain one is what the
+    core schema says it is."""
     text = node.value
-    if node.style is not None:
+    tagged_otherwise = node.tag not in (*_CORE, f"{_TAGS}str")
+    if not (node.tag in _CORE or (tagged_otherwise and node.style is None)):
         return _text(text)
     if text in _NULLS:
         return "null"
@@ -52,13 +72,16 @@ def _scalar(node: yaml.ScalarNode) -> str:
         return str(int(text))
     if _OCTAL_OR_HEX.fullmatch(text):
         return str(int(text, 0))
-    return json.dumps(float(text)) if _FLOAT.fullmatch(text) else _text(text)
+    if not _FLOAT.fullmatch(text):
+        return _text(text)
+    said = json.dumps(float(text))  # a number too large is infinite, and a text as .inf is
+    return f'"{said}"' if "Infinity" in said else said
 
 
 def _key(node: yaml.Node) -> str:
     if not isinstance(node, yaml.ScalarNode):
         raise _Unreadable("a key that is a list or a mapping")
-    return _text("" if node.style is None and node.value in _NULLS else node.value)
+    return _text("" if node.tag in _CORE and node.value in _NULLS else node.value)
 
 
 class _Writer:
@@ -100,7 +123,7 @@ def to_json(text: str | None) -> str | None:
         return None
     try:
         writer = _Writer()
-        documents = list(yaml.compose_all(text, Loader=yaml.SafeLoader))
+        documents = list(yaml.compose_all(text, Loader=_Loader))
         said = ["".join(writer.value(node)) for node in documents]
     # int() refuses a number of thousands of digits with a ValueError, as _Unreadable is one.
     except (yaml.YAMLError, ValueError, RecursionError):

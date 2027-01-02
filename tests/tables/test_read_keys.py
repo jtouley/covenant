@@ -36,6 +36,11 @@ from covenant.yaml_json import to_json
         ("", "null"),
         ("# only a comment\n", "null"),
         ("é: ü", '{"é":"ü"}'),
+        # What json.dumps writes for a character beyond the first plane, and JSON is YAML.
+        ('{"a": "\\ud83d\\ude00", "\\ud83d\\ude00": 1}', '{"a":"😀","😀":1}'),
+        ("a: !!str 012\nb: !!str null\nc: !!str true\n", '{"a":"012","b":"null","c":"true"}'),
+        ('a: !!int "012"\nb: !!bool "true"\n!!str null: 1\n', '{"a":12,"b":true,"null":1}'),
+        ("a: 1e999", '{"a":"Infinity"}'),
     ],
 )
 def test_yaml_as_json(text, said) -> None:
@@ -48,6 +53,10 @@ def test_yaml_as_json(text, said) -> None:
         "a: [",
         "a: &x [*x]",
         "a: *nothing",
+        'a: "\\ud800"',
+        '"\\udc00": 1',
+        'a: "\\ude00\\ud83d"',
+        'a: "\\UFFFFFFFF"',
         "[" * 101 + "]" * 101,
         "[" * 100_000,
         "a: " + "x" * 2_000_000,
@@ -62,6 +71,10 @@ def test_yaml_as_json(text, said) -> None:
         "broken",
         "holds itself",
         "no such anchor",
+        "lone high",
+        "lone low",
+        "pair turned",
+        "no such character",
         "deep",
         "very deep",
         "long",
@@ -77,6 +90,25 @@ def test_yaml_of_ordinary_files_is_what_pyyaml_reads() -> None:
     """Where the two versions of YAML agree."""
     text = yaml.safe_dump({"a": [1, {"b": None, "c": "d e"}], "f": {"g": 2.5}, "h": []})
     assert json.loads(to_json(text)) == yaml.safe_load(text)
+
+
+@pytest.mark.parametrize("read", ["json", "yaml"])
+def test_surrogates_through_the_function_that_duckdb_calls(files, read) -> None:
+    """A pair is its character. A lone half is a text that cannot be read, which stops no query."""
+    texts = [r'["\ud83d\ude00"]', r'["\ud800"]', r'{"\udc00": 1}']
+    assert spread(files, texts, read=read, at="[*]") == [(0, 1, '"😀"')]
+
+
+@pytest.mark.parametrize("read", ["yaml", "json"])
+def test_deeply_nested_and_very_long_numbers_stop_no_query(files, read) -> None:
+    texts = ["[" * 100_000, "[" + "9" * 5_000 + "]"]
+    assert {note for note, *_ in spread(files, texts, read=read, at="[*]")} <= {1}
+
+
+def test_lines_and_matches_take_the_same_letters_as_any_other(files) -> None:
+    """A text in DuckDB is UTF-8, so what looks like a surrogate in it is six letters."""
+    texts = [r'"\ud800"' + "\U0001f600"]
+    assert spread(files, texts, read="lines") == [(0, 1, texts[0])]
 
 
 # ------------------------------------------------------------------------------ rows
@@ -97,6 +129,16 @@ def rows() -> dict[str, str]:
 def files(shop):
     table(shop, "int_notes", {"note": "INTEGER!", "body": "VARCHAR"})
     return shop
+
+
+def spread(files, texts: list[str], **given) -> list[tuple]:
+    """The items of these texts, as (which text, place, item)."""
+    columns = {"note": "INTEGER!", "place": "INTEGER!", "item": "VARCHAR"}
+    given |= {"of": "body", "element": "item", "position": "place"}
+    table(files, "int_made", columns, source="int_notes", elements=given)
+    files.generate()
+    said = ", ".join(f"({n}, '{t}')" for n, t in enumerate(texts))
+    return sorted(run(built(files, "int_made"), {"int_notes": f"{said}) t(note, body)"}))
 
 
 def made(files, fields: dict, **spread) -> list[tuple]:
@@ -158,6 +200,8 @@ def test_every_key_and_item(files) -> None:
         ({}, "read: json takes at"),
         ({"at": "jobs"}, "at ends in"),
         ({"at": "jobs.'a'[*]"}, "at ends in"),
+        ({"at": "**", "pattern": "x"}, "pattern and group go with read: matches"),
+        ({"at": "**", "group": 1}, "pattern and group go with read: matches"),
         ({"at": "jobs.*", "path": "item"}, "path and type go with at: "),
         ({"at": "repos[*]", "key": "item"}, "is a column of its own"),
         ({"at": "repos[*]", "key": "named"}, "key goes with at: "),
@@ -174,16 +218,20 @@ def test_what_it_cannot_say_is_refused(files, spread, said) -> None:
 BODY = "case when status = 'placed' then 'a: [x, y]' else 'b: 1' end"
 
 
-def with_texts(shop, body: str, **spread) -> None:
+def with_texts(shop, body: str, filter: str | None = None, **more) -> None:
     land(shop, shop.sample)
     rows_repeat = "the sample sends an order again when its status changes"
-    table(shop, "int_texts", {"order_id": "VARCHAR", "body": ("VARCHAR", {"expression": body})},
-          source="stg_orders", noKey=rows_repeat)  # fmt: skip
+    body_ = ("VARCHAR", {"expression": body})
+    texts = {"order_id": "VARCHAR", "status": "VARCHAR", "body": body_}
+    table(shop, "int_texts", texts, source="stg_orders", noKey=rows_repeat)
     given = {"of": "body", "read": "yaml", "at": "a[*]", "element": "item", "position": "place"}
     columns = {"order_id": "VARCHAR", "place": "BIGINT", "item": "VARCHAR"}
-    table(
-        shop, "int_items", columns, source="int_texts", elements=given | spread, noKey=rows_repeat
-    )
+    if tolerated := more.pop("tolerateUnreadable", None):
+        given["tolerateUnreadable"] = tolerated
+    if filter:
+        more["filter"] = filter
+    items = {"source": "int_texts", "elements": given, "noKey": rows_repeat}
+    table(shop, "int_items", columns, **items, **more)
     shop.sync()
 
 
@@ -210,3 +258,34 @@ def test_one_that_is_tolerated_for_a_reason_only_warns(shop) -> None:
     said = building.build(shop.project)
     (check,) = [r for r in said.quality if "texts_are_read" in r.model_dump_json()]
     assert (check.status, check.value > 0) == ("warn", True)
+
+
+FILES = "case when status = 'placed' then 'a: [x]' else 'a title: [' end"
+
+
+def test_a_text_that_the_filter_leaves_out_is_not_counted(shop) -> None:
+    with_texts(shop, FILES, filter="status = 'placed'")
+    said = building.build(shop.project)
+    (check,) = [r for r in said.quality if "texts_are_read" in r.model_dump_json()]
+    assert check.status == "pass"
+
+
+def test_a_broken_text_that_the_filter_takes_holds_the_build(shop) -> None:
+    with_texts(shop, FILES, filter="status <> 'placed'")
+    with pytest.raises(building.BuildFailed, match="texts_are_read"):
+        building.build(shop.project)
+
+
+MATCHING = [{"model": "int_texts", "on": {"order_id": "order_id"}, "rows": "keep"}]
+
+
+@pytest.mark.parametrize(
+    ("more", "said"),
+    [
+        ({"filter": "item <> 'x'"}, "filter of a table that reads json or yaml"),
+        ({"matching": MATCHING}, "leaves out texts"),
+    ],
+)
+def test_what_would_leave_out_a_text_unseen_by_the_check_is_refused(shop, more, said) -> None:
+    with pytest.raises(ContractError, match=said):
+        with_texts(shop, FILES, **more)

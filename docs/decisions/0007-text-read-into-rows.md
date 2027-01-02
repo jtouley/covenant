@@ -35,7 +35,8 @@ for each item of that list, and a column takes `key: {of: item, at: name}`: a li
 `at: "jobs.*"` there is a row for each value of the mapping, and `key` of `elements` is the column for its name. With `at: "**"`
 there is a row for each key and item, with `path` and `type`. A key said twice gives two rows. A text that cannot be read is counted
 by the check `texts_are_read`, which holds the build, from the first version: it never only loses its rows.
-`tolerateUnreadable: <why>` makes that a warning.
+`tolerateUnreadable: <why>` makes that a warning. The check counts the texts that the table reads, so on such a table `filter`
+says which texts those are, by the source's columns, and no other word leaves a text out.
 
 A value that a document prints once, such as `(?m)^Data as of ([A-Z][a-z]+, [0-9]{4})$`, is said by words that exist: `matches`
 with `group: 1`; then `grain: [file, as_of]` with `primaryKey` on `file`, which refuses two different values; and a

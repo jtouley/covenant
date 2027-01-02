@@ -8,6 +8,7 @@ import yaml
 
 from covenant.generate import model_sql
 from covenant.joins import Resolver
+from covenant.yaml_json import register
 
 LOGICAL = {"DATE": "date", "BOOLEAN": "boolean", "VARCHAR": "string", "DOUBLE": "number"}
 LOGICAL |= {"INTEGER": "integer", "BIGINT": "integer", "TIMESTAMP": "timestamp"}
@@ -91,6 +92,7 @@ ROWS = {
 def run(sql: str, rows: dict[str, str]) -> list[tuple]:
     """The model's rows, with each model it reads made of `rows`."""
     con = duckdb.connect()
+    register(con)  # as the dbt plugin does
     for name, values in rows.items():
         con.execute(f"create table {name} as from (values {values}")
     return con.execute(re.sub(r"\{\{ \w+\('(\w+)'\) \}\}", r"\1", sql)).fetchall()

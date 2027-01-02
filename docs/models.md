@@ -144,6 +144,9 @@ settings:
 ## Text that cannot be read
 
 A text that is not JSON or YAML gives no row, so a check of the table, `texts_are_read`, counts such texts and holds the build.
+It counts the texts that the table reads: those that its `filter` takes. So that it can, the `filter` of such a table names
+columns of its source and no setting, and `matching`, `keep`, `latest` and `unmatched: drop` are refused: put them in the model
+before, and a condition on the items in the model after.
 Where people write the files and one may be broken, `tolerateUnreadable: <why>` inside `elements` makes it a warning.
 
 `element` is the item as JSON text. A column takes what it holds with `key: {of: item, at: name}`, or without `at` the item itself

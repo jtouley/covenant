@@ -713,6 +713,7 @@ def elements(table: Table, source: Table) -> tuple[list[str], dict[str, str]]:
             "table>, position: <a column of this table>, its place from 1, or both. "
             "Of a text, read: lines, matches, json or yaml"
         )
+    _check_read_with(table, source, given)
     of = source.column(str(given["of"]))
     made: dict[str, str] = {}
     if given.get("read") in ("json", "yaml") and given.get("at") == "**":
@@ -752,6 +753,50 @@ def _element_and_position(
         if not is_number(position.kind) or position.name in made:
             raise ContractError("elements: position is a column of its own, of whole numbers")
         made[position.name] = f"item.{PLACE}"
+
+
+def _check_read_with(table: Table, source: Table, given: Mapping[str, Any]) -> None:
+    """The words that go with one way of reading and no other."""
+    read = given.get("read")
+    if read != "matches" and given.keys() & {"pattern", "group"}:
+        raise ContractError("elements: pattern and group go with read: matches")
+    if read in ("json", "yaml"):
+        texts_kept(table, source)
+    elif given.keys() & {"at", "key", "path", "type", TOLERATE}:
+        raise ContractError(
+            f"elements: at, key, path, type and {TOLERATE} go with read: json or yaml"
+        )
+
+
+def texts_kept(table: Table, source: Table) -> str:
+    """Which rows of the source have their text read by `read: json` or `yaml`: the `filter`, or
+    empty for all. The check of unreadable texts counts over the same rows as the model reads, so
+    nothing else of the table may leave a row of the source out."""
+    joins = [table.custom("asofJoin"), *(table.custom("joins") or {}).values()]
+    dropped = any(one and one.get("unmatched") == "drop" for one in joins)
+    words_of = [word for word in ("matching", "keep", "latest") if table.custom(word) is not None]
+    if words_of or dropped:
+        said = words_of[0] if words_of else "unmatched: drop"
+        raise ContractError(
+            f"{table.id}: {said} leaves out texts that the check of read: json or yaml would "
+            "still count. Do that in the model before"
+        )
+    if not (kept := str(table.custom("filter") or "")):
+        return ""
+    refused = ContractError(
+        f"{table.id}: the filter of a table that reads json or yaml says which texts are read: it "
+        f"names columns of {source.id} and no setting. Filter the items in the model after"
+    )
+    rules = table.project.rules
+    written = rules.expanded(kept)
+    if rules.asked_of_dbt(written) != written:
+        raise refused
+    empty = ", ".join(f"CAST(NULL AS {c.kind}) AS {quote(c.name)}" for c in source.columns)
+    try:
+        duckdb.execute(f"SELECT 1 FROM (SELECT {empty}) AS src WHERE ({written}\n)").fetchall()
+    except duckdb.Error as error:
+        raise refused from error
+    return written
 
 
 def _check_filled(table: Table, made: Mapping[str, str]) -> None:
@@ -834,12 +879,6 @@ def _items(table: Table, source: Table, of: Column, given: Mapping[str, Any]) ->
     """The list that is spread, in SQL, and its type: the column itself, or what `read` makes of a
     text."""
     read = given.get("read")
-    if read != "matches" and given.keys() & {"pattern", "group"}:
-        raise ContractError("elements: pattern and group go with read: matches")
-    if read not in ("json", "yaml") and given.keys() & {"at", "key", "path", "type", TOLERATE}:
-        raise ContractError(
-            f"elements: at, key, path, type and {TOLERATE} go with read: json or yaml"
-        )
     if read is None:
         return src(of.name), of.kind
     if read not in ("lines", "matches", "json", "yaml"):

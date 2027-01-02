@@ -956,13 +956,16 @@ def _text_checks(table: Table, tables: Tables) -> list[Check]:
     reason = given.get(words.TOLERATE)
     if reason is not None and (not isinstance(reason, str) or len(reason.strip()) < 10):
         raise ContractError(f"{table.id}: {words.TOLERATE} is the reason, in words")
-    of = model_named(tables, str(table.source)).column(str(given["of"]))
+    source = model_named(tables, str(table.source))
+    of = source.column(str(given["of"]))
     held = f"src.{quote(of.name)}"
+    kept = words.texts_kept(table, source)
+    taken = f" and ({kept}\n)" if kept else ""
     check = _none(
         table,
         "texts_are_read",
         f"select count(*) from {{texts}} as src where {held} is not null and "
-        f"({words.document(held, str(given['read']))}) is null",
+        f"({words.document(held, str(given['read']))}) is null{taken}",
         "conformity",
         f"Every text of {of.name} is {str(given['read']).upper()} that can be read. Counts those "
         "that are not, which give no row.",
