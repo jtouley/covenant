@@ -592,6 +592,7 @@ layers:
 ```
 
 Only the columns that the model has are kept. No rule of the raw contract is run then, its key included, so put them on the model.
+`covenant generate` names them. A `judged: true` source's loads are not asked them either.
 Its `latest` has to have the model's own primary key as its `key`, which stops a build in which two rows tie. A join, a history
 or `incremental` can't read files: put a model between.
 
