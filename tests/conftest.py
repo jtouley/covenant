@@ -17,6 +17,7 @@ from huggingface_hub.errors import LocalEntryNotFoundError
 from huggingface_hub.hf_api import RepoFile, RepoFolder
 from models import CUPS, table
 
+from covenant.cli import main
 from covenant.contracts import Tables, load_tables
 from covenant.generate import generate, sync
 from covenant.handed_on import full, repeated
@@ -141,6 +142,17 @@ def keyed(*names: str) -> Edit:
             columns(d)[name].update(primaryKey=True, primaryKeyPosition=place, required=True)
 
     return change
+
+
+def unread(contract: dict[str, Any]) -> None:
+    """A change that takes out each column's own properties, such as how its text is read."""
+    for column in columns(contract).values():
+        column.pop("customProperties", None)
+
+
+def covenant(shop: Shop, *args: str) -> int:
+    """The command, run on the shop, and the status it ends with."""
+    return main(["--root", str(shop.root), *args])
 
 
 Answer = bytes | int | httpx.Response

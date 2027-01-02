@@ -1,7 +1,8 @@
 """What `elements` gives is a key too: `via`, `joins` and `matching` name it."""
 
+import models
 import pytest
-from models import ROWS, built, run, table
+from models import built, table
 
 from covenant.contracts import ContractError
 
@@ -22,16 +23,15 @@ def notes(cups):
     return cups
 
 
+GIVEN = {"int_tastes": TASTES, "int_steps": STEPS}
+
+
 def made(shop, fields: dict, **customs) -> list[tuple]:
-    table(shop, "int_made", fields, **({"source": "int_cups", "elements": SPREAD} | customs))
-    shop.generate()  # judges the SQL
-    given = {**ROWS, "int_tastes": TASTES, "int_steps": STEPS}
-    return sorted(run(built(shop, "int_made"), given), key=str)
+    return models.made(shop, fields, GIVEN, **({"elements": SPREAD} | customs))
 
 
 def by_hand(sql: str) -> list[tuple]:
-    given = {**ROWS, "int_tastes": TASTES, "int_steps": STEPS}
-    return sorted(run(sql, given), key=str)
+    return models.by_hand(sql, GIVEN)
 
 
 LIST = "from int_cups as c cross join unnest(c.notes) with ordinality as e(note, place)"

@@ -1,5 +1,6 @@
 """`joins`: a row of another model by a key that no contract declares, against SQL by hand."""
 
+import models
 import pytest
 from models import CUPS, ROWS, built, run, table
 
@@ -35,15 +36,11 @@ FIELDS = {
 
 
 def made(shop, fields: dict, joins: object, rows: str = STYLES, **customs) -> list[tuple]:
-    asked = {"source": "int_cups", "joins": joins} | customs
-    table(shop, "int_made", fields, **asked)
-    shop.generate()  # judges the SQL
-    given = {**ROWS, "int_styles": rows}
-    return sorted(run(built(shop, "int_made"), given), key=str)
+    return models.made(shop, fields, {"int_styles": rows}, joins=joins, **customs)
 
 
 def by_hand(sql: str, rows: str = STYLES) -> list[tuple]:
-    return sorted(run(sql, {**ROWS, "int_styles": rows}), key=str)
+    return models.by_hand(sql, {"int_styles": rows})
 
 
 def test_one_model_is_joined_by_two_keys(styles) -> None:

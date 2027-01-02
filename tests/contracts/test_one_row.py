@@ -6,10 +6,9 @@ from datetime import date
 import duckdb
 import pytest
 from conftest import columns
-from models import made, table
+from models import made, refused, table
 
 from covenant.contracts import ContractError
-from covenant.guard import ContractSqlRefused
 from covenant.quality import checks
 
 TOTAL = {
@@ -17,11 +16,6 @@ TOTAL = {
     "paid": ("DECIMAL(9, 2)", {"measure": {"sum": "price"}, "default": 0}),
     "last_day": ("DATE", {"measure": {"max": "day"}}),
 }
-
-
-def refused(shop, said: str, fields: dict, **customs) -> None:
-    with pytest.raises((ContractError, ContractSqlRefused), match=said):
-        made(shop, fields, **customs)
 
 
 # ------------------------------------------------------------- one row for the whole table

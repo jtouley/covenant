@@ -3,7 +3,7 @@
 import datetime as dt
 
 import pytest
-from conftest import columns
+from conftest import keyed
 from models import table
 
 from covenant import untested
@@ -14,19 +14,13 @@ RAW, MART = "contracts/orders.odcs.yaml", "contracts/models/fct_daily_sales.odcs
 WHY = "the till sends a sale again after a timeout"
 
 
-def keyless(document: dict) -> None:
-    for column in columns(document).values():
-        column.pop("primaryKey", None)
-        column.pop("primaryKeyPosition", None)
-
-
 def check(shop) -> int:
     return main(["--root", str(shop.root), "check"])
 
 
 def test_a_table_that_says_nothing_of_its_rows_is_refused(shop, capsys) -> None:
     assert untested.found(shop.tables) == []
-    shop.edit(RAW, keyless)
+    shop.edit(RAW, keyed())
     (said,) = untested.found(shop.tables)
     assert said.startswith(f"{RAW}, orders: nothing says what one of its rows is")
     shop.sync()
@@ -40,7 +34,7 @@ def test_a_table_that_says_nothing_of_its_rows_is_refused(shop, capsys) -> None:
 
 
 def test_the_reason_for_no_key_is_written_down(shop) -> None:
-    shop.edit(RAW, keyless)
+    shop.edit(RAW, keyed())
     said = {"property": "noKey", "value": WHY}
     shop.edit(RAW, lambda d: d["customProperties"].append(said))
     assert untested.found(shop.tables) == []
@@ -49,7 +43,7 @@ def test_the_reason_for_no_key_is_written_down(shop) -> None:
 @pytest.mark.parametrize(("value", "path"), [("", RAW), (WHY, MART)])
 def test_a_reason_that_says_nothing_or_goes_with_a_key_is_refused(shop, value, path) -> None:
     if path == RAW:
-        shop.edit(RAW, keyless)
+        shop.edit(RAW, keyed())
     said = {"property": "noKey", "value": value}
     shop.edit(path, lambda d: d["customProperties"].append(said))
     with pytest.raises(ContractError, match="noKey gives a written reason"):

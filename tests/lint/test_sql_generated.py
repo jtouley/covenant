@@ -2,7 +2,7 @@
 
 import pytest
 import yaml
-from conftest import columns, custom
+from conftest import columns, custom, unread
 from incremental_shop import ANSWERS, HISTORY, KEY, SALES, contract, furnish
 from models import CUPS, table
 
@@ -55,12 +55,6 @@ def with_customs(text: str, **given: dict[str, object]) -> str:
         for name, value in customs.items():
             field(d, column, name, value)
     return yaml.safe_dump(d, sort_keys=False)
-
-
-def as_in_the_file(d: dict) -> None:
-    """Take out what reads a publisher's text."""
-    for column in columns(d).values():
-        column.pop("customProperties", None)
 
 
 def every_kind(shop):
@@ -131,7 +125,7 @@ def test_so_do_those_over_files_that_carry_types(shop, capsys, cast) -> None:
     shop.edit("covenant.yaml", lambda c: (c["raw"].update(raw), c.update(sql=STRICT_ALONE)))
     macro = "{% macro lake_rows(name) %}\nread_parquet('{{ name }}/*.parquet')\n{% endmacro %}\n"
     shop.write("transform/macros/lake_rows.sql", macro)
-    shop.edit("contracts/orders.odcs.yaml", as_in_the_file)
+    shop.edit("contracts/orders.odcs.yaml", unread)
     kinds = ["number BIGINT", "at_hour TIME", "text VARCHAR"]
     shop.write("contracts/papers.odcs.yaml", contract("papers", [*PAPERS, *kinds], layer=""))
     lines = contract("lines", LINES, ("latestBy", "at"), layer="")

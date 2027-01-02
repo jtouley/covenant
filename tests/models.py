@@ -4,8 +4,10 @@ hand, in DuckDB and without dbt."""
 import re
 
 import duckdb
+import pytest
 import yaml
 
+from covenant.contracts import ContractError
 from covenant.generate import model_sql
 from covenant.joins import Resolver
 
@@ -107,6 +109,17 @@ def made(shop, fields: dict, rows: dict[str, str] | None = None, **customs) -> l
     table(shop, "int_made", fields, **({"source": "int_cups"} | customs))
     shop.generate()
     return sorted(run(built(shop, "int_made"), ROWS | (rows or {})), key=str)
+
+
+def by_hand(sql: str, rows: dict[str, str] | None = None) -> list[tuple]:
+    """The rows of SQL that a test wrote itself, in the order that `made` gives rows in."""
+    return sorted(run(sql, ROWS | (rows or {})), key=str)
+
+
+def refused(shop, said: str, fields: dict, *, error=ContractError, **customs) -> None:
+    """int_made is refused, in these words. `customs` is what `made` takes."""
+    with pytest.raises(error, match=said):
+        made(shop, fields, **customs)
 
 
 def rule(name: str, query: str, **more) -> dict:

@@ -1,7 +1,8 @@
 """A source of several models, each part with its own rows and values, against SQL by hand."""
 
+import models
 import pytest
-from models import ROWS, built, run, table
+from models import ROWS, run, table
 
 from covenant.contracts import ContractError
 from covenant.guard import ContractSqlRefused
@@ -43,10 +44,8 @@ def questions() -> list[dict]:
 
 
 def made(shop, listed: list[dict], fields=KINDS, **rows: str) -> list[tuple]:
-    table(shop, "int_made", fields, source=listed)
-    shop.generate()  # judges the SQL
-    given = {**ROWS, "int_beans": BEANS, "int_shut": SHUT, **rows}
-    return sorted(run(built(shop, "int_made"), given), key=str)
+    given = {"int_beans": BEANS, "int_shut": SHUT, **rows}
+    return models.made(shop, fields, given, source=listed)
 
 
 BY_HAND = """
