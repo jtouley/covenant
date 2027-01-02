@@ -697,3 +697,18 @@ def test_a_served_view_that_asks_for_ties_is_stored(shop) -> None:
 
 
 LAST_STATUS = {"last": "status", "by": ["updated_at"]}
+
+
+@pytest.mark.parametrize("rows", [[PLACED, SHIPPED], [SHIPPED, PLACED]])
+@pytest.mark.parametrize(
+    ("figure", "expected"), [("first", (1, "placed", 20.0)), ("last", (1, "shipped", 10.0))]
+)
+@pytest.mark.parametrize("amount_only", [True, False])
+def test_adding_id_to_by_picks_the_same_order_for_each_value(
+    cups, rows, figure, expected, amount_only
+) -> None:
+    figures = both(figure, ["seen", "id"])
+    if amount_only:
+        del figures["status"]
+        expected = (expected[0], expected[2])
+    assert rolled(cups, figures, rows) == [expected]
