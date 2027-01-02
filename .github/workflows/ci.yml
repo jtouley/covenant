@@ -74,7 +74,7 @@ jobs:
             library) tests="$(printf -- '--ignore=%s ' $BUILDS $KEPT $STEPS)" ;;
           esac
           # shellcheck disable=SC2086 # arguments, split on purpose
-          uv run --no-sync pytest -q -n auto --durations=15 --cov --cov-report= --cov-fail-under=0 $tests
+          uv run --no-sync pytest -v -n auto --durations=0 --durations-min=0.5 --cov --cov-report= --cov-fail-under=0 $tests
           mv .coverage "coverage-$PART.db"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
