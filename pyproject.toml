@@ -94,6 +94,10 @@ members = []
 [tool.hatch.build.targets.wheel]
 packages = ["src/covenant"]
 
+# `covenant test`, at each push.
+[tool.covenant_test]
+pytest_args = ["-n", "auto"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "--strict-markers"

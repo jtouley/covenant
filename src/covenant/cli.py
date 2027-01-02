@@ -13,6 +13,7 @@ covenant push | pull           keep the lake in private datasets off this machin
 covenant status                what the lake holds, what is missing, what is served
 covenant versions --base REF   every changed contract carries the version bump it needs
 covenant skills                the skills for coding agents are here and current
+covenant test                  the tests of what changed, or every test
 covenant lint                  the code gates: complexity, types, sprawl, copies and the rest
 """
 
@@ -472,6 +473,12 @@ def _status(args: argparse.Namespace) -> int:
     return int(args.check and any("  PROBLEM " in line or ", LATE (" in line for line in found))
 
 
+def _test(args: argparse.Namespace) -> int:
+    from covenant import picker
+
+    return picker.run(Path(args.root), args.base, args.list)
+
+
 def parser() -> argparse.ArgumentParser:
     top = argparse.ArgumentParser(prog="covenant", description=DESCRIPTION)
     top.add_argument("--version", action="version", version=__version__)
@@ -492,6 +499,9 @@ def parser() -> argparse.ArgumentParser:
         "Start a project in this folder: config, an example source, contracts and dbt",
     )
     c.add_argument("name", help="snake_case name of the project")
+    c = add("test", _test, "Run the tests of what changed since the base, or every test")
+    c.add_argument("--base", help="the git ref the change started from (default: as for lint)")
+    c.add_argument("--list", action="store_true", help="only say which tests, and run none")
     c = add("draft", _draft, "Print a draft raw contract from a publisher's CSVW metadata")
     c.add_argument("metadata", type=Path, help="the CSVW metadata, a JSON file")
     c.add_argument("member", help="the table, by the file name the metadata lists it under")

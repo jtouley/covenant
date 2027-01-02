@@ -10,6 +10,7 @@ Run each with `uv run`; `--help` has the options.
 | `covenant check` | versions, contracts, catalog, layers, products, generated files and skills all agree |
 | `covenant versions --base REF` | every changed contract has the [version bump](repositories.md#version-bumps) its change needs |
 | `covenant skills --write` | install or update the skills for coding agents: [covenant-review](repositories.md#a-review) and the [odcs-skills](https://github.com/jtouley/odcs-skills) |
+| `covenant test` | [the tests of what changed](repositories.md#the-tests-of-a-change), or every test; `--list` only names them |
 | `covenant lint` | the [code checks](repositories.md#the-same-checks); `covenant lint ruff types` runs only those |
 | `covenant ingest SOURCE` | fetch what is missing; `PERIOD --file F` for one fetched by hand |
 | `covenant build`, `diff`, `rollback` | build and serve, compare two builds, go back |
