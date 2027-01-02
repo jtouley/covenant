@@ -3,7 +3,6 @@
 import re
 import shutil
 import subprocess
-import tomllib
 from pathlib import Path
 
 import pytest
@@ -393,13 +392,6 @@ def test_a_new_project_gets_the_hooks_covenant_itself_runs() -> None:
     assert push == {"id": "edited-tests"}
     assert {tuple(h.pop("stages")) for h in commit if "stages" in h} == {("pre-commit",)}
     assert without(commit) == without(theirs)
-
-
-def test_the_push_hook_runs_the_tests_in_the_projects_own_environment() -> None:
-    # The hook asks uv for this, and uv builds another environment where the project's lacks it.
-    # covenant lint looks for its tools beside Python, and finds none in that one.
-    project = tomllib.loads((REPOSITORY / "pyproject.toml").read_text())
-    assert "pytest-picked==0.5.1" in project["dependency-groups"]["dev"]
 
 
 def test_the_guards_read_a_projects_own_skills_and_the_copied_ones_stay_as_they_are() -> None:

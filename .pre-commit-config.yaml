@@ -4,7 +4,7 @@ default_stages: [pre-commit]
 repos:
   # At each push, the test files edited on the branch, and nothing else.
   - repo: https://github.com/jtouley/shared-ci
-    rev: cddf7adc861562600b1f19078360215ad6def175  # main at shared-ci#16; no tag yet
+    rev: 2b4368687a62fee15bbb9182f5342ea16a7352cf  # main at shared-ci#17; no tag yet
     hooks:
       - id: edited-tests
 
