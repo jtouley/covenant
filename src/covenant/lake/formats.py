@@ -443,6 +443,18 @@ def read(
     return file_sql(con, extract(raw, fmt, wanted.member, target), fmt, wanted)
 
 
+def present(
+    con: duckdb.DuckDBPyConnection, raw: bytes, fmt: Format, wanted: Wanted, target: Path
+) -> set[str]:
+    """The columns whose field one response has: in its header, or in some record of its JSON."""
+    if fmt.format in ("json", "jsonl"):
+        body, listed = _json_pages(raw, fmt, wanted, target)
+        return _json_columns(body, listed, wanted)[1]
+    scan = _scan(extract(raw, fmt, wanted.member, target), fmt)
+    header = {row[0] for row in con.execute(f"DESCRIBE FROM {scan}").fetchall()}
+    return {name for name, key in wanted.fields.items() if key in wanted.facts or key in header}
+
+
 def count(
     con: duckdb.DuckDBPyConnection, raw: bytes, fmt: Format, wanted: Wanted, target: Path
 ) -> tuple[int, set[str]]:

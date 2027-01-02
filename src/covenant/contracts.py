@@ -1498,19 +1498,8 @@ class Table:
         self._check_latest_by()
         if self.project.config.raw.read == "typed":
             self._check_typed()
-        elif not self.reads_text:
-            self._check_separates_text()
         if self.reads_text and not (self.custom("catalogSource") and self.custom("member")):
             raise ContractError("a raw contract names its catalogSource and member")
-
-    def _check_separates_text(self) -> None:
-        """Of a table that covenant types nothing of, nothing would take the commas out."""
-        for column in self.columns:
-            if column.custom("thousandsSeparator") is not None:
-                raise ContractError(
-                    f"{column.name}: thousandsSeparator reads a publisher's text, and with "
-                    "raw.dir: null covenant reads none. Take it out"
-                )
 
     def _check_seed(self) -> None:
         """A list in Git has no layer and no publisher, and nothing is worked out in it."""

@@ -105,6 +105,9 @@ rules:
       - "schema[*].properties[*].description"
       - "schema[*].properties[*].examples"
       - "schema[*].properties[*].businessName"
+      # Other names people use: no stored row, generated model or test holds one.
+      - "schema[*].synonyms[*].**"
+      - "schema[*].**properties[*].synonyms[*].**"
       - "**customProperties[mayLose].**"
       - "**customProperties[mayChange].**"
       - "**customProperties[takenOut].**"

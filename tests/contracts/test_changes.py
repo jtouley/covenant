@@ -281,3 +281,20 @@ def test_a_contract_new_since_the_base_needs_no_bump(shop) -> None:
     git(shop.root, "add", "covenant.yaml")
     git(shop.root, "commit", "-q", "-m", "before there were contracts")
     assert check(shop.project, "HEAD") == []
+
+
+@pytest.mark.parametrize("at", ["table", "column", "inner"])
+def test_other_names_alone_are_words_for_people(at) -> None:
+    """The synthetic changes build a path from a pattern; this reads the paths of a real one,
+    where a synonym is an item without a name."""
+
+    def contract(*names: str) -> dict:
+        inner = {"name": "city", "physicalType": "VARCHAR"}
+        column = {"name": "place", "items": {"properties": [inner]}}
+        table = {"name": "t", "properties": [column]}
+        given = {"table": table, "column": column, "inner": inner}[at]
+        given["synonyms"] = [{"synonym": name} for name in names]
+        return {"schema": [table]}
+
+    for old, new in ((contract(), contract("town")), (contract("town"), contract("city", "town"))):
+        assert classify(old, new, CONFIG).classes == {"metadata"}

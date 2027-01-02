@@ -102,6 +102,8 @@ class Verdict:
     skipped: list[dict[str, str]] = field(default_factory=list)
     warnings: list[dict[str, str]] = field(default_factory=list)
     incomplete: list[str] = field(default_factory=list)
+    # The loads of a history that a rule of their source refuses (past_loads.py).
+    refused_loads: list[str] = field(default_factory=list)
     left_out: list[str] = field(default_factory=list)
     # The tables of nodes that only report, by their name in the warehouse.
     reported: list[str] = field(default_factory=list)
@@ -120,6 +122,7 @@ class Verdict:
     def passed(self) -> bool:
         return not (
             self.incomplete
+            or self.refused_loads
             or self.model_errors
             or self.rule_errors
             or self.rule_failures
@@ -130,6 +133,8 @@ class Verdict:
     def reason(self) -> str:
         """Why the build is held, in plain words; empty when it passed."""
         parts = list(self.incomplete)
+        if self.refused_loads:
+            parts.append(f"{len(self.refused_loads)} earlier load(s) of a history broke a rule")
         for items, what in (
             (self.model_errors, "model(s) not built"),
             (self.rule_errors, "rule(s) could not run"),

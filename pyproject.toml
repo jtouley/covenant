@@ -21,6 +21,8 @@ dependencies = [
     "dbt-core==1.12.8",
     "dbt-duckdb==1.12.0",
     "duckdb==2.0.1",
+    # `Query.ask` with files gives DuckDB the files that it holds open, and no path.
+    "fsspec>=2024.6",
     "httpx>=0.28,<1",
     "jsonschema>=4.23,<5",
     # Pinned: tests/contracts/test_standards.py holds it to accept nothing that jsonschema refuses.
@@ -155,7 +157,7 @@ exclude = ["src/covenant/skills/"]
 strict = true
 
 [[tool.mypy.overrides]]
-module = ["pyarrow.*", "jsonschema.*", "yaml", "sqlglot.*"]
+module = ["pyarrow.*", "fsspec", "fsspec.*", "jsonschema.*", "yaml", "sqlglot.*"]
 ignore_missing_imports = true
 
 # The gates (covenant/lint). The complexity limit is covenant's own, the same everywhere.
