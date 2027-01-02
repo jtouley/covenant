@@ -10,9 +10,16 @@ dbt compiled for that build, the columns it takes and gives, and the served tabl
 question reads one build from beginning to end. Open the query again to ask the next one: that costs
 a small file, and finds the build that is in use by then.
 
-An app that keeps its tables elsewhere asks on a connection of its own, and names the relation of
-each: `portrait.ask(rows, con=con, relations={"marts.mart_reviews": "reviews"})`. The query then
-reaches what that connection does.
+An app that keeps its tables elsewhere names the Parquet file of each, and covenant asks on a
+connection of its own, which reaches those files and nothing else:
+
+    portrait.ask(rows, files={"marts.mart_reviews": "exports/mart_reviews.parquet"})
+
+It can ask on a connection of the app instead, and name the relation of each:
+`portrait.ask(rows, con=con, relations={"marts.mart_reviews": "reviews"})`. The query then reaches
+what that connection does, so a query that came from elsewhere is asked with `files`.
+
+However it is asked, a query is a SELECT that only reads, or it is refused before it runs.
 
 This module needs neither the project's contracts nor its dbt.
 """
@@ -20,6 +27,8 @@ This module needs neither the project's contracts nor its dbt.
 import datetime as dt
 import hashlib
 import json
+import os
+import re
 import struct
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -29,9 +38,12 @@ from typing import Any, Self
 
 import duckdb
 
-from covenant.sqltext import IN_UTC, literal, quote
+from covenant.column_types import is_type_alone
+from covenant.selects import only_reads
+from covenant.sqltext import IN_UTC, file_literal, file_pattern, literal, quote
 
 FOLDER = "queries"
+_ALL_IN_UTC = "SET GLOBAL TimeZone = 'UTC'"
 GIVEN, EMPTY = "given", "empty"  # any other source is a served table
 _FORMAT = 1
 _AHEAD = "__"  # before a model's name in the query, where a name of its own SQL may be the same
@@ -145,25 +157,115 @@ class Query:
         *,
         con: duckdb.DuckDBPyConnection | None = None,
         relations: Mapping[str, str] | None = None,
+        files: Mapping[str, str | Path] | None = None,
     ) -> list[dict[str, Any]]:
-        """The answer to one question, a row for each that the model has. `given` holds the rows of
-        each input that the app gives, every column by its name."""
+        """The rows of the query's model, for the rows that are given.
+
+        `files` names the Parquet file of each served table that is read. covenant opens a
+        connection for the question that reads those files and reaches nothing else. With neither
+        `files` nor `con`, it reads the tables of the query's own build in the same way.
+
+        `con` is a connection of the caller, and `relations` what each served table is called
+        there. The query reaches what that connection does, its files and its addresses, so a
+        query that came from elsewhere is asked with `files`.
+        """
         asked = self._checked(given)
+        if con is not None and files is not None:
+            raise AskError(f"{self.name}: give con or files, not both")
         if con is not None:
+            with con.cursor() as apart:
+                self._check_text(apart)
             named = relations or {t: ".".join(map(quote, t.split(".", 1))) for t in self.reads}
             return self._answer(con, asked, named)
-        if relations:
-            raise AskError(
-                f"{self.name} was given relations and no connection that has them. Give that too: "
-                "ask(rows, con=con, relations=relations)"
-            )
+        if relations is not None:
+            raise AskError(f"{self.name}: given relations and no connection that has them")
         with duckdb.connect() as own:
-            own.execute(IN_UTC)
-            named = self._attached(own)
-            # The query may have come from a dataset, and reads nothing but what stands here now.
-            # DuckDB takes this back for nobody.
-            own.execute("SET enable_external_access = false")
+            own.execute(_ALL_IN_UTC)  # its cursors too, which can't be told once it is locked
+            self._check_text(own)
+            if files is None:
+                named = self._attached(own)
+                _lock(own)
+            else:
+                named = self._viewed(own, files)
             return self._answer(own, asked, named)
+
+    def _check_text(self, con: duckdb.DuckDBPyConnection) -> None:
+        """Refuse a query in which something would be read as more than it stands for. All that it
+        holds may have come from elsewhere, and its names and types are put into the SQL too."""
+        self._check_names()
+        self._check_types(con)
+        for name, sql in self.steps.items():
+            if not only_reads(con, sql):
+                raise AskError(f"{self.name}: the step {name} is not one SELECT that only reads")
+        if not only_reads(con, self.sql({table: quote(table) for table in self.reads})):
+            last = [*self.steps][-1]
+            raise AskError(
+                f"{self.name}: with its steps up to {last} it is not one SELECT that only reads"
+            )
+
+    def _check_names(self) -> None:
+        if not self.steps:
+            raise AskError(f"{self.name}: it has no step")
+        for name in self.inputs:
+            if not name.isidentifier():
+                raise AskError(f"{self.name}: the input {name!r} is no name of a model")
+        taken = {name.casefold() for name in self.inputs}
+        for name in self.steps:
+            if name.casefold() in taken:
+                raise AskError(
+                    f"{self.name}: the step {name} has the name of an input or of another step"
+                )
+            taken.add(name.casefold())
+
+    def _check_types(self, con: duckdb.DuckDBPyConnection) -> None:
+        said = {name: one.columns for name, one in self.inputs.items()} | {"gives": self.gives}
+        places = {
+            kind: f"{name}.{column}"
+            for name, columns in said.items()
+            for column, kind in columns.items()
+        }
+        for kind, place in places.items():  # each type is parsed once: many columns share one
+            if not is_type_alone(con, kind):
+                raise AskError(f"{self.name}: {place} is given a type that is none")
+
+    def _viewed(
+        self, own: duckdb.DuckDBPyConnection, files: Mapping[str, str | Path]
+    ) -> dict[str, str]:
+        """A view of each served table's file, on a connection that is locked to those files."""
+        held = {table: self._held(table, files) for table in sorted(self.reads)}
+        _lock(own, [way for path in held.values() for way in (path, file_pattern(path))])
+        relations = {}
+        for at, (table, path) in enumerate(held.items()):
+            relations[table] = name = f"covenant_file_{at}"
+            # A folder named like `year=2026` above the file is none of its columns.
+            read = f"read_parquet({file_literal(path)}, hive_partitioning = false)"
+            try:
+                chosen = self._sized(table, described(own, f"from {read}"))
+                own.execute(f"create view {name} as select {chosen} from {read}")
+            except duckdb.Error as exc:
+                raise AskError(f"{self.name}: {table} could not be read from its file") from exc
+        return relations
+
+    def _held(self, table: str, files: Mapping[str, str | Path]) -> str:
+        if table not in files:
+            raise AskError(f"{self.name}: reads {table}, which no file was named for")
+        path = os.path.realpath(files[table])
+        if not os.path.isfile(path):
+            raise AskError(f"{self.name}: {table} is not there: {files[table]} is no file")
+        return path
+
+    def _sized(self, table: str, found: Mapping[str, str]) -> str:
+        """What to select from a table's file. Parquet keeps no size of an array, so a column that
+        the query knows as one of a size is read as that again."""
+        cast = [
+            f"cast({quote(column)} as {kind}) as {quote(column)}"
+            for one in self.inputs.values()
+            if one.source == table
+            for column, kind in one.columns.items()
+            if found.get(column) not in (None, kind)
+            and found[column] == re.sub(r"\[\d+\]", "[]", kind)
+        ]
+        return f"* replace ({', '.join(dict.fromkeys(cast))})" if cast else "*"
 
     def _checked(self, given: Mapping[str, Rows]) -> dict[str, list[dict[str, Any]]]:
         wanted = {name: one for name, one in self.inputs.items() if one.source == GIVEN}
@@ -206,7 +308,8 @@ class Query:
     ) -> list[dict[str, Any]]:
         self._check_tables(con, relations)
         with con.cursor() as apart:  # an error here ends no transaction of the app's
-            apart.execute(IN_UTC)
+            if apart.execute("select current_setting('TimeZone')").fetchone() != ("UTC",):
+                apart.execute(IN_UTC)
             for name, rows in given.items():
                 self._check_values(apart, name, rows)
         found = con.execute(self.sql(relations), dict(given)) if given else con
@@ -247,6 +350,14 @@ class Query:
                     f"{one.source}.{wrong[0]} is {there}, and {self.name} of {self.build_id} "
                     f"reads it for {name} as {one.columns[wrong[0]]}. They are of two builds"
                 )
+
+
+def _lock(con: duckdb.DuckDBPyConnection, paths: Sequence[str] = ()) -> None:
+    """Leave the connection these files, and no way to be given more."""
+    if paths:
+        con.execute(f"SET allowed_paths = [{', '.join(map(literal, dict.fromkeys(paths)))}]")
+    con.execute("SET enable_external_access = false")
+    con.execute("SET lock_configuration = true")
 
 
 def _cast(con: duckdb.DuckDBPyConnection, value: Any, kind: str) -> Any:

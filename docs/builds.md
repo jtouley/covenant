@@ -357,9 +357,14 @@ rows = portrait.ask({"int_portrait_subjects": [{"subject_id": "a", "grape": "rie
   served tables go. Rows that don't fit, and tables of another build, stop it with a message that says which. A value that the
   column's type would change, such as 2.7 for a whole number or a time for a `DATE`, is refused by its table, column and row. The
   message doesn't repeat the value, which may be private.
-- **It reads that build and nothing else**, no file and no address, since a pull may have brought it. On a connection of your own,
-  `ask(rows, con=con)`, it reaches whatever that connection does. So give it one with nothing on it but the tables that it reads,
-  and once they are attached say `SET enable_external_access = false` there, which DuckDB takes back for nobody.
+- **It reads that build and nothing else**, no file and no address, on a connection of covenant's own that is locked. A question
+  can't change that, and can't add a statement to its own: each step, and the query as a whole, is one `SELECT` that only reads,
+  and its names and types are names and types. Anything else is refused before it runs, with the query and the step. So a model
+  on the way that calls `query()` or `json_execute_serialized_sql()`, or a `PIVOT` without `IN`, can't be asked.
+- **Tables that you keep elsewhere** are asked as files, `ask(rows, files={"marts.mart_review_words": path})`, one Parquet file
+  for each served table that the query reads. The connection reaches those files and nothing else.
+- **On a connection of your own**, `ask(rows, con=con, relations=...)`, the query reaches what that connection does: its files,
+  its addresses and its tables. A query that came from elsewhere, as one that a pull brought, is asked with `files`.
 - **A program that runs dbt itself** calls `covenant.build.questions.write`, and gives `ask` its own connection as `con` and its own tables as
   `relations`.
 

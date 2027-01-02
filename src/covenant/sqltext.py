@@ -118,10 +118,15 @@ def literal(value: Any) -> str:
     return "'" + str(value).replace("'", "''") + "'"
 
 
+def file_pattern(path: Any) -> str:
+    """The pattern that finds one file and no other. read_parquet and the like take `[`, `*` and `?`
+    for a pattern, also where a file of that very name is there: of shop[1]/a they read shop1/a."""
+    return re.sub(r"[\[*?]", r"[\g<0>]", str(path))
+
+
 def file_literal(path: Any) -> str:
-    """One file's path for read_parquet and the like. They take `[`, `*` and `?` for a pattern, also
-    where a file of that very name is there: of shop[1]/a they read shop1/a."""
-    return literal(re.sub(r"[\[*?]", r"[\g<0>]", str(path)))
+    """One file's path, as SQL gives it to read_parquet and the like."""
+    return literal(file_pattern(path))
 
 
 def exact(value: Any) -> int | float | Decimal:
