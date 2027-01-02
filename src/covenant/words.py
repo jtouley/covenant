@@ -840,6 +840,12 @@ def _check_read_with(table: Table, source: Table, given: Mapping[str, Any]) -> N
     read = given.get("read")
     if read != "matches" and given.keys() & {"pattern", "group", "line", "lastLine"}:
         raise ContractError("elements: pattern, group, line and lastLine go with read: matches")
+    if read == "yaml" and table.is_ephemeral:
+        # dbt would write the call of covenant's function into each view that reads it.
+        raise ContractError(
+            f"{table.id}: read: yaml calls a function that only covenant has, and a view over a "
+            "model that is never stored would carry the call. Put it in a layer that is stored"
+        )
     if read in ("json", "yaml"):
         texts_kept(table, source)
     elif given.keys() & {"at", "key", "path", "type", TOLERATE}:
@@ -891,7 +897,9 @@ def _names_only(tree: Any, own: set[str]) -> bool:
     if tree.get("class") == "COLUMN_REF":
         named = [part.lower() for part in tree["column_names"]]
         return named[1 if named[0] == "src" and len(named) > 1 else 0] in own
-    if tree.get("class") == "LAMBDA":
+    # `a -> 'b'` parses as a lambda too, and DuckDB reads it as a JSON field: only the word
+    # `lambda` names something of its own.
+    if tree.get("class") == "LAMBDA" and tree.get("syntax_type") == "LAMBDA_KEYWORD":
         held = tree["lhs"].get("column_names") or [
             name for child in tree["lhs"].get("children", []) for name in child["column_names"]
         ]
