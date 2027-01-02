@@ -84,14 +84,14 @@ MORE = {
     "a write": (step(WRITE), "new.csv"),
     "a write onto a file that it reads": (step(WRITE), "weights.parquet"),
     "a second statement": (step(THEN), "new.csv"),
-    "a bracket that closes early": (
+    "brackets that do not pair": (
         step("select 'a' as k, 1 as n), more as (select content from read_text('{}')"),
         "local.txt",
     ),
     "a step named like an input": (renamed("INT_ORDERS"), "local.txt"),
     "a name that is more than a name": (named("x as (select 1), y"), "local.txt"),
-    "a type that holds SQL": (typed("VARCHAR) as k from read_text('{}') --"), "local.txt"),
-    "a type that holds SQL, in gives": (given_as("VARCHAR), read_text('{}')"), "local.txt"),
+    "a type that is more": (typed("VARCHAR) as k from read_text('{}') --"), "local.txt"),
+    "a type that is more, in gives": (given_as("VARCHAR), read_text('{}')"), "local.txt"),
     "a write inside a WITH": (
         step("with w as (copy (select 1) to '{}') " + ANSWER),
         "new.csv",
@@ -103,8 +103,8 @@ MORE = {
     "rows taken out": (step("with w as (delete from gone returning *) " + ANSWER), "new.csv"),
     "rows put in": (step("with w as (insert into gone values (1) returning *) " + ANSWER), "x"),
     "rows changed": (step("with w as (update gone set a = 1 returning *) " + ANSWER), "x"),
-    "SQL that stands in a text": (step("select * from query('select 1')"), "x"),
-    "a tree that stands in a text": (
+    "a function that runs a text": (step("select * from query('select 1')"), "x"),
+    "a function that runs a tree": (
         step("select * from system.main.JSON_Execute_Serialized_SQL('{}')"),
         "x",
     ),
@@ -178,3 +178,15 @@ def test_a_connection_of_covenants_own_is_locked_and_in_utc(here: Path, way: str
     assert asked(replace(query(here), steps={"int_answers": sql}, gives=columns), here, way) == [
         {"k": "trueUTC", "n": 7}
     ]
+
+
+def test_what_spills_has_a_folder_of_its_own(here: Path, monkeypatch) -> None:
+    """What DuckDB puts on disk for a question is not in the `.tmp` of the app."""
+    (here / ".tmp").mkdir()
+    monkeypatch.chdir(here)
+    told = "select current_setting('temp_directory') as k, n from \"__int_weights\""
+    columns = {"k": "VARCHAR", "n": "BIGINT"}
+    asking = replace(query(here), steps={"int_answers": told}, gives=columns)
+    for way in ("files", "own"):
+        ((spills,),) = [(row["k"],) for row in asked(asking, here, way)]
+        assert Path(spills).resolve() != (here / ".tmp").resolve() and not Path(spills).exists()

@@ -34,6 +34,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any, Self
 
 import duckdb
@@ -179,8 +180,10 @@ class Query:
             return self._answer(con, asked, named)
         if relations is not None:
             raise AskError(f"{self.name}: given relations and no connection that has them")
-        with duckdb.connect() as own:
+        with TemporaryDirectory(ignore_cleanup_errors=True) as spills, duckdb.connect() as own:
             own.execute(_ALL_IN_UTC)  # its cursors too, which can't be told once it is locked
+            # What does not fit in memory goes with the question, not into a folder of the app's.
+            own.execute(f"SET temp_directory = {literal(spills)}")
             self._check_text(own)
             if files is None:
                 named = self._attached(own)
