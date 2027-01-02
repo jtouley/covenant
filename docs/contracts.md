@@ -371,7 +371,7 @@ beside covenant.yaml, names it as it now is. It counts, by kind:
 | Kind | What |
 | --- | --- |
 | `model`, `seed`, `snapshot`, `macro`, `test`, `analysis`, `function` | each file in every folder that `dbt_project.yml` names for the kind, or in dbt's usual one, and in local dbt packages too. Not what covenant generated, a seed that a contract declares, or the files of `covenant init`. Endings count in any case |
-| `hook` | `on-run-start`, `on-run-end`, `pre-hook` and `post-hook` |
+| `hook` | `on-run-start`, `on-run-end`, `pre-hook`, `post-hook` and `sql_header` |
 | `package` | each dbt package that is not a folder of the project |
 | `rule`, `function` | each macro under `rules:` and function under `transforms:` |
 | `query` | each Python file of a package under `answering:` with a text that DuckDB reads as a query |

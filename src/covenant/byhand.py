@@ -51,13 +51,21 @@ _FOLDERS = {
 }
 # Older names that dbt still may read, and that this does not follow.
 _UNFOLLOWED = ("source-paths", "data-paths")
-_HOOKS = ("pre-hook", "post-hook", "pre_hook", "post_hook")
+# SQL that dbt runs ahead of or behind a model, in the project or a property file.
+_HOOKS = ("pre-hook", "post-hook", "pre_hook", "post_hook", "sql_header", "sql-header")
 _RUN_HOOKS = ("on-run-start", "on-run-end")
 # The hooks that `covenant init` writes.
 _COVENANTS_HOOK = re.compile(r"create schema if not exists \w+|\{\{ *covenant_\w+\(\) *\}\}")
 _DEFINES = re.compile(r"\{%-?\s*(?:macro|test|materialization)\s+(\w+)")
 _NAME = re.compile(r"\w+")
-_QUERY = re.compile(r"\s*(select|with|insert|update|delete|create|copy|attach)\b", re.IGNORECASE)
+# A first word of a statement, behind comments and brackets; DuckDB then says whether it is one.
+_QUERY = re.compile(
+    r"(?:\s|\(|--[^\n]*\n|/\*.*?\*/)*"
+    r"(select|with|from|values|insert|update|delete|merge|create|drop|alter|truncate|copy|attach"
+    r"|detach|use|set|reset|pragma|pivot|unpivot|install|load|export|import|call|describe|show"
+    r"|summarize|explain|checkpoint|vacuum|analyze|prepare|execute|begin|comment)\b",
+    re.IGNORECASE | re.DOTALL,
+)
 _KINDS = (*_FOLDERS, "hook", "package", "rule", "query")
 
 
@@ -176,14 +184,20 @@ class _Code:
         if not self._is_inside(folder):
             self.unresolved.append(f"{where}: {kind}-paths: {given} is outside the project")
             return
+        for path in self._files(folder):
+            if path not in self.generated:
+                self._take(path, kind, endings)
+
+    def _files(self, folder: Path) -> Iterator[Path]:
+        """Every file below it; a link is refused, since what reads the folder may follow it."""
         for root, folders, files in os.walk(folder):
             folders.sort()
             for entry in sorted((*folders, *files)):
                 path = Path(root) / entry
                 if path.is_symlink():
-                    self.unresolved.append(f"{self.name(path)} is a link; dbt may read past it")
-                elif path.is_file() and path not in self.generated:
-                    self._take(path, kind, endings)
+                    self.unresolved.append(f"{self.name(path)} is a link; it may be read past")
+                elif path.is_file():
+                    yield path
 
     def _check_installed(self, dbt: Path, given: Any, where: str) -> None:
         """dbt reads each project in its install folder, which is not in Git; what is, is code
@@ -224,23 +238,30 @@ class _Code:
         locks = self._mapping(dbt / "package-lock.yml").get("packages") or []
         for one in self._mapping(file).get("packages") or []:
             if "local" in one:
-                there = Path(os.path.normpath(dbt / str(one["local"])))
-                if self._is_inside(there) and (there / "dbt_project.yml").is_file():
-                    self._read_dbt(there, seen)
-                else:
-                    self.unresolved.append(
-                        f"{self.name(file)}: local: {one['local']} is no dbt project in this one"
-                    )
-                continue
-            source = next((str(one[k]) for k in ("package", "git", "tarball") if k in one), None)
-            lock = next((held for held in locks if _locks(held, one)), None)
-            if source is None or not _pinned(one, lock):
-                self.unresolved.append(
-                    f"{self.name(file)}: {source or one} is not pinned: give a package one exact "
-                    "version, and a git package a commit in package-lock.yml"
-                )
-                continue
-            self.entries.append((f"{self.name(file)}: {source}", [one, lock]))
+                self._read_local(dbt, file, str(one["local"]), seen)
+            else:
+                self._read_listed(file, one, next((k for k in locks if _locks(k, one)), None))
+
+    def _read_local(self, dbt: Path, file: Path, given: str, seen: set[Path]) -> None:
+        there = Path(os.path.normpath(dbt / given))
+        if self._is_inside(there) and (there / "dbt_project.yml").is_file():
+            self._read_dbt(there, seen)
+        else:
+            why = "is no dbt project in this one"
+            self.unresolved.append(f"{self.name(file)}: local: {given} {why}")
+
+    def _read_listed(
+        self, file: Path, one: Mapping[str, Any], lock: Mapping[str, Any] | None
+    ) -> None:
+        source = next((str(one[k]) for k in ("package", "git", "tarball") if k in one), None)
+        if source is None or not _pinned(one, lock):
+            self.unresolved.append(
+                f"{self.name(file)}: {source or one} is not pinned: give a package one exact "
+                "version, and a git package a commit in package-lock.yml"
+            )
+            return
+        within = f" in {one['subdirectory']}" if "subdirectory" in one else ""
+        self.entries.append((f"{self.name(file)}: {source}{within}", [one, lock]))
 
     # ------------------------------------------------------------------- what calls what
 
@@ -257,15 +278,13 @@ class _Code:
     @cached_property
     def packages(self) -> dict[str, Path]:
         """The project's own Python packages, by name."""
-        src = self.project.root / "src"
-        found = {p.name: p for p in sorted(src.glob("*")) if (p / "__init__.py").is_file()}
-        named = [*self.project.config.build.packages, *self.project.config.answering]
-        named += [t.partition(":")[0] for t in self.project.config.transforms.values()]
-        for name in sorted({module.partition(".")[0] for module in named}):
-            folders = (src / name, self.project.root / name)
-            places = (*folders, *(at.with_name(f"{name}.py") for at in folders))
-            if at := next((p for p in places if p.exists()), None):
-                found[name] = at
+        # Every module and package that an import could find: a helper counts wherever it lies.
+        found: dict[str, Path] = {}
+        for folder in (self.project.root, self.project.root / "src"):
+            for at in sorted(folder.glob("*")):
+                name = at.name.removesuffix(".py")
+                if name.isidentifier() and _holds_python(at):
+                    found[name] = at
         return found
 
     def calls(self, text: str) -> set[Path]:
@@ -349,8 +368,8 @@ class _Code:
             if at is None:
                 self.unresolved.append(f"answering: {package} is no package of this repository")
                 continue
-            for path in sorted(at.rglob("*.py")) if at.is_dir() else [at]:
-                if _holds_sql(path):
+            for path in self._files(at) if at.is_dir() else [at]:
+                if path.suffix == ".py" and _holds_sql(path):
                     yield Item("query", self.name(path), self.fingerprint([path]))
 
 
@@ -368,6 +387,14 @@ def _spelled_otherwise(root: Path, folder: Path) -> str | None:
         differs = differs or found != part
         at = at / found
     return at.relative_to(root).as_posix() if differs else None
+
+
+def _holds_python(at: Path) -> bool:
+    if not at.is_dir():
+        return at.suffix == ".py"
+    if (at / "pyvenv.cfg").is_file():
+        return False
+    return next(at.rglob("*.py", recurse_symlinks=False), None) is not None
 
 
 def _text(path: Path) -> str:
@@ -396,7 +423,8 @@ def _hooks(held: Any) -> Iterator[str]:
 
 
 def _locks(lock: Any, one: Mapping[str, Any]) -> bool:
-    return any(k in one and lock.get(k) == one[k] for k in ("package", "git", "tarball"))
+    same = any(k in one and lock.get(k) == one[k] for k in ("package", "git", "tarball"))
+    return same and lock.get("subdirectory") == one.get("subdirectory")
 
 
 def _pinned(one: Mapping[str, Any], lock: Mapping[str, Any] | None) -> bool:

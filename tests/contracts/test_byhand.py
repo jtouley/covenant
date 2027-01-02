@@ -310,3 +310,70 @@ def test_a_unit_test_with_a_long_number_is_dbts_to_judge(shop) -> None:
     shop.sync()
     shop.write("transform/models/marts/unit.yml", "unit_tests:\n- given: 628.79999999999995\n")
     assert items(shop)[1] == []
+
+
+@pytest.mark.parametrize(
+    ("line", "helper"),
+    [("from helpers import k", "src/helpers.py"), ("from util.k import k", "src/util/k.py")],
+    ids=["a module", "a folder without __init__"],
+)
+def test_a_helper_that_is_no_package_ends_an_approval_too(shop, line, helper) -> None:
+    shop.sync()
+    package(shop).write("src/coffee/calls.py", f"{line}\n")
+    shop.write(helper, "k = 1\n")
+    shop.edit("covenant.yaml", lambda d: d.update(transforms={"far": "coffee.calls:far"}))
+    assert let_in_and_refused(shop) == []
+    shop.write(helper, "k = 2\n")
+    assert any("changed since" in said for said in refused(shop))
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "from mart.cases where place = 'x'",
+        "-- cases\nselect * from t",
+        "(select 1) union all (select 2)",
+        "pivot t on a using sum(b)",
+        "drop table t",
+        "set search_path = 'x'",
+    ],
+)
+def test_every_way_a_query_may_begin_is_seen(shop, query) -> None:
+    shop.sync()
+    package(shop).write("src/coffee/answer.py", f"ASK = {query!r}\n")
+    shop.edit("covenant.yaml", lambda d: d.update(answering=["coffee"]))
+    assert kinds(shop) == [("query", "src/coffee/answer.py")]
+
+
+def test_a_linked_folder_of_an_answering_package_is_refused(shop) -> None:
+    shop.sync()
+    package(shop).write("src/elsewhere/q.py", "Q = 'select * from t'\n")
+    (shop.root / "src/coffee/sub").symlink_to(shop.root / "src/elsewhere")
+    shop.edit("covenant.yaml", lambda d: d.update(answering=["coffee"]))
+    assert any("src/coffee/sub is a link" in said for said in items(shop)[1])
+
+
+def test_two_packages_of_one_repository_are_two(shop) -> None:
+    shop.sync()
+    listed = "".join(
+        f"- {{git: 'https://e.test/x.git', subdirectory: {one}, revision: main}}\n" for one in "ab"
+    )
+    shop.write("transform/packages.yml", f"packages:\n{listed}")
+    locks = "".join(
+        f"- {{git: 'https://e.test/x.git', subdirectory: {one}, revision: {one * 40}}}\n"
+        for one in "ab"
+    )
+    shop.write("transform/package-lock.yml", f"packages:\n{locks}")
+    assert len(kinds(shop)) == 2
+    assert let_in_and_refused(shop) == []
+    held = (shop.root / "transform/package-lock.yml").read_text().replace("b" * 40, "c" * 40)
+    shop.write("transform/package-lock.yml", held)
+    (said,) = refused(shop)
+    assert " in b " in said and "changed since" in said
+
+
+def test_a_sql_header_is_counted_as_a_hook_is(shop) -> None:
+    shop.sync()
+    project = "transform/dbt_project.yml"
+    shop.edit(project, lambda d: d["models"].update({"+sql_header": "delete from x;"}))
+    assert kinds(shop) == [("hook", project)]
