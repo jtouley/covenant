@@ -100,6 +100,15 @@ NO_NAME = re.compile(r"[^\w.:-]+")
 # A file this small says nothing by a column it leaves empty.
 EMPTY_COLUMN_ROWS = 20
 
+# Every kind of check covenant writes, and `rule` for one that a contract writes itself. A band
+# over builds is no check of a build (bands.judged).
+Kind = Literal[
+    "has_rows", "rows_raw_to_staging", "columns_have_values", "values_are_read", "shape", "latest",
+    "rows_ended_at_once", "loads_are_read", "one_row", "one_row_per_grain", "latency", "band",
+    "not_null", "unique_key", "unique", "between", "reference", "enum", "limit", "inside",
+    "either", "rule",
+]  # fmt: skip
+
 
 class Single(float):
     """A number of a FLOAT column."""
@@ -128,6 +137,7 @@ def _single(written: str) -> float:
 @dataclass(frozen=True)
 class Check:
     table: str
+    kind: Kind
     name: str
     column: str | None
     query: str
@@ -391,6 +401,7 @@ def own_checks(table: Table, tables: Tables) -> list[Check]:
         found.append(
             Check(
                 table=table.id,
+                kind="rule",
                 name=rule.name,
                 column=column.name if column else None,
                 query=query,
@@ -428,6 +439,7 @@ def _none(
     dimension: str,
     description: str,
     *,
+    kind: Kind,
     column: str | None = None,
     severity: Severity = "error",
     listing: str | None = None,
@@ -436,6 +448,7 @@ def _none(
     """A generated check that counts what breaks it, and passes at zero."""
     return Check(
         table=table.id,
+        kind=kind,
         name=name,
         query=query,
         operator="mustBe",
@@ -449,14 +462,14 @@ def _none(
     )
 
 
-def _empty_columns(table: Table) -> Check | None:
+def _empty_columns(table: Table, lacking: Collection[str] = ()) -> Check | None:
     """A column a file sends wholly empty: its other rules pass on no values, and a mart that
     keeps rows by it silently loses the file."""
     optional = [
         f"count({quote(c.name)})"
         for c in table.columns
         # That no value is missing is no fault.
-        if not (c.required or c.may_be_absent or c.explains)
+        if not (c.required or c.may_be_absent or c.explains or c.name in lacking)
     ]
     if not optional:
         return None
@@ -474,6 +487,7 @@ def _empty_columns(table: Table) -> Check | None:
         "completeness",
         "No file leaves a column wholly empty that other files fill often enough for ten values "
         "to be expected, and no column is empty in every file.",
+        kind="columns_have_values",
     )
 
 
@@ -489,6 +503,7 @@ def _load_checks(table: Table) -> list[Check]:
             "completeness",
             "A source with files in the build's pin gives rows. Counts the pinned files that "
             "gave none.",
+            kind="has_rows",
         )
     ]
     if table.custom("latestBy") is None:
@@ -499,6 +514,7 @@ def _load_checks(table: Table) -> list[Check]:
                 f"select abs(count(*) - (select count(*) from {raw_relation(table)})) from {TABLE}",
                 "consistency",
                 "Staging has exactly as many rows as the publisher's files it types.",
+                kind="rows_raw_to_staging",
             )
         )
     empty = _empty_columns(table)
@@ -511,7 +527,7 @@ def _load_checks(table: Table) -> list[Check]:
     return found + _read_checks(table, "values_are_read", said, listings)
 
 
-def _read_checks(table: Table, name: str, said: str, listings: list[str | None]) -> list[Check]:
+def _read_checks(table: Table, name: Kind, said: str, listings: list[str | None]) -> list[Check]:
     """That every value was read: an error, and a warning where the contract tolerates it."""
     severities: tuple[Severity, ...] = ("error", "warning")
     return [
@@ -523,6 +539,7 @@ def _read_checks(table: Table, name: str, said: str, listings: list[str | None])
             said,
             severity=severity,
             listing=listing,
+            kind=name,
         )
         for listing, severity in zip(listings, severities, strict=True)
         if listing is not None
@@ -538,13 +555,21 @@ def _check_asked(table: Table, name: str, broken: str, column: Column) -> None:
 
 
 def _none_where(
-    table: Table, name: str, broken: str, said: str, column: Column, severity: Severity = "error"
+    table: Table,
+    kind: Kind,
+    name: str,
+    broken: str,
+    said: str,
+    column: Column,
+    severity: Severity = "error",
 ) -> Check:
     """The check that no row holds what breaks a promise of a column."""
     _check_asked(table, name, broken, column)
     query = f"select count(*) FILTER (WHERE {broken}) from {TABLE}"
     return replace(
-        _none(table, name, query, "conformity", said, column=column.name, severity=severity),
+        _none(
+            table, name, query, "conformity", said, kind=kind, column=column.name, severity=severity
+        ),
         rows=_keys(table, broken),
         of_each_row=True,
     )
@@ -554,22 +579,22 @@ def _column_checks(table: Table, column: Column) -> list[Check]:
     """The checks a column's own declarations ask for."""
     found = []
 
-    def ask(name: str, broken: str, said: str, severity: Severity = "error") -> None:
-        found.append(_none_where(table, name, broken, said, column, severity))
+    def ask(kind: Kind, name: str, broken: str, said: str, severity: Severity = "error") -> None:
+        found.append(_none_where(table, kind, name, broken, said, column, severity))
 
     own = [r for r in column.rules if r.metric == "invalidValues"]
     # A rule without a list of its own reads the enum, and says how it is judged.
     if column.enum and all(r.arguments for r in own):
         other = _is_invalid({}, column)
         said, severity = f"Every {column.name} is {_LISTED}", table.project.config.enum_severity
-        ask(_is_listed(column), other, said, severity)
+        ask("enum", _is_listed(column), other, said, severity)
     for limit in column.limits:
         if limit.option in _asked_as_bounds(column):
             continue
         name = f"{re.sub('([A-Z])', r'_\1', limit.option).lower()}_{column.name}"
-        ask(name, limit.broken, f"Every {column.name} {limit.said}.")
+        ask("limit", name, limit.broken, f"Every {column.name} {limit.said}.")
     for name, broken, said, at in _asked_inside(table, column):
-        ask(name, broken, said, at)
+        ask("inside", name, broken, said, at)
     return found
 
 
@@ -668,7 +693,7 @@ def _no_row_has_both(table: Table, column: Column, of: str) -> Check:
     query = f"select count(*) FILTER (WHERE {both}) from {TABLE}"
     said = f"No row has a {of} and, in {column.name}, a reason why it has none."
     name = f"either_{of}_or_{column.name}"
-    asked = _none(table, name, query, "consistency", said, column=column.name)
+    asked = _none(table, name, query, "consistency", said, kind="either", column=column.name)
     # `measures`: a table that hides its values does not say how many rows have one and a reason.
     return replace(asked, rows=_keys(table, both), of_each_row=True, measures=True)
 
@@ -720,7 +745,16 @@ def _key_check(table: Table, tables: Tables) -> Check:
     query = f"select count(*) from (select 1 from {TABLE} group by {key} having {broken})"
     severity = table.severity("primaryKey")
     rows = f"select {key} from {TABLE} group by {key} having {broken}"
-    asked = _none(table, "unique_key", query, "conformity", said, severity=severity, rows=rows)
+    asked = _none(
+        table,
+        "unique_key",
+        query,
+        "conformity",
+        said,
+        kind="unique_key",
+        severity=severity,
+        rows=rows,
+    )
     return replace(asked, of_each_row=True)
 
 
@@ -734,11 +768,12 @@ def _grain_check(table: Table) -> list[Check]:
         off, most = "abs(count(*) - 1)", "One row holds the figures of the whole source."
         if table.custom("keep") is not None:
             off, most = "greatest(count(*) - 1, 0)", "At most one row, as keep may take it out."
-        return [_none(table, "one_row", f"select {off} from {TABLE}", "conformity", most)]
+        one = f"select {off} from {TABLE}"
+        return [_none(table, "one_row", one, "conformity", most, kind="one_row")]
     by = ", ".join(map(quote, grain))
     query = f"select count(*) from (select 1 from {TABLE} group by {by} having count(*) > 1)"
     said = f"One row per {', '.join(grain)}, which its rows are rolled up to."
-    asked = _none(table, "one_row_per_grain", query, "conformity", said)
+    asked = _none(table, "one_row_per_grain", query, "conformity", said, kind="one_row_per_grain")
     return [replace(asked, of_each_row=True)]
 
 
@@ -748,6 +783,7 @@ def _latency_checks(table: Table) -> list[Check]:
     return [
         Check(
             table=table.id,
+            kind="latency",
             name=f"latency_{one.column.name}",
             column=one.column.name,
             query=one.query,
@@ -770,7 +806,15 @@ def _band_checks(table: Table) -> list[Check]:
     earlier builds only covenant can ask (bands.judged)."""
     return [
         replace(
-            _none(table, one.rule.name, one.query, "accuracy", one.said, severity=one.severity),
+            _none(
+                table,
+                one.rule.name,
+                one.query,
+                "accuracy",
+                one.said,
+                kind="band",
+                severity=one.severity,
+            ),
             dimension=str(one.rule.doc.get("dimension") or "accuracy"),
             asks=one.any_judged,
         )
@@ -814,19 +858,27 @@ def _promises(table: Table, tables: Tables) -> list[Check]:
         if column.required:
             said, severity = f"Every row has a {name}.", column.severity("required")
             broken = f"{col} is null"
-            found.append(_none_where(table, f"not_null_{name}", broken, said, column, severity))
+            not_null = f"not_null_{name}"
+            found.append(_none_where(table, "not_null", not_null, broken, said, column, severity))
         if column.unique and list(table.key) != [column]:
             query = f"select count({col}) - count(distinct {col}) from {TABLE}"
             said, severity = f"No two rows share a {name}.", column.severity("unique")
             shared = _none(
-                table, f"unique_{name}", query, "conformity", said, column=name, severity=severity
+                table,
+                f"unique_{name}",
+                query,
+                "conformity",
+                said,
+                kind="unique",
+                column=name,
+                severity=severity,
             )
             found.append(replace(shared, rows=_shared(table, name), of_each_row=True))
         if bounds := [x for x in column.limits if x.option in _asked_as_bounds(column)]:
             broken = " or ".join(x.broken for x in bounds)
             said = " and ".join(limit.said for limit in bounds).replace("and is", "and")
             said = f"Every {name} {said}."
-            found.append(_none_where(table, f"between_{name}", broken, said, column))
+            found.append(_none_where(table, "between", f"between_{name}", broken, said, column))
         asked = [
             _reference(table, ((name, to),), tables, column.severity("relationships"))
             for to in column.parents
@@ -866,6 +918,7 @@ def _reference(
         f"select count(*) {orphans}",
         "consistency",
         f"Every {own} is a {to} of {parent}.",
+        kind="reference",
         column=own if len(named) == 1 else None,
         severity=severity,
         rows=f"select {key} {orphans}" if key else None,
@@ -897,6 +950,7 @@ def _latest_check(table: Table) -> list[Check]:
             "consistency",
             f"No two rows of one {', '.join(c.name for c in table.key)} are equally late by "
             f"{order} and differ. Order by one more column where they are.",
+            kind="latest",
         )
     ]
 
@@ -910,7 +964,7 @@ def _shape_check(table: Table) -> Check:
         "on held.column_name = asked.name where held.column_type is distinct from asked.kind"
     )
     said = "It has the contract's columns and no other, each with its type."
-    return _none(table, SHAPE, query, "conformity", said)
+    return _none(table, SHAPE, query, "conformity", said, kind="shape")
 
 
 def _history_check(table: Table, tables: Tables) -> list[Check]:
@@ -929,6 +983,7 @@ def _history_check(table: Table, tables: Tables) -> list[Check]:
         f"it held{f', each {whose} by itself' if whose else ''}. A load that holds a part of the "
         "table would end the rest of its rows. Set it aside, or raise history.mayEnd with a "
         "reason.",
+        kind="rows_ended_at_once",
     )
     found = [replace(ended, reads=reads)]
     if source.reads_text:
@@ -975,6 +1030,30 @@ def checks(table: Table, tables: Tables, promises: bool | None = None) -> list[C
             "that name. Take the rule out if it asks the same, or give it another name"
         )
     return found
+
+
+def of_each_load(table: Table, tables: Tables, lacking: Collection[str] = ()) -> list[Check]:
+    """The rules that hold a build and that a load that a history takes in is asked
+    (build/past_loads.py): all that the newest file of a source is asked, but its age. A band over
+    builds looks at builds and is no check. Of a column that the load's file does not have,
+    `lacking`, only that it is required is asked."""
+    found = []
+    for check in checks(table, tables, promises=True):
+        if check.severity != "error" or check.kind == "latency":
+            continue
+        if check.kind == "columns_have_values" and lacking:
+            if others := _empty_columns(table, lacking):
+                found.append(others)
+        elif check.column not in lacking or check.kind == "not_null":
+            found.append(check)
+    return found
+
+
+def told_of_a_load(check: Check, value: float | Decimal | None, hidden: bool) -> str:
+    """What one load breaks, without the number where that may be a value of a row."""
+    if value is None or (hidden and check.measures):
+        return check.description
+    return _broken(check, value)
 
 
 def _refuse_filled(table: Table, check: Check, filled: Iterable[str]) -> None:

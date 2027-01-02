@@ -325,7 +325,7 @@ The rest, each with what it is when you don't name it:
 | the same, or an `enum`, on a field inside a list or an object | each of its values, at any depth |
 | `latestBy` | no two rows are equally late and differ |
 | `latest` | the same, by the primary key, where the source has no key. Where it has one, an order that can tie is refused |
-| `history` | no load ends more of the rows held than `mayEnd` allows, and over files, `loads_are_read`: each value of the older ones was read |
+| `history` | no load ends more of the rows held than `mayEnd` allows, and over files, `loads_are_read`: each value of the older ones was read, and the rules of the source's contract hold of each one |
 
 Each of these holds the build. A value outside a column's `enum` only warns, because publishers add codes; `enum_severity: error`
 makes it hold too. A view doesn't ask again what a table below it asks, as that would work the view out once more. That is a view
@@ -349,6 +349,24 @@ customProperties:
 ```
 
 Until a day, this can be a warning, in `covenant.yaml`: `sql: {levels: {untested: {warn_until: <date>}}}`.
+
+### Names that people use
+
+For a contract of ODCS v3.2.0 or newer, `covenant check` asks three things of its `synonyms`:
+
+- a table with a `context`, its own or its contract's, and a column with `semanticType: measure` or `dimension` have the field.
+  `synonyms: []` says that someone asked and there are none;
+- one name is not given to two tables, or to two columns of one table, whether it is their own `name` or a synonym;
+- a synonym is not the thing's own name, nor listed twice for one `locale`.
+
+Names are compared without case, `_`, spaces and hyphens, so `Net Sales` is `net_sales`. A finding is an error in a contract that
+is new or says something else than where the branch started, and a warning in the rest, so what is missing can only shrink. The
+branch is the one that the gates compare with; `COVENANT_BASE` names another. Where it can't be read, as in a checkout one commit
+deep, the check fails and says so. For one level everywhere, in `covenant.yaml`: `sql: {levels: {synonyms: error}}`, or `warn`,
+or `{warn_until: <date>}`.
+
+It does not judge whether a synonym is a good one, and does not look at `businessName`, `physicalName`, export contracts or the
+tables of `exclude_tables`.
 
 ### How fresh a table has to be
 

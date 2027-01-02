@@ -32,7 +32,7 @@ import shutil
 import sys
 import tempfile
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from functools import partial
@@ -63,6 +63,7 @@ from covenant.build import (
     mark,
     moved,
     old_sources,
+    past_loads,
     questions,
     release,
     rows,
@@ -196,6 +197,8 @@ class BuildManifest(BaseModel):
     # Each setting that a `takenOut` names: how many names this build may lose, or why none
     # (taken_out.py).
     may_take: dict[str, int | str] = {}
+    # The source tables of which every load in `inputs` has been judged (past_loads.py).
+    loads_judged: tuple[str, ...] = Field(default=(), exclude_if=lambda names: not names)
 
     @property
     def read(self) -> Mapping[str, Sequence[Load | StagedFile]]:
@@ -670,6 +673,7 @@ def _run(directory: Path, given: _Inputs) -> BuildManifest:
         if verdict.passed and (unmet := [r for r in judged if r.status in statuses_held]):
             named = ", ".join(f"{r.contract}.{r.rule}" for r in unmet)
             verdict.incomplete.append(f"{said}: {named}")
+    verdict.refused_loads += _past_loads(given, warehouse, judged)
     report = _report(directory, given) if given.project.config.build.report_only else None
     _write_json(directory / "quality.json", [r.model_dump(mode="json") for r in quality])
     broken = _broken(directory, tables, quality, verdict)
@@ -677,6 +681,7 @@ def _run(directory: Path, given: _Inputs) -> BuildManifest:
         why = [
             *_no_room(verdict, given.project, free),
             *broken,
+            *verdict.refused_loads,
             *_unevaluated(verdict),
             f"dbt: {verdict.reason()}",
             *(_unsaid(directory, verdict, tables) if hides_values(tables) else []),
@@ -705,6 +710,7 @@ def _run(directory: Path, given: _Inputs) -> BuildManifest:
         decided_by={name: carried.decided_by for name, carried in found.items()},
         pairs=pairs.counted(tables, warehouse, {*verdict.reported} - kept.held(warehouse)),
         may_take=may_take,
+        loads_judged=tuple(sorted(past_loads.histories(tables))),
     )
     warehouse.chmod(0o444)
     _log_run(directory, given, verdict)
@@ -714,6 +720,36 @@ def _run(directory: Path, given: _Inputs) -> BuildManifest:
         directory / "manifest.json", manifest.model_dump_json(indent=2, exclude_defaults=True)
     )
     return manifest
+
+
+def _past_loads(given: _Inputs, warehouse: Path, quality: Sequence[QualityResult]) -> list[str]:
+    """What a history would take in that a rule refuses. Where the newest file of a source breaks
+    one itself, that says nothing of an older load, and is to be mended first."""
+    held = {r.contract for r in quality if r.status in HELD}
+    asked = past_loads.histories(given.tables).keys() - held
+    if given.staged or not asked or not warehouse.is_file():
+        return []
+    judged: dict[str, set[str]] = {}
+    if served := release.latest_id(given.lake / "builds"):
+        # Without its manifest nothing says what it judged, so every load is judged.
+        with suppress(ValueError):
+            before = read_manifest(given.lake, served)
+            judged = {
+                name: {
+                    load.dataset_version
+                    for load in before.inputs.get(
+                        str(given.tables[name].custom("catalogSource")), []
+                    )
+                }
+                for name in before.loads_judged
+                if name in given.tables
+            }
+    catalog = load_catalog(given.project)
+    refused, said = past_loads.refused(
+        given.tables, warehouse, given.loads, judged, asked, given.lake, catalog
+    )
+    sys.stderr.writelines(f"WARN {line}\n" for line in said)
+    return refused
 
 
 def _report(directory: Path, given: _Inputs) -> dict[str, Any]:

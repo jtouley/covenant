@@ -47,16 +47,21 @@ _FITS = {
 @cache
 def canonical(text: str) -> str:
     """DuckDB's own spelling of a type, or ValueError when it is not one."""
-    if _TYPE_TEXT.fullmatch(text):
-        # One that reaches nothing outside itself.
-        with duckdb.connect(config={"enable_external_access": "false"}) as con:
-            try:
-                if _is_all_of(con, sql := f"CAST(NULL AS {text})"):
-                    described = con.execute(f"DESCRIBE SELECT {sql} AS c").fetchall()
-                    return str(described[0][1])
-            except duckdb.Error:
-                pass
+    # One that reaches nothing outside itself.
+    with duckdb.connect(config={"enable_external_access": "false"}) as con:
+        try:
+            if is_type_alone(con, text):
+                described = con.execute(f"DESCRIBE SELECT CAST(NULL AS {text}) AS c").fetchall()
+                return str(described[0][1])
+        except duckdb.Error:
+            pass
     raise ValueError(f"{text!r} is not a DuckDB type")
+
+
+def is_type_alone(con: duckdb.DuckDBPyConnection, text: str) -> bool:
+    """Whether a text, put into SQL where a type goes, is read as a type and nothing more. Whether
+    there is such a type, `canonical` says."""
+    return bool(_TYPE_TEXT.fullmatch(text)) and _is_all_of(con, f"CAST(NULL AS {text})")
 
 
 def _is_all_of(con: duckdb.DuckDBPyConnection, cast: str) -> bool:
