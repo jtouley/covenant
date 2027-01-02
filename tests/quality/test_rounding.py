@@ -431,6 +431,7 @@ def test_check_names_the_lines_and_refuses_nothing(shop, capsys) -> None:
     shop.edit("covenant.yaml", lambda d: d.update(handwritten="allow")).sync()
     shop.write("transform/models/intermediate/int_mean.sql", "select\n  round(1.005, 2) as mean\n")
     shop.write("transform/macros/cents.sql", "{% macro cents(x) %}round({{ x }}, 2){% endmacro %}")
+    shop.let_in()
     assert main(["--root", str(shop.root), "check"]) == 0
     warned = [line for line in capsys.readouterr().err.splitlines() if line.startswith("WARN")]
     assert [line.split(". Of")[0] for line in warned] == [

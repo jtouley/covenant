@@ -211,8 +211,10 @@ def test_a_dbt_test_that_reads_the_lake_itself_is_named(shop, capsys) -> None:
     macro = "{% macro lake(name) %}read_parquet('{{ name }}'){% endmacro %}"
     shop.write("transform/macros/lake.sql", macro)
     shop.write("transform/tests/fine.sql", "-- not lake('orders')\nselect 1 where false").sync()
+    shop.let_in()
     assert main(["--root", str(shop.root), "check"]) == 0
     assert "calls lake()" not in capsys.readouterr().err
     shop.write("transform/tests/past.sql", "select 1 from {{ lake('orders') }}")
+    shop.let_in()
     assert main(["--root", str(shop.root), "check"]) == 0
     assert "WARN transform/tests/past.sql calls lake()" in capsys.readouterr().err

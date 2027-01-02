@@ -631,10 +631,13 @@ class Config(Strict):
     required: Required = Required()
     # Whether a contract holds one table, and the file, the contract and the table share a name.
     one_table_per_contract: bool = False
-    # Whether a hand-written file may stand beside the generated ones in a layer's folder. A
-    # model whose contract names no `source` is hand-written either way.
+    # Where a file by hand may stand. With `refuse` it is in no folder that covenant generates into
+    # unless by-hand.yaml names it; with `allow` it may stand in a layer's folder. Neither lets code
+    # pass unapproved (byhand.py).
     handwritten: Literal["refuse", "allow"] = "refuse"
     references: dict[str, Reference] = {}
+    # The project's own packages that answer readers, where SQL text counts as code by hand.
+    answering: list[Annotated[str, Field(pattern=NAME)]] = []
     # More DuckDB functions contract SQL may call. None may read a file, a URL or the catalog.
     sql_functions: list[str] = []
     # Severity of the generated check that a column holds only its enum's values.

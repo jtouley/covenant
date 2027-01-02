@@ -25,7 +25,7 @@ from pathlib import Path
 from covenant.contracts import Tables
 from covenant.names import Thing, key, things
 from covenant.project import IF_CHANGED, Project
-from covenant.versions import GitError, git, new_or_changed
+from covenant.versions import GitError, new_or_changed
 
 _FIELD_SINCE = (3, 2, 0)
 _GIVE = "Give synonyms: the other names people use for it, or synonyms: [] if there are none"
@@ -102,36 +102,14 @@ def found(tables: Tables) -> list[Found]:
     return each + list(_clashing(listed))
 
 
-def _one_commit_deep(root: Path, base: str) -> bool:
-    """Whether the base is this commit only because the checkout holds no other, as CI's does
-    unless told otherwise: every contract would then look as old as main."""
-    shallow = git(root, "rev-parse", "--is-shallow-repository").strip()
-    if shallow != b"true" or git(root, "rev-parse", "HEAD").decode().strip() != base:
-        return False
-    return len(git(root, "rev-list", "--max-count=2", "HEAD").split()) == 1
-
-
-def _new_or_changed(project: Project) -> set[Path]:
-    """The contracts that count as new or changed; a ValueError where that can't be told."""
-    from covenant.lint.base import merge_base_or_none
-
-    base = merge_base_or_none(project.root)
-    if base is None:
-        raise ValueError("there is no commit to compare with (no Git checkout, or no commit yet)")
-    if _one_commit_deep(project.root, base):
-        raise ValueError(
-            "this checkout is one commit deep. Fetch the history (git fetch --unshallow), or set "
-            "COVENANT_BASE to the commit this change started from"
-        )
-    return new_or_changed(project, base)
-
-
 def _by_change(project: Project, listed: list[Found]) -> tuple[list[str], list[str]]:
+    from covenant.lint.base import base_commit
+
     # The base is read only where there is something to weigh.
     if not listed:
         return [], []
     try:
-        changed = _new_or_changed(project)
+        changed = new_or_changed(project, base_commit(project.root))
     except (GitError, OSError, ValueError) as exc:
         why = (
             f"synonyms: can't tell which contracts are new or changed, so the findings below are "

@@ -100,6 +100,9 @@ For more of sqlfluff's rules, list their codes under `more_rules`.
 
 ## When a repository takes this up
 
+Whether code by hand may be there at all is `covenant check`'s
+([code written by hand](contracts.md#code-written-by-hand)); `by_hand` asks why a model is an algorithm.
+
 Each kind has its own switch, and each is an error unless covenant.yaml says otherwise. `by_hand` is a warning until
 contracts can say all that such a model does; `by_hand: error` asks for it now. A repository with findings puts the kinds it
 can't mend at once under `levels`, with the last day on which they are warnings. The gate prints the lines to put there.

@@ -127,6 +127,24 @@ def merge_base_or_none(root: Path) -> str | None:
     )
 
 
+def base_commit(root: Path) -> str:
+    """The commit that a change is held against, for a check that must not guess: a ValueError
+    says why there is none."""
+    base = merge_base_or_none(root)
+    if base is None:
+        raise ValueError("there is no commit to compare with (no Git checkout, or no commit yet)")
+    # In a checkout one commit deep, as CI's is unless told otherwise, main and this commit are one,
+    # and everything would look as old as main.
+    shallow = git(root, "rev-parse", "--is-shallow-repository").strip()
+    alone = shallow == b"true" and git(root, "rev-parse", "HEAD").decode().strip() == base
+    if alone and len(git(root, "rev-list", "--max-count=2", "HEAD").split()) == 1:
+        raise ValueError(
+            "this checkout is one commit deep. Fetch the history (git fetch --unshallow), or set "
+            "COVENANT_BASE to the commit this change started from"
+        )
+    return base
+
+
 def at_base(root: Path, base: str | None, path: Path) -> str:
     """A file's text at the merge base; empty when it was not there."""
     if base is None:
