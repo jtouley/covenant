@@ -93,9 +93,19 @@ def test_a_served_table_needs_the_field_without_a_context(shop) -> None:
 def test_check_says_how_many_served_columns_nobody_was_asked_about(shop, capsys) -> None:
     """A pass says nothing of a column without semanticType, and no test reads the output for it."""
     assert check(shop) == 0
-    assert "Synonyms: 3 of 3 served columns have no semanticType" in capsys.readouterr().out
+    assert (
+        "Synonyms: 3 of 3 served columns of contracts from ODCS v3.2.0 have no"
+        in capsys.readouterr().out
+    )
     measure(shop, synonyms=[])
     assert "Synonyms: 2 of 3 served columns" in unasked(shop)
+    older = (shop.root / MART).read_text().replace("fct_daily_sales", "fct_before")
+    older = older.replace("apiVersion: v3.2.0", "apiVersion: v3.1.0")
+    (shop.root / "contracts/models/fct_before.odcs.yaml").write_text(older)
+    said = unasked(shop)
+    assert "2 of 3 served columns of contracts from ODCS v3.2.0" in said, "its 3 are apart"
+    assert "1 of 2 served tables are of a contract older" in said
+    (shop.root / "contracts/models/fct_before.odcs.yaml").unlink()
     shop.edit(MART, lambda d: d.update(apiVersion="v3.1.0"))
     assert unasked(shop) == (
         "Synonyms: 1 of 1 served tables are of a contract older than ODCS v3.2.0, which has no "

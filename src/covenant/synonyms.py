@@ -107,14 +107,16 @@ def not_looked_at(tables: Tables) -> str | None:
     columns = [
         thing
         for thing in things(tables)
-        if thing.table.is_served and thing.column == str(thing.doc.get("name"))
+        if thing.table.is_served
+        and thing.column == str(thing.doc.get("name"))
+        and _has_the_field(thing)
     ]
-    unmarked = [c for c in columns if "semanticType" not in c.doc and _has_the_field(c)]
+    unmarked = [c for c in columns if "semanticType" not in c.doc]
     said = []
     if unmarked:
         said.append(
-            f"{len(unmarked)} of {len(columns)} served columns have no semanticType, so they are "
-            "not asked for synonyms"
+            f"{len(unmarked)} of {len(columns)} served columns of contracts from ODCS v3.2.0 have "
+            "no semanticType, so they are not asked for synonyms"
         )
     if older:
         said.append(
