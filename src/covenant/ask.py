@@ -33,7 +33,10 @@ import json
 import os
 import re
 import struct
-from collections.abc import Iterable, Mapping, Sequence
+import sys
+import threading
+from collections.abc import Iterable, Iterator, Mapping, Sequence
+from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -202,7 +205,7 @@ class Query:
         asked = self._checked(given)
         if con is not None and files is not None:
             raise AskError(f"{self.name}: give con or files, not both")
-        try:
+        with self._in_time(time_limit_s):
             if con is not None:
                 with con.cursor() as apart:
                     self._check_once(apart)
@@ -211,21 +214,25 @@ class Query:
             if relations is not None:
                 raise AskError(f"{self.name}: given relations and no connection that has them")
             room = (memory_limit, max_temp_directory_size)
-            return self._alone(asked, files, time_limit_s, room)
+            with self._alone(files, room) as (own, named):
+                return self._answer(own, asked, named, time_limit_s)
+
+    @contextmanager
+    def _in_time(self, seconds: float | None) -> Iterator[None]:
+        try:
+            yield
         except OutOfTime:
             raise AskError(
-                f"{self.name}: took longer than time_limit_s, {time_limit_s} seconds, and was "
+                f"{self.name}: took longer than time_limit_s, {seconds} seconds, and was "
                 "stopped. Give ask a larger time_limit_s"
             ) from None
 
+    @contextmanager
     def _alone(
-        self,
-        asked: Mapping[str, Any],
-        files: Mapping[str, str | Path] | None,
-        seconds: float | None,
-        room: tuple[str, str],
-    ) -> list[dict[str, Any]]:
-        """Ask on a connection of covenant's own, which is locked before the question runs."""
+        self, files: Mapping[str, str | Path] | None, room: tuple[str, str]
+    ) -> Iterator[tuple[duckdb.DuckDBPyConnection, dict[str, str]]]:
+        """A connection of covenant's own, locked, and what each served table is called on it.
+        An error of DuckDB's while it is in use is said as the limit or the file that it is of."""
         with TemporaryDirectory(ignore_cleanup_errors=True) as spills, duckdb.connect() as own:
             own.execute(_ALL_IN_UTC)  # its cursors too, which can't be told once it is locked
             # What does not fit in memory goes with the question, not into a folder of the app's.
@@ -240,7 +247,7 @@ class Query:
                     _lock(own)
                 else:
                     named = self._viewed(own, held)
-                return self._answer(own, asked, named, seconds)
+                yield own, named
             except duckdb.Error as exc:
                 if (limit := full(exc)) is None:
                     if held is not None:
@@ -475,6 +482,59 @@ class Query:
                     f"{one.source}.{wrong[0]} is {there}, and {self.name} of {self.build_id} "
                     f"reads it for {name} as {one.columns[wrong[0]]}. They are of two builds"
                 )
+
+
+type _Held = tuple[
+    tuple[Any, ...], AbstractContextManager[Any], duckdb.DuckDBPyConnection, dict[str, str]
+]
+
+
+class Kept:
+    """A query that is asked of files again and again, on one locked connection that is kept.
+
+    The connection is of one set of files and room. Another path, memory limit or disk limit makes
+    a new one, and so does a question that fails. A file that is written over under the same path
+    is not seen, as the one that was opened is held. Threads ask one after another.
+    """
+
+    def __init__(self, query: Query) -> None:
+        self.query = query
+        self._one_at_a_time = threading.Lock()
+        self._kept: _Held | None = None
+
+    def ask(
+        self,
+        given: Mapping[str, Rows],
+        *,
+        files: Mapping[str, str | Path],
+        time_limit_s: float | None = TIME_LIMIT_S,
+        memory_limit: str = MEMORY_LIMIT,
+        max_temp_directory_size: str = MAX_TEMP_DIRECTORY_SIZE,
+    ) -> list[dict[str, Any]]:
+        """As `Query.ask` with `files`."""
+        asked = self.query._checked(given)
+        room = (memory_limit, max_temp_directory_size)
+        of = (room, *(os.fspath(files.get(t, "")) for t in sorted(self.query.reads)))
+        with self._one_at_a_time, self.query._in_time(time_limit_s):
+            if (kept := self._kept) is None or kept[0] != of:
+                self._close()
+                opening = self.query._alone(files, room)
+                own, named = opening.__enter__()
+                kept = self._kept = (of, opening, own, named)
+            try:
+                return self.query._answer(kept[2], asked, kept[3], time_limit_s)
+            except BaseException:
+                self._close(*sys.exc_info())
+                raise
+
+    def close(self) -> None:
+        with self._one_at_a_time:
+            self._close()
+
+    def _close(self, *error: Any) -> None:
+        kept, self._kept = self._kept, None
+        if kept is not None:
+            kept[1].__exit__(*(error or (None, None, None)))
 
 
 def _lock(con: duckdb.DuckDBPyConnection, paths: Sequence[str] = ()) -> None:

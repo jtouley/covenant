@@ -369,6 +369,9 @@ rows = portrait.ask({"int_portrait_subjects": [{"subject_id": "a", "grape": "rie
 - **On a connection of your own**, `ask(rows, con=con, relations=...)`, the query reaches what that connection does: its files,
   its addresses and its tables. A query that came from elsewhere, as one that a pull brought, is asked with `files`.
 
+A program that asks one query of the same files again and again can keep the connection: `kept = Kept(query)`, then
+`kept.ask(rows, files=...)`. It makes a new one when a path or a limit of room changes; threads ask one after another.
+
 ### What a query may hold
 
 However it is asked, and in the build too, a query that holds anything else is refused before it runs, with the query and the step:

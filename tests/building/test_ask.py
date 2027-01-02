@@ -1,6 +1,7 @@
 """`Query.ask`: what a query may hold, and what it reaches with `files`, `con` and neither."""
 
 import datetime as dt
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
 
@@ -8,7 +9,7 @@ import duckdb
 import pytest
 
 from covenant import ask
-from covenant.ask import AskError, Input, Query
+from covenant.ask import AskError, Input, Kept, Query
 from covenant.selects import TABLE_FUNCTIONS, may_be_called, why_not
 from covenant.sqltext import literal
 
@@ -516,3 +517,43 @@ def test_a_text_that_nests_deeply_is_answered_or_refused(here: Path, depth: int)
         assert asked(told(sql)(here), here, "own") == [{"k": "a", "n": 7}]
     except AskError as e:
         assert "is not one SELECT that only reads" in str(e)
+
+
+def test_a_kept_connection_is_one_for_one_set_of_files(
+    here: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen = locked_as(monkeypatch, "allowed_paths")
+    first = {"marts.weights": here / "weights.parquet"}
+    second = {"marts.weights": here / "later.parquet"}
+    with duckdb.connect() as con:
+        later = "select 'a' as k, 8::bigint as n"
+        con.execute(f"copy ({later}) to {literal(str(second['marts.weights']))}")
+    kept = Kept(query(here))
+    for _ in range(3):
+        assert kept.ask(ASKED, files=first) == [{"k": "a", "n": 7}]
+    assert len(seen) == 1
+    assert kept.ask(ASKED, files=second) == [{"k": "a", "n": 8}]
+    kept.ask(ASKED, files=second, memory_limit="1GB")
+    assert len(seen) == 3
+    with pytest.raises(AskError, match="which no file was named for"):
+        kept.ask(ASKED, files={})
+    assert kept.ask(ASKED, files=first) == [{"k": "a", "n": 7}]
+    kept.close()
+
+
+def test_a_kept_connection_that_was_stopped_is_made_anew(here: Path) -> None:
+    kept = Kept(told(ENDLESS)(here))
+    files = {"marts.weights": here / "weights.parquet"}
+    for _ in range(2):
+        with pytest.raises(AskError, match="took longer than time_limit_s, 1 seconds"):
+            kept.ask(ASKED, files=files, time_limit_s=1)
+    kept.close()
+
+
+def test_threads_that_share_a_kept_connection_get_their_own_rows(here: Path) -> None:
+    kept = Kept(query(here))
+    files = {"marts.weights": here / "weights.parquet"}
+    with ThreadPoolExecutor(8) as pool:
+        rows = list(pool.map(lambda _: kept.ask(ASKED, files=files), range(40)))
+    assert rows == [[{"k": "a", "n": 7}]] * 40
+    kept.close()
