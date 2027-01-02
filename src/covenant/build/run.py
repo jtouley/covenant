@@ -33,7 +33,7 @@ import sys
 import tempfile
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import contextmanager, suppress
-from dataclasses import dataclass, field, replace
+from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
@@ -46,6 +46,7 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationErro
 from covenant import (
     bands,
     broken_rows,
+    compare,
     ephemeral,
     incremental,
     only_into,
@@ -674,6 +675,7 @@ def _run(directory: Path, given: _Inputs) -> BuildManifest:
             named = ", ".join(f"{r.contract}.{r.rule}" for r in unmet)
             verdict.incomplete.append(f"{said}: {named}")
     verdict.refused_loads += _past_loads(given, warehouse, judged)
+    verdict.incomplete += _compared(directory, tables, warehouse, verdict)
     report = _report(directory, given) if given.project.config.build.report_only else None
     _write_json(directory / "quality.json", [r.model_dump(mode="json") for r in quality])
     broken = _broken(directory, tables, quality, verdict)
@@ -720,6 +722,19 @@ def _run(directory: Path, given: _Inputs) -> BuildManifest:
         directory / "manifest.json", manifest.model_dump_json(indent=2, exclude_defaults=True)
     )
     return manifest
+
+
+def _compared(
+    directory: Path, tables: Tables, warehouse: Path, verdict: release.Verdict
+) -> list[str]:
+    """What holds the build of comparing each table with its source (compare.py). What could not
+    be compared is said, and written beside the build. A build that is already held is not."""
+    if not verdict.passed:
+        return []
+    results = compare.compare(tables, warehouse)
+    _write_json(directory / compare.FILE, [asdict(result) for result in results])
+    sys.stderr.writelines(f"{line}\n" for line in compare.told(results))
+    return compare.differences(results)
 
 
 def _past_loads(given: _Inputs, warehouse: Path, quality: Sequence[QualityResult]) -> list[str]:
