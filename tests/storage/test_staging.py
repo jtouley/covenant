@@ -1,14 +1,21 @@
 """How a publisher's text is read into each type, run in DuckDB on text good and bad."""
 
 import datetime as dt
+import re
 import time
+from collections.abc import Callable
 from decimal import Decimal
+from pathlib import Path
 
 import duckdb
 import pytest
+from builds import HEADER, ask, land, row
 from conftest import columns, custom
 
-from covenant.staging import problem_select, typed
+from covenant.build import run
+from covenant.build.run import BuildFailed
+from covenant.project import parse_yaml
+from covenant.staging import _keeps_the_time, problem_select, typed
 
 GROUPED = {"thousandsSeparator": ","}
 _BOTH = [("1,005", 1005), ("1,000,000", 1000000), ("-1,005", -1005), ("+1,005", 1005),
@@ -65,6 +72,42 @@ READS = [
     ("DATE", "date", {"dateFormat": "%d%Y%m"}, "02002401", dt.date(24, 1, 2)),
     ("DATE", "date", {"dateFormat": "%d/%m/%Y"}, "2/1/0024", dt.date(24, 1, 2)),
     ("DATE", "date", {"dateFormat": "%d/%m/%Y"}, "2/1/24", None),
+    # A DATE takes a time only as midnight: nothing of a moment is cut off.
+    (
+        "DATE",
+        "date",
+        {"dateFormat": "%Y-%m-%dT%H:%M:%S.000"},
+        "2026-01-02T00:00:00.000",
+        dt.date(2026, 1, 2),
+    ),
+    ("DATE", "date", {"dateFormat": "%Y-%m-%dT%H:%M:%S.000"}, "2026-01-02T00:00:00.500", None),
+    (
+        "DATE",
+        "date",
+        {"dateFormat": "%Y-%m-%dT%H:%M:%S.%f"},
+        "2026-01-02T00:00:00.000000",
+        dt.date(2026, 1, 2),
+    ),
+    ("DATE", "date", {"dateFormat": "%Y-%m-%dT%H:%M:%S.%f"}, "2026-01-02T00:00:00.000001", None),
+    ("DATE", "date", {"dateFormat": "%Y-%m-%dT%H:%M:%S.%f"}, "2026-01-02T00:00:00.0000001", None),
+    (
+        "DATE",
+        "date",
+        {"dateFormat": "%Y-%m-%dT%H:%M:%S.%g"},
+        "2026-01-02T00:00:00.000",
+        dt.date(2026, 1, 2),
+    ),
+    ("DATE", "date", {"dateFormat": "%d/%m/%Y %H:%M"}, "02/01/2026 00:00", dt.date(2026, 1, 2)),
+    ("DATE", "date", {"dateFormat": "%d/%m/%Y %H:%M"}, "02/01/2026 13:45", None),
+    (
+        "DATE",
+        "date",
+        {"dateFormat": "%d/%m/%Y %I:%M %p"},
+        "02/01/2026 12:00 AM",
+        dt.date(2026, 1, 2),
+    ),
+    ("DATE", "date", {"dateFormat": "%d/%m/%Y %I:%M %p"}, "02/01/2026 12:00 PM", None),
+    ("DATE", "date", {}, "2026-01-02T00:00:00.000", None),  # a contract says dateFormat
     ("TIMESTAMP", "timestamp", {}, "2026-01-02 10:00", dt.datetime(2026, 1, 2, 10)),
     ("TIMESTAMP", "timestamp", {}, "2026-01-02T10:00:00Z", dt.datetime(2026, 1, 2, 10)),
     ("TIMESTAMP", "timestamp", {}, "2026-01-02T10:00:00+02:00", None),
@@ -268,3 +311,80 @@ def test_a_moment_that_is_too_fine_is_told_as_that(shop) -> None:
               lambda d: columns(d)["updated_at"].update(physicalType="TIMESTAMP"))  # fmt: skip
     said = problem_select(shop.tables["orders"], tolerated=False)
     assert "a date and time without a zone and with 6 decimals of a second at most" in said
+
+
+def sent_at(kind: str, layout: str | None) -> Callable:
+    """The orders' contract with a column for when each was paid."""
+
+    def change(d) -> None:
+        paid = {"name": "paid", "physicalType": kind, "description": "When it was paid."}
+        paid["logicalType"] = {"DATE": "date", "TIMESTAMP": "timestamp", "VARCHAR": "string"}[kind]
+        if layout:
+            paid["customProperties"] = [{"property": "dateFormat", "value": layout}]
+        d["schema"][0]["properties"].append(paid)
+
+    return change
+
+
+@pytest.mark.parametrize(
+    ("layout", "sent", "told"),
+    [
+        ("%Y-%m-%d %H:%M:%S", "2026-01-02 13:45:00", "TIMESTAMP"),
+        ("%d/%m/%Y %H:%M", "02/01/2026 13:45", "VARCHAR"),
+        ("%m/%d/%Y %I:%M:%S %p", "01/02/2026 01:45:00 PM", "VARCHAR"),
+        ("%Y%m%d%H%M%S", "20260102134500", "VARCHAR"),
+    ],
+)
+def test_what_a_refused_time_of_day_says_to_do_leads_to_a_build(shop, layout, sent, told) -> None:
+    header = HEADER.replace(b"\n", b",paid\n")
+    land(shop, header + row("A1").replace(b"\n", f",{sent}\n".encode()))
+    original = (shop.root / "contracts/orders.odcs.yaml").read_text()
+    shop.edit("contracts/orders.odcs.yaml", sent_at("DATE", layout)).sync()
+    with pytest.raises(BuildFailed) as failed:
+        run.build(shop.project)
+    said = str(failed.value)
+    assert f"make the column a {told} without a dateFormat" in said
+    shop.write("contracts/orders.odcs.yaml", original)
+    shop.edit("contracts/orders.odcs.yaml", sent_at(told, None)).sync()
+    run.build(shop.project)
+    kept = sent if told == "VARCHAR" else dt.datetime(2026, 1, 2, 13, 45)
+    assert ask(shop, "select paid from staging.stg_orders") == [(kept,)]
+
+
+def documented(heading: str) -> list:
+    """The YAML blocks under a heading of docs/contracts.md."""
+    text = (Path(__file__).parents[2] / "docs/contracts.md").read_text()
+    part = text.split(f"\n### {heading}\n", 1)[1].split("\n### ", 1)[0]
+    return [
+        parse_yaml(block, "docs/contracts.md")
+        for block in re.findall(r"(?s)```yaml\n(.*?)```", part)
+    ]
+
+
+@pytest.mark.parametrize(
+    ("sent", "day"),
+    [
+        ("02/01/2026 13:45", dt.date(2026, 1, 2)),
+        ("02/01/26 13:45", None),
+        ("epoch", None),
+        ("", None),
+        ("31/02/2026 13:45", None),
+    ],
+    ids=["a good one", "a year of two digits", "a word", "empty", "a day that does not exist"],
+)
+def test_the_documented_day_of_a_time_is_the_day_or_no_build(shop, sent, day) -> None:
+    heading = "A day that is sent with a time"
+    assert f"docs/contracts.md shows under '{heading}'" in _keeps_the_time("%d/%m/%Y %H:%M")
+    allowed, columns_of_the_next = documented(heading)
+    header = HEADER.replace(b"\n", b",paid\n")
+    land(shop, header + row("A1").replace(b"\n", f",{sent}\n".encode()))
+    shop.edit("covenant.yaml", lambda d: d.update(allowed))
+    shop.edit("contracts/orders.odcs.yaml", sent_at("VARCHAR", None))
+    next_table = "contracts/models/int_orders.odcs.yaml"
+    shop.edit(next_table, lambda d: d["schema"][0]["properties"].extend(columns_of_the_next)).sync()
+    if day is None:
+        with pytest.raises(BuildFailed):
+            run.build(shop.project)
+    else:
+        run.build(shop.project)
+        assert ask(shop, "select paid_on from intermediate.int_orders") == [(day,)]
