@@ -375,6 +375,16 @@ def test_every_action_is_pinned_to_a_commit() -> None:
 
 
 TEMPLATE_HOOKS = "src/covenant/template/pre-commit-config.yaml"
+# The hooks of pre-commit-hooks v6.0.0 whose own definitions name the push stage, which
+# default_stages does not override: without `stages` each would run again at each push.
+NAMES_PUSH = {
+    "check-added-large-files",
+    "check-executables-have-shebangs",
+    "check-shebang-scripts-are-executable",
+    "destroyed-symlinks",
+    "end-of-file-fixer",
+    "trailing-whitespace",
+}
 
 
 def hooks(path: Path) -> list[dict]:
@@ -390,7 +400,12 @@ def test_a_new_project_gets_the_hooks_covenant_itself_runs() -> None:
     without = lambda held: [{k: v for k, v in h.items() if k != "exclude"} for h in held]  # noqa: E731
     push, *commit = ours
     assert push == {"id": "edited-tests"}
-    assert {tuple(h.pop("stages")) for h in commit if "stages" in h} == {("pre-commit",)}
+    assert yaml.safe_load((REPOSITORY / ".pre-commit-config.yaml").read_text())[
+        "default_stages"
+    ] == ["pre-commit"]
+    for hook in commit:
+        wanted = ["pre-commit"] if hook["id"] in NAMES_PUSH else None
+        assert hook.pop("stages", None) == wanted, hook["id"]
     assert without(commit) == without(theirs)
 
 
