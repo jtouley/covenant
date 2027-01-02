@@ -1,13 +1,18 @@
 """How a publisher's text is read into each type, run in DuckDB on text good and bad."""
 
 import datetime as dt
+import re
 import time
+from collections.abc import Callable
 from decimal import Decimal
 
 import duckdb
 import pytest
+from builds import HEADER, ask, land, row
 from conftest import columns, custom
 
+from covenant.build import run
+from covenant.build.run import BuildFailed
 from covenant.staging import problem_select, typed
 
 GROUPED = {"thousandsSeparator": ","}
@@ -304,3 +309,43 @@ def test_a_moment_that_is_too_fine_is_told_as_that(shop) -> None:
               lambda d: columns(d)["updated_at"].update(physicalType="TIMESTAMP"))  # fmt: skip
     said = problem_select(shop.tables["orders"], tolerated=False)
     assert "a date and time without a zone and with 6 decimals of a second at most" in said
+
+
+def sent_at(kind: str, layout: str | None) -> Callable:
+    """The orders' contract with a column for when each was paid."""
+
+    def change(d) -> None:
+        paid = {"name": "paid", "physicalType": kind, "description": "When it was paid."}
+        paid["logicalType"] = {"DATE": "date", "TIMESTAMP": "timestamp", "VARCHAR": "string"}[kind]
+        if layout:
+            paid["customProperties"] = [{"property": "dateFormat", "value": layout}]
+        d["schema"][0]["properties"].append(paid)
+
+    return change
+
+
+@pytest.mark.parametrize(
+    ("layout", "sent", "told"),
+    [
+        ("%Y-%m-%d %H:%M:%S", "2026-01-02 13:45:00", "TIMESTAMP"),
+        ("%d/%m/%Y %H:%M", "02/01/2026 13:45", "VARCHAR"),
+        ("%m/%d/%Y %I:%M:%S %p", "01/02/2026 01:45:00 PM", "VARCHAR"),
+        ("%Y%m%d%H%M%S", "20260102134500", "VARCHAR"),
+    ],
+)
+def test_what_a_refused_time_of_day_says_to_do_leads_to_a_build(shop, layout, sent, told) -> None:
+    header = HEADER.replace(b"\n", b",paid\n")
+    land(shop, header + row("A1").replace(b"\n", f",{sent}\n".encode()))
+    original = (shop.root / "contracts/orders.odcs.yaml").read_text()
+    shop.edit("contracts/orders.odcs.yaml", sent_at("DATE", layout)).sync()
+    with pytest.raises(BuildFailed) as failed:
+        run.build(shop.project)
+    said = str(failed.value)
+    assert f"make the column a {told} without a dateFormat" in said
+    shop.write("contracts/orders.odcs.yaml", original)
+    shop.edit("contracts/orders.odcs.yaml", sent_at(told, None)).sync()
+    run.build(shop.project)
+    day = "CAST(paid AS DATE)"
+    if told == "VARCHAR":
+        day = re.search(r"CAST\(strptime\(.*?\) AS DATE\)", said).group()
+    assert ask(shop, f"select {day} from staging.stg_orders") == [(dt.date(2026, 1, 2),)]

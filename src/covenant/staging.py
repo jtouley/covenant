@@ -142,6 +142,21 @@ def is_written(name: str, kind: str) -> str | None:
     return said and f"regexp_full_match(trim(CAST({name} AS VARCHAR)), {literal(said)})"
 
 
+# What a TIMESTAMP reads as it is (written.py): the year first, and a clock of 24 hours.
+_AS_A_TIMESTAMP = re.compile(r"%Y([-/])%m\1%d[ T]%H:%M(:%S([.](%f|%g|0+))?)?")
+
+
+def _keeps_the_time(name: str, layout: str) -> str:
+    """What to write in a contract for a day that is sent with a time, which a DATE refuses."""
+    if _AS_A_TIMESTAMP.fullmatch(layout):
+        return "make the column a TIMESTAMP without a dateFormat"
+    day = f"CAST(strptime({quote(name)}, {literal(layout)}) AS DATE)"
+    return (
+        f"make the column a VARCHAR without a dateFormat, and read its day in the model that "
+        f"reads it: {day}"
+    )
+
+
 def _says_a_time(layout: str) -> bool:
     return re.search("%[HIMSp]", layout) is not None
 
@@ -341,7 +356,8 @@ def _expected(column: Column) -> str:
     if column.kind == "DATE":
         layout = column.custom("dateFormat")
         if layout and _says_a_time(layout):
-            return f"a date written {layout}, at midnight: a DATE holds no other time of day"
+            said = f"a date written {layout}, at midnight: a DATE holds no other time of day"
+            return f"{said}. Where one is sent, {_keeps_the_time(column.name, layout)}"
         return f"a date written {layout or '%Y-%m-%d, or as its dateFormat says'}"
     return _EXPECTED.get(column.logical, f"a {column.type}")
 
