@@ -37,7 +37,7 @@ classes:
       What is computed or checked from the same raw rows: quality rules (query, metric, threshold, severity), how old a table may
       be and the other levels of service, and
       how a model derives its rows and columns (layer, source, filter, matching, keep, elements, grain, latest, history, incremental, transform, asofJoin, joins, pairs, derivedOutput, from,
-      expression, measure, previous, next, mapped, default, rounded), which columns the release gate expects to change (expectedToChange), which part of a key may be
+      expression, measure, previous, next, capture, found, mapped, default, rounded), which columns the release gate expects to change (expectedToChange), which part of a key may be
       empty, why a promise only warns, whether a table only reports, and which model a table is a copy of. The raw
       layer is unchanged, but the
       models and tests are not, so it needs a new build.
@@ -149,6 +149,8 @@ rules:
       - "schema[*].properties[*].customProperties[measure].**"
       - "schema[*].properties[*].customProperties[previous].**"
       - "schema[*].properties[*].customProperties[next].**"
+      - "schema[*].properties[*].customProperties[capture].**"
+      - "schema[*].properties[*].customProperties[found].**"
       - "schema[*].properties[*].customProperties[mapped].**"
       - "schema[*].properties[*].customProperties[default].**"
       - "schema[*].properties[*].customProperties[rounded].**"
