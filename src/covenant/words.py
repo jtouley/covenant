@@ -158,10 +158,11 @@ def _read(column: Column, source: Table, table: Table) -> str | None:
     if column.kind != (kind := "VARCHAR" if capture else "BOOLEAN"):
         raise ContractError(f"{column.name}: {word} gives a {kind}, not a {column.kind}")
     found, group = pattern(table, str(given["pattern"]), given.get("group", 0))
-    matches = f"regexp_matches({src(of.name)}, {found})"
     if not capture:
-        return matches
-    return f"CASE WHEN {matches} THEN regexp_extract({src(of.name)}, {found}, {group}) END"
+        return f"regexp_matches({src(of.name)}, {found})"
+    # regexp_extract gives '' where nothing matches, and for a group that the match leaves out; the
+    # list of all matches holds nothing for both.
+    return f"regexp_extract_all({src(of.name)}, {found}, {group})[1]"
 
 
 def _measure(name: str, given: Any) -> str:
@@ -732,7 +733,7 @@ def _items(table: Table, source: Table, of: Column, given: Mapping[str, Any]) ->
 
 
 # In RE2 a group opens with ( or (?P< or (?<name>, outside a class and not after a backslash.
-_NOT_A_GROUP = re.compile(r"\\.|\[\^?\]?(?:\\.|\[:\w+:\]|[^\]])*\]")
+_NOT_A_GROUP = re.compile(r"\\.|\[\^?\]?(?:\\.|\[:\w+:\]|[^\]\\])*\]")
 _GROUP = re.compile(r"\((?!\?)|\(\?P?<")
 
 

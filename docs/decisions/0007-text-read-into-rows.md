@@ -12,7 +12,7 @@ JSON or YAML: coffee-data-tracker, health-data-registry, quantflux and wine-regi
 
 ## Decision
 
-Rules are config. covenant writes the SQL. No Python of the project's, and no SQL in the contract. Each step is one model.
+Rules are config: covenant writes the SQL that reads the text, and the project writes no Python. Each step is one model.
 
 ### 1. A text column gives rows: `elements` with `read`
 
@@ -54,19 +54,6 @@ A column takes `capture: {of: line, pattern: ticket, group: 1}` (empty where not
 `span: {level: level, position: number, by: [file]}`, a column word, gives each heading the number of its last line: the one before the next
 heading of the same or a higher level. Six windows over the rows of one file; no join.
 
-### 4. What is made of the pieces
-
-| Word | Says | Instead of |
-| --- | --- | --- |
-| `where:` | rows that stay: `{column, is / in / found / present / not}` | `filter` |
-| `clean: [names]` | named replacements, in order | nested `regexp_replace` |
-| `cut: {to: 300, at: word, mark: " ..."}` | a text no longer than that | `substr` with `case` |
-| `firstOf: [columns]` | the first that has a value | `coalesce` |
-| `filled: "{url}#L{line}"` | a text with columns in it | `\|\|` |
-| `gather: {of, by, order, with}` | many rows' texts as one, in order | `string_agg` |
-| `day:` | a date, or empty where the text is no real day | `try_cast` |
-| `reasons: {column: [{when, say}]}` | why each column is empty, as JSON | a `case` for each |
-
 ## YAML
 
 SQL reads YAML today with DuckDB's community extension `yaml`. A locked or offline build cannot fetch it, covenant's pins do not
@@ -85,7 +72,7 @@ above; turning YAML to JSON when a file is fetched, since a text column may come
 Every word is one query. `matches` with its place in the text, and `span`, need one CTE below the last select. Nothing here needs
 two. If a case does, it is two models, or the owner's yes first.
 
-### 5. What parsers need beyond that
+### 4. What parsers need beyond that
 
 | Word | Example | SQL covenant writes |
 | --- | --- | --- |
@@ -98,9 +85,4 @@ two. If a case does, it is two models, or the owner's yes first.
 
 1. `read: lines` and `read: matches` with `group`, `patterns`, `capture`, `found`.
 2. `read: json` and `read: yaml`, `at`, `key`.
-3. `span` and part 5. Part 4 only after the question below is answered.
-
-## One question for the owner
-
-`expression` and `filter` hold SQL today; `measure` does not. Proposed: short ones stay, and part 4 is not built. If "no SQL in a
-contract" is for every column, part 4 is needed.
+3. `span` and part 4.

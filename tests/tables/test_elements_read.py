@@ -3,6 +3,7 @@ line or match, and `capture` and `found` say what a pattern of covenant.yaml fin
 
 import random
 import re
+import time
 
 import pytest
 from models import built, run, table
@@ -105,13 +106,23 @@ def test_what_it_cannot_read_is_refused(bodies, spread, said) -> None:
 
 
 @pytest.mark.parametrize(
-    ("pattern", "said"), [("a" * 201, "at most 200"), ("(", "ticket"), ("(?<=a)b", "ticket")]
+    ("pattern", "said"),
+    [
+        ("a" * 201, "at most 200"),
+        ("(", "ticket"),
+        ("(?<=a)b", "ticket"),
+        # 200 characters that DuckDB takes, and refused only for the group, at once.
+        (r"\Q[" + r"\d" * 97 + r"a\E", "has no group 1"),
+    ],
 )
 def test_a_pattern_that_duckdb_cannot_take_is_refused(bodies, pattern, said) -> None:
     bodies.edit("covenant.yaml", lambda d: d.update(patterns={"ticket": pattern}))
+    asked = {**TICKETS, "group": 1} if "group" in said else TICKETS
+    started = time.monotonic()
     with pytest.raises((ContractError, ValueError), match=said):
-        table(bodies, "int_made", MADE, source="int_notes", elements=TICKETS)
+        table(bodies, "int_made", MADE, source="int_notes", elements=asked)
         bodies.generate()
+    assert time.monotonic() - started < 10
 
 
 def test_a_group_of_a_match_is_the_element(bodies) -> None:
@@ -151,7 +162,8 @@ def test_a_value_printed_once_is_one_row_a_file_by_words_that_exist(bodies) -> N
 
 
 # `capture` and `found`, the words of a column that take a pattern too.
-GROUPS = r"T-([0-9]+)(x)?"
+# The group is one side of a choice, so a match can leave it out, and it can match an empty text.
+GROUPS = r"T-(?:([0-9]*)x|y)?"
 FIRST = {"of": "body", "pattern": "ticket", "group": 1}
 WORDS = {
     "note": "INTEGER!",
@@ -172,8 +184,8 @@ def judge(text: str | None) -> tuple:
 def test_the_first_match_or_nothing(bodies, seed) -> None:
     bodies.edit("covenant.yaml", lambda d: d.update(patterns={"ticket": GROUPS}))
     draw = random.Random(seed)  # noqa: S311 - invented texts, the same each time
-    parts = ["T-", "1", "23", "x", " ", "é", "-"]
-    texts = [None, "", "T-", "T-7 T-8"]
+    parts = ["T-", "1", "23", "x", "y", " ", "é", "-"]
+    texts = [None, "", "T-", "T-x", "T-y", "T-y T-8x", "T-7x T-8x"]
     texts += ["".join(draw.choices(parts, k=draw.randrange(12))) for _ in range(300)]
     table(bodies, "int_made", WORDS, source="int_notes")
     bodies.generate()

@@ -151,7 +151,8 @@ patterns:
 ```
 
 `elements` with `read: matches` takes it, and two words of a column: `capture: {of: line, pattern: ticket, group: 1}` gives what the
-first match holds, as a whole without `group`, and is empty where nothing matches; `found: {of: line, pattern: ticket}` is true or
+first match holds, as a whole without `group`, and is empty where nothing matches or the match leaves the group out (a group that
+matched an empty text is that text); `found: {of: line, pattern: ticket}` is true or
 false. Both read a text column of the source and are empty where it is. A changed pattern changes the SQL of each table that uses it
 and no contract, so `covenant versions` does not see it.
 
