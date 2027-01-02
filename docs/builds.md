@@ -34,7 +34,8 @@ How a build gets to other machines, and what a server does with it, is in [copie
 - **An old file is told.** Where `covenant ingest` refused a source's newest file, the build reads the one before and is
   judged and served as any other. It warns for each: which load it read, since when newer files have been refused, why the
   last one was, and which served tables rest on the source. The lines are kept in `old_sources.json` beside the build, until
-  a file is accepted.
+  a file is accepted. A file that did not arrive, such as one not there yet or a fetch cut off, was not refused and is not
+  warned of. Of a source that is not public, the line says only that a check refused it and which landing file says why.
 - **Every move is logged.** `covenant rollback BUILD --reason` serves an earlier build. [What it took
   back](#after-a-rollback) does not return by itself. The log is `builds/serving_log.jsonl`.
 

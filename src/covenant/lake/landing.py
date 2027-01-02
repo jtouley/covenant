@@ -87,15 +87,20 @@ class Refused:
     since: date  # when the first of the loads of it was made, since the last one accepted
 
 
-def refused(lake: Path, source_id: str) -> list[Refused]:
-    """Each thing asked for whose newest load was not accepted, and why."""
+def refused(lake: Path, source_id: str, *, arrived: bool = False) -> list[Refused]:
+    """Each thing asked for whose newest load was not accepted, and why. With `arrived`, only the
+    loads that got all they asked for count: a file that is not there yet, or a fetch that was cut
+    off, is no file that was refused."""
     newest: dict[str, Refused | None] = {}
     for name, doc in landings(lake, source_id):
         scope = doc["scope"]
         if "list" in scope:  # the publisher's index, fetched to be read
             continue
-        # An item asked for over another range, or given in another file, is the same to load.
-        same = ("start", "end", "by_hand")
+        if arrived and doc["manifest"] is None and not doc["fetched_all"]:
+            continue
+        # An item asked for over another range, given in another file, or taken after all with
+        # --accept-drop, is the same to load.
+        same = ("start", "end", "by_hand", "accept_drop")
         key = json.dumps({k: v for k, v in scope.items() if k not in same}, sort_keys=True)
         if doc["manifest"] is not None:
             newest[key] = None

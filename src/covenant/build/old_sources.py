@@ -25,32 +25,39 @@ def lines(
     inputs: Mapping[str, Sequence[Load]],
     served: Collection[str],
     now: datetime,
+    private: Collection[str] = (),
 ) -> list[str]:
-    """A line for each thing asked of a source that the build in `directory` has an old file of, or
-    none. `served` names the served tables, as the warehouse does."""
+    """A line for each thing asked of a source whose newest file the build in `directory` did not
+    take. `served` names the served tables, as the warehouse does. Of a source in `private` the
+    refusal's own words are not repeated: they may be an adapter's, and this is printed."""
     found = []
     for source, loads in inputs.items():
-        for one in refused(lake, source):
-            found.append(_line(source, one, loads, _resting(directory, source, served), now))
+        for one in refused(lake, source, arrived=True):
+            why = f"was refused: {one.problem} (load {one.load})"
+            if source in private:
+                why = (
+                    "was refused by a check of the load; why stands in "
+                    f"landing/{source}/{one.load}.json"
+                )
+            resting = _resting(directory, source, served)
+            found.append(f"{_read(source, one, loads, now)} The newest {why}. {resting}")
     return found
 
 
-def _line(source: str, one: Refused, loads: Sequence[Load], resting: str, now: datetime) -> str:
+def _read(source: str, one: Refused, loads: Sequence[Load], now: datetime) -> str:
+    """What was asked for, and what the build read of it."""
     period = one.scope.get("period")
-    read = [load for load in loads if load.period == period] or list(loads)
-    instead = "no file of it"
-    if read:
-        load = max(read, key=lambda load: load.dataset_version)
-        age = (now - load.retrieved_at).days
-        instead = (
-            f"the load {load.dataset_version} of {load.period}, fetched "
-            f"{load.retrieved_at:%Y-%m-%d}, {age} days ago"
-        )
-    asked = [value for key, value in one.scope.items() if key != "by_hand"]
+    asked = [v for k, v in one.scope.items() if k not in ("by_hand", "accept_drop")]
+    named = " ".join([source, *asked])
+    read = [load for load in loads if period is None or load.period == period]
+    if not read:
+        return f"{named}: refused since {one.since}. The build has no file of it."
+    load = max(read, key=lambda load: load.dataset_version)
+    age = (now - load.retrieved_at).days
     return (
-        f"{' '.join([source, *asked])}: old since {one.since}, when a newer file was "
-        f"first refused. The build read {instead}. The newest was refused: {one.problem} "
-        f"(load {one.load}). {resting}"
+        f"{named}: old since {one.since}, when a newer file was first refused. The build read "
+        f"the load {load.dataset_version} of {load.period}, fetched "
+        f"{load.retrieved_at:%Y-%m-%d}, {age} days ago."
     )
 
 
