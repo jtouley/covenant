@@ -99,7 +99,7 @@ testpaths = ["tests"]
 addopts = "--strict-markers"
 markers = [
     # CI runs these in its first job, minutes before the parts that hold them again.
-    "smoke: what a build may lose or change, judged without dbt or a live service",
+    "smoke: run by lint on every pull request: what a build may lose or change, and what docs say",
 ]
 
 # Once a week the functions that decide whether a number passes are changed in small ways, one at a
