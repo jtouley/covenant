@@ -386,8 +386,12 @@ def test_a_new_project_gets_the_hooks_covenant_itself_runs() -> None:
         hooks(REPOSITORY / name) for name in (".pre-commit-config.yaml", TEMPLATE_HOOKS)
     )
     # What each leaves alone differs: covenant's skills are elsewhere, and its lake package is code.
+    # Only covenant itself has a push hook, so only it keeps its commit hooks off that stage.
     without = lambda held: [{k: v for k, v in h.items() if k != "exclude"} for h in held]  # noqa: E731
-    assert without(ours) == without(theirs)
+    push, *commit = ours
+    assert push == {"id": "edited-tests"}
+    assert {tuple(h.pop("stages")) for h in commit if "stages" in h} == {("pre-commit",)}
+    assert without(commit) == without(theirs)
 
 
 def test_the_guards_read_a_projects_own_skills_and_the_copied_ones_stay_as_they_are() -> None:
