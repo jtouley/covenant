@@ -338,7 +338,8 @@ other entries of `slaProperties`, which no check holds.
 ### A number held against its own past
 
 Some numbers have no fixed limit: a week has about as many events as the weeks before it, a file about as many rows as the others.
-Such a rule is of type `custom` with the engine `covenant`, the standard's place for what one tool runs:
+Such a rule is of type `custom` with the engine `covenant`, the standard's place for what one tool runs. It stands on
+the table, and names its column under `of`; on a column it is refused:
 
 ```yaml
 quality:
