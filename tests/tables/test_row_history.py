@@ -600,20 +600,21 @@ def test_a_file_without_a_column_is_asked_only_whether_it_is_required(shop, caps
     history(shop, {"from": "snapshots"}, LOADED)
     absent = [{"property": "mayBeAbsent", "value": True}]
     may = declared("status", required=False, customProperties=absent)
-    shop.edit(ORDERS, ruled("status", library("nullValues", mustBe=0))).edit(ORDERS, may).sync()
+    none = said("my_nullvalues", type="library", metric="nullValues", mustBe=0)
+    shop.edit(ORDERS, ruled("status", none)).edit(ORDERS, may).sync()
     old = land(shop, sent_rows({}, without="status"))
     land(shop, sent_rows({"amount": "11.00"}))
-    said = f"the load {old.dataset_version} of 2026-01"
+    named = f"the load {old.dataset_version} of 2026-01"
     # The contract calls the column required only after the file came.
     shop.edit(ORDERS, declared("status", required=True, customProperties=[])).sync()
     with pytest.raises(run.BuildFailed) as failed:
         run.build(shop.project)
-    assert "don't call status required" in str(failed.value) and said in str(failed.value)
+    assert "don't call status required" in str(failed.value) and named in str(failed.value)
     assert "Broke my_nullvalues" not in str(failed.value)
-    assert f"{said} has no column status" in capsys.readouterr().err
+    assert f"{named} has no column status" in capsys.readouterr().err
     shop.edit(ORDERS, declared("status", required=False)).sync()
     run.build(shop.project)
-    assert f"{said} has no column status" in capsys.readouterr().err
+    assert f"{named} has no column status" in capsys.readouterr().err
 
 
 def test_a_part_of_one_period_is_refused_however_many_the_others_have(shop) -> None:
