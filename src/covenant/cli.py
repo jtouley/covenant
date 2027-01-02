@@ -75,7 +75,7 @@ def _draft(args: argparse.Namespace) -> int:
 
 def _generate(args: argparse.Namespace) -> int:
     from covenant import latency
-    from covenant.contracts import load_tables, not_run
+    from covenant.contracts import every_table, load_tables, not_run, unbuilt
     from covenant.generate import generate, sync
 
     project = _project(args)
@@ -84,15 +84,28 @@ def _generate(args: argparse.Namespace) -> int:
     verb = "out of date" if args.check else "changed"
     print(f"{len(tables)} tables; {len(drift)} generated files {verb}")
     _say([f"  {name}" for name in drift])
-    if skipped := not_run(tables):
+    exports = (table for table in every_table(project) if table.is_export)
+    if skipped := not_run([*tables.values(), *exports]):
         print(f"{len(skipped)} rules of type custom or text are not run by covenant")
+    if idle := unbuilt(tables.values()):
+        print(f"{len(idle)} rules stand on a table that dbt builds nothing for, and are not run:")
+        _say([f"  {name}" for name in idle])
     if told := latency.for_people(tables):
         print(f"No check holds these levels of service (slaProperties): {', '.join(told)}")
     return int(args.check and bool(drift))
 
 
 def _check(args: argparse.Namespace) -> int:
-    from covenant import arrow, enforcers, environment, roads, rounding, skills_sync, untested
+    from covenant import (
+        arrow,
+        enforcers,
+        environment,
+        roads,
+        rounding,
+        skills_sync,
+        synonyms,
+        untested,
+    )
     from covenant.contracts import left_out, load_tables
     from covenant.generate import generate, sync
     from covenant.lake.reading import never_read
@@ -108,7 +121,7 @@ def _check(args: argparse.Namespace) -> int:
     problems = [f"{name} is out of date; run covenant generate" for name in drift]
     problems += environment.problems(project.root) + enforcers.problems(project)
     warned = []
-    for judge in (roads, untested):
+    for judge in (roads, untested, synonyms):
         refused, warnings = judge.told(project, tables)
         problems += refused
         warned += warnings
@@ -131,6 +144,8 @@ def _check(args: argparse.Namespace) -> int:
     if skills_sync.installed(project.root):
         stale = skills_sync.sync(project.root, write=False)
         problems += [f"{name} is out of date; run covenant skills --write" for name in stale]
+    if unasked := synonyms.not_looked_at(tables):
+        print(unasked)
     if none := left_out(project):
         print(f"Not checked, since these are no tables: {', '.join(none)}")
     if unjudged:

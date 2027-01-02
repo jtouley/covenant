@@ -262,6 +262,24 @@ def _wrong_bump(
     return list(dict.fromkeys(said))
 
 
+def new_or_changed(project: Project, base: str) -> set[Path]:
+    """The contract files that are new since the merge base with `base`, or say something else
+    than they did: another layout or comment is no change. One that covenant.yaml did not name
+    then is new."""
+    root = top(project.root)
+    commit = merge_base(root, base)
+    before = _matcher(project, _base_patterns(_base_settings(project, root, commit)))
+    differ = {path for status, path in changed_files(root, commit) if status != "D"}
+    found = set()
+    for path in project.contract_paths():
+        name = path.resolve().relative_to(root).as_posix()
+        if not before(name) or (
+            name in differ and _earlier(root, commit, name) != _doc(path.read_bytes(), name)
+        ):
+            found.add(path)
+    return found
+
+
 def check(project: Project, base: str) -> list[str]:
     """Every problem with the contract changes since the merge base with `base`."""
     root = top(project.root)

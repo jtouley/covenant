@@ -31,6 +31,11 @@ How a build gets to other machines, and what a server does with it, is in [copie
   those of a shop that asked to be left out, are told and don't count.
 - **No column goes empty unseen.** The rows may all be there while a publisher's renamed field leaves one column empty. A build is
   [held](#a-column-that-empties) when a column lost all it had, and warns when it lost a quarter.
+- **An old file is told.** Where `covenant ingest` refused a source's newest file, the build reads the one before and is
+  judged and served as any other. It warns for each: which load it read, since when newer files have been refused, why the
+  last one was, and which served tables rest on the source. The lines are kept in `old_sources.json` beside the build, until
+  a file is accepted. Where nothing came (a 404 or another failed request, a run cut off or never finished), no file
+  was refused and none is warned of. Of a source that is not public, the line says only that a check refused it and which landing file says why.
 - **Every move is logged.** `covenant rollback BUILD --reason` serves an earlier build. [What it took
   back](#after-a-rollback) does not return by itself. The log is `builds/serving_log.jsonl`.
 
@@ -357,9 +362,41 @@ rows = portrait.ask({"int_portrait_subjects": [{"subject_id": "a", "grape": "rie
   served tables go. Rows that don't fit, and tables of another build, stop it with a message that says which. A value that the
   column's type would change, such as 2.7 for a whole number or a time for a `DATE`, is refused by its table, column and row. The
   message doesn't repeat the value, which may be private.
-- **It reads that build and nothing else**, no file and no address, since a pull may have brought it. On a connection of your own,
-  `ask(rows, con=con)`, it reaches whatever that connection does. So give it one with nothing on it but the tables that it reads,
-  and once they are attached say `SET enable_external_access = false` there, which DuckDB takes back for nobody.
+- **It reads that build and nothing else**, no file and no address, on a connection of covenant's own that is locked. A view or a
+  generated column in the build's file is not read, since its SQL would run with the question.
+- **Tables that you keep elsewhere** are asked as files, `ask(rows, files={"marts.mart_review_words": path})`, one Parquet file
+  for each served table that the query reads. covenant holds the files open, and the connection is allowed no path of the computer.
+- **On a connection of your own**, `ask(rows, con=con, relations=...)`, the query reaches what that connection does: its files,
+  its addresses and its tables. A query that came from elsewhere, as one that a pull brought, is asked with `files`.
+
+### What a query may hold
+
+However it is asked, and in the build too, a query that holds anything else is refused before it runs, with the query and the step:
+
+- Each step, and the query as a whole, is one `SELECT`. Its names and types are names and types.
+- A step reads the query's inputs, the steps before it and what its own `WITH` gives. No other table, view or catalog.
+- `FROM` takes no function but `unnest`, `range` and `generate_series`.
+- It calls scalar, aggregate and window functions that DuckDB says have no side effect, `error`, and DuckDB's macros that call
+  only those. So no `random()` or `uuid()`, no `getvariable()` or `current_setting()`, and no macro or function of a connection's own. A function that a later DuckDB adds
+  is taken if it has no side effect; a function in `FROM` only once covenant names it.
+- No `PIVOT` without `IN`.
+
+Through `files`, a column of one of these types is refused, as a Parquet file does not give it back as DuckDB wrote it:
+`HUGEINT`, `UHUGEINT`, `INTERVAL` (microseconds are lost), `TIME WITH TIME ZONE` (the zone is lost), `TIMESTAMP_S`,
+`TIMESTAMP_MS`, `BIT`, `BIGNUM`, `UNION` and `GEOMETRY`, also inside a list, a struct or a map. Ask those with `con`.
+
+### What a question may take
+
+| Argument | Default | It stops a question that |
+|---|---|---|
+| `time_limit_s` | 30 | runs longer, in seconds; `None` lets it run |
+| `memory_limit` | `"2GB"` | needs more memory |
+| `max_temp_directory_size` | `"2GB"` | puts more on disk while it runs |
+
+Each is an argument of `ask`, and the message names the one to raise. With `con`, memory and disk are that connection's; the time
+limit holds there too. The limits are several times what was measured: a question of 21 steps over 170,000 rows took 1.1 s on 4
+busy CPUs and ran in 500 MB of memory without disk (not in 250 MB).
+
 - **A program that runs dbt itself** calls `covenant.build.questions.write`, and gives `ask` its own connection as `con` and its own tables as
   `relations`.
 
@@ -592,6 +629,7 @@ layers:
 ```
 
 Only the columns that the model has are kept. No rule of the raw contract is run then, its key included, so put them on the model.
+`covenant generate` names them. A `judged: true` source's loads are not asked them either.
 Its `latest` has to have the model's own primary key as its `key`, which stops a build in which two rows tie. A join, a history
 or `incremental` can't read files: put a model between.
 

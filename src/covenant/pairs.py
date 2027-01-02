@@ -31,6 +31,7 @@ from covenant.contracts import (
     model_named,
 )
 from covenant.keep import is_window
+from covenant.placed import relation
 from covenant.project import NAME
 from covenant.sqlread import parsed
 from covenant.sqltext import IN_UTC, quote
@@ -179,21 +180,17 @@ def counted(
             source = model_named(tables, table.source)
             if table.is_ephemeral or source.is_ephemeral:  # there are no rows to count
                 continue
-            if any(f"{t.schema}.{t.model_name}" in absent for t in (table, source)):
+            if any(f"{t.schema}.{t.relation_name}" in absent for t in (table, source)):
                 continue
             by = ", ".join(map(quote, of_the_source(table, source)))
             asked = (
-                f"select (select count(*) from {_relation(source)}), coalesce(sum(n), 0)::bigint, "
+                f"select (select count(*) from {relation(source)}), coalesce(sum(n), 0)::bigint, "
                 "coalesce(max(n), 0) from (select count(*) as n from "
-                f"{_relation(table)} group by {by})"
+                f"{relation(table)} group by {by})"
             )
             row = con.execute(asked).fetchone()
             found[table.id] = dict(zip(("rows", "pairs", "most_for_one"), row or (), strict=True))
     return found
-
-
-def _relation(table: Table) -> str:
-    return f"{quote(str(table.schema))}.{quote(table.model_name)}"
 
 
 # ------------------------------------------------- what a filter compares

@@ -9,10 +9,12 @@ is what a `workarounds:` entry in your `covenant.yaml` names until the general f
 ```sh
 uv sync
 uv run pre-commit install
-uv run pytest -n auto tests/contracts/test_guard.py   # the test files that your change touches; CI runs them all
+uv run pytest -n auto tests/contracts/test_guard.py   # how to run one test file while working on it; CI runs every test for a change to code
 ```
 
-A change to what a repository gets raises the version and says so in `CHANGELOG.md`; CI releases it once it is on `main`.
+A change to what a repository gets leaves the version alone and says so in bullets in a new file, `changes/<slug>.md`.
+A [release](docs/repositories.md#releases) is a pull request of its own, which moves those bullets into `CHANGELOG.md` under
+the new version and deletes the files. Until its tag is there, merge nothing else that ships.
 Tests use made-up data only. Copy-paste checks need Node 18 or later. A pull request passes when "CI result" and "Reviews" do.
 
 **You found a vulnerability.** See [SECURITY.md](SECURITY.md); please do not open an issue.

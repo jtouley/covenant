@@ -48,9 +48,14 @@ go](decisions/0003-rows-that-had-to-go.md).
 
 A fix for a hole in security comes as a patch, even where it refuses something that passed.
 
-Nobody makes a release. A change here that ships raises the version, or its tests fail, and CI releases that version once every
-check has passed on `main`. The release then starts its upload to PyPI
-([pypi.yml](../.github/workflows/pypi.yml)).
+A change here that ships doesn't release itself. It is merged to `main` with bullets in a file of its own under
+`changes/`, or its tests fail. When a release is wanted, a pull request raises the version and moves those bullets into
+[the changelog](../CHANGELOG.md) under it; CI releases that version once every check has passed on `main`, and the release starts its upload
+to PyPI ([pypi.yml](../.github/workflows/pypi.yml)). Nobody tags. A released version and its part of the changelog stay as
+they are.
+
+An install from `main` between releases still calls itself the last release's version (`covenant --version`). The commit tells
+them apart: `uv.lock` holds it.
 
 Dependabot raises the tag in `pyproject.toml` and `uv.lock`, and the commit of covenant's actions in `.github/workflows/`
 where the tag stands beside it: `@<commit> # v0.6.0`. The [template](../src/covenant/template/dependabot.yml) has it look every

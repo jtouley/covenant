@@ -36,6 +36,8 @@ Each word is the only way to say its thing. **What a row is**, on the table:
 | `matching: [{model, on: {<its column>: <own>}, rows: keep}]` | rows stay because another model has a row with the same values, or with `rows: drop` because it has none. With `where: [is_coffee, not is_old]`, only its rows for which those true or false columns hold count, or don't |
 | `keep: [is_sound, not is_partial]` | rows stay by true or false columns that this table works out. Each has to hold, and an empty one holds for neither. The rows are worked out first, so one that goes still counts in a `measure` and as a neighbour; with `latest`, only those that stay compete. The first row of each key is `latest` itself, and a lone `row_number() = 1` here is refused |
 | `elements: {of, element, position}` | each element of the list `of` is a row. `element` and `position` (from 1) name the columns that hold it, both or one of them: `position` alone is enough to read `variants[place].price`. An empty list gives none |
+| `elements: {of, read: lines, element, position}` | each line of the text `of` is a row, cut at LF: a CR stays in its line, an empty text has one line and a missing one none |
+| `elements: {of, read: matches, pattern, group, element, position}` | each match of a [pattern](#patterns) in the text is a row, left to right, or what `group` of it holds. A text without a match gives none |
 | `pairs: {<name>: {model, on: {<its column>: <own>}}}` | each [match with another model](#every-match-of-two-models) is a row |
 | `grain: [columns]` | several rows are rolled up to one. The columns are the source's own, taken whole. `grain: []` rolls up all of them, and is one row when there is none, so each other column is a figure over all rows or a fixed value |
 | `latest: {key, order}` | one row of each key wins, whole. A part of `order` is `<column> desc`, or `{column, ranking: [approved, draft]}`: the values from best to worst, any other last. [Rows that tie](#rows-that-tie-for-the-latest) are never settled for you |
@@ -137,6 +139,22 @@ settings:
 - **A quality rule names none, and neither does the `filter` of a `history`.** Both are refused. For a rule, compare with the setting
   in the `expression` of a true or false column, and have the rule judge that column. For a history, put the condition in the
   `filter` of a model that reads it.
+
+## Patterns
+
+A regular expression that a contract uses has a name in covenant.yaml, is DuckDB's (RE2) and has at most 200 characters. A longer
+one hides a parser: read the text in two steps.
+
+```yaml
+patterns:
+  ticket: '\bT-([0-9]+)\b'
+```
+
+`elements` with `read: matches` takes it, and two words of a column: `capture: {of: line, pattern: ticket, group: 1}` gives what the
+first match holds, as a whole without `group`, and is empty where nothing matches or the match leaves the group out (a group that
+matched an empty text is that text); `found: {of: line, pattern: ticket}` is true or
+false. Both read a text column of the source and are empty where it is. A changed pattern changes the SQL of each table that uses it
+and no contract, so `covenant versions` does not see it.
 
 ## Rules
 
@@ -415,6 +433,13 @@ Its primary key is the key of a row and `valid_from`. covenant fills these colum
   was fetched. The build then reads all of them, where staging reads the newest. One set aside leaves the history too.
 - **An older file is read by today's contract.** A column that it lacks is empty there. A value that can't be read holds the
   build, as in the newest file, and the message names the load: set it aside, or give the contract the older form too.
+- **The rules of the source's contract judge every load that it takes in.** Staging judges the newest file of a period. A file
+  that a newer one of its period has replaced, and that the build in use did not judge, is asked what the newest is asked, with
+  the other periods as staging has them. One that breaks a rule of severity `error` holds the build, and the message names it
+  with the command that sets it aside. Two things are not asked, as they look at more than the load: the age of the newest value
+  (`latency`), and a band over builds. A column that is `required` has a value in every load: one that lacks it, empty or not
+  there at all, is set aside, or the column is not `required`. Of a column that a file does not have, as an older one may not,
+  no other rule is asked, and the build says so with the load and the column.
 
 It is worked out from the dated files in every build, so a rebuild loses nothing and gives the same rows. `covenant diff --rows`
 is the other half: what differs between two builds, a change in your own SQL included.

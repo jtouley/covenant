@@ -22,7 +22,8 @@ import duckdb
 
 from covenant.contracts import Table, Tables
 from covenant.lake.store import atomic_write
-from covenant.quality import TABLE, Check, hiding, relation, relations
+from covenant.placed import relation
+from covenant.quality import TABLE, Check, hiding, relations
 from covenant.sqltext import IN_UTC, quote
 
 FILE = "broken_rows.json"

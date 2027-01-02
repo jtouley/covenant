@@ -479,7 +479,9 @@ class SqlException(Strict):
         return self
 
 
-OfContracts = Literal["expression", "untested"]
+OfContracts = Literal["expression", "untested", "synonyms"]
+# The level of `synonyms` that weighs a finding by whether its contract changed (synonyms.py).
+IF_CHANGED = "error_if_changed"
 
 
 class WarnUntil(Strict):
@@ -495,19 +497,27 @@ class SqlRules(Strict):
     # fewer; for more, each model takes an exception of its own.
     depth: int = Field(default=1, ge=0, le=1)
     # `warn` for `by_hand` is the default, until contracts can say all that such a model does.
-    # `expression` and `untested` are of the contracts, and `covenant check` holds them to those
-    # (roads.py, untested.py).
-    levels: dict[SqlKind | OfContracts, Literal["error", "warn"] | WarnUntil] = {}
+    # `expression`, `untested` and `synonyms` are of the contracts, and `covenant check` holds them
+    # to those (roads.py, untested.py, synonyms.py). `error_if_changed` is the default of
+    # `synonyms` and for it alone.
+    levels: dict[
+        SqlKind | OfContracts, Literal["error", "warn", "error_if_changed"] | WarnUntil
+    ] = {}
     # More of sqlfluff's rules, by code.
     more_rules: list[Annotated[str, Field(pattern=r"^[A-Z]{2}\d{2}$")]] = []
     exceptions: list[SqlException] = []
 
     @model_validator(mode="after")
     def warnings_end(self) -> "SqlRules":
-        if endless := [k for k, level in self.levels.items() if level == "warn" and k != "by_hand"]:
+        lasting = ("by_hand", "synonyms")
+        if endless := [
+            k for k, level in self.levels.items() if level == "warn" and k not in lasting
+        ]:
             raise ValueError(
                 f"levels: {', '.join(endless)} may be a warning up to a day: {{warn_until: <date>}}"
             )
+        if other := [k for k, v in self.levels.items() if v == IF_CHANGED and k != "synonyms"]:
+            raise ValueError(f"levels: {', '.join(other)} may not be {IF_CHANGED}: synonyms may")
         return self
 
     def warns(self, kind: SqlKind | OfContracts, today: dt.date) -> bool:
@@ -627,6 +637,11 @@ class Config(Strict):
     references: dict[str, Reference] = {}
     # More DuckDB functions contract SQL may call. None may read a file, a URL or the catalog.
     sql_functions: list[str] = []
+    # Regular expressions that contracts name, as `elements` with `read: matches`, `capture` and
+    # `found` do. One longer than this hides a parser: read the text in two steps.
+    patterns: dict[
+        Annotated[str, Field(pattern=NAME)], Annotated[str, Field(min_length=1, max_length=200)]
+    ] = {}
     # Severity of the generated check that a column holds only its enum's values.
     enum_severity: Literal["error", "warning"] = "warning"
     # One dbt test per rule, or one that runs all of a table's rules in one query: dbt spends far

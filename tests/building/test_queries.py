@@ -266,7 +266,7 @@ def test_a_query_reads_its_build_and_no_file(app, beside) -> None:
     inputs |= {"int_weights": query.inputs["int_weights"]} if beside else {}
     steps = {"int_words": f"select content from read_text('{__file__}')"}
     asked = replace(query, steps=steps, inputs=inputs, gives={"content": "VARCHAR"})
-    with pytest.raises(duckdb.PermissionException):
+    with pytest.raises(AskError, match="reads from read_text, which a query may not"):
         asked.ask({"int_orders": [NEW]})
 
 

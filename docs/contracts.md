@@ -56,7 +56,9 @@ schema:
 How the publisher's text is read is said per column: `dateFormat`, `booleanValues`, `missingCodes` (codes that mean
 "nothing", each as the publisher spells it: `-999` is not `-999.0`) and `mayBeAbsent`. With `tolerateUnreadable` and a
 reason, a value that can't be read, or a part of it that breaks its promise, only warns. A `dateFormat` has a year, a month and a day,
-each once. A year of `%Y` has four digits:
+each once. It may have a time of day, and a fraction of a second as
+`%S.%f` (six digits at most), `%S.%g` (three) or `%S.000`. A `DATE` holds no time, so only midnight is read: any other time
+can't be read, and is never cut off ([a day that is sent with a time](#a-day-that-is-sent-with-a-time)). A year of `%Y` has four digits:
 `26` can't be read, and `0024`, a slip of whoever wrote it, is the year 24, for a rule to judge. Where two numbers run together, as in `%Y%m%d`,
 each has all of its digits. A `sourceField` may
 also be a fact about the file: `file:last_modified` or `file:retrieved_at`. A number with more decimals than its column
@@ -79,7 +81,8 @@ A comma in a number is refused, unless the column says that the publisher groups
 behind one to three digits of which the first isn't 0: `1,00`, `12,34`, `0,005`, `01,005` and `1.005,5` are refused, as `1,005%`
 and `<1,000` are. `1,5` is refused too, but `1,500` is read as fifteen hundred, so say it only where the comma is no decimal point.
 `missingCodes` are compared first, with the text as sent. `","` is its only value, on a number column that reads the publisher's
-text ([why](decisions/0006-a-number-written-with-separators.md)).
+text ([why](decisions/0006-a-number-written-with-separators.md)). With `raw: {dir: null}`, where covenant reads no source, the
+word loads all the same and changes nothing; `read: typed` refuses it.
 
 Where the publisher says why it gives no value, a text column beside it keeps that, with `reasonFor`:
 
@@ -107,6 +110,37 @@ under [a value that may be withheld](models.md#a-value-that-may-be-withheld).
 A contract for a later table names its `layer` and the `source` it is built from, and says what a row is and what each column
 holds, in [the words of a model](models.md). From those covenant writes the dbt model, its enforced types, its tests and its documentation. Leave
 out `source` and you write the SQL yourself, with the contract still enforced on it.
+
+### A day that is sent with a time
+
+A `DATE` holds midnight only. Where the text has the year first (`2026-01-02 13:45:00`), make the column a `TIMESTAMP`.
+Otherwise make it a `VARCHAR`, and read its day in the next table. Neither takes a `dateFormat`.
+
+For `02/01/2026 13:45` in a column `paid`, `covenant.yaml` allows the function that reads it:
+
+```yaml
+sql_functions: [strptime]
+```
+
+and the next table's contract has the day:
+
+```yaml
+- name: paid_on
+  physicalType: DATE
+  logicalType: date
+  required: true
+  description: The day it was paid.
+  customProperties:
+  - property: expression
+    value: >-
+      case when regexp_full_match(paid, '[0-9]{2}/[0-9]{2}/[0-9]{4} [0-9]{2}:[0-9]{2}')
+      then cast(strptime(paid, '%d/%m/%Y %H:%M') as date) end
+```
+
+The pattern says what the text has to look like, digit for digit, and goes with the layout: `strptime` alone reads
+`02/01/26` as a day of the year 26, and `epoch` as 1970-01-01. The column is `required`, so a text of another shape stops
+the build, and so does an empty one. That makes this the way for a day that every row has; where it may be absent, keep
+the text.
 
 ### A small list of your own
 
@@ -238,6 +272,12 @@ no model reads a later layer, only the first reads the lake (`reads_lake: true` 
 layer's folder. SQL reads another table with `ref()`, never by its schema. An exception goes under `layer_exceptions:` with its
 reason, and is refused once it excuses nothing.
 
+A `schema` that a layer or the seeds name is the schema in the warehouse with the macro that `covenant init` writes,
+`macros/generate_schema_name.sql`; without it dbt builds `main_<schema>`, also for the `seeds` that you never named.
+covenant asks its rules of each table where dbt's record says that it built it. A build is refused where it can't: dbt names
+no relation for the table, it isn't there after the build, or it can't be read, as in another database. Of a report-only
+table that is a warning. A served table has to be where `covenant.yaml` says.
+
 `materialized` is `table`, `view`, or `ephemeral` for a layer of [models that are never stored](builds.md#models-that-are-never-stored).
 
 Settings that are off until you name them:
@@ -286,7 +326,7 @@ The rest, each with what it is when you don't name it:
 | the same, or an `enum`, on a field inside a list or an object | each of its values, at any depth |
 | `latestBy` | no two rows are equally late and differ |
 | `latest` | the same, by the primary key, where the source has no key. Where it has one, an order that can tie is refused |
-| `history` | no load ends more of the rows held than `mayEnd` allows, and over files, `loads_are_read`: each value of the older ones was read |
+| `history` | no load ends more of the rows held than `mayEnd` allows, and over files, `loads_are_read`: each value of the older ones was read, and the rules of the source's contract hold of each one |
 
 Each of these holds the build. A value outside a column's `enum` only warns, because publishers add codes; `enum_severity: error`
 makes it hold too. A view doesn't ask again what a table below it asks, as that would work the view out once more. That is a view
@@ -310,6 +350,27 @@ customProperties:
 ```
 
 Until a day, this can be a warning, in `covenant.yaml`: `sql: {levels: {untested: {warn_until: <date>}}}`.
+
+### Names that people use
+
+For a contract of ODCS v3.2.0 or newer, `covenant check` asks three things of its `synonyms`:
+
+- a table in a served layer or with a `context`, its own or its contract's, and a column with `semanticType: measure` or
+  `dimension` have the field. `synonyms: []` says that someone asked and there are none;
+- one name is not given to two tables, or to two columns of one table, whether it is their own `name` or a synonym;
+- a synonym is not the thing's own name, nor listed twice for one `locale`.
+
+Names are compared without case, `_`, spaces and hyphens, so `Net Sales` is `net_sales`. A finding is an error in a contract that
+is new or says something else than where the branch started, and a warning in the rest, so what is missing can only shrink. The
+branch is the one that the gates compare with; `COVENANT_BASE` names another. Where it can't be read, as in a checkout one commit
+deep, the check fails and says so. For one level everywhere, in `covenant.yaml`: `sql: {levels: {synonyms: error}}`, or `warn`,
+or `{warn_until: <date>}`.
+
+A column without `semanticType` is not asked, and `covenant check` says how many served columns have none. A change of synonyms
+alone is `metadata`: a patch version, and nothing to build again.
+
+It does not judge whether a synonym is a good one, and does not look at `businessName`, `physicalName`, export contracts or the
+tables of `exclude_tables`.
 
 ### How fresh a table has to be
 
@@ -338,7 +399,8 @@ other entries of `slaProperties`, which no check holds.
 ### A number held against its own past
 
 Some numbers have no fixed limit: a week has about as many events as the weeks before it, a file about as many rows as the others.
-Such a rule is of type `custom` with the engine `covenant`, the standard's place for what one tool runs:
+Such a rule is of type `custom` with the engine `covenant`, the standard's place for what one tool runs. It stands on
+the table, and names its column under `of`; on a column it is refused:
 
 ```yaml
 quality:

@@ -38,7 +38,7 @@ The README is the front door: under 600 words, one idea, one real refusal, a sta
 
 ## Before a push
 
-Run `uv run pre-commit run --all-files`. For code changes without automated test selection, run `uv run pytest -n auto`.
+The commit hooks are the check before a push: `uv run pre-commit run --all-files`. CI runs every test for a change to code.
 The required release check is "CI result".
 
 A change to generation also needs `covenant generate --check` in QuantFlux and wine-registry, and for the two that have not
@@ -50,11 +50,13 @@ Use [covenant-review](src/covenant/skills/covenant-review/SKILL.md) for the inde
 
 ## A release
 
-CI releases; nobody tags. A change to what ships (`src/`, the `[project]` part of `pyproject.toml`, `.github/actions/`) raises
-the version in the same commit, and a test fails without it. [docs/repositories.md](docs/repositories.md#releases) says which
-number. With it go `uv lock`, a part for the version at the top of `CHANGELOG.md`, and the tag in the README and
-docs/repositories.md, which another test compares.
+CI releases; nobody tags. A change to what ships (`src/`, the `[project]` part of `pyproject.toml`, `.github/actions/`) says
+what it does in bullets in a new file `changes/<slug>.md`, and leaves the version alone. A test fails without it.
+
+When a release is wanted, one pull request of its own raises the version, moves those bullets to a part `## vX.Y.Z` at the top
+of `CHANGELOG.md` and deletes the files, with `uv lock` and the tag in the README and docs/repositories.md; tests compare them.
+[docs/repositories.md](docs/repositories.md#releases) says which number. Merge nothing else that ships until its tag is there.
 
 Once "CI result" passes on `main`, the same run builds, signs, tags and releases that version. CI also runs every day, so a run
-that GitHub had no machine for is made up for. A tag is never moved: mend a
+that GitHub had no machine for is made up for. A tag is never moved and a released part of `CHANGELOG.md` never changed: mend a
 release with the next one.

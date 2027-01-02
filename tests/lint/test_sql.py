@@ -724,6 +724,7 @@ def test_a_cast_that_may_fail_belongs_in_the_first_typed_layer(shop) -> None:
     assert not [f for f in Judge(shop.project).findings() if f.what == "type"]
 
 
+@pytest.mark.smoke
 def test_each_form_is_checked_and_the_page_shows_the_table() -> None:
     names = [form.name for form in sqlforms.FORMS]
     assert set(sqlforms.CHECKS) <= set(names) and len(set(names)) == len(names)
