@@ -37,6 +37,7 @@ from covenant.column_types import is_number, places
 from covenant.contracts import Column, ContractError, Table, one_row_per_key
 from covenant.joined import every as read_of_joins
 from covenant.settings import Settings, as_type, named
+from covenant.sqlread import parsed
 from covenant.sqltext import DIGITS, UnsupportedPrecision, check_digits, literal, number, quote
 from covenant.written import is_a_moment
 from covenant.yaml_json import NAME as YAML_JSON
@@ -791,12 +792,32 @@ def texts_kept(table: Table, source: Table) -> str:
     written = rules.expanded(kept)
     if rules.asked_of_dbt(written) != written:
         raise refused
-    empty = ", ".join(f"CAST(NULL AS {c.kind}) AS {quote(c.name)}" for c in source.columns)
-    try:
-        duckdb.execute(f"SELECT 1 FROM (SELECT {empty}) AS src WHERE ({written}\n)").fetchall()
-    except duckdb.Error as error:
-        raise refused from error
+    # Parsed, and nothing more: guard() has not judged this SQL yet, so none of it may run here.
+    tree = parsed(f"select {written}")
+    own = {c.name.lower() for c in source.columns} | {"current_date"}
+    if "error" in tree or not _names_only(tree["select_list"], own):
+        raise refused
     return written
+
+
+def _names_only(tree: Any, own: set[str]) -> bool:
+    """Whether a parsed condition names nothing but `own`, as they are or of `src`, and holds no
+    query of its own."""
+    if isinstance(tree, list):
+        return all(_names_only(part, own) for part in tree)
+    if not isinstance(tree, dict):
+        return True
+    if tree.get("class") == "SUBQUERY":
+        return False
+    if tree.get("class") == "COLUMN_REF":
+        named = [part.lower() for part in tree["column_names"]]
+        return named[1 if named[0] == "src" and len(named) > 1 else 0] in own
+    if tree.get("class") == "LAMBDA":
+        held = tree["lhs"].get("column_names") or [
+            name for child in tree["lhs"].get("children", []) for name in child["column_names"]
+        ]
+        own = own | {name.lower() for name in held}
+    return all(_names_only(part, own) for part in tree.values())
 
 
 def _check_filled(table: Table, made: Mapping[str, str]) -> None:

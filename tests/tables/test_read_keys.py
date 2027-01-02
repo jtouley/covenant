@@ -289,3 +289,15 @@ MATCHING = [{"model": "int_texts", "on": {"order_id": "order_id"}, "rows": "keep
 def test_what_would_leave_out_a_text_unseen_by_the_check_is_refused(shop, more, said) -> None:
     with pytest.raises(ContractError, match=said):
         with_texts(shop, FILES, **more)
+
+
+def test_a_filter_is_judged_before_it_is_run(files, tmp_path) -> None:
+    mark = tmp_path / "mark.csv"
+    filtered = f"true); copy (select 1) to '{mark}'; select (true"
+    columns = {"note": "INTEGER", "item": "VARCHAR"}
+    given = {"of": "body", "read": "json", "at": "a[*]", "element": "item"}
+    table(files, "int_made", columns, source="int_notes", elements=given, filter=filtered,
+          noKey="a row for each item of a text")  # fmt: skip
+    with pytest.raises(ValueError):  # noqa: PT011 - whoever refuses it, nothing is written
+        files.generate()
+    assert not mark.exists()
