@@ -63,6 +63,7 @@ def test_a_new_project_is_in_the_shared_environment(shop) -> None:
     assert f'python-version: "{environment.python()}"' in action
 
 
+@pytest.mark.smoke
 def test_every_text_that_names_a_release_names_this_one() -> None:
     tag = f"v{covenant.__version__}"
     named = {
