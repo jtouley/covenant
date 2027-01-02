@@ -362,14 +362,41 @@ rows = portrait.ask({"int_portrait_subjects": [{"subject_id": "a", "grape": "rie
   served tables go. Rows that don't fit, and tables of another build, stop it with a message that says which. A value that the
   column's type would change, such as 2.7 for a whole number or a time for a `DATE`, is refused by its table, column and row. The
   message doesn't repeat the value, which may be private.
-- **It reads that build and nothing else**, no file and no address, on a connection of covenant's own that is locked. A question
-  can't change that, and can't add a statement to its own: each step, and the query as a whole, is one `SELECT` that only reads,
-  and its names and types are names and types. Anything else is refused before it runs, with the query and the step. So a model
-  on the way that calls `query()` or `json_execute_serialized_sql()`, or a `PIVOT` without `IN`, can't be asked.
+- **It reads that build and nothing else**, no file and no address, on a connection of covenant's own that is locked. A view or a
+  generated column in the build's file is not read, since its SQL would run with the question.
 - **Tables that you keep elsewhere** are asked as files, `ask(rows, files={"marts.mart_review_words": path})`, one Parquet file
-  for each served table that the query reads. The connection reaches those files and nothing else.
+  for each served table that the query reads. covenant holds the files open, and the connection is allowed no path of the computer.
 - **On a connection of your own**, `ask(rows, con=con, relations=...)`, the query reaches what that connection does: its files,
   its addresses and its tables. A query that came from elsewhere, as one that a pull brought, is asked with `files`.
+
+### What a query may hold
+
+However it is asked, and in the build too, a query that holds anything else is refused before it runs, with the query and the step:
+
+- Each step, and the query as a whole, is one `SELECT`. Its names and types are names and types.
+- A step reads the query's inputs, the steps before it and what its own `WITH` gives. No other table, view or catalog.
+- `FROM` takes no function but `unnest`, `range` and `generate_series`.
+- It calls scalar, aggregate and window functions that DuckDB says have no side effect, `error`, and DuckDB's macros that call
+  only those. So no `random()` or `uuid()`, no `getvariable()` or `current_setting()`, and no macro or function of a connection's own. A function that a later DuckDB adds
+  is taken if it has no side effect; a function in `FROM` only once covenant names it.
+- No `PIVOT` without `IN`.
+
+Through `files`, a column of one of these types is refused, as a Parquet file does not give it back as DuckDB wrote it:
+`HUGEINT`, `UHUGEINT`, `INTERVAL` (microseconds are lost), `TIME WITH TIME ZONE` (the zone is lost), `TIMESTAMP_S`,
+`TIMESTAMP_MS`, `BIT` and `BIGNUM`, also inside a list, a struct or a map. Ask those with `con`.
+
+### What a question may take
+
+| Argument | Default | It stops a question that |
+|---|---|---|
+| `time_limit_s` | 30 | runs longer, in seconds; `None` lets it run |
+| `memory_limit` | `"2GB"` | needs more memory |
+| `max_temp_directory_size` | `"2GB"` | puts more on disk while it runs |
+
+Each is an argument of `ask`, and the message names the one to raise. With `con`, memory and disk are that connection's; the time
+limit holds there too. The limits are several times what was measured: a question of 21 steps over 170,000 rows took 1.1 s on 4
+busy CPUs and ran in 500 MB of memory without disk (not in 250 MB).
+
 - **A program that runs dbt itself** calls `covenant.build.questions.write`, and gives `ask` its own connection as `con` and its own tables as
   `relations`.
 

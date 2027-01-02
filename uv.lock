@@ -1,5 +1,5 @@
 version = 1
-revision = 5
+revision = 3
 requires-python = "==3.13.*"
 
 [manifest]
@@ -995,6 +995,7 @@ dependencies = [
     { name = "dbt-core" },
     { name = "dbt-duckdb" },
     { name = "duckdb" },
+    { name = "fsspec" },
     { name = "httpx" },
     { name = "jsonschema" },
     { name = "jsonschema-rs" },
@@ -1041,6 +1042,7 @@ requires-dist = [
     { name = "dbt-core", specifier = "==1.12.8" },
     { name = "dbt-duckdb", specifier = "==1.12.0" },
     { name = "duckdb", specifier = "==2.0.1" },
+    { name = "fsspec", specifier = ">=2024.6" },
     { name = "httpx", specifier = ">=0.28,<1" },
     { name = "httpx2", marker = "extra == 'huggingface'", specifier = "==2.18.2" },
     { name = "huggingface-hub", marker = "extra == 'huggingface'", specifier = "==2.8.0" },

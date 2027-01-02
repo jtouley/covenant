@@ -15,11 +15,14 @@ connection of its own, which reaches those files and nothing else:
 
     portrait.ask(rows, files={"marts.mart_reviews": "exports/mart_reviews.parquet"})
 
+covenant holds those files open itself and allows the connection no path of this computer.
+
 It can ask on a connection of the app instead, and name the relation of each:
 `portrait.ask(rows, con=con, relations={"marts.mart_reviews": "reviews"})`. The query then reaches
 what that connection does, so a query that came from elsewhere is asked with `files`.
 
-However it is asked, a query is a SELECT that only reads, or it is refused before it runs.
+However it is asked, a query is a SELECT that only reads its inputs, or it is refused before it
+runs, and a question that takes longer than `time_limit_s` is stopped.
 
 This module needs neither the project's contracts nor its dbt.
 """
@@ -40,11 +43,28 @@ from typing import Any, Self
 import duckdb
 
 from covenant.column_types import is_type_alone
-from covenant.selects import only_reads
-from covenant.sqltext import IN_UTC, file_literal, file_pattern, literal, quote
+from covenant.heldfiles import HeldFiles
+from covenant.limits import (
+    MAX_TEMP_DIRECTORY_SIZE,
+    MEMORY_LIMIT,
+    TIME_LIMIT_S,
+    OutOfTime,
+    bound_room,
+    full,
+    time_limit,
+)
+from covenant.selects import why_not
+from covenant.sqltext import IN_UTC, literal, quote
 
 FOLDER = "queries"
 _ALL_IN_UTC = "SET GLOBAL TimeZone = 'UTC'"
+# What DuckDB reads back from a Parquet file as another type, or as other values than it wrote: an
+# INTERVAL without its microseconds, a TIME WITH TIME ZONE without its zone.
+_NOT_IN_PARQUET = re.compile(
+    r'(?<![\w"])(U?HUGEINT|INTERVAL|TIME WITH TIME ZONE|TIMESTAMP_M?S|BIT|BIGNUM)(?=$|[,)\[])'
+)
+# The digests of the queries that the checks passed, so that each text is checked once.
+_PASSED: set[str] = set()
 GIVEN, EMPTY = "given", "empty"  # any other source is a served table
 _FORMAT = 1
 _AHEAD = "__"  # before a model's name in the query, where a name of its own SQL may be the same
@@ -159,6 +179,9 @@ class Query:
         con: duckdb.DuckDBPyConnection | None = None,
         relations: Mapping[str, str] | None = None,
         files: Mapping[str, str | Path] | None = None,
+        time_limit_s: float | None = TIME_LIMIT_S,
+        memory_limit: str = MEMORY_LIMIT,
+        max_temp_directory_size: str = MAX_TEMP_DIRECTORY_SIZE,
     ) -> list[dict[str, Any]]:
         """The rows of the query's model, for the rows that are given.
 
@@ -169,42 +192,88 @@ class Query:
         `con` is a connection of the caller, and `relations` what each served table is called
         there. The query reaches what that connection does, its files and its addresses, so a
         query that came from elsewhere is asked with `files`.
+
+        A question that takes longer than `time_limit_s` seconds is interrupted; None lets it run.
+        On a connection of covenant's own it also keeps within `memory_limit` and, for what it
+        puts on disk, `max_temp_directory_size`. With `con` those two are the connection's.
         """
         asked = self._checked(given)
         if con is not None and files is not None:
             raise AskError(f"{self.name}: give con or files, not both")
-        if con is not None:
-            with con.cursor() as apart:
-                self._check_text(apart)
-            named = relations or {t: ".".join(map(quote, t.split(".", 1))) for t in self.reads}
-            return self._answer(con, asked, named)
-        if relations is not None:
-            raise AskError(f"{self.name}: given relations and no connection that has them")
+        try:
+            if con is not None:
+                with con.cursor() as apart:
+                    self._check_once(apart)
+                named = relations or {t: ".".join(map(quote, t.split(".", 1))) for t in self.reads}
+                return self._answer(con, asked, named, time_limit_s)
+            if relations is not None:
+                raise AskError(f"{self.name}: given relations and no connection that has them")
+            room = (memory_limit, max_temp_directory_size)
+            return self._alone(asked, files, time_limit_s, room)
+        except OutOfTime:
+            raise AskError(
+                f"{self.name}: took longer than time_limit_s, {time_limit_s} seconds, and was "
+                "stopped. Give ask a larger time_limit_s"
+            ) from None
+
+    def _alone(
+        self,
+        asked: Mapping[str, Any],
+        files: Mapping[str, str | Path] | None,
+        seconds: float | None,
+        room: tuple[str, str],
+    ) -> list[dict[str, Any]]:
+        """Ask on a connection of covenant's own, which is locked before the question runs."""
         with TemporaryDirectory(ignore_cleanup_errors=True) as spills, duckdb.connect() as own:
             own.execute(_ALL_IN_UTC)  # its cursors too, which can't be told once it is locked
             # What does not fit in memory goes with the question, not into a folder of the app's.
             own.execute(f"SET temp_directory = {literal(spills)}")
-            self._check_text(own)
-            if files is None:
-                named = self._attached(own)
-                _lock(own)
-            else:
-                named = self._viewed(own, files)
-            return self._answer(own, asked, named)
+            bound_room(own, *room)
+            self._check_once(own)
+            held = self._hold(files) if files is not None else None
+            named: dict[str, str] = {}
+            try:
+                if held is None:
+                    named = self._attached(own)
+                    _lock(own)
+                else:
+                    named = self._viewed(own, held)
+                return self._answer(own, asked, named, seconds)
+            except duckdb.Error as exc:
+                if (limit := full(exc)) is None:
+                    if held is not None:
+                        self._check_readable(own, named)
+                    raise
+                given = dict(zip(("memory_limit", "max_temp_directory_size"), room, strict=True))
+                raise AskError(
+                    f"{self.name}: needed more than {limit}, {given[limit]}. "
+                    f"Give ask a larger {limit}"
+                ) from None
+            finally:
+                if held is not None:
+                    held[1].close()
+
+    def _check_once(self, con: duckdb.DuckDBPyConnection) -> None:
+        """Check the text, unless this very text passed before. What passes depends on the text
+        and on the DuckDB that is installed, and on nothing else."""
+        text = digest(self.document())
+        if text not in _PASSED:
+            self._check_text(con)
+            _PASSED.add(text)
 
     def _check_text(self, con: duckdb.DuckDBPyConnection) -> None:
         """Refuse a query in which something would be read as more than it stands for. All that it
         holds may have come from elsewhere, and its names and types are put into the SQL too."""
         self._check_names()
         self._check_types(con)
+        known = [f"{_AHEAD}{name}" for name in self.inputs]
         for name, sql in self.steps.items():
-            if not only_reads(con, sql):
-                raise AskError(f"{self.name}: the step {name} is not one SELECT that only reads")
-        if not only_reads(con, self.sql({table: quote(table) for table in self.reads})):
+            if said := why_not(con, sql, known):
+                raise AskError(f"{self.name}: the step {name} {said}")
+            known.append(f"{_AHEAD}{name}")
+        if said := why_not(con, self.sql({table: quote(table) for table in self.reads})):
             last = [*self.steps][-1]
-            raise AskError(
-                f"{self.name}: with its steps up to {last} it is not one SELECT that only reads"
-            )
+            raise AskError(f"{self.name}: with its steps up to {last} it {said}")
 
     def _check_names(self) -> None:
         if not self.steps:
@@ -231,31 +300,60 @@ class Query:
             if not is_type_alone(con, kind):
                 raise AskError(f"{self.name}: {place} is given a type that is none")
 
+    def _hold(self, files: Mapping[str, str | Path]) -> tuple[list[str], HeldFiles]:
+        """The file of each served table that is read, held open."""
+        self._check_kept_by_parquet()
+        paths = {}
+        for table in sorted(self.reads):
+            if table not in files:
+                raise AskError(f"{self.name}: reads {table}, which no file was named for")
+            if not os.path.isfile(files[table]):
+                raise AskError(f"{self.name}: {table} is not there: {files[table]} is no file")
+            paths[table] = os.fspath(files[table])
+        try:
+            return [*paths], HeldFiles([*paths.values()])
+        except OSError as exc:
+            raise AskError(f"{self.name}: a file of its tables could not be opened") from exc
+
+    def _check_kept_by_parquet(self) -> None:
+        for one in self.inputs.values():
+            if one.source in (GIVEN, EMPTY):
+                continue
+            for column, kind in one.columns.items():
+                if found := _NOT_IN_PARQUET.search(kind):
+                    raise AskError(
+                        f"{self.name}: {one.source}.{column} is {kind}, and a Parquet file does "
+                        f"not keep {found[1]} as it was. Ask with con"
+                    )
+
+    def _check_readable(self, own: duckdb.DuckDBPyConnection, relations: Mapping[str, str]) -> None:
+        """After an error: read each file through, to name the table of one that can't be."""
+        for table, view in relations.items():
+            try:
+                own.execute(f"select max(hash(t)) from {view} t").fetchall()
+            except duckdb.Error:
+                raise AskError(
+                    f"{self.name}: {table} could not be read from its file: it is damaged, or "
+                    "an array in it has another size than the query's column"
+                ) from None
+
     def _viewed(
-        self, own: duckdb.DuckDBPyConnection, files: Mapping[str, str | Path]
+        self, own: duckdb.DuckDBPyConnection, held: tuple[list[str], HeldFiles]
     ) -> dict[str, str]:
-        """A view of each served table's file, on a connection that is locked to those files."""
-        held = {table: self._held(table, files) for table in sorted(self.reads)}
-        _lock(own, [way for path in held.values() for way in (path, file_pattern(path))])
+        """A view of each held file, on a connection that is locked to those alone."""
+        tables, filesystem = held
+        own.register_filesystem(filesystem)
+        _lock(own, filesystem.names)
         relations = {}
-        for at, (table, path) in enumerate(held.items()):
+        for at, (table, path) in enumerate(zip(tables, filesystem.names, strict=True)):
             relations[table] = name = f"covenant_file_{at}"
-            # A folder named like `year=2026` above the file is none of its columns.
-            read = f"read_parquet({file_literal(path)}, hive_partitioning = false)"
+            read = f"read_parquet({literal(path)}, hive_partitioning = false)"
             try:
                 chosen = self._sized(table, described(own, f"from {read}"))
                 own.execute(f"create view {name} as select {chosen} from {read}")
             except duckdb.Error as exc:
                 raise AskError(f"{self.name}: {table} could not be read from its file") from exc
         return relations
-
-    def _held(self, table: str, files: Mapping[str, str | Path]) -> str:
-        if table not in files:
-            raise AskError(f"{self.name}: reads {table}, which no file was named for")
-        path = os.path.realpath(files[table])
-        if not os.path.isfile(path):
-            raise AskError(f"{self.name}: {table} is not there: {files[table]} is no file")
-        return path
 
     def _sized(self, table: str, found: Mapping[str, str]) -> str:
         """What to select from a table's file. Parquet keeps no size of an array, so a column that
@@ -301,22 +399,42 @@ class Query:
                 "con, and name their relations"
             )
         con.execute(f"ATTACH {literal(str(file))} AS {_BUILD} (READ_ONLY)")
+        for table in self.reads:
+            self._check_plain(con, table)
         return {t: ".".join([_BUILD, *map(quote, t.split(".", 1))]) for t in self.reads}
+
+    def _check_plain(self, con: duckdb.DuckDBPyConnection, table: str) -> None:
+        """Refuse what the build's file would work out while it is read: a view, or a column that is
+        generated. Their SQL is in the file, where no check of the query's sees it."""
+        schema, _, name = table.rpartition(".")
+        there = "database_name = $1 and lower(schema_name) = lower($2) and lower({}) = lower($3)"
+        worked = con.execute(
+            f"select 1 from duckdb_views() where {there.format('view_name')} union all "
+            f"select 1 from duckdb_columns() where {there.format('table_name')} and is_generated",
+            [_BUILD, schema, name],
+        ).fetchone()
+        if worked:
+            raise AskError(
+                f"{self.name}: {table} is not a plain table in the file of {self.build_id}; ask "
+                "with files"
+            )
 
     def _answer(
         self,
         con: duckdb.DuckDBPyConnection,
         given: Mapping[str, Any],
         relations: Mapping[str, str],
+        seconds: float | None,
     ) -> list[dict[str, Any]]:
-        self._check_tables(con, relations)
-        with con.cursor() as apart:  # an error here ends no transaction of the app's
+        with con.cursor() as apart, time_limit(seconds, con, apart):
+            self._check_tables(con, relations)
+            # On a cursor, an error here ends no transaction of the app's.
             if apart.execute("select current_setting('TimeZone')").fetchone() != ("UTC",):
                 apart.execute(IN_UTC)
             for name, rows in given.items():
                 self._check_values(apart, name, rows)
-        found = con.execute(self.sql(relations), dict(given)) if given else con
-        return [dict(zip(self.gives, row, strict=True)) for row in found.fetchall()]
+            found = con.execute(self.sql(relations), dict(given)) if given else con
+            return [dict(zip(self.gives, row, strict=True)) for row in found.fetchall()]
 
     def _check_values(self, con: duckdb.DuckDBPyConnection, name: str, rows: Rows) -> None:
         """Refuse a value that is another one, or none, in the type of its column. The message
@@ -324,6 +442,8 @@ class Query:
         one = self.inputs[name]
         try:
             held = con.execute(self._rows(name, one, {}, {}), {name: rows}).fetchall()
+        except (duckdb.InterruptException, duckdb.OutOfMemoryException):
+            raise  # no value is to blame for these
         except duckdb.Error:
             held = [
                 tuple(_cast(con, row[c], kind) for c, kind in one.columns.items()) for row in rows
@@ -367,6 +487,8 @@ def _cast(con: duckdb.DuckDBPyConnection, value: Any, kind: str) -> Any:
     """The value in that type, or None where it can't be one."""
     try:
         return (con.execute(f"select cast($1 as {kind})", [value]).fetchone() or [None])[0]
+    except (duckdb.InterruptException, duckdb.OutOfMemoryException):
+        raise
     except duckdb.Error:
         return None
 
