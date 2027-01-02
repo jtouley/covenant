@@ -89,10 +89,10 @@ two. If a case does, it is two models, or the owner's yes first.
 
 | Word | Example | SQL covenant writes |
 | --- | --- | --- |
-| `line`, `lastLine` on `matches`: where a match starts and ends | `{read: matches, pattern: trigger, element: text, line: first}` | `1 +` the line ends in what `string_split_regex` and the matches before leave in front of it |
+| `line`, `lastLine` on `matches`: where a match starts and ends | `{read: matches, pattern: statement, element: text, line: first}` | `1 +` the line ends in what `string_split_regex` and the matches before leave in front of it |
 | `read: cells`: a row for each cell of a Markdown table, with its column's header and its row's first cell | `{read: cells, element: cell, header: column, row: label}` | two models: lines that start with `\|`, numbered by block with a window; then cells, the block's first row as the header |
 | `carry`: the last value above that is there | `{column: heading_date, by: [line], per: [file]}` | `last_value(heading_date ignore nulls) over (partition by file order by line rows between unbounded preceding and current row)` |
-| `names`: a text names a file, by its path, its name or a glob | `pairs: {runner: {model: int_runners, names: {text: body, path: path}}}` | `exists(... regexp_full_match(path, replace(regexp_escape(glob), '\*', '.*')))` over the globs that `regexp_extract_all` finds |
+| `names`: a text names a file, by its path, its name or a glob | `pairs: {script: {model: int_scripts, names: {text: body, path: path}}}` | `exists(... regexp_full_match(path, replace(regexp_escape(glob), '\*', '.*')))` over the globs that `regexp_extract_all` finds |
 
 ## In what order
 
