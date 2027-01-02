@@ -1,13 +1,23 @@
-# Install once: `uv run pre-commit install`. CI runs the same hooks on every file.
-default_install_hook_types: [pre-commit]
+# Install once: `uv run pre-commit install`. CI runs the commit hooks on every file.
+default_install_hook_types: [pre-commit, pre-push]
+default_stages: [pre-commit]
 repos:
+  # At each push, the test files edited on the branch, and nothing else.
+  - repo: https://github.com/jtouley/shared-ci
+    rev: 2b4368687a62fee15bbb9182f5342ea16a7352cf  # main at shared-ci#17; no tag yet
+    hooks:
+      - id: edited-tests
+
   - repo: https://github.com/pre-commit/pre-commit-hooks
     rev: 3e8a8703264a2f4a69428a0aa4dcb512790b2c8c  # frozen: v6.0.0
     hooks:
+      # `stages`: their own definitions name pre-push too, so they would run again at each push.
       - id: trailing-whitespace
+        stages: [pre-commit]
         # Copied unchanged from jtouley/odcs-skills and from Bitol. Every other hook reads them too.
         exclude: &copied ^src/covenant/(skills|standards)/
       - id: end-of-file-fixer
+        stages: [pre-commit]
         exclude: *copied
       - id: mixed-line-ending
         args: [--fix=lf]
@@ -19,13 +29,16 @@ repos:
       # Two paths that differ only in case collide on macOS and Windows.
       - id: check-case-conflict
       - id: check-executables-have-shebangs
+        stages: [pre-commit]
       - id: check-shebang-scripts-are-executable
+        stages: [pre-commit]
         exclude: *copied
       # Without their flags the next two look only during a merge and only at staged files: at
       # nothing, in CI.
       - id: check-merge-conflict
         args: [--assume-in-merge]
       - id: check-added-large-files
+        stages: [pre-commit]
         args: [--maxkb=500, --enforce-all]
       - id: detect-private-key
 

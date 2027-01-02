@@ -38,7 +38,9 @@ The README is the front door: under 600 words, one idea, one real refusal, a sta
 
 ## Before a push
 
-The commit hooks are the check before a push: `uv run pre-commit run --all-files`. CI runs every test for a change to code.
+Before each push, the `edited-tests` hook runs the test files edited on the branch. Don't pick tests, and don't run the
+full suite first: CI runs every test for a change to code. The other hooks run at each commit, and
+`uv run pre-commit run --all-files` runs them on every file. Run `uv run pre-commit install` once in each clone.
 The required release check is "CI result".
 
 A change to generation also needs `covenant generate --check` in QuantFlux and wine-registry, and for the two that have not

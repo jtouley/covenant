@@ -27,4 +27,4 @@ where it is named there; `tests/project/test_layout.py` checks that each name th
 
     uv run covenant lint sprawl            # placement, dead code and the rest of sprawl
     uv run pytest -n auto tests/lint/      # how to run one folder's tests while working on it
-    uv run pre-commit run --all-files      # what a push is checked with, as in CLAUDE.md
+    uv run pre-commit run --all-files      # the commit hooks on every file; for a push see CLAUDE.md
