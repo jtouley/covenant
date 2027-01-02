@@ -65,6 +65,7 @@ from covenant.history import history_of
 from covenant.history_steps import ended_at_once
 from covenant.incremental import incremental_of
 from covenant.latest import may_tie
+from covenant.placed import places, relation, where_built
 from covenant.promises import among, fault_of, there
 from covenant.sqltext import APART, IN_UTC, NO_VALUE, exact, literal, number, quote, recorded, shown
 from covenant.staging import problem_select, raw_relation, typed
@@ -226,10 +227,6 @@ class Check:
         for placeholder, model in self.reads.items():
             query = query.replace(placeholder, relations[model])
         return query
-
-
-def relation(table: Table) -> str:
-    return f"{table.schema}.{quote(table.model_name)}"
 
 
 def relations(tables: Tables) -> dict[str, str]:
@@ -832,6 +829,7 @@ def late(
     """What is older by now than a contract allows, in tables that were built before, and how much
     each counts. `record` is what the build of that warehouse wrote of its rules: an age that it
     did not show stays so, whatever the contracts say now."""
+    tables = where_built(tables, warehouse)
     asked = [(table, check) for table in built(tables) for check in _latency_checks(table)]
     values, hides = _measured(warehouse, tables, asked), hiding(tables)
     once = {(r.contract, r.rule) for r in record if r.value_hidden}
@@ -1181,6 +1179,80 @@ def read_run_results(path: Path) -> dict[str, Status]:
 def built(tables: Tables) -> list[Table]:
     """The tables dbt builds: the others are contract only."""
     return [t for t in tables.values() if t.folder is not None]
+
+
+def unmeasurable(
+    warehouse: Path, tables: Tables, statuses: Mapping[str, Status], values: Measured
+) -> list[tuple[Table, str]]:
+    """Each table of which dbt's tests passed and the warehouse can't be asked: why, in words that
+    hold no value of a row. No rule of it was measured, or not every one."""
+    dbt = places(warehouse)
+    if not dbt or not warehouse.exists():
+        return []
+    import duckdb
+
+    tables = where_built(tables, warehouse)
+    found, known = [], relations(tables)
+    with duckdb.connect(str(warehouse), read_only=True) as connection:
+        connection.execute(IN_UTC)
+        for table in built(tables):
+            passed = _passed(table, tables, statuses)
+            if not passed:
+                continue
+            if table.model_name not in dbt:
+                found.append((table, "dbt names no relation for it"))
+                continue
+            try:
+                connection.execute(f"select * from {relation(table)} limit 0")
+            except duckdb.Error:
+                found.append((table, f"{relation(table)} {_why_unread(connection, table)}"))
+                continue
+            unread = [c for c in passed if values.get(c.test_name) is None]
+            found += [(table, why) for why in _unasked(connection, table, unread, known)]
+    return found
+
+
+def _passed(table: Table, tables: Tables, statuses: Mapping[str, Status]) -> list[Check]:
+    """The checks of a table that dbt asked and found to hold, but those the warehouse never is
+    asked, as they read a model that is never stored."""
+    if table.is_ephemeral:
+        return []
+    unseen = _unseen(table, tables)
+    return [
+        check
+        for name, bundle in dbt_tests(table, tables).items()
+        if statuses.get(name) in SERVED
+        for check in bundle
+        if not unseen(check)
+    ]
+
+
+def _unasked(
+    connection: "duckdb.DuckDBPyConnection",
+    table: Table,
+    checks: Iterable[Check],
+    known: Mapping[str, str],
+) -> Iterator[str]:
+    """Why each of these checks, which gave no number, can't be asked, of those that can't."""
+    import duckdb
+
+    for check in checks:
+        try:
+            answered(connection, check.sql({**known, TABLE: relation(table)}))
+        except duckdb.Error as exc:
+            why = f"its rule {check.name} can't be asked of {relation(table)}"
+            yield f"{why} ({type(exc).__name__})"
+
+
+def _why_unread(connection: "duckdb.DuckDBPyConnection", table: Table) -> str:
+    if table.built_at and table.built_at[0]:
+        return "is in another database, which can't be read"
+    held = connection.execute(
+        "select 1 from information_schema.tables where table_catalog = current_database() "
+        "and lower(table_schema) = lower($1) and lower(table_name) = lower($2)",
+        [table.schema, table.relation_name],
+    ).fetchall()
+    return "can't be read" if held else "isn't there after the build"
 
 
 def measure(warehouse: Path, tables: Tables, statuses: Mapping[str, Status]) -> Measured:

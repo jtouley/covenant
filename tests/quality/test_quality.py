@@ -1,20 +1,23 @@
 """The checks a contract asks for, on small tables made by hand."""
 
+import json
 from dataclasses import replace
 from decimal import Decimal
 from random import Random
+from types import SimpleNamespace
 
 import duckdb
 import pytest
 import yaml
 from builds import HEADER, ask, land, row
 from conftest import Shop, columns, custom
-from models import table
+from models import seed, table
 
 from covenant.build import run
 from covenant.build.run import BuildFailed
 from covenant.contracts import ContractError
 from covenant.lake.typed import _outcome
+from covenant.placed import relation
 from covenant.promises import in_test
 from covenant.quality import (
     COMPARE,
@@ -23,8 +26,8 @@ from covenant.quality import (
     answered,
     checks,
     dbt_tests,
-    relation,
     relations,
+    unmeasurable,
     unreadable,
 )
 from covenant.sqltext import exact, recorded
@@ -528,3 +531,133 @@ def test_a_view_over_a_view_is_answered_by_the_table_that_asks(shop) -> None:
     table(shop, "int_seen", fields, source="int_mid")
     (found,) = [c for c in checks(shop.tables["int_seen"], shop.tables) if c.name == "enum_status"]
     assert found.judged_by == "odcs__orders__enum_status"
+
+
+# Both settings of tests_per say the same -------------------------------------
+
+
+def without_the_macro(shop: Shop) -> None:
+    """A project whose dbt builds a named schema as main_<schema>, as one not made by init."""
+    (shop.root / "transform/macros/generate_schema_name.sql").unlink()
+
+
+def refused(shop: Shop, tests_per: str) -> list[str]:
+    """The rules that a build names as broken, one test for each or one for each table."""
+    shop.edit("covenant.yaml", lambda d: d.update(tests_per=tests_per)).sync()
+    with pytest.raises(BuildFailed) as failed:
+        run.build(shop.project, rebuild=True)
+    lines = str(failed.value).splitlines()
+    return sorted(line.strip() for line in lines if line.startswith("  int_orders."))
+
+
+@pytest.mark.parametrize("macro", [True, False], ids=["where it is said", "elsewhere"])
+def test_both_settings_name_the_same_broken_rules(shop, macro) -> None:
+    def rules(d) -> None:
+        columns(d)["order_id"]["quality"] = [
+            {"name": "short_id", "type": "library", "metric": "invalidValues", "mustBe": 0,
+             "arguments": {"pattern": "^x$"}, "description": "Every id is x."}]  # fmt: skip
+        d["schema"][0]["quality"] = [
+            {"name": "none_at_all", "type": "library", "metric": "rowCount", "mustBe": 0,
+             "description": "No order."},
+            {"name": "barely_any", "type": "library", "metric": "rowCount", "mustBe": 0,
+             "severity": "warning", "description": "Warns."},
+        ]  # fmt: skip
+
+    land(shop, HEADER + row("A1"))
+    shop.edit("contracts/models/int_orders.odcs.yaml", rules)
+    if not macro:  # dbt builds main_intermediate
+        without_the_macro(shop)
+    each = refused(shop, "rule")
+    assert [line.split(":")[0] for line in each] == [
+        "int_orders.none_at_all",
+        "int_orders.short_id",
+    ]
+    assert refused(shop, "table") == each
+
+
+def test_a_seed_that_dbt_builds_elsewhere_has_every_rule_measured(shop) -> None:
+    """A project that names no schema of its own still has `seeds` named for it."""
+    seed(shop, "word\npeach\n", {"word": "VARCHAR!"})
+    shop.edit(
+        "contracts/models/flavor_lexicon.odcs.yaml",
+        lambda d: d["schema"][0].update(
+            quality=[{"name": "one_word", "type": "library", "metric": "rowCount", "mustBe": 1}]
+        ),
+    )
+    shop.edit("covenant.yaml", lambda d: [x.pop("schema", None) for x in d["layers"].values()])
+    without_the_macro(shop)
+    land(shop, HEADER + row("A1"))
+    shop.sync()
+    made = run.build(shop.project)
+    assert ask(shop, "select count(*) from main_seeds.flavor_lexicon") == [(1,)]
+    mine = {r.rule: r.value for r in made.quality if r.contract == "flavor_lexicon"}
+    assert mine["one_word"] == 1 and None not in mine.values()
+
+
+def test_a_table_that_cannot_be_asked_says_why(shop, tmp_path) -> None:
+    rule = {"name": "every_id", "type": "library", "metric": "nullValues", "mustBe": 0}
+    shop.edit(
+        "contracts/models/int_orders.odcs.yaml",
+        lambda d: columns(d)["order_id"].update(quality=[rule]),
+    )
+    made = shop.tables["int_orders"]
+    statuses = dict.fromkeys(dbt_tests(made, shop.tables), "pass")
+    warehouse = tmp_path / "warehouse.duckdb"
+    other = tmp_path / "other.duckdb"
+    (tmp_path / "dbt").mkdir()
+
+    def asked(*sql: str, database: str = "warehouse", name: str = "int_orders") -> list[str]:
+        warehouse.unlink(missing_ok=True)
+        with duckdb.connect(str(warehouse)) as con:
+            for one in sql:
+                con.execute(one)
+        node = {"resource_type": "model", "name": name, "alias": "int_orders"}
+        node |= {"database": database, "schema": "intermediate"}
+        (tmp_path / "dbt/manifest.json").write_text(json.dumps({"nodes": {"n": node}}))
+        return [why for _, why in unmeasurable(warehouse, shop.tables, statuses, {})]
+
+    assert asked(name="another") == ["dbt names no relation for it"]
+    assert asked() == ['intermediate."int_orders" isn\'t there after the build']
+    (elsewhere,) = asked(database="other")
+    assert elsewhere.startswith('"other"."intermediate"."int_orders" is in another database')
+    view = (
+        f"attach '{other}' as other",
+        "create table other.main.t as select 1 as order_id",
+        "create schema intermediate",
+        "create view intermediate.int_orders as from other.main.t",
+    )
+    assert asked(*view) == ['intermediate."int_orders" can\'t be read']
+    empty = ("create schema intermediate", "create table intermediate.int_orders (x int)")
+    assert any("its rule every_id can't be asked" in why for why in asked(*empty))
+
+
+@pytest.mark.parametrize("reports_only", [True, False])
+def test_a_report_that_cannot_be_asked_holds_nothing(
+    shop, monkeypatch, capsys, reports_only
+) -> None:
+    found = [(SimpleNamespace(id="a_report", reports_only=reports_only), "it can't be read")]
+    monkeypatch.setattr(run, "unmeasurable", lambda *given: found)
+    land(shop, HEADER + row("A1"))
+    shop.sync()
+    if reports_only:
+        run.build(shop.project)
+        assert "WARN a_report: it can't be read" in capsys.readouterr().err
+    else:
+        with pytest.raises(BuildFailed, match="a_report: it can't be read"):
+            run.build(shop.project)
+
+
+def test_both_settings_say_the_same_of_a_model_that_fails(shop) -> None:
+    """Its tests are skipped, and no rule of it is told as broken."""
+    table(shop, "int_made", {"shop": "VARCHAR!"})
+    shop.write("transform/models/intermediate/int_made.sql", "select error('boom') as shop")
+    shop.edit("covenant.yaml", lambda d: d.update(handwritten="allow"))
+    land(shop, HEADER + row("A1"))
+
+    def said(tests_per: str) -> list[str]:
+        shop.edit("covenant.yaml", lambda d: d.update(tests_per=tests_per)).sync()
+        with pytest.raises(BuildFailed, match="model.s. not built") as failed:
+            run.build(shop.project, rebuild=True)
+        return [x for x in str(failed.value).splitlines() if x.startswith("  int_made.")]
+
+    assert said("rule") == said("table") == []

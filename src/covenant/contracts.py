@@ -958,6 +958,8 @@ class Table:
     path: Path
     relative_path: str
     project: Project
+    # Where dbt built it, where that is not where covenant.yaml puts it (placed.py).
+    built_at: tuple[str | None, str, str] | None = None
 
     @property
     def id(self) -> str:
@@ -1109,7 +1111,12 @@ class Table:
 
     @property
     def schema(self) -> str:
-        return self.named_schema or "main"
+        return self.built_at[1] if self.built_at else self.named_schema or "main"
+
+    @property
+    def relation_name(self) -> str:
+        """Its name in the warehouse."""
+        return self.built_at[2] if self.built_at else self.model_name
 
     @property
     def materialized(self) -> str | None:
