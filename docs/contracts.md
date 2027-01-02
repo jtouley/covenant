@@ -81,7 +81,8 @@ A comma in a number is refused, unless the column says that the publisher groups
 behind one to three digits of which the first isn't 0: `1,00`, `12,34`, `0,005`, `01,005` and `1.005,5` are refused, as `1,005%`
 and `<1,000` are. `1,5` is refused too, but `1,500` is read as fifteen hundred, so say it only where the comma is no decimal point.
 `missingCodes` are compared first, with the text as sent. `","` is its only value, on a number column that reads the publisher's
-text ([why](decisions/0006-a-number-written-with-separators.md)).
+text ([why](decisions/0006-a-number-written-with-separators.md)). With `raw: {dir: null}`, where covenant reads no source, the
+word loads all the same and changes nothing; `read: typed` refuses it.
 
 Where the publisher says why it gives no value, a text column beside it keeps that, with `reasonFor`:
 
