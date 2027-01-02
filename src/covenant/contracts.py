@@ -99,6 +99,8 @@ Columns:
                             finds first, as a whole or in the group, or empty
     found                   {of: a text column, pattern}: whether the pattern finds anything
     key                     {of: a column of JSON text, at: a name}: what it holds there, as text
+    carry                   {column, per: [columns], by: [columns]}: its last value so far
+    span                    {level, position, per: [columns]}: of a heading, its last row's position
     matching                {model, on: {its column: own}}: whether that model has such a row
     default                 what stands where there is no value: a value, {column: ...}, {from: ...}
                             or a list of these
@@ -214,6 +216,8 @@ WAYS = (
     "capture",
     "found",
     "key",
+    "carry",
+    "span",
 )
 # What may be done to that value then.
 AFTER = ("default", "rounded")
@@ -806,7 +810,17 @@ class Column:
             raise ContractError(
                 f"{self.name}: {' and '.join(ways)} each say what it holds; a column has one"
             )
-        idle = {*ways} & {"measure", "previous", "next", "matching", "capture", "found", "key"}
+        idle = {*ways} & {
+            "measure",
+            "previous",
+            "next",
+            "matching",
+            "capture",
+            "found",
+            "key",
+            "carry",
+            "span",
+        }
         if idle and self.custom("sourceField") is not None:
             raise ContractError(f"{self.name}: {ways[0]} names what it reads, not sourceField")
 
