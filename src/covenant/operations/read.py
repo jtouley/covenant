@@ -144,13 +144,7 @@ class _Reader:
         name = node["identifier"]
         if name not in self.scope.settings:
             raise self.refuse(node, f"covenant.yaml has no setting {name}")
-        value = self.scope.settings[name]
-        if isinstance(value, str):
-            return Node("value", type="VARCHAR", maybe=False, name=(value,))
-        text = str(value).lower()
-        if not re.fullmatch(r"true|false|-?\d+(\.\d+)?", text):
-            raise self.refuse(node, f"setting {name} is no text, number, true or false")
-        return self.plain_value(node, text)
+        return Node("setting", type=self.scope.settings[name], name=(name,))
 
     def _column_ref(self, node: Parsed, names: Names, wrapped: bool) -> Node:
         given = [str(n) for n in node["column_names"]]

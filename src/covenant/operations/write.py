@@ -71,6 +71,12 @@ class _Writer:
             return "NULL"
         return literal(text) if kind(node.type) == "text" else text
 
+    def _setting(self, node: Node) -> str:
+        """Left as `$name`, which covenant fills in when it writes the model."""
+        if self.free is not None:
+            return self.noted(f"${node.name[0]}", node.type)
+        return f"${node.name[0]}"
+
     def _variable(self, node: Node) -> str:
         return self.noted(node.name[0], node.type)
 
@@ -228,7 +234,8 @@ def latest(rows: str, key: Iterable[str], order: Iterable[str], columns: Iterabl
 
 # The operations that are no plain call or infix.
 _OWN: Mapping[str, Callable[[_Writer, Node], str]] = {
-    "column": _Writer._column, "value": _Writer._value, "variable": _Writer._variable,
+    "column": _Writer._column, "setting": _Writer._setting, "value": _Writer._value,
+    "variable": _Writer._variable,
     "lambda": _Writer._lambda, "rule": _Writer._rule, "case": _Writer._case, "in": _Writer._in,
     "between": _Writer._between, "within_open": _Writer._within_open,
     "coalesce": _Writer._coalesce, "cast": _Writer._cast, "try_cast": _Writer._cast,

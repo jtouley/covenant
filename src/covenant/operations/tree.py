@@ -72,7 +72,7 @@ class Scope:
 
     tables: Mapping[str, Mapping[str, Column]]
     key: tuple[str, ...] = ()
-    settings: Mapping[str, object] = field(default_factory=dict)
+    settings: Mapping[str, str] = field(default_factory=dict)  # each with its type
     rules: Mapping[str, Rule] = field(default_factory=dict)
     lists: Mapping[str, tuple[tuple[str, str], ...]] = field(default_factory=dict)
 
