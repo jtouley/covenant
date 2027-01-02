@@ -144,6 +144,8 @@ def _check(args: argparse.Namespace) -> int:
     if skills_sync.installed(project.root):
         stale = skills_sync.sync(project.root, write=False)
         problems += [f"{name} is out of date; run covenant skills --write" for name in stale]
+    if unasked := synonyms.not_looked_at(tables):
+        print(unasked)
     if none := left_out(project):
         print(f"Not checked, since these are no tables: {', '.join(none)}")
     if unjudged:

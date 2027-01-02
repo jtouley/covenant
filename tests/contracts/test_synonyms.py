@@ -37,6 +37,11 @@ def table(shop, path, *given):
     return shop.edit(path, lambda d: d["schema"][0].update(synonyms=names(*given)))
 
 
+def unasked(shop) -> str | None:
+    shop.sync()
+    return synonyms.not_looked_at(shop.tables)
+
+
 def found(shop) -> list[str]:
     return [one.line for one in synonyms.found(shop.tables)]
 
@@ -71,11 +76,31 @@ def test_a_measure_or_dimension_without_the_field_fails_and_passes_with_an_empty
 def test_a_table_with_a_context_needs_the_field(shop, change) -> None:
     """A context is optional ODCS too: nothing else ties the one to the other."""
     assert found(shop) == []
-    shop.edit(MART, change)
+    shop.edit(INT, change)
     (said,) = found(shop)
-    assert said.startswith(f"{MART}, fct_daily_sales: a table with a context and no synonyms")
-    table(shop, MART)
+    assert said.startswith(f"{INT}, int_orders: a table with a context and no synonyms")
+    table(shop, INT)
     assert found(shop) == []
+
+
+def test_a_served_table_needs_the_field_without_a_context(shop) -> None:
+    """The tests of a context would pass a served table that has none, as most have."""
+    shop.edit(MART, lambda d: d["schema"][0].pop("synonyms"))
+    (said,) = found(shop)
+    assert said.startswith(f"{MART}, fct_daily_sales: a served table and no synonyms")
+
+
+def test_check_says_how_many_served_columns_nobody_was_asked_about(shop, capsys) -> None:
+    """A pass says nothing of a column without semanticType, and no test reads the output for it."""
+    assert check(shop) == 0
+    assert "Synonyms: 3 of 3 served columns have no semanticType" in capsys.readouterr().out
+    measure(shop, synonyms=[])
+    assert "Synonyms: 2 of 3 served columns" in unasked(shop)
+    shop.edit(MART, lambda d: d.update(apiVersion="v3.1.0"))
+    assert unasked(shop) == (
+        "Synonyms: 1 of 1 served tables are of a contract older than ODCS v3.2.0, which has no "
+        "synonyms"
+    )
 
 
 @pytest.mark.parametrize("version", ["v3.1.0", "v3.0.2", "v2.2.2"])
@@ -159,6 +184,17 @@ def test_fields_inside_a_column_are_read_too(shop) -> None:
     said = found(shop)
     assert len(said) == 2
     assert all("orders.status.city" in line for line in said)
+
+
+def test_a_field_in_a_list_of_lists_is_read(shop) -> None:
+    """A list of structs has one `items`, and a list of lists has two."""
+    city = {"name": "city", "physicalType": "VARCHAR", "semanticType": "dimension"}
+    struct = {"logicalType": "object", "properties": [city]}
+    rows = {"logicalType": "array", "items": struct}
+    parts = {"logicalType": "array", "physicalType": "STRUCT(city VARCHAR)[][]", "items": rows}
+    shop.edit(RAW, lambda d: columns(d)["status"].update(parts))
+    (said,) = found(shop)
+    assert "orders.status.city: a dimension" in said
 
 
 @pytest.mark.parametrize(

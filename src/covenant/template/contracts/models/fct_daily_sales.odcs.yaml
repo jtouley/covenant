@@ -16,6 +16,7 @@ schema:
 - name: fct_daily_sales
   physicalType: table
   description: One row per day with an order that stands.
+  synonyms: []
   quality:
   - name: sales_match_orders
     type: sql

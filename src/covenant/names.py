@@ -53,8 +53,10 @@ def _columns(table: Table, doc: Mapping[str, Any], under: str) -> Iterator[Thing
     for one in doc.get("properties") or []:
         column = f"{under}{one.get('name')}"
         yield Thing(table, one, column)
-        yield from _columns(table, one, f"{column}.")
-        yield from _columns(table, one.get("items") or {}, f"{column}.")
+        node = one
+        while node:  # a list of lists of structs holds its fields under items, under items
+            yield from _columns(table, node, f"{column}.")
+            node = node.get("items")
 
 
 def things(tables: Tables) -> Iterator[Thing]:
