@@ -574,3 +574,19 @@ def test_a_table_that_is_not_where_covenant_looks_is_refused(shop, tests_per) ->
     shop.edit("covenant.yaml", lambda d: d.update(tests_per=tests_per)).sync()
     with pytest.raises(BuildFailed, match="main_staging.*macros/generate_schema_name.sql"):
         run.build(shop.project)
+
+
+def test_both_settings_say_the_same_of_a_model_that_fails(shop) -> None:
+    """Its tests are skipped, and no rule of it is told as broken."""
+    table(shop, "int_made", {"shop": "VARCHAR!"})
+    shop.write("transform/models/intermediate/int_made.sql", "select error('boom') as shop")
+    shop.edit("covenant.yaml", lambda d: d.update(handwritten="allow"))
+    land(shop, HEADER + row("A1"))
+
+    def said(tests_per: str) -> list[str]:
+        shop.edit("covenant.yaml", lambda d: d.update(tests_per=tests_per)).sync()
+        with pytest.raises(BuildFailed, match="model.s. not built") as failed:
+            run.build(shop.project, rebuild=True)
+        return [x for x in str(failed.value).splitlines() if x.startswith("  int_made.")]
+
+    assert said("rule") == said("table") == []
