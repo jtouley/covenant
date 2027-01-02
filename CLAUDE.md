@@ -38,7 +38,7 @@ The README is the front door: under 600 words, one idea, one real refusal, a sta
 
 ## Before a push
 
-Run `uv run pre-commit run --all-files`. For code changes without automated test selection, run `uv run pytest -n auto`.
+The commit hooks are the check before a push: `uv run pre-commit run --all-files`. CI runs every test for a change to code.
 The required release check is "CI result".
 
 A change to generation also needs `covenant generate --check` in QuantFlux and wine-registry, and for the two that have not
