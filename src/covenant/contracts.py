@@ -120,7 +120,7 @@ types and hand-written marts, and coffee-data-tracker's contracts of several tab
 import hashlib
 import math
 import re
-from collections.abc import Collection, Hashable, Iterable, Iterator, Mapping
+from collections.abc import Hashable, Iterable, Iterator, Mapping
 from copy import deepcopy
 from dataclasses import dataclass
 from decimal import Decimal
@@ -1994,18 +1994,15 @@ def not_run(tables: Iterable[Table]) -> list[str]:
     ]
 
 
-def unbuilt(tables: Iterable[Table], judged: Collection[str]) -> list[str]:
+def unbuilt(tables: Iterable[Table]) -> list[str]:
     """Rules that would run, on a table that dbt builds nothing for (`dir: null`). Nothing asks
-    them, but for the error rules of a `judged` source's raw tables (lake/typed.py)."""
+    them: a load is asked only the rules of tables that dbt builds."""
     return [
         f"{table.id}.{rule.name}"
         for table in tables
         if table.folder is None and not table.is_export
         for _, rule in table.rules()
-        if (rule.runs_here or rule.is_covenants)
-        and not (
-            table.is_raw and table.custom("catalogSource") in judged and rule.severity == "error"
-        )
+        if rule.runs_here or rule.is_covenants
     ]
 
 

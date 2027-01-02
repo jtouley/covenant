@@ -77,7 +77,6 @@ def _generate(args: argparse.Namespace) -> int:
     from covenant import latency
     from covenant.contracts import every_table, load_tables, not_run, unbuilt
     from covenant.generate import generate, sync
-    from covenant.lake.sources import load_catalog
 
     project = _project(args)
     tables = load_tables(project)
@@ -88,9 +87,7 @@ def _generate(args: argparse.Namespace) -> int:
     exports = (table for table in every_table(project) if table.is_export)
     if skipped := not_run([*tables.values(), *exports]):
         print(f"{len(skipped)} rules of type custom or text are not run by covenant")
-    catalog = load_catalog(project) if project.config.catalog else {}
-    judged = {name for name, source in catalog.items() if source.judged}
-    if idle := unbuilt(tables.values(), judged):
+    if idle := unbuilt(tables.values()):
         print(f"{len(idle)} rules stand on a table that dbt builds nothing for, and are not run:")
         _say([f"  {name}" for name in idle])
     if told := latency.for_people(tables):

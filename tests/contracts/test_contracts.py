@@ -12,7 +12,7 @@ from models import table
 from covenant import bands, quality, standards
 from covenant.cli import main
 from covenant.column_types import canonical, duckdb_type
-from covenant.contracts import ContractError, Table, load_tables, not_run, unbuilt
+from covenant.contracts import ContractError, Table, load_tables, not_run
 from covenant.project import parse_yaml
 
 
@@ -769,13 +769,17 @@ def not_built(shop) -> None:
         ("sql", "table, not built", UNBUILT),
         ("sql", "column, not built", UNBUILT),
         ("covenant's own", "table, not built", UNBUILT),
+        # A load is asked only the rules of tables that dbt builds, so `judged: true` asks none.
+        ("sql", "table, not built, judged", UNBUILT),
         ("another engine's", "table, not built", COUNTED),
         ("text", "column, not built", COUNTED),
     ],
 )
-def test_every_rule_is_run_counted_or_refused(shop, kind, place, then) -> None:
+def test_every_rule_is_run_counted_or_refused(shop, capsys, kind, place, then) -> None:
     rule = {"name": "probe", "description": "d", **KINDS[kind]}
-    place, not_here, _ = place.partition(", not built")
+    place, not_here, judged = place.partition(", not built")
+    if judged:
+        shop.edit("catalog/shop-orders.yaml", lambda d: d.update(judged=True))
     if not_here:
         not_built(shop)
     shop.edit("contracts/orders.odcs.yaml", lambda d: placed(d, place, rule))
@@ -789,16 +793,6 @@ def test_every_rule_is_run_counted_or_refused(shop, kind, place, then) -> None:
         ran += [one.name for one in bands.every(tables, over_builds=True)]
     assert any(name.endswith("probe") for name in ran) == (then == RUN)
     assert ("orders.probe" in not_run(tables.values())) == (then == COUNTED)
-    assert ("orders.probe" in unbuilt(tables.values(), judged=())) == (then == UNBUILT)
-
-
-def test_generate_names_the_rules_that_stand_on_a_table_that_is_not_built(shop, capsys) -> None:
-    rule = {"name": "probe", "description": "d", **KINDS["sql"]}
-    not_built(shop)
-    shop.edit("contracts/orders.odcs.yaml", lambda d: placed(d, "table", rule))
     assert main(["--root", str(shop.root), "generate"]) == 0
-    said = capsys.readouterr()
-    assert "1 rules stand on a table that dbt builds nothing for, and are not run" in said.out
-    assert "orders.probe" in said.err
-    # A judged source's error rules are asked of each load as it is taken in (lake/typed.py).
-    assert unbuilt(shop.tables.values(), judged={"shop-orders"}) == []
+    named = "orders.probe" in capsys.readouterr().err.split()
+    assert named == (then == UNBUILT)
